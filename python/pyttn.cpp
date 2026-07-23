@@ -68,6 +68,7 @@
 
 #include "ttns/observables/matrix_element.hpp"
 #include "ttns/observables/rdm.hpp"
+#include "ttns/observables/ttndo_trace.hpp"
 
 #include "ttns/operators/product_operator.hpp"
 #include "ttns/operators/siteOperators.hpp"
@@ -221,6 +222,7 @@ PYBIND11_MODULE(ttnpp, m)
 
     initialise_matrix_element(m);
     initialise_rdm(m);
+    initialise_ttndo_trace(m);
 
 #ifdef PYTTN_BUILD_CUDA
     initialise_matrix_element_cuda(m_cuda);

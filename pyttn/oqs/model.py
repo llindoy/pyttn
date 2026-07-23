@@ -183,13 +183,15 @@ class OQSModel:
                 raise ValueError( f"Duplicate bath tag '{spec.tag}'.")
             bath_tags.add(spec.tag)
 
-            for op in spec.coupling_ops:
-                invalid = op.sites() - system_labels
-                if invalid:
-                    raise ValueError(f"Bath '{spec.tag}' contains " f"coupling operators acting on " f"unknown sites: {sorted(invalid)}")
+            for channel in spec.channels:
+                for op in ([channel.Sp] if channel.Sm is None else [channel.Sp, channel.Sm]):
+                    invalid = op.sites() - system_labels
+                    if invalid:
+                        raise ValueError(f"Bath '{spec.tag}' contains " f"coupling operators acting on " f"unknown sites: {sorted(invalid)}")
 
-                if len(op.sites()) == 0:
-                    raise ValueError(f"Bath '{spec.tag}' contains an empty coupling operator.")
+                    if len(op.sites()) == 0:
+                        raise ValueError(f"Bath '{spec.tag}' contains an empty coupling operator.")
+
 
 
     def add_bath(self, bath: Bath, coupling_ops: Union[lCSOP, list[lCSOP]], tag : str, params: Optional[dict] = None) -> "OQSModel":
@@ -201,7 +203,7 @@ class OQSModel:
         :param bath: Bath object describing the environment
         :type bath: Bath
         :param coupling_ops: System operator(s) describing the coupling to the bath
-        :type coupling_ops: lSOP or list[lSOP]
+        :type coupling_ops: lSOP, lCSOP, BathCoupling or list[lSOP | lCSOP | BathCoupling]
         :param tag: Label identifying the bath
         :type tag: str
         :param params: Optional method specific parameters for representing the bath

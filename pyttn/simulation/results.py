@@ -34,9 +34,10 @@ class ResultsBuffer:
         self.count = 0
         self.t = np.zeros(nrecords)
         self.maxchi = np.zeros(nrecords)
+        self.runtime = np.zeros(nrecords)
         self.data: Dict[str, np.ndarray] = {label: np.zeros(nrecords, dtype=dtype) for label in labels}
 
-    def record(self, index: int, t: float, values: Dict[str, Union[float, complex]], maxchi: Optional[float] = None) -> None:
+    def record(self, index: int, t: float, values: Dict[str, Union[float, complex]], maxchi: Optional[float] = None, runtime: Optional[float] = None) -> None:
         """Record measurements at a given index.
          
         :param index: Record index.
@@ -46,7 +47,9 @@ class ResultsBuffer:
         :param values: Observable values keyed by label.
         :type values: dict[str, float | complex]
         :param maxchi: Maximum bond dimension.
-        :type maxchi: float, optional       
+        :type maxchi: float, optional
+        :param runtime: Current wall-clock time.
+        :type runtime: float, optional              
         """
         if index >= self.nrecords:
             raise IndexError(f"Record index {index} out of range for buffer of size {self.nrecords}.")
@@ -54,6 +57,8 @@ class ResultsBuffer:
         self.t[index] = t
         if maxchi is not None:
             self.maxchi[index] = maxchi
+        if runtime is not None:
+            self.runtime[index] = runtime
         for label, value in values.items():
             if label not in self.data:
                 raise KeyError(f"Unknown observable label '{label}'; expected one of {list(self.data.keys())}.")
@@ -66,7 +71,7 @@ class ResultsBuffer:
         :return: Recorded columns keyed by name.
         :rtype: dict[str, np.ndarray]
         """
-        result = {"t": self.t[: self.count], "maxchi": self.maxchi[: self.count]}
+        result = {"t": self.t[: self.count], "maxchi": self.maxchi[: self.count], "runtime": self.runtime[: self.count]}        
         result.update({label: arr[: self.count] for label, arr in self.data.items()})
         return result
 

@@ -20,16 +20,16 @@ from pyttn.ttnpp import spin_mode, fermion_mode
 def make_fermion_sysinfo(n):
     labels = [f"p{i}" for i in range(n)]
     sysinfo = SystemInfo()
-    for l in labels:
-        sysinfo[l] = fermion_mode()
+    for lx in labels:
+        sysinfo[lx] = fermion_mode()
     return sysinfo
 
 
 def make_spin_sysinfo(n):
     labels = [f"p{i}" for i in range(n)]
     sysinfo = SystemInfo()
-    for l in labels:
-        sysinfo[l] = spin_mode(2)
+    for lx in labels:
+        sysinfo[lx] = spin_mode(2)
     return sysinfo
 
 

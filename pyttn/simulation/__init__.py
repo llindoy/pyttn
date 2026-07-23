@@ -10,7 +10,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
+from pyttn import ttndo_trace
+
 from .ensemble import Ensemble
+from .liouville import LiouvilleBuild, promote_to_liouville
 from .observable import Observable
 from .pipeline import Pipeline
 from .results import ResultsBuffer
@@ -24,4 +27,7 @@ __all__: list[str] = [
     "DMRGSimulation",
     "Pipeline",
     "Ensemble",
+    "promote_to_liouville",
+    "LiouvilleBuild",
+    "ttndo_trace",
 ]

@@ -128,8 +128,8 @@ namespace ttns
         // }
 
         template <typename INTEGER, typename Alloc>
-        ttn(const ntree<INTEGER, Alloc> &topology, bool collapse_bond_matrices=true, bool purification = false)
-        try : base_type(topology, 1, collapse_bond_matrices, purification) {}
+        ttn(const ntree<INTEGER, Alloc> &topology, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
+        try : base_type(topology, 1, collapse_bond_matrices, purification, ttndo) {}
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
@@ -137,24 +137,24 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        ttn(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, bool collapse_bond_matrices=true, bool purification = false)
-        try : base_type(topology, capacity, 1, collapse_bond_matrices, purification) {}
+        ttn(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
+        try : base_type(topology, capacity, 1, collapse_bond_matrices, purification, ttndo) {}
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
             RAISE_EXCEPTION("Failed to construct TTN object.");
         }
 
-        ttn(const std::string &_topology, bool collapse_bond_matrices=true, bool purification = false)
-        try : base_type(_topology, 1, collapse_bond_matrices, purification) {}
+        ttn(const std::string &_topology, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
+        try : base_type(_topology, 1, collapse_bond_matrices, purification, ttndo) {}
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
             RAISE_EXCEPTION("Failed to construct TTN object.");
         }
 
-        ttn(const std::string &_topology, const std::string &_capacity, bool collapse_bond_matrices=true, bool purification = false)
-        try : base_type(_topology, _capacity, 1, collapse_bond_matrices, purification) {}
+        ttn(const std::string &_topology, const std::string &_capacity, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
+        try : base_type(_topology, _capacity, 1, collapse_bond_matrices, purification, ttndo) {}
         catch (const std::exception &ex)
         {
             logging::error(ex.what());

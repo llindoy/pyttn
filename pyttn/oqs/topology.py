@@ -45,7 +45,7 @@ def _lowest_common_ancestor(paths: List[List[int]]) -> List[int]:
         lca = common
     return lca
 
-def propose_system_topology(model: OQSModel, tree_generator: Callable = generate_spanning_tree, cluster_max_lhd: Optional[int] = None, system_info: Optional[SystemInfo] = None, system_generator: Optional[lCSOP] = None, disconnected_strategy: str = "join", degree: int = 1, bridge_weight: Optional[float] = None, **tree_kwargs) -> TopoTree:
+def propose_system_topology(model: OQSModel, tree_generator: Callable = generate_spanning_tree, cluster_max_lhd: Optional[int] = None, system_info: Optional[SystemInfo] = None, system_generator: Optional[lCSOP] = None, disconnected_strategy: str = "weak_link", degree: int = 1, bridge_weight: Optional[float] = None, **tree_kwargs) -> TopoTree:
     """Propose a tree topology for the system degrees of freedom of an OQSModel.
     Builds a weighted interaction graph from the system generator and uses it to construct a topology tree.  This function only considers system modes, ignoring all bath degrees of freedom.
 
@@ -109,8 +109,8 @@ def attach_bath_placeholders(model: OQSModel, topology: TopoTree) -> TopoTree:
 
         #otherwise find which system sites it couples to
         prim_labels = set()
-        for op in spec.coupling_ops:
-            prim_labels |= op.sites()
+        for channel in spec.channels:
+            prim_labels |= channel.sites()
 
         #and use this to determine which composite sites it couples to
         comps = set()
@@ -155,11 +155,13 @@ def default_bath_weight(spec: BathSpec, sysinfo: SystemInfo) -> Dict[str, float]
     lam = spec.bath.reorganisation_energy()
 
     weights: Dict[str, float] = {}
-    for op in spec.coupling_ops:
-        for comps, w, _, _ in interaction_terms(op, sysinfo):
-            contribution = np.sqrt(lam * w) / len(comps)
-            for c in comps:
-                weights[c] = weights.get(c, 0.0) + contribution
+    for channel in spec.channels:
+        ops = [channel.Sp] if channel.Sm is None else [channel.Sp, channel.Sm]
+        for op in ops:
+            for comps, w, _, _ in interaction_terms(op, sysinfo):
+                contribution = np.sqrt(lam * w) / len(comps)
+                for c in comps:
+                    weights[c] = weights.get(c, 0.0) + contribution
     return weights
 
 
@@ -196,7 +198,7 @@ def build_joint_interaction_graph(model: OQSModel, sysinfo: Optional[SystemInfo]
     return graph
 
 
-def propose_joint_topology(model: OQSModel, tree_generator: Callable = generate_spanning_tree, cluster_max_lhd: Optional[int] = None, bath_weight: Optional[Callable[[BathSpec, SystemInfo], Dict[str, float]]] = None, system_info: Optional[SystemInfo] = None, system_generator: Optional[lCSOP] = None, graph: Optional[InteractionGraph] = None, disconnected_strategy: str = "join", degree: int = 1, bridge_weight: Optional[float] = None, **tree_kwargs) -> TopoTree:
+def propose_joint_topology(model: OQSModel, tree_generator: Callable = generate_spanning_tree, cluster_max_lhd: Optional[int] = None, bath_weight: Optional[Callable[[BathSpec, SystemInfo], Dict[str, float]]] = None, system_info: Optional[SystemInfo] = None, system_generator: Optional[lCSOP] = None, graph: Optional[InteractionGraph] = None, disconnected_strategy: str = "weak_link", degree: int = 1, bridge_weight: Optional[float] = None, **tree_kwargs) -> TopoTree:
     """Propose a topology spanning both system and bath degrees of freedom.
 
     Builds a joint interaction graph containing both bath and system information to construct a topology tree using the provided ``tree_generator``. Each bath is represented as a single leaf node placeholder that is to be filled in at a later stage. 

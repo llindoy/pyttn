@@ -10,6 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
+#TODO: Update for fermionic HEOM and pseudofermion
+
 import abc
 from typing import Callable, Optional, Union
 
@@ -410,11 +412,8 @@ class ExpFitBosonicBath(ExpFitOQSBath):
             H, Sp, dks, zks, Sm=Sm, binds=binds, bskip=bskip, method=method
         )
         return H
-
-
-# This is currently completely incorrect.  We need to set this up to split this into filled and unfilled baths
-class ExpFitFermionicBath(ExpFitOQSBath):
-    """A class for handling a fermionic bath representing an exponential fit to a bath correlation function
+class _ExpFitFermionicBath(ExpFitOQSBath):
+    """A class for handling a simple fermionic bath representing an exponential fit to a bath correlation function
     of the form
 
     .. math::
@@ -428,7 +427,6 @@ class ExpFitFermionicBath(ExpFitOQSBath):
     :type combine_real: bool, optional
     :param tol: The tolerance used to determine if a mode is a real frequency mode (default 1e-12)
     :type tol: float, optional
-
     """
 
     def __init__(self, dk, zk, combine_real=False, tol=1e-12):
@@ -438,12 +436,11 @@ class ExpFitFermionicBath(ExpFitOQSBath):
         self.truncate_modes()
 
     def truncate_modes(self, truncation: Optional[TruncationBase] = None):
-        """Determines the local Hilbert space dimension (stored in mode_dims) of each of the bosonic bath modes
+        """Determines the local Hilbert space dimension (stored in mode_dims) of each of the fermionic bath modes
         using the truncation rule defined in the truncation object.
 
         :param truncation: The truncation rule used to determine the potentially frequency and coupling strength dependent local Hilbert space dimension for each mode in the bath. (Default DepthTruncation(2))
         :type truncation: TruncationBase, optional
-
         """
         if truncation is None:
             truncation = DepthTruncation(2)
@@ -451,7 +448,7 @@ class ExpFitFermionicBath(ExpFitOQSBath):
 
     def __str__(self):
         return (
-            "fermionic bath: "
+            "fermionic bath channel: "
             + "\n \alpha "
             + str(self._ck)
             + "\n \nu "
@@ -462,9 +459,7 @@ class ExpFitFermionicBath(ExpFitOQSBath):
             + str(self._composite_modes)
         )
 
-    def system_information(
-        self, mode_comb: Optional[ModeCombination] = None, force_evaluate: bool = False
-    ) -> system_modes:
+    def system_information(self, mode_comb: Optional[ModeCombination] = None, force_evaluate: bool = False) -> system_modes:
         """Constructs and returns a system_modes object suitable for handling the bath degrees of freedom described by this object.
 
         :param mode_comb: A mode combination object to apply to the system information class.  (Default: None)
@@ -516,41 +511,186 @@ class ExpFitFermionicBath(ExpFitOQSBath):
         dks, zks = super()._get_composite_params()
 
         H = add_fermionic_bath_generator(
-            H, Sp, dks, zks, Sm=Sm, binds=binds, bskip=bskip, method=method
+            H, Sp, Sm, dks, zks, binds=binds, bskip=bskip, method=method
         )
         return H
 
-    def system_bath_generator(self, Sp, Sm, method="heom", binds=None, bskip=2):
-        """Construct a sSOP containing the system bath Generator of the object.
 
-        :param H: The total Generator
-        :type H: SOP
-        :param Sp: A list containing the left and right acting operators that couples to the bath annihilation operator terms
-        :type Sp: list[sOP or sPOP or sNBO or sSOP]
-        :param Sm: A list containing the left and right operator that couples to the bath creation operator terms.  If set to None then, we consider coupling of the form Sp(a^\\dagger + a) (Default: None)
-        :type Sm: list[sOP or sPOP or sNBO or sSOP, optional]
+class SplitExpFitFermionicBath:
+    """A class for handling a fermionic bath representing an exponential fit to a bath correlation function
+    of the form in which we split the bath into two coupling points associated with filled and unfilled channels
+
+    The two channels can be laid out in the tree in one of two ways:
+
+    - ``attachment="branch"`` (the physically-motivated default): two independent subtrees for filled and unfilled bath.
+    - ``attachment="merge"``: both baths are merged into a single subtree
+
+    :param dkp: Coefficients for the filled (``sigma="+"``) channel
+    :type dkp: np.ndarray
+    :param zkp: Exponents for the filled (`sigma="+"``) channel
+    :type zkp: np.ndarray
+    :param dkm: Coefficients for the empty (``sigma="-"``) channel
+    :type dkm: np.ndarray
+    :param zkm: Exponents for the empty (``sigma="-"``) channel
+    :type zkm: np.ndarray
+    :param attachment: How to attach the two channels to the tree. (Default "branch")
+    :type attachment: {"branch", "merge"}, optional
+    :param ordering:  Ordering of filled and empty modes when ``attachment="merge"``. Defaults to ``"filled_first"``
+    :type ordering: {"filled_first", "interleaved"} or list[tuple[str, int]], optional
+    """
+
+    def __init__(self, dkp: np.ndarray, zkp: np.ndarray, dkm: np.ndarray, zkm: np.ndarray, attachment: str = "branch", ordering: Union[str, list] = "filled_first"):
+        if attachment not in ("branch", "merge"):
+            raise ValueError(f"Unknown attachment '{attachment}'; expected 'branch' or 'merge'.")
+        self._filled = _ExpFitFermionicBath(dkp, zkp)
+        self._empty = _ExpFitFermionicBath(dkm, zkm)
+        self._attachment = attachment
+        self._ordering = ordering
+        self._leaf_source: Optional[list] = None
+
+    def is_fermionic(self) -> bool:
+        """Returns True: a split bath is always fermionic."""
+        return True
+
+    def truncate_modes(self, truncation: Optional[TruncationBase] = None):
+        """Apply the same truncation rule to both channels.
+
+        :param truncation: The truncation rule used to determine the potentially frequency and coupling strength dependent local Hilbert space dimension for each mode in the bath. (Default DepthTruncation(2))
+        :type truncation: TruncationBase, optional
+        """
+        self._filled.truncate_modes(truncation)
+        self._empty.truncate_modes(truncation)
+
+    def system_information(self, mode_comb=None, force_evaluate=False):
+        """Force both channels to evaluate their own internal system_modes objects; see :meth:`_ExpFitFermionicBath.system_information`."""
+        self._filled.system_information(mode_comb=mode_comb, force_evaluate=force_evaluate)
+        self._empty.system_information(mode_comb=mode_comb, force_evaluate=force_evaluate)
+
+    def _resolve_merge_order(self) -> list:
+        nf, ne = len(self._filled._composite_modes), len(self._empty._composite_modes)
+        full = [("filled", i) for i in range(nf)] + [("empty", i) for i in range(ne)]
+        if self._ordering == "filled_first":
+            return full
+        if self._ordering == "interleaved":
+            order = []
+            for i in range(max(nf, ne)):
+                if i < nf:
+                    order.append(("filled", i))
+                if i < ne:
+                    order.append(("empty", i))
+            return order
+        if isinstance(self._ordering, list):
+            if sorted(self._ordering) != sorted(full):
+                raise ValueError(f"Custom ordering must contain each of {full} exactly once.")
+            return list(self._ordering)
+        raise ValueError(f"Unknown ordering '{self._ordering}'; expected 'filled_first', 'interleaved', or an explicit list of ('filled'|'empty', index) tuples.")
+
+    def add_bath_tree(self, node: ntreeNode, degree: int, chi, lhd=None) -> list:
+        """Attach both channels under ``node``, per ``attachment``/``ordering``; see the class docstring."""
+        if self._attachment == "branch":
+            # each call appends its own subtree as a new child of node - DFS leaf
+            # order therefore visits every filled composite before any empty composite.
+            self._filled.add_bath_tree(node, degree, chi, lhd)
+            self._empty.add_bath_tree(node, degree, chi, lhd)
+            self._leaf_source = [("filled", i) for i in range(len(self._filled._composite_modes))] + [("empty", i) for i in range(len(self._empty._composite_modes))]
+        else:
+            order = self._resolve_merge_order()
+            fdk, fzk = self._filled.dk, self._filled.zk
+            edk, ezk = self._empty.dk, self._empty.zk
+            f_comp, e_comp = self._filled._composite_modes, self._empty._composite_modes
+            dk = []
+            zk = []
+            for ch, i in order:
+                comp = f_comp[i] if ch == "filled" else e_comp[i]
+                src_dk, src_zk = (fdk, fzk) if ch == "filled" else (edk, ezk)
+                dk.append([src_dk[x] for x in comp])
+                zk.append([src_zk[x] for x in comp])
+            flat_dk = [x for group in dk for x in group]
+            flat_zk = [x for group in zk for x in group]
+            self._merged = _ExpFitFermionicBath(np.array(flat_dk, dtype=np.complex128), np.array(flat_zk, dtype=np.complex128), combine_real=False)
+            # rebuild composite groupings to match the original (already-paired) structure
+            offset = 0
+            merged_composites = []
+            for group in dk:
+                merged_composites.append(list(range(offset, offset + len(group))))
+                offset += len(group)
+            self._merged._composite_modes = merged_composites
+            self._merged.truncate_modes()
+            self._merged.system_information()
+            self._merged.add_bath_tree(node, degree, chi, lhd)
+            self._leaf_source = order
+        return []
+
+    @property
+    def _composite_modes(self) -> list:
+        """Composite-mode raw-index groupings, in the same order the leaves ended up in
+        the tree built by :meth:`add_bath_tree` (which must be called first), using a
+        combined raw-index numbering spanning both channels (filled channel's own raw
+        indices first, then empty channel's shifted to continue immediately after)."""
+        if self._leaf_source is None:
+            raise RuntimeError("add_bath_tree must be called before _composite_modes is available.")
+        if self._attachment == "merge":
+            return self._merged._composite_modes
+        offset = len(self._filled.mode_dims)
+        result = []
+        for ch, i in self._leaf_source:
+            if ch == "filled":
+                result.append(list(self._filled._composite_modes[i]))
+            else:
+                result.append([x + offset for x in self._empty._composite_modes[i]])
+        return result
+
+    @property
+    def mode_dims(self) -> list[int]:
+        """The local Hilbert space dimension of each raw mode, in the combined
+        (filled-then-empty) numbering used by :attr:`_composite_modes`."""
+        if self._attachment == "merge":
+            return self._merged.mode_dims
+        return list(self._filled.mode_dims) + list(self._empty.mode_dims)
+
+    def identity_product_state(self, method: str = "pseudomode") -> list[np.ndarray]:
+        """Per-leaf identity-state arrays (one per composite leaf, in the same order as
+        :meth:`add_bath_tree`'s resulting tree leaves), delegating to each channel's own
+        :meth:`ExpFitBath.identity_product_state`. See that method for the ``method``
+        argument's meaning.
+
         :param method: The method used to represent the bath.
         :type method: {"heom", "pseudomode"}
-        :param binds: A list containing the indices of the bath modes. If this is set to None, the bath modes will be placed in a contiguous block starting at index bskip (Default: None)
-        :type binds: list, optional
-        :param bskip: The index to start the contiguous block of bath indices.  This object is ignored if the binds parameter is specified. (Default: 1)
-        :type bskip: int, optional
 
-        :return: The total Generator now including the system bath terms
-        :rtype: sSOP
+        :return: A list of numpy arrays, one per composite leaf.
+        :rtype: list[np.ndarray]
         """
-        H = sSOP()
+        if self._leaf_source is None:
+            raise RuntimeError("add_bath_tree must be called before identity_product_state is available.")
+        if self._attachment == "merge":
+            return self._merged.identity_product_state(method=method)
+        filled_states = iter(self._filled.identity_product_state(method=method))
+        empty_states = iter(self._empty.identity_product_state(method=method))
+        return [next(filled_states) if ch == "filled" else next(empty_states) for ch, _ in self._leaf_source]
 
-        H = add_fermionic_bath_generator(
-            H, Sp, self._gk, self._wk, Sm=Sm, binds=binds, bskip=bskip, method=method
-        )
+    def add_system_bath_generator(self, H, Sp, Sm, method="pseudomode", binds=None, bskip=2):
+        """Add both channels' system-bath coupling generators to ``H``, splitting ``binds``
+        between channels according to the tree layout chosen by :meth:`add_bath_tree`
+        (which must be called first). See :meth:`_ExpFitFermionicBath.add_system_bath_generator`
+        for parameter meanings - identical here, just applied once per channel, using the
+        same ``Sp``/``Sm`` for both (each exponent, regardless of source channel, is passed
+        through the same generator)."""
+        if self._leaf_source is None:
+            raise RuntimeError("add_bath_tree must be called before add_system_bath_generator.")
+        if binds is None:
+            nb = sum(len(c) for c in self._composite_modes)
+            binds = list(range(bskip, bskip + nb))
+        if self._attachment == "merge":
+            return self._merged.add_system_bath_generator(H, Sp, Sm, method=method, binds=binds)
+        # binds is flat over composite-groups in _leaf_source order; expand per-group to raw-mode binds
+        composite_binds = []
+        idx = 0
+        for ch, i in self._leaf_source:
+            n = len(self._filled._composite_modes[i]) if ch == "filled" else len(self._empty._composite_modes[i])
+            composite_binds.append(binds[idx:idx + n])
+            idx += n
+        binds_filled = [b for (ch, _), bs in zip(self._leaf_source, composite_binds) if ch == "filled" for b in bs]
+        binds_empty = [b for (ch, _), bs in zip(self._leaf_source, composite_binds) if ch == "empty" for b in bs]
+        H = self._filled.add_system_bath_generator(H, Sp, Sm, method=method, binds=binds_filled)
+        H = self._empty.add_system_bath_generator(H, Sp, Sm, method=method, binds=binds_empty)
         return H
-
-    def filled_state(self) -> list[int]:
-        """Return the a list representing the filled state associated with the exponential fit bath object
-        
-        :return: A list containing the basis indices for each mode that correspond to the vacuum state
-        :rtype: list[int]
-        """
-        lmode_dims = self._sysinf.mode_dimensions()
-        return [ldim-1 for ldim in lmode_dims]

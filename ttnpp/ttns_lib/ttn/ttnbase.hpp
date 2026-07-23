@@ -118,6 +118,10 @@ namespace ttns
 
         bool m_purification = false;
 
+        // if true, this ttn's leaves are two mirrored subtrees (standard/tilde)
+        // joined at the root - see ttndo_tilde_index()
+        bool m_ttndo = false;
+
     public:
         const orthogonality_type &orthogonality_engine() const { return m_orthog; }
         orthogonality_type &orthogonality_engine() { return m_orthog; }
@@ -157,24 +161,24 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        ttn_base(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false) : m_nset(nset), m_purification(purification)
+        ttn_base(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
         {
             CALL_AND_HANDLE(construct_topology(topology, nset, collapse_bond_matrices), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
         template <typename INTEGER, typename Alloc>
-        ttn_base(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false) : m_nset(nset), m_purification(purification)
+        ttn_base(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
         {
             CALL_AND_HANDLE(construct_topology(topology, capacity, nset, collapse_bond_matrices), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
-        ttn_base(const std::string &_topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false) : m_nset(nset), m_purification(purification)
+        ttn_base(const std::string &_topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
         {
             ntree<size_type> topology(_topology);
             CALL_AND_HANDLE(construct_topology(topology, nset, collapse_bond_matrices), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
-        ttn_base(const std::string &_topology, const std::string &_capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false) : m_nset(nset), m_purification(purification)
+        ttn_base(const std::string &_topology, const std::string &_capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
         {
             ntree<size_type> topology(_topology);
             ntree<size_type> capacity(_capacity);
@@ -202,7 +206,7 @@ namespace ttns
         void _assign_ttn(const ttn_base<node_class, U, be> &other)
         {
             // first we check whether the current ttn object is capable of fitting the other one.  If it is then we don't need to attempt a reallocation at all
-            if (has_same_structure(*this, other) && other.mode_dimensions() == this->mode_dimensions() && this->nset() == other.nset() && this->is_purification() == other.is_purification())
+            if (has_same_structure(*this, other) && other.mode_dimensions() == this->mode_dimensions() && this->nset() == other.nset() && this->is_purification() == other.is_purification() && this->is_ttndo() == other.is_ttndo())
             {
                 bool all_fit = true;
                 // first check to see if the current structure can fit the assigned structure.  If it can then we don't have any problems
@@ -227,6 +231,7 @@ namespace ttns
                 m_rengine = other.m_rengine;
 
                 m_purification = other.is_purification();
+                m_ttndo = other.is_ttndo();
                 m_orthogonality_centre = other.m_orthogonality_centre;
                 m_has_orthogonality_centre = other.m_has_orthogonality_centre;
 
@@ -253,6 +258,7 @@ namespace ttns
                 m_rengine = other.m_rengine;
 
                 m_purification = other.is_purification();
+                m_ttndo = other.is_ttndo();
                 m_orthogonality_centre = other.m_orthogonality_centre;
                 m_has_orthogonality_centre = other.m_has_orthogonality_centre;
 
@@ -285,32 +291,34 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        void resize(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false)
+        void resize(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
         {
             CALL_AND_HANDLE(clear(), "Failed to resize ttn object.  Failed to clear currently allocated data.");
             m_purification = purification;
+            m_ttndo = ttndo;
             CALL_AND_HANDLE(construct_topology(topology, nset, collapse_bond_matrices), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
         template <typename INTEGER, typename Alloc>
-        void resize(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false)
+        void resize(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
         {
             CALL_AND_HANDLE(clear(), "Failed to resize ttn object.  Failed to clear currently allocated data.");
             m_purification = purification;
+            m_ttndo = ttndo;
             CALL_AND_HANDLE(construct_topology(topology, capacity, nset, collapse_bond_matrices), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
-        void resize(const std::string &_topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false)
+        void resize(const std::string &_topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
         {
             ntree<size_type> topology(_topology);
-            CALL_AND_HANDLE(resize(topology, nset, collapse_bond_matrices, purification), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
+            CALL_AND_HANDLE(resize(topology, nset, collapse_bond_matrices, purification, ttndo), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
-        void resize(const std::string &_topology, const std::string &_capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false)
+        void resize(const std::string &_topology, const std::string &_capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
         {
             ntree<size_type> topology(_topology);
             ntree<size_type> capacity(_capacity);
-            CALL_AND_HANDLE(resize(topology, capacity, nset, collapse_bond_matrices, purification), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
+            CALL_AND_HANDLE(resize(topology, capacity, nset, collapse_bond_matrices, purification, ttndo), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
         std::mt19937 &rng() { return m_hrengine.rng(); }
@@ -580,6 +588,7 @@ namespace ttns
         size_type ntensors() const noexcept { return m_nodes.size(); }
         size_type nset() const noexcept { return m_nset; }
         bool is_purification() const noexcept { return m_purification; }
+        bool is_ttndo() const noexcept { return m_ttndo; }
         size_type orthogonality_centre() const noexcept { return m_orthogonality_centre; }
         real_type maximum_bond_entropy() const noexcept { return m_maximum_bond_entropy; }
 
@@ -966,6 +975,20 @@ namespace ttns
 
         const std::vector<size_type> &leaf_indices() const { return m_leaf_indices; }
 
+        // for a ttndo (two mirrored subtrees - standard/tilde - joined at the
+        // root, see ttn's ttndo constructor argument), maps a standard-branch
+        // leaf index (0 <= i < nleaves()/2) to its tilde-branch counterpart -
+        // valid because construction is a single DFS pass, so the tilde
+        // branch's leaves immediately follow the standard branch's in leaf
+        // index order (both logical indices, as used by e.g. get_leaf_index).
+        size_type ttndo_tilde_index(size_type standard_leaf_index) const
+        {
+            ASSERT(m_ttndo, "Cannot map standard leaf index to tilde leaf index.  This ttn is not a ttndo.");
+            size_type n = m_nleaves / 2;
+            ASSERT(standard_leaf_index < n, "Cannot map standard leaf index to tilde leaf index.  Index is not a standard-branch leaf.");
+            return standard_leaf_index + n;
+        }
+
         const value_type &site_tensor(size_type lid) const
         {
             ASSERT(lid < m_nleaves, "Invalid leaf index.");
@@ -1219,6 +1242,7 @@ namespace ttns
             CALL_AND_HANDLE(ar(cereal::make_nvp("has_orthogonality_centre", m_has_orthogonality_centre)), "Failed to seriesalise ttn object. Failed to serialise orthogonality centre.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("nset_lhd", m_nset_lhd)), "Failed to seriesalise ttn object. Failed to serialise orthogonality centre.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("purification", m_purification)), "Failed to seriesalise ttn object. Failed to serialise orthogonality centre.");
+            CALL_AND_HANDLE(ar(cereal::make_nvp("ttndo", m_ttndo)), "Failed to seriesalise ttn object. Failed to serialise orthogonality centre.");
         }
 
         template <typename archive>
@@ -1236,6 +1260,7 @@ namespace ttns
             CALL_AND_HANDLE(ar(cereal::make_nvp("has_orthogonality_centre", m_has_orthogonality_centre)), "Failed to seriesalise ttn object. Failed to serialise orthogonality centre.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("nset_lhd", m_nset_lhd)), "Failed to seriesalise ttn object. Failed to serialise orthogonality centre.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("purification", m_purification)), "Failed to seriesalise ttn object. Failed to serialise orthogonality centre.");
+            CALL_AND_HANDLE(ar(cereal::make_nvp("ttndo", m_ttndo)), "Failed to seriesalise ttn object. Failed to serialise orthogonality centre.");
             initialise_euler_tour();
         }
 #endif

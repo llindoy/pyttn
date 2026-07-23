@@ -137,6 +137,7 @@
 !pyttn/oqs/unitary/*.py
 !pyttn/oqs/baths/*.py
 !pyttn/oqs/spectral_density/*.py
+!pyttn/oqs/method_builder/*.py
 
 !pyttn/ttns
 !pyttn/ttns/*.py

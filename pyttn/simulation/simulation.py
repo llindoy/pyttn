@@ -12,6 +12,7 @@
 
 from abc import ABC, abstractmethod
 from typing import Dict, List, Optional, Sequence, Union
+import time 
 
 import numpy as np
 
@@ -119,11 +120,22 @@ class Simulation(ABC):
 
         labels = [obs.label for obs in self.observables] + list(extra_labels or [])
         self.results = ResultsBuffer(labels, nrecords, dtype=dtype)
+        self._t_start = 0
 
     @staticmethod
     @abstractmethod
     def _build_integrator(A, H, expansion: str, **kwargs):
         """Build the default integrator for this simulation type."""
+
+    def start_timer(self) -> None:
+        """(Re)start the wall-clock timer used to record ``runtime`` at each
+        :meth:`measure` call; called automatically at the start of :meth:`run`."""
+        self._t_start = time.perf_counter()
+
+    def elapsed(self) -> float:
+        """Wall-clock seconds since :meth:`start_timer` was last called, or 0.0 if
+        it has never been called."""
+        return 0.0 if self._t_start is None else time.perf_counter() - self._t_start
 
     @property
     def state(self):
@@ -147,7 +159,7 @@ class Simulation(ABC):
         values = {obs.label: obs.evaluate(self.mel, self.A, *extra_states) for obs in self.observables}
         if extra_values:
             values.update(extra_values)
-        self.results.record(index, t, values, maxchi=self.A.maximum_bond_dimension())
+        self.results.record(index, t, values, maxchi=self.A.maximum_bond_dimension(), runtime = self.elapsed())
         return values
 
     def checkpoint(self, fname: str) -> None:
@@ -237,6 +249,8 @@ class TDVPSimulation(Simulation):
         :return: The results recorded throughout the run
         :rtype: ResultsBuffer
         """
+        self.start_timer()
+    
         t = 0.0
         record_index = 0
         self.measure(record_index, t, extra_states=self.reference_states)
@@ -309,12 +323,16 @@ class DMRGSimulation(Simulation):
         :return: The results recorded throughout the run
         :rtype: ResultsBuffer
         """
+        self.start_timer()
+
         prev_energy = None
         record_index = 0
 
         for i in range(self.nsweep):
             self.integrator.step(self.A, self.H)
             energy = self.integrator.E()
+            print(i, energy)
+
             self.measure(record_index, i, extra_states=self.reference_states, extra_values={"E": energy})
             record_index += 1
 

@@ -21,7 +21,6 @@ from pyttn import oqs
 from pyttn.simulation import Observable, TDVPSimulation
 from pyttn.ttns.sop import SystemInfo
 
-
 def siam_dynamics(Nb, Gamma, W, eps1, eps2, U, chi, dt, chi0=8, beta=None, nstep=1, geom="star", ofname="siam.h5", degree=1, adaptive=True, spawning_threshold=1e-5, unoccupied_threshold=1e-4, nunoccupied=0, init_state="up"):
     """Dynamics of the single impurity Anderson model, built with the labelled OQS interface. Each spin channel's lead is declared once as a single fermionic bath, split internally into occupied/empty orbitals (`channels="filled_empty"`) and attached to the tree as two branches under one node - :class:`~pyttn.oqs.MethodBuilder` proposes the system topology automatically and Jordan-Wigner transforms the assembled Hamiltonian (and, via `result.jordan_wigner(...)`, the observables) using an explicit user-specified label ordering."""
 
@@ -62,13 +61,13 @@ def siam_dynamics(Nb, Gamma, W, eps1, eps2, U, chi, dt, chi0=8, beta=None, nstep
 
     #set up the coupling operators and add them to the bath
     for label in ["d1", "u1", "d2", "u2"]:
-        model.add_bath(bath, [cdag(label), c(label)], tag="lead_"+label, params=lead_params)
+        model.add_bath(bath, oqs.BathCoupling(cdag(label), c(label)), tag="lead_"+label, params=lead_params)
 
     # Jordan-Wigner ordering: reversed within the down-spin channel, normal within the up-spin channel 
     jw_ordering_1 = list(reversed(["c_d1"] + [f"lead_d1_{i}" for i in range(2 * Nb)])) + ["c_u1"] + [f"lead_u1_{i}" for i in range(2 * Nb)]
     jw_ordering_2 = list(reversed(["c_d2"] + [f"lead_d2_{i}" for i in range(2 * Nb)])) + ["c_u2"] + [f"lead_u2_{i}" for i in range(2 * Nb)]
 
-    result = oqs.MethodBuilder(model).build("unitary", min_chi=chi0, max_chi=chi, jordan_wigner_ordering=jw_ordering_1+jw_ordering_2)
+    result = oqs.MethodBuilder(model, "unitary").build(min_chi=chi0, max_chi=chi, jordan_wigner_ordering=jw_ordering_1+jw_ordering_2)
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
     print(result.topology.tree)
     # initial state: Fermi sea in both leads (occupied/"filled" orbitals populated, empty orbitals not)

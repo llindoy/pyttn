@@ -1,0 +1,222 @@
+# This files is part of the pyTTN package.
+# (C) Copyright 2026 NPL Management Limited
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#     http://www.apache.org/licenses/LICENSE-2.0
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License
+
+import abc
+from typing import Dict, List, Union
+
+import numpy as np
+
+from pyttn import ntree, sSOP, ttn
+
+from ...ttns.sop.labelled_sSOP import lSOP
+from ...ttns.sop.super_operator import SuperOp
+from ...ttns.ttns.topology_tree import TopoTree
+from ..baths.bath import BathSpec
+from ..baths.exponential_fit_bath import ExpFitBosonicBath, SplitExpFitFermionicBath
+from ..topology import propose_system_topology
+from .base import BuildResult, Method, _is_fermionic, _normalise_method, _resolve_params
+from .phase_space import BathPhaseSpaceMethodBuilder, _validate_channels
+
+
+class LiouvillePhaseSpaceMethodBuilder(BathPhaseSpaceMethodBuilder, metaclass=abc.ABCMeta):
+    """ExpFit-bath, Liouville-space methods: HEOM and pseudomode.
+
+    Both promote the system generator to Liouville space up front (before
+    bath terms, which are added directly in Liouville form) and build a
+    trace state for Tr[rho] evaluation. ``_bath_primitive_groups``/
+    ``_bath_primitive_dims`` are left to each subclass rather than shared
+    here: HEOM can place a bath term's left/right-acting operators as
+    separate tree branches while still building the trace tree efficiently,
+    which pseudomode's paired-leaf grouping cannot do.
+
+    ``topology_strategy`` ({"hierarchical", "joint"}, default "hierarchical")
+    on :meth:`build` picks between today's default (cluster the promoted
+    system composites only, then attach each bath's own ADO/pseudomode tree
+    structurally - cheaper) and ``"joint"`` (assemble the whole promoted
+    system+bath generator first and cluster every mode jointly - more
+    expensive, potentially a better-fitted tree).
+    """
+
+    default_degree = 2
+
+    def build(self, method: Union[str, Method, None] = None, topology=None, min_chi: int = 8, max_chi: int = 64, opdict=None, bath_placement: str = "attach", bath_weight=None, jordan_wigner_ordering=None, jordan_wigner_tol: float = 1e-15, topology_strategy: str = "hierarchical", **kwargs) -> BuildResult:
+        if topology_strategy == "hierarchical":
+            return super().build(method, topology=topology, min_chi=min_chi, max_chi=max_chi, opdict=opdict, bath_placement=bath_placement, bath_weight=bath_weight, jordan_wigner_ordering=jordan_wigner_ordering, jordan_wigner_tol=jordan_wigner_tol, **kwargs)
+        if topology_strategy == "joint":
+            if method is not None and _normalise_method(method) is not self.method:
+                raise ValueError(f"{type(self).__name__} builds method '{self.method.value}'; got method='{method}'.")
+            return self._build_joint(topology, min_chi, max_chi, opdict, jordan_wigner_ordering, jordan_wigner_tol, **kwargs)
+        raise ValueError(f"Unknown topology_strategy '{topology_strategy}'; expected 'hierarchical' or 'joint'.")
+
+    def _build_joint(self, topology, min_chi, max_chi, opdict, jordan_wigner_ordering, jordan_wigner_tol, **kwargs) -> BuildResult:
+        """Assemble the whole (already-Liouville) system+bath generator labelled,
+        then cluster every mode jointly - see the class docstring."""
+        model = self.model
+        model.validate()
+
+        for spec in model.baths:
+            if spec.nchannels() != 1:
+                raise NotImplementedError(f"Bath '{spec.tag}' has {spec.nchannels()} coupling channels; only a single channel (symmetric, or asymmetric via BathCoupling) is currently supported.")
+
+        promoted, effective_system_info, effective_generator = self._effective_model()
+        full = effective_generator.expand()
+
+        raw_baths: Dict[str, object] = {}
+        bath_leaf_labels: Dict[str, List[str]] = {}
+        for spec in model.baths:
+            raw_bath = self._build_raw_bath(spec)
+            raw_baths[spec.tag] = raw_bath
+            groups = self._bath_primitive_groups(raw_bath)
+            leaf_labels = [f"{spec.tag}_{i}" for i in range(len(groups))]
+            bath_leaf_labels[spec.tag] = leaf_labels
+            prim_labels = self._bath_primitive_labels(raw_bath, leaf_labels)
+
+            channel = spec.channels[0]
+            coupling_labels = channel.sites()
+            tilde_labels = {f"{lx}~" for lx in coupling_labels}
+            local_order = sorted(coupling_labels | tilde_labels) + prim_labels
+            local_site_map = {label: i for i, label in enumerate(local_order)}
+            local_nmodes = len(local_order)
+            index_to_label = {i: label for label, i in local_site_map.items()}
+
+            Sp, Sm = self._compile_liouville_coupling(spec, effective_system_info, promoted, local_site_map, local_nmodes, opdict)
+            binds = [local_site_map[lx] for lx in prim_labels]
+
+            bath_term = raw_bath.add_system_bath_generator(sSOP(), Sp, Sm=Sm, method=self.method.value, binds=binds)
+            full = full + lSOP(bath_term, index_to_label)
+
+        H_labelled = full.to_lCSOP()
+        merged_sysinfo = self._merged_system_info(effective_system_info, model.baths, raw_baths, bath_leaf_labels)
+
+        full_topology = topology if topology is not None else propose_system_topology(model, system_info=merged_sysinfo, system_generator=H_labelled, **kwargs)
+        topo_min = TopoTree(ntree(full_topology.tree), list(full_topology.leaf_labels))
+        topo_max = TopoTree(ntree(full_topology.tree), list(full_topology.leaf_labels))
+
+        ordering = topo_min.leaf_order()
+        raw = merged_sysinfo.build_system_modes(ordering)
+        site_map = raw["primitive_label_to_index"]
+        nmodes = len(site_map)
+
+        H = H_labelled.compile(site_map, nmodes)
+
+        has_fermionic = any(_is_fermionic(spec.bath) for spec in model.baths)
+        return self._finalise_build(topo_min, topo_max, H, merged_sysinfo, site_map, nmodes, raw["system_modes"], min_chi, max_chi, raw_baths, bath_leaf_labels, has_fermionic, jordan_wigner_ordering, jordan_wigner_tol)
+
+    def _effective_model(self):
+        model = self.model
+        if model.hilbert_space():
+            lsys = model.system_info.liouville_space(grouping="paired", suffix="~")
+            generator, _ = SuperOp.commutator(model.system_generator, model.system_info, lsys)
+            return True, lsys, generator
+        return False, model.system_info, model.system_generator
+
+    def _build_raw_bath(self, spec: BathSpec):
+        params = _resolve_params(spec, self.method)
+        decomposition = params.get("decomposition")
+        if decomposition is None:
+            raise ValueError(f"Bath '{spec.tag}' is missing a 'decomposition' parameter for method '{self.method.value}'.")
+        truncation = params.get("truncation")
+        fermionic = _is_fermionic(spec.bath)
+        channels = params.get("channels")
+        _validate_channels(spec, channels, fermionic)
+
+        if fermionic and self.method is Method.HEOM:
+            raise NotImplementedError(f"Bath '{spec.tag}': fermionic HEOM baths are not yet supported (the ADO sign/Jordan-Wigner convention has not been validated - see add_fermionic_heom_bath_generator). Use method='pseudomode' in the meantime.")
+
+        if fermionic:
+            # A single-channel exponential-fit fermionic bath is never physically
+            # meaningful (it can't correctly capture both the particle and hole content
+            # of a real fermionic reservoir) - always split into filled/empty channels,
+            # regardless of the 'channels' param.
+            Ef = params.get("Ef", 0.0)
+            decomp_filled, decomp_empty = decomposition if isinstance(decomposition, tuple) else (decomposition, decomposition)
+            dkp, zkp = spec.bath.expfit(decomp_filled, Ef=Ef, sigma="+")
+            dkm, zkm = spec.bath.expfit(decomp_empty, Ef=Ef, sigma="-")
+            raw_bath = SplitExpFitFermionicBath(dkp, zkp, dkm, zkm, attachment=params.get("attachment", "branch"), ordering=params.get("ordering", "filled_first"))
+        else:
+            dk, zk = spec.bath.expfit(decomposition)[:2]
+            raw_bath = ExpFitBosonicBath(dk, zk)
+
+        if truncation is not None:
+            raw_bath.truncate_modes(truncation)
+        else:
+            raw_bath.truncate_modes()
+        raw_bath.system_information()
+        return raw_bath
+
+    def _compile_liouville_pair(self, op, hsys, lsys, site_map: Dict[str, int], nmodes: int, opdict):
+        left, _ = SuperOp.left(op, hsys, lsys, opdict)
+        right, _ = SuperOp.right(op, hsys, lsys, opdict)
+        return [self._compile_hilbert(left, site_map, nmodes), self._compile_hilbert(right, site_map, nmodes)]
+
+    def _compile_liouville_coupling(self, spec: BathSpec, effective_system_info, promoted: bool, site_map: Dict[str, int], nmodes: int, opdict):
+        channel = spec.channels[0]
+        if promoted:
+            Sp = self._compile_liouville_pair(channel.Sp, self.model.system_info, effective_system_info, site_map, nmodes, opdict)
+            Sm = self._compile_liouville_pair(channel.Sm, self.model.system_info, effective_system_info, site_map, nmodes, opdict) if channel.Sm is not None else Sp
+            return Sp, Sm
+
+        # advanced/manual path: model.representation was already LIOUVILLE, so
+        # the channel is expected to already be expressed in Liouville space,
+        # as an explicit BathCoupling(left-acting, right-acting).
+        if channel.Sm is None:
+            raise ValueError(f"Bath '{spec.tag}': for a pre-built Liouville-space OQSModel, the channel must be a BathCoupling(Sp, Sm) with both left-acting and right-acting operators given explicitly.")
+        Sp = [self._compile_hilbert(channel.Sp, site_map, nmodes), self._compile_hilbert(channel.Sm, site_map, nmodes)]
+        return Sp, Sp
+
+    def _add_system_bath(self, H, spec: BathSpec, raw_bath, binds: List[int], site_map: Dict[str, int], nmodes: int, opdict, effective_system_info, promoted: bool):
+        Sp, Sm = self._compile_liouville_coupling(spec, effective_system_info, promoted, site_map, nmodes, opdict)
+        return raw_bath.add_system_bath_generator(H, Sp, Sm=Sm, method=self.method.value, binds=binds)
+
+    def _build_trace_state(self, topo_min: TopoTree, raw_baths: Dict[str, object], bath_leaf_labels: Dict[str, List[str]], hilbert_sysinfo=None):
+        """Rank-1 state: identity on every system leaf, each bath's own identity_product_state on its leaves."""
+        trace_topology = TopoTree(self._collapse_bond_dimensions(topo_min.tree), list(topo_min.leaf_labels))
+
+        system_labels = set(self.model.system_info.composite_labels())
+        leaf_to_bath = {label: tag for tag, labels in bath_leaf_labels.items() for label in labels}
+        bath_state_iters = {tag: iter(raw_baths[tag].identity_product_state(method=self.method.value)) for tag in bath_leaf_labels}
+
+        product = []
+        for label in trace_topology.leaf_order():
+            if label in system_labels:
+                d = self.model.system_info.local_dim(label)
+                product.append(np.identity(d, dtype=np.complex128).flatten())
+            else:
+                product.append(next(bath_state_iters[leaf_to_bath[label]]))
+
+        trace_state = ttn(trace_topology.tree, dtype=np.complex128)
+        trace_state.set_product(product)
+        return trace_state
+
+
+class HEOMMethodBuilder(LiouvillePhaseSpaceMethodBuilder):
+    """HEOM: auxiliary density operators via the exponential-fit bath decomposition."""
+
+    handled_methods = (Method.HEOM,)
+
+    def _bath_primitive_groups(self, raw_bath) -> List[List[int]]:
+        return raw_bath._composite_modes
+
+    def _bath_primitive_dims(self, raw_bath) -> List[int]:
+        return raw_bath.mode_dims
+
+
+class PseudomodeMethodBuilder(LiouvillePhaseSpaceMethodBuilder):
+    """Pseudomode: damped auxiliary oscillators via the same exponential-fit bath decomposition."""
+
+    handled_methods = (Method.PSEUDOMODE,)
+
+    def _bath_primitive_groups(self, raw_bath) -> List[List[int]]:
+        return raw_bath._composite_modes
+
+    def _bath_primitive_dims(self, raw_bath) -> List[int]:
+        return raw_bath.mode_dims

@@ -137,6 +137,22 @@ class SystemInfo:
         """Return total number of primitive modes."""
         return sum(len(v) for v in self._data.values())
     
+    def fermionic_primitive_labels(self, composites: Optional[List[str]] = None) -> List[str]:
+        """Return every primitive label whose mode is fermionic, across the given
+        composites (or every composite, if omitted). Useful for assembling the
+        ``parity_labels`` argument of :func:`~.super_operator.build_global_parity`/
+        :meth:`~.super_operator.SuperOp.right` - that operator needs the *full, global*
+        list of fermionic primitives in the problem, not just the ones a particular
+        operator happens to touch.
+
+        :param composites: Which composites to search (Default: all composites)
+        :type composites: Optional[List[str]]
+        :return: Fermionic primitive labels
+        :rtype: List[str]
+        """
+        labels = composites if composites is not None else self.composite_labels()
+        return [p_label for comp in labels for p_label, p_mode in self._data[comp].items() if p_mode.fermionic()]
+
 
     def lhd(self, composite: str) -> int:
         """

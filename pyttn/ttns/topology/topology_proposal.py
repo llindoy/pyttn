@@ -197,13 +197,30 @@ def propose_topology_from_graph(graph: InteractionGraph, tree_generator: Callabl
     components = connected_components(weights)
 
     if len(components) == 1:
-        return build_topology_tree(weights, labels, tree_generator, **tree_kwargs)
-
-    if disconnected_strategy == "weak_link":
+        topo = build_topology_tree(weights, labels, tree_generator, **tree_kwargs)
+    elif disconnected_strategy == "weak_link":
         bridged = bridge_disconnected_components(weights, components, bridge_weight=bridge_weight)
-        return build_topology_tree(bridged, labels, tree_generator, **tree_kwargs)
+        topo = build_topology_tree(bridged, labels, tree_generator, **tree_kwargs)
+    elif disconnected_strategy == "join":
+        topo = join_disconnected_components(components, weights, labels, tree_generator, degree, **tree_kwargs)
+    else:
+        raise ValueError(f"Unknown disconnected_strategy '{disconnected_strategy}'; expected 'weak_link' or 'join'.")
 
-    if disconnected_strategy == "join":
-        return join_disconnected_components(components, weights, labels, tree_generator, degree, **tree_kwargs)
+    _insert_leaf_bond_nodes(topo.tree)
+    return topo
 
-    raise ValueError(f"Unknown disconnected_strategy '{disconnected_strategy}'; expected 'weak_link' or 'join'.")
+
+def _insert_leaf_bond_nodes(tree: ntree) -> None:
+    """Give every leaf its own dedicated (truncatable) bond node to its parent.
+
+    Without this, a leaf attached directly to a hub shared with siblings (e.g.
+    a literal star interaction graph) has no node of its own whose value can
+    be proposed independently of its full local dimension - see
+    :meth:`TopoTree.insert_subtree`'s leaf-promotion branch for the same
+    "push the old value into a fresh child" pattern.
+    """
+    if tree.nleaves() <= 1:
+        return
+    for path in tree.leaf_indices():
+        node = tree.at(path)
+        node.insert(node.value)

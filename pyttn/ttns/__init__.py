@@ -1,15 +1,3 @@
-# This files is part of the pyTTN package.
-# (C) Copyright 2025 NPL Management Limited
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License
-
 
 from .algorithms import (
     dmrg,
@@ -21,7 +9,7 @@ from .algorithms import (
     tdvp,
     TDVP,
 )
-from .observables import CorrelationMeasures, matrix_element, MatrixElement, rdm
+from .observables import CorrelationMeasures, matrix_element, MatrixElement, rdm, ttndo_trace, TTNDOTrace
 from .operators import (
     ms_sop_operator,
     multiset_sop_operator,
@@ -111,6 +99,8 @@ from .ttns import (
     ttnNodeData,
     ttn_node_data,
     ttn_node,
+    TTNView,
+    TTNDOView,
 )
 
 __all__: list[str] = [
@@ -124,8 +114,10 @@ __all__: list[str] = [
     "TDVP",
     "matrix_element",
     "rdm",
+    "ttndo_trace",
     "CorrelationMeasures",
     "MatrixElement",
+    "TTNDOTrace",
     "Op",
     "ops",
     "SiteOperator",
@@ -209,4 +201,6 @@ __all__: list[str] = [
     "is_ttn",
     "is_ms_ttn",
     "available_backends",
+    "TTNView",
+    "TTNDOView",
 ]

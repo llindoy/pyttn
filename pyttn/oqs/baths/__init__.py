@@ -11,7 +11,7 @@
 # limitations under the License
 
 
-from .bath import Bath, BathSpec
+from .bath import Bath, BathCoupling, BathSpec
 from .bath_factory import (
     bosonic_bath,
     discrete_bath,
@@ -34,8 +34,8 @@ from .discretised_correlated_bath import (
 from .exponential_fit_bath import (
     ExpFitBath,
     ExpFitBosonicBath,
-    ExpFitFermionicBath,
     ExpFitOQSBath,
+    SplitExpFitFermionicBath
 )
 from .exponential_fit_correlated_bath import (
     ExpFitCorrelatedBosonicBath,
@@ -50,6 +50,7 @@ __all__ = [
     "discrete_bosonic_bath",
     "discrete_fermionic_bath",
     "Bath",
+    "BathCoupling",
     "BathSpec",
     "BosonicBath",
     "CorrelatedBosonicBath",
@@ -61,7 +62,7 @@ __all__ = [
     "DiscreteCorrelatedOQSBath",
     "ExpFitBath",
     "ExpFitBosonicBath",
-    "ExpFitFermionicBath",
+    "SplitExpFitFermionicBath",
     "ExpFitOQSBath",
     "ExpFitCorrelatedBosonicBath",
     "ExpFitCorrelatedOQSBath",

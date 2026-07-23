@@ -8,6 +8,7 @@ import pytest
 import pyttn
 from pyttn import tls_mode
 from pyttn.oqs import BosonicBath, DiscreteBosonicBath, ESPRITDecomposition, FermionicBath, OrthopolDiscretisation
+from pyttn.oqs.baths.bath import BathCoupling
 from pyttn.oqs.method_builder import Method, MethodBuilder
 from pyttn.oqs.model import OQSModel
 from pyttn.ttns.sop import OperatorBuilder, SystemInfo
@@ -38,7 +39,7 @@ def _spin_boson_model():
         A,
         tag="phonon",
         params={
-            "unitary": {"decomposition": OrthopolDiscretisation(16, bath.find_wmin(8 * WC), 8 * WC), "degree": 2, "chi0": 4, "chi": 16},
+            "unitary": {"decomposition": OrthopolDiscretisation(16, bath.find_wmin(8 * WC), 8 * WC), "degree": 2, "chi0": 4, "chi": 16, "geom": "star"},
             "tedopa": {"decomposition": OrthopolDiscretisation(16, bath.find_wmin(8 * WC), 8 * WC), "degree": 1, "chi0": 4, "chi": 16},
             "heom": {"decomposition": ESPRITDecomposition(K=6, tmax=2.4, Nt=49), "degree": 2, "chi0": 8, "chi": 32},
             "pseudomode": {"decomposition": ESPRITDecomposition(K=4, tmax=1.6, Nt=33), "degree": 2, "chi0": 8, "chi": 32},
@@ -50,7 +51,7 @@ def _spin_boson_model():
 @pytest.mark.parametrize("method", ["unitary", "tedopa", "heom", "pseudomode"])
 def test_build_produces_consistent_result(method):
     model = _spin_boson_model()
-    result = MethodBuilder(model).build(method)
+    result = MethodBuilder(model, method).build()
 
     assert result.topology.tree.nleaves() == result.capacity.tree.nleaves()
     assert set(result.topology.leaf_order()) == set(result.capacity.leaf_order())
@@ -61,21 +62,21 @@ def test_build_produces_consistent_result(method):
 
 def test_build_accepts_method_enum():
     model = _spin_boson_model()
-    result = MethodBuilder(model).build(Method.UNITARY)
+    result = MethodBuilder(model, Method.UNITARY).build()
     assert "spin" in result.site_map
 
 
 @pytest.mark.parametrize("method", ["unitary", "tedopa"])
 def test_hilbert_space_methods_have_no_trace_state(method):
     model = _spin_boson_model()
-    result = MethodBuilder(model).build(method)
+    result = MethodBuilder(model, method).build()
     assert result.trace_state is None
 
 
 @pytest.mark.parametrize("method", ["heom", "pseudomode"])
 def test_liouville_methods_build_trace_state(method):
     model = _spin_boson_model()
-    result = MethodBuilder(model).build(method)
+    result = MethodBuilder(model, method).build()
 
     assert result.trace_state is not None
 
@@ -89,6 +90,93 @@ def test_liouville_methods_build_trace_state(method):
 
     sz = pyttn.site_operator(pyttn.sOP("sz", result.site_map["spin"]), result.system_modes)
     assert np.real(mel(sz, A, result.trace_state)) == pytest.approx(1.0, abs=1e-8)
+
+
+def test_liouville_unitary_paired_builds_trace_state():
+    model = _spin_boson_model()
+    result = MethodBuilder(model, "liouville_unitary").build(representation="paired", min_chi=4, max_chi=8)
+    assert result.trace_state is not None
+
+    A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
+    leaf_order = result.topology.leaf_order()
+    prod = []
+    for label in leaf_order:
+        dsq = result.system_info.local_dim(label)
+        d = int(round(np.sqrt(dsq)))
+        v = np.zeros((d, d), dtype=np.complex128)
+        v[0, 0] = 1.0
+        prod.append(v.flatten())
+    A.set_product(prod)
+
+    mel = pyttn.matrix_element(result.trace_state, A)
+    assert np.real(mel(result.trace_state, A)) == pytest.approx(1.0, abs=1e-8)
+
+
+def test_liouville_unitary_ttndo_has_no_trace_state():
+    model = _spin_boson_model()
+    result = MethodBuilder(model, "liouville_unitary").build(representation="ttndo", min_chi=4, max_chi=8)
+    assert result.trace_state is None
+
+    A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128, ttndo=True, collapse_bond_matrices=False)
+    A.set_state([0] * A.nmodes())
+    trc = pyttn.ttndo_trace(A)
+    assert np.real(trc(A)) == pytest.approx(1.0, abs=1e-8)
+
+
+def test_liouville_unitary_ttndo_matches_paired_dynamics():
+    model = _spin_boson_model()
+    paired = MethodBuilder(model, "liouville_unitary").build(representation="paired", min_chi=4, max_chi=8)
+    ttndo = MethodBuilder(model, "liouville_unitary").build(representation="ttndo", min_chi=4, max_chi=8)
+
+    A_paired = pyttn.ttn(paired.topology.tree, paired.capacity.tree, dtype=np.complex128)
+    prod = []
+    for label in paired.topology.leaf_order():
+        dsq = paired.system_info.local_dim(label)
+        d = int(round(np.sqrt(dsq)))
+        v = np.zeros((d, d), dtype=np.complex128)
+        v[0, 0] = 1.0
+        prod.append(v.flatten())
+    A_paired.set_product(prod)
+
+    A_ttndo = pyttn.ttn(ttndo.topology.tree, ttndo.capacity.tree, dtype=np.complex128, ttndo=True, collapse_bond_matrices=False)
+    A_ttndo.set_state([0] * A_ttndo.nmodes())
+
+    hop_paired = pyttn.sop_operator(paired.generator, A_paired, paired.system_modes)
+    hop_ttndo = pyttn.sop_operator(ttndo.generator, A_ttndo, ttndo.system_modes)
+
+    sweep_paired = pyttn.tdvp(A_paired, hop_paired, krylov_dim=8)
+    sweep_paired.dt = 0.02
+    sweep_paired.coefficient = -1.0j
+    sweep_ttndo = pyttn.tdvp(A_ttndo, hop_ttndo, krylov_dim=8)
+    sweep_ttndo.dt = 0.02
+    sweep_ttndo.coefficient = -1.0j
+
+    for _ in range(5):
+        sweep_paired.step(A_paired, hop_paired)
+        sweep_ttndo.step(A_ttndo, hop_ttndo)
+
+    mel = pyttn.matrix_element(paired.trace_state, A_paired)
+    trace_paired = np.real(mel(paired.trace_state, A_paired))
+    trc = pyttn.ttndo_trace(A_ttndo)
+    trace_ttndo = np.real(trc(A_ttndo))
+    # both representations should show comparable (not necessarily identical) trace
+    # decay under identical, fairly coarse truncation settings - a large discrepancy here
+    # would indicate a genuine bug in one representation, not just independent truncation error.
+    assert trace_paired == pytest.approx(trace_ttndo, abs=1e-2)
+    assert trace_paired == pytest.approx(1.0, abs=1e-2)
+    assert trace_ttndo == pytest.approx(1.0, abs=1e-2)
+
+
+def test_liouville_unitary_ttndo_rejects_joint_topology_strategy():
+    model = _spin_boson_model()
+    with pytest.raises(ValueError):
+        MethodBuilder(model, "liouville_unitary").build(representation="ttndo", topology_strategy="joint")
+
+
+def test_liouville_unitary_rejects_unknown_representation():
+    model = _spin_boson_model()
+    with pytest.raises(ValueError):
+        MethodBuilder(model, "liouville_unitary").build(representation="bogus")
 
 
 def _multi_spin_bath_model():
@@ -107,7 +195,7 @@ def _multi_spin_bath_model():
         bath,
         A,
         tag="phonon",
-        params={"unitary": {"decomposition": OrthopolDiscretisation(8, bath.find_wmin(8 * WC), 8 * WC), "degree": 2, "chi0": 4, "chi": 16}},
+        params={"unitary": {"decomposition": OrthopolDiscretisation(8, bath.find_wmin(8 * WC), 8 * WC), "degree": 2, "chi0": 4, "chi": 16, "geom": "star"}},
     )
     return model
 
@@ -115,7 +203,7 @@ def _multi_spin_bath_model():
 @pytest.mark.parametrize("bath_placement", ["attach", "joint"])
 def test_build_bath_placement_options(bath_placement):
     model = _multi_spin_bath_model()
-    result = MethodBuilder(model).build("unitary", bath_placement=bath_placement)
+    result = MethodBuilder(model, "unitary").build(bath_placement=bath_placement)
 
     assert set(result.topology.leaf_order()) == set(result.capacity.leaf_order())
     assert result.system_modes.nprimitive_modes() == len(result.site_map)
@@ -124,7 +212,7 @@ def test_build_bath_placement_options(bath_placement):
 
 def test_build_joint_bath_placement_runs_dynamics():
     model = _multi_spin_bath_model()
-    result = MethodBuilder(model).build("unitary", bath_placement="joint")
+    result = MethodBuilder(model, "unitary").build(bath_placement="joint")
 
     A_ttn = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
     A_ttn.set_state([0] * result.system_modes.nmodes())
@@ -145,7 +233,7 @@ def test_build_joint_bath_placement_runs_dynamics():
 def test_build_unknown_bath_placement_raises():
     model = _spin_boson_model()
     with pytest.raises(ValueError):
-        MethodBuilder(model).build("unitary", bath_placement="bogus")
+        MethodBuilder(model, "unitary").build(bath_placement="bogus")
 
 
 def test_build_joint_bath_placement_custom_weight():
@@ -154,13 +242,13 @@ def test_build_joint_bath_placement_custom_weight():
     def custom_weight(spec, sysinfo):
         return {"s2": 5.0}
 
-    result = MethodBuilder(model).build("unitary", bath_placement="joint", bath_weight=custom_weight)
+    result = MethodBuilder(model, "unitary").build(bath_placement="joint", bath_weight=custom_weight)
     assert "phonon_0" in result.site_map
 
 
 def test_unitary_build_matches_hand_built_dynamics():
     model = _spin_boson_model()
-    result = MethodBuilder(model).build("unitary")
+    result = MethodBuilder(model, "unitary").build()
 
     A_ttn = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
     A_ttn.set_state([0] * result.system_modes.nmodes())
@@ -223,7 +311,7 @@ def test_heom_and_pseudomode_agree_at_short_time():
 
     traces = {}
     for method in ("unitary", "heom", "pseudomode"):
-        result = MethodBuilder(model).build(method)
+        result = MethodBuilder(model, method).build()
         A_ttn = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
         A_ttn.set_state([0] * result.system_modes.nmodes())
         h = pyttn.sop_operator(result.generator, A_ttn, result.system_modes)
@@ -263,20 +351,20 @@ def test_unitary_requires_hilbert_representation():
 
     model = OQSModel(system_info=sysinfo, system_generator=H, representation=Representation.LIOUVILLE)
     with pytest.raises(ValueError):
-        MethodBuilder(model).build("unitary")
+        MethodBuilder(model, "unitary").build()
 
 
 def test_too_many_coupling_channels_rejected():
     model = _spin_boson_model()
     spec = model.baths[0]
     b = OperatorBuilder()
-    # nchannels()==2 is a valid (asymmetric raising/lowering) convention; a third
-    # channel is what should be rejected as an unsupported correlated-channel bath.
-    spec.coupling_ops.append(b.wrap(b.op("sx", "spin")).to_lCSOP())
-    spec.coupling_ops.append(b.wrap(b.op("sy", "spin")).to_lCSOP())
+    # a single channel (symmetric, or asymmetric via BathCoupling) is the only
+    # supported case today; a second channel should be rejected as an
+    # unsupported (not yet wired) correlated multi-channel bath.
+    spec.channels.append(BathCoupling(b.wrap(b.op("sx", "spin")).to_lCSOP()))
 
     with pytest.raises(NotImplementedError):
-        MethodBuilder(model).build("unitary")
+        MethodBuilder(model, "unitary").build()
 
 
 def _disconnected_bath_model():
@@ -297,7 +385,7 @@ def _disconnected_bath_model():
         bath,
         A,
         tag="phonon",
-        params={"unitary": {"decomposition": OrthopolDiscretisation(8, bath.find_wmin(8 * WC), 8 * WC), "degree": 2, "chi0": 4, "chi": 16}},
+        params={"unitary": {"decomposition": OrthopolDiscretisation(8, bath.find_wmin(8 * WC), 8 * WC), "degree": 2, "chi0": 4, "chi": 16, "geom": "star"}},
     )
     return model
 
@@ -319,7 +407,7 @@ def test_build_disconnected_system(bath_placement, disconnected_strategy, degree
     if degree is not None:
         kwargs["degree"] = degree
 
-    result = MethodBuilder(model).build("unitary", **kwargs)
+    result = MethodBuilder(model, "unitary").build(**kwargs)
     expected_system = {"a0", "a1", "b0", "b1"}
     assert expected_system.issubset(result.site_map.keys())
     assert result.topology.tree.nleaves() == result.capacity.tree.nleaves()
@@ -355,7 +443,7 @@ def _split_fermionic_model(Nb=3, attachment="branch", ordering="filled_first", W
     decomp_f = OrthopolDiscretisation(Nb, *bath.estimate_bounds(wmax=W, sigma="+"))
     decomp_e = OrthopolDiscretisation(Nb, *bath.estimate_bounds(wmax=W, sigma="-"))
     params = {"decomposition": (decomp_f, decomp_e), "channels": "filled_empty", "Ef": 0.0, "attachment": attachment, "ordering": ordering, "chi0": 4, "chi": 8, "geom": "star"}
-    model.add_bath(bath, [coupling.wrap(coupling.fop("cdag", "c")), coupling.wrap(coupling.fop("c", "c"))], tag="lead", params=params)
+    model.add_bath(bath, BathCoupling(coupling.wrap(coupling.fop("cdag", "c")), coupling.wrap(coupling.fop("c", "c"))), tag="lead", params=params)
     return model, coupling
 
 
@@ -385,24 +473,24 @@ def test_split_bath_requires_fermionic_bath():
     params = {"decomposition": OrthopolDiscretisation(8, bath.find_wmin(8 * WC), 8 * WC), "channels": "filled_empty", "chi0": 4, "chi": 16}
     model.add_bath(bath, coupling.wrap(coupling.op("sz", "spin")), tag="phonon", params=params)
     with pytest.raises(ValueError):
-        MethodBuilder(model).build("unitary", jordan_wigner_ordering="tree")
+        MethodBuilder(model, "unitary").build(jordan_wigner_ordering="tree")
 
 
 def test_fermionic_model_without_jw_ordering_raises():
     model, _ = _split_fermionic_model()
     with pytest.raises(ValueError):
-        MethodBuilder(model).build("unitary")
+        MethodBuilder(model, "unitary").build()
 
 
 def test_fermionic_model_auto_jw_ordering_not_implemented():
     model, _ = _split_fermionic_model()
     with pytest.raises(NotImplementedError):
-        MethodBuilder(model).build("unitary", jordan_wigner_ordering="auto")
+        MethodBuilder(model, "unitary").build(jordan_wigner_ordering="auto")
 
 
 def test_jordan_wigner_on_non_fermionic_build_raises():
     model = _spin_boson_model()
-    result = MethodBuilder(model).build("unitary")
+    result = MethodBuilder(model, "unitary").build()
     b = OperatorBuilder()
     with pytest.raises(ValueError):
         result.jordan_wigner(b.wrap(b.op("sz", "spin")))
@@ -410,7 +498,7 @@ def test_jordan_wigner_on_non_fermionic_build_raises():
 
 def test_split_bath_branch_attachment_runs_dynamics():
     model, coupling = _split_fermionic_model(attachment="branch")
-    result = MethodBuilder(model).build("unitary", min_chi=4, max_chi=8, jordan_wigner_ordering="tree")
+    result = MethodBuilder(model, "unitary").build(min_chi=4, max_chi=8, jordan_wigner_ordering="tree")
 
     assert result.trace_state is None
     assert result.jordan_wigner_ordering is not None
@@ -425,11 +513,11 @@ def test_split_bath_branch_attachment_runs_dynamics():
 @pytest.mark.parametrize("ordering", ["filled_first", "interleaved"])
 def test_split_bath_merge_attachment_matches_branch(ordering):
     model_branch, coupling_branch = _split_fermionic_model(attachment="branch")
-    result_branch = MethodBuilder(model_branch).build("unitary", min_chi=4, max_chi=8, jordan_wigner_ordering="tree")
+    result_branch = MethodBuilder(model_branch, "unitary").build(min_chi=4, max_chi=8, jordan_wigner_ordering="tree")
     n0_branch, n1_branch = _run_one_step(result_branch, coupling_branch)
 
     model_merge, coupling_merge = _split_fermionic_model(attachment="merge", ordering=ordering)
-    result_merge = MethodBuilder(model_merge).build("unitary", min_chi=4, max_chi=8, jordan_wigner_ordering="tree")
+    result_merge = MethodBuilder(model_merge, "unitary").build(min_chi=4, max_chi=8, jordan_wigner_ordering="tree")
     n0_merge, n1_merge = _run_one_step(result_merge, coupling_merge)
 
     assert n0_merge == pytest.approx(n0_branch, abs=1e-8)
@@ -439,7 +527,7 @@ def test_split_bath_merge_attachment_matches_branch(ordering):
 def test_split_bath_merge_custom_ordering():
     ordering = [("empty", 0), ("filled", 0), ("empty", 1), ("filled", 1), ("empty", 2), ("filled", 2)]
     model, coupling = _split_fermionic_model(attachment="merge", ordering=ordering)
-    result = MethodBuilder(model).build("unitary", min_chi=4, max_chi=8, jordan_wigner_ordering="tree")
+    result = MethodBuilder(model, "unitary").build(min_chi=4, max_chi=8, jordan_wigner_ordering="tree")
 
     # leaf order should be "c" (system) followed by lead_0..lead_5 in the custom order
     assert result.topology.leaf_order() == ["c"] + [f"lead_{i}" for i in range(6)]
@@ -452,7 +540,7 @@ def test_split_bath_merge_custom_ordering():
 def test_split_bath_merge_invalid_ordering_raises():
     model, _ = _split_fermionic_model(attachment="merge", ordering="bogus")
     with pytest.raises(ValueError):
-        MethodBuilder(model).build("unitary", jordan_wigner_ordering="tree")
+        MethodBuilder(model, "unitary").build(jordan_wigner_ordering="tree")
 
 
 def test_split_bath_channels_requires_fermionic_bath_object():
@@ -465,18 +553,45 @@ def test_split_bath_channels_requires_fermionic_bath_object():
     params = {"decomposition": OrthopolDiscretisation(8, bath.find_wmin(8 * WC), 8 * WC), "channels": "filled_empty"}
     model.add_bath(bath, coupling.wrap(coupling.op("sz", "spin")), tag="phonon", params=params)
     with pytest.raises(ValueError):
-        MethodBuilder(model).build("unitary", jordan_wigner_ordering="tree")
+        MethodBuilder(model, "unitary").build(jordan_wigner_ordering="tree")
 
 
 def test_jordan_wigner_ordering_explicit_matches_tree_ordering():
     model, coupling = _split_fermionic_model(attachment="branch")
-    result_tree = MethodBuilder(model).build("unitary", min_chi=4, max_chi=8, jordan_wigner_ordering="tree")
+    result_tree = MethodBuilder(model, "unitary").build(min_chi=4, max_chi=8, jordan_wigner_ordering="tree")
     explicit_ordering = result_tree.topology.leaf_order()
 
     model2, coupling2 = _split_fermionic_model(attachment="branch")
-    result_explicit = MethodBuilder(model2).build("unitary", min_chi=4, max_chi=8, jordan_wigner_ordering=explicit_ordering)
+    result_explicit = MethodBuilder(model2, "unitary").build(min_chi=4, max_chi=8, jordan_wigner_ordering=explicit_ordering)
 
     n0_tree, n1_tree = _run_one_step(result_tree, coupling)
     n0_explicit, n1_explicit = _run_one_step(result_explicit, coupling2)
     assert n0_explicit == pytest.approx(n0_tree)
     assert n1_explicit == pytest.approx(n1_tree)
+
+
+def _expfit_fermionic_model(K=1, W=10.0, eps=-0.1):
+    sysinfo = SystemInfo()
+    sysinfo["c"] = pyttn.fermion_mode()
+    b = OperatorBuilder()
+    model = OQSModel(system_info=sysinfo, system_generator=b.wrap(eps * b.fop("n", "c")))
+
+    bath = FermionicBath(_flat_band, beta=None)
+    coupling = OperatorBuilder()
+    nstep = 200
+    decomp = ESPRITDecomposition(K=K, tmax=nstep * 0.025, Nt=nstep)
+    params = {"decomposition": decomp, "Ef": 0.0, "attachment": "branch", "chi0": 4, "chi": 8}
+    model.add_bath(bath, BathCoupling(coupling.wrap(coupling.fop("cdag", "c")), coupling.wrap(coupling.fop("c", "c"))), tag="lead", params=params)
+    return model, coupling
+
+
+def test_fermionic_heom_not_implemented():
+    model, _ = _expfit_fermionic_model()
+    with pytest.raises(NotImplementedError):
+        MethodBuilder(model, "heom").build(jordan_wigner_ordering="tree")
+
+
+def test_fermionic_pseudomode_not_implemented():
+    model, _ = _expfit_fermionic_model()
+    with pytest.raises(NotImplementedError):
+        MethodBuilder(model, "pseudomode").build(jordan_wigner_ordering="tree")

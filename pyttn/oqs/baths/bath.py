@@ -27,6 +27,34 @@ class Bath(metaclass=abc.ABCMeta):
     def discretise(self, *args, **kwargs):
         pass
 
+def _to_lCSOP(op, name="op"):
+    if isinstance(op, lCSOP):
+        return op
+    if isinstance(op, lSOP):
+        return op.to_lCSOP()
+    raise TypeError(f"{name} must be an lSOP or lCSOP, got {type(op)!r}")
+
+class BathCoupling:
+    """A class for handling the manner in which the bath couples to the system.
+
+    :param Sp: The raising-operator (or, if symmetric, sole) coupling operator
+    :type Sp: lSOP or lCSOP
+    :param Sm: The independent lowering-operator coupling, if asymmetric
+    :type Sm: lSOP or lCSOP, optional
+    """
+
+    def __init__(self, Sp, Sm=None):
+        self.Sp = _to_lCSOP(Sp, "Sp")
+        self.Sm = _to_lCSOP(Sm, "Sm") if Sm is not None else None
+
+    def is_symmetric(self) -> bool:
+        return self.Sm is None
+
+    def sites(self) -> set:
+        return self.Sp.sites() | (self.Sm.sites() if self.Sm is not None else set())
+
+    def __repr__(self) -> str:
+        return f"BathCoupling(Sp={self.Sp!r}, Sm={self.Sm!r})"
 
 class BathSpec:
     """Container describing a system-bath coupling.
@@ -37,8 +65,8 @@ class BathSpec:
 
     :param bath: Bath object describing the environment (e.g. BosonicBath, FermionicBath)
     :type bath: Bath
-    :param coupling_ops: System operator(s) describing the coupling to the bath. Can be a single lCSOP or a list of lCSOP objects for multi-channel (correlated) baths.
-    :type coupling_ops: lCSOP or list[lCSOP]
+    :param coupling_ops: System operator(s) describing the coupling to the bath. Can be a single object or a list of objects for correlated baths.
+    :type coupling_ops: lCSOP, lSOP, BathCoupling, or list[lCSOP | lSOP | BathCoupling]
     :param tag: User-defined label identifying this bath
     :type tag: str
     :param params: Additional method-specific parameters used when constructing the numerical representation of the bath
@@ -48,14 +76,14 @@ class BathSpec:
     def __init__( self, bath, coupling_ops, tag: str, params=None):
         if not isinstance(coupling_ops, (list, tuple)):
             coupling_ops = [coupling_ops]
-        self.coupling_ops = []
-        for op in coupling_ops:
-            if isinstance(op, lCSOP):
-                self.coupling_ops.append(op)
-            elif isinstance(op, lSOP):
-                self.coupling_ops.append(op.to_lCSOP())
+        self.channels = []
+        for entry in coupling_ops:
+            if isinstance(entry, BathCoupling):
+                self.channels.append(entry)
+            elif isinstance(entry, (lSOP, lCSOP)):
+                self.channels.append(BathCoupling(entry))
             else:
-                raise TypeError("coupling_ops must contain lSOP or lCSOP objects")
+                raise TypeError("coupling_ops entries must be lSOP, lCSOP, or BathCoupling")
 
         self.bath = bath
         self.params = params or {}
@@ -72,7 +100,7 @@ class BathSpec:
         :return: Number of coupling channels
         :rtype: int
         """
-        return len(self.coupling_ops)
+        return len(self.channels)
 
     @property
     def label(self):
@@ -87,4 +115,4 @@ class BathSpec:
         :return: String representation of the bath specification
         :rtype: str
         """
-        return ( f"BathSpec(tag={self.tag}, " f"nchannels={len(self.coupling_ops)})")
+        return ( f"BathSpec(tag={self.tag}, " f"nchannels={len(self.channels)})")

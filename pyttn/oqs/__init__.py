@@ -25,6 +25,7 @@ from .bath_fitting import (
 )
 from .baths import (
     Bath,
+    BathCoupling,
     BosonicBath,
     CorrelatedBosonicBath,
     DiscreteBath,
@@ -37,7 +38,7 @@ from .baths import (
     ExpFitBosonicBath,
     ExpFitCorrelatedBosonicBath,
     ExpFitCorrelatedOQSBath,
-    ExpFitFermionicBath,
+    SplitExpFitFermionicBath,
     ExpFitOQSBath,
     FermionicBath,
     bosonic_bath,
@@ -55,7 +56,18 @@ from .spectral_density import (
 )
 
 from .model import OQSModel, Representation
-from .method_builder import BuildResult, Method, MethodBuilder
+from .method_builder import (
+    BathPhaseSpaceMethodBuilder,
+    BuildResult,
+    HamiltonianBathMethodBuilder,
+    HEOMMethodBuilder,
+    InfluenceFunctionalMethodBuilder,
+    LiouvillePhaseSpaceMethodBuilder,
+    LiouvilleUnitaryMethodBuilder,
+    Method,
+    MethodBuilder,
+    PseudomodeMethodBuilder,
+)
 from .topology import (
     attach_bath_placeholders,
     build_joint_interaction_graph,
@@ -83,6 +95,7 @@ __all__: list[str] = [
     "discrete_bosonic_bath",
     "discrete_fermionic_bath",
     "Bath",
+    "BathCoupling",
     "BosonicBath",
     "CorrelatedBosonicBath",
     "DiscreteBath",
@@ -93,7 +106,7 @@ __all__: list[str] = [
     "DiscreteCorrelatedOQSBath",
     "ExpFitBath",
     "ExpFitBosonicBath",
-    "ExpFitFermionicBath",
+    "SplitExpFitFermionicBath",
     "ExpFitOQSBath",
     "ExpFitCorrelatedBosonicBath",
     "ExpFitCorrelatedOQSBath",
@@ -106,6 +119,13 @@ __all__: list[str] = [
     "OQSModel",
     "Representation",
     "MethodBuilder",
+    "BathPhaseSpaceMethodBuilder",
+    "HamiltonianBathMethodBuilder",
+    "LiouvillePhaseSpaceMethodBuilder",
+    "HEOMMethodBuilder",
+    "PseudomodeMethodBuilder",
+    "LiouvilleUnitaryMethodBuilder",
+    "InfluenceFunctionalMethodBuilder",
     "Method",
     "BuildResult",
     "propose_system_topology",

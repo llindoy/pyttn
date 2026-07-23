@@ -18,7 +18,7 @@ if(NOT USE_CUDA)
         #ttns/sop/state.cpp 
         ttns/sop/toDense.cpp
         ttns/ttn/ntree.cpp ttns/ttn/ttn.cpp ttns/ttn/ms_ttn.cpp
-        ttns/observables/matrix_element.cpp ttns/observables/rdm.cpp 
+        ttns/observables/matrix_element.cpp ttns/observables/rdm.cpp ttns/observables/ttndo_trace.cpp
         ttns/operators/siteOperators.cpp ttns/operators/product_operator.cpp ttns/operators/sop_operator.cpp ttns/operators/Op.cpp
         ttns/algorithms/dmrg_onesite_ttn.cpp  ttns/algorithms/dmrg_adapt_ttn.cpp  ttns/algorithms/dmrg_onesite_msttn.cpp
         ttns/algorithms/tdvp_onesite_ttn.cpp  ttns/algorithms/tdvp_adapt_ttn.cpp  ttns/algorithms/tdvp_onesite_msttn.cpp

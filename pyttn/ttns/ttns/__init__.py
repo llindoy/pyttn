@@ -16,13 +16,14 @@ from .topology_tree import TopoTree
 from .msttnExt import is_ms_ttn, msttn, ms_ttn, multiset_ttn, msttnNode, ms_ttn_node, multiset_ttn_node
 from .ttnExt import available_backends, is_ttn, ttn, ttnNode, ttnNodeData, ttn_node_data, ttn_node
 from .msttnSliceExt import is_ms_ttn_slice, ms_ttn_slice, multiset_ttn_slice, msttnSlice
+from .view import TTNView, TTNDOView
 
 __all__: list[str] = [
         "ttn",
         "ttnNode",
         "ttnNodeData",
         "ttn_node_data",
-        "ttn_node", 
+        "ttn_node",
         "ms_ttn",
         "msttn",
         "multiset_ttn",
@@ -37,9 +38,9 @@ __all__: list[str] = [
         "ntreeBuilder",
         "ntreeNode",
         "is_ttn",
-        "is_ms_ttn", 
-        "is_ms_ttn_slice", 
-        "available_backends"
+        "is_ms_ttn",
+        "is_ms_ttn_slice",
+        "available_backends",
+        "TTNView",
+        "TTNDOView",
         ]
-
-
