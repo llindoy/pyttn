@@ -16,6 +16,12 @@ from .influence_functional import InfluenceFunctionalMethodBuilder
 from .liouville import HEOMMethodBuilder, LiouvillePhaseSpaceMethodBuilder, PseudomodeMethodBuilder
 from .liouville_unitary import LiouvilleUnitaryMethodBuilder
 from .phase_space import BathPhaseSpaceMethodBuilder
+from .multiset import (
+    MultisetHamiltonianBathMethodBuilder,
+    MultisetHEOMMethodBuilder,
+    MultisetPseudomodeMethodBuilder,
+    MultisetLiouvilleUnitaryMethodBuilder,
+)
 
 __all__ = [
     "BuildResult",
@@ -28,4 +34,8 @@ __all__ = [
     "PseudomodeMethodBuilder",
     "LiouvilleUnitaryMethodBuilder",
     "InfluenceFunctionalMethodBuilder",
+    "MultisetHamiltonianBathMethodBuilder",
+    "MultisetHEOMMethodBuilder",
+    "MultisetPseudomodeMethodBuilder",
+    "MultisetLiouvilleUnitaryMethodBuilder",
 ]

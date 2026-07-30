@@ -19,6 +19,7 @@ from pyttn import ntree, sSOP, ttn
 
 from ...ttns.sop.labelled_sSOP import lSOP
 from ...ttns.sop.super_operator import SuperOp
+from ...ttns.topology import collapse_bond_dimensions
 from ...ttns.ttns.topology_tree import TopoTree
 from ..baths.bath import BathSpec
 from ..baths.exponential_fit_bath import ExpFitBosonicBath, SplitExpFitFermionicBath
@@ -30,36 +31,25 @@ from .phase_space import BathPhaseSpaceMethodBuilder, _validate_channels
 class LiouvillePhaseSpaceMethodBuilder(BathPhaseSpaceMethodBuilder, metaclass=abc.ABCMeta):
     """ExpFit-bath, Liouville-space methods: HEOM and pseudomode.
 
-    Both promote the system generator to Liouville space up front (before
-    bath terms, which are added directly in Liouville form) and build a
-    trace state for Tr[rho] evaluation. ``_bath_primitive_groups``/
-    ``_bath_primitive_dims`` are left to each subclass rather than shared
-    here: HEOM can place a bath term's left/right-acting operators as
-    separate tree branches while still building the trace tree efficiently,
-    which pseudomode's paired-leaf grouping cannot do.
-
-    ``topology_strategy`` ({"hierarchical", "joint"}, default "hierarchical")
-    on :meth:`build` picks between today's default (cluster the promoted
-    system composites only, then attach each bath's own ADO/pseudomode tree
-    structurally - cheaper) and ``"joint"`` (assemble the whole promoted
-    system+bath generator first and cluster every mode jointly - more
-    expensive, potentially a better-fitted tree).
+    Both promote the system generator to Liouville space up front and build a trace state
+    for Tr[rho] evaluation. ``build``'s ``topology_strategy`` ({"hierarchical", "joint"},
+    default "hierarchical") picks between attaching each bath's tree structurally (cheaper)
+    or clustering the whole system+bath generator jointly (potentially a better-fitted tree).
     """
 
     default_degree = 2
 
-    def build(self, method: Union[str, Method, None] = None, topology=None, min_chi: int = 8, max_chi: int = 64, opdict=None, bath_placement: str = "attach", bath_weight=None, jordan_wigner_ordering=None, jordan_wigner_tol: float = 1e-15, topology_strategy: str = "hierarchical", **kwargs) -> BuildResult:
+    def build(self, method: Union[str, Method, None] = None, topology=None, min_chi: int = 8, max_chi: int = 64, opdict=None, bath_placement: str = "attach", bath_weight=None, jordan_wigner_ordering=None, jordan_wigner_tol: float = 1e-15, topology_strategy: str = "hierarchical", backend: str = "blas", **kwargs) -> BuildResult:
         if topology_strategy == "hierarchical":
-            return super().build(method, topology=topology, min_chi=min_chi, max_chi=max_chi, opdict=opdict, bath_placement=bath_placement, bath_weight=bath_weight, jordan_wigner_ordering=jordan_wigner_ordering, jordan_wigner_tol=jordan_wigner_tol, **kwargs)
+            return super().build(method, topology=topology, min_chi=min_chi, max_chi=max_chi, opdict=opdict, bath_placement=bath_placement, bath_weight=bath_weight, jordan_wigner_ordering=jordan_wigner_ordering, jordan_wigner_tol=jordan_wigner_tol, backend=backend, **kwargs)
         if topology_strategy == "joint":
             if method is not None and _normalise_method(method) is not self.method:
                 raise ValueError(f"{type(self).__name__} builds method '{self.method.value}'; got method='{method}'.")
-            return self._build_joint(topology, min_chi, max_chi, opdict, jordan_wigner_ordering, jordan_wigner_tol, **kwargs)
+            return self._build_joint(topology, min_chi, max_chi, opdict, jordan_wigner_ordering, jordan_wigner_tol, backend, **kwargs)
         raise ValueError(f"Unknown topology_strategy '{topology_strategy}'; expected 'hierarchical' or 'joint'.")
 
-    def _build_joint(self, topology, min_chi, max_chi, opdict, jordan_wigner_ordering, jordan_wigner_tol, **kwargs) -> BuildResult:
-        """Assemble the whole (already-Liouville) system+bath generator labelled,
-        then cluster every mode jointly - see the class docstring."""
+    def _build_joint(self, topology, min_chi, max_chi, opdict, jordan_wigner_ordering, jordan_wigner_tol, backend: str = "blas", **kwargs) -> BuildResult:
+        """Assemble the whole (already-Liouville) system+bath generator, then cluster every mode jointly."""
         model = self.model
         model.validate()
 
@@ -109,7 +99,7 @@ class LiouvillePhaseSpaceMethodBuilder(BathPhaseSpaceMethodBuilder, metaclass=ab
         H = H_labelled.compile(site_map, nmodes)
 
         has_fermionic = any(_is_fermionic(spec.bath) for spec in model.baths)
-        return self._finalise_build(topo_min, topo_max, H, merged_sysinfo, site_map, nmodes, raw["system_modes"], min_chi, max_chi, raw_baths, bath_leaf_labels, has_fermionic, jordan_wigner_ordering, jordan_wigner_tol)
+        return self._finalise_build(topo_min, topo_max, H, merged_sysinfo, site_map, nmodes, raw["system_modes"], min_chi, max_chi, raw_baths, bath_leaf_labels, has_fermionic, jordan_wigner_ordering, jordan_wigner_tol, backend=backend)
 
     def _effective_model(self):
         model = self.model
@@ -177,23 +167,36 @@ class LiouvillePhaseSpaceMethodBuilder(BathPhaseSpaceMethodBuilder, metaclass=ab
         Sp, Sm = self._compile_liouville_coupling(spec, effective_system_info, promoted, site_map, nmodes, opdict)
         return raw_bath.add_system_bath_generator(H, Sp, Sm=Sm, method=self.method.value, binds=binds)
 
-    def _build_trace_state(self, topo_min: TopoTree, raw_baths: Dict[str, object], bath_leaf_labels: Dict[str, List[str]], hilbert_sysinfo=None):
-        """Rank-1 state: identity on every system leaf, each bath's own identity_product_state on its leaves."""
-        trace_topology = TopoTree(self._collapse_bond_dimensions(topo_min.tree), list(topo_min.leaf_labels))
+    def _trace_state_product(self, leaf_order: List[str], raw_baths: Dict[str, object], bath_leaf_labels: Dict[str, List[str]], hilbert_sysinfo=None) -> List[np.ndarray]:
+        """Per-leaf (in leaf_order) rank-1 trace vector: identity on every system leaf, each bath's own identity_product_state on its leaves.
 
+        Indexes into each bath's own identity_product_state() list by that leaf's position within
+        bath_leaf_labels[tag] (its bath-intrinsic mode order), rather than consuming the list in
+        leaf_order - leaf_order need not match a bath's own canonical mode order (e.g. an
+        auto-proposed multiset topology can visit a bath's leaves in a different order than the
+        bath's own identity_product_state() produces them in), so naive positional consumption
+        silently pairs the wrong vector with the wrong leaf.
+        """
         system_labels = set(self.model.system_info.composite_labels())
         leaf_to_bath = {label: tag for tag, labels in bath_leaf_labels.items() for label in labels}
-        bath_state_iters = {tag: iter(raw_baths[tag].identity_product_state(method=self.method.value)) for tag in bath_leaf_labels}
+        bath_states = {tag: raw_baths[tag].identity_product_state(method=self.method.value) for tag in bath_leaf_labels}
 
         product = []
-        for label in trace_topology.leaf_order():
+        for label in leaf_order:
             if label in system_labels:
                 d = self.model.system_info.local_dim(label)
                 product.append(np.identity(d, dtype=np.complex128).flatten())
             else:
-                product.append(next(bath_state_iters[leaf_to_bath[label]]))
+                tag = leaf_to_bath[label]
+                idx = bath_leaf_labels[tag].index(label)
+                product.append(bath_states[tag][idx])
+        return product
 
-        trace_state = ttn(trace_topology.tree, dtype=np.complex128)
+    def _build_trace_state(self, topo_min: TopoTree, raw_baths: Dict[str, object], bath_leaf_labels: Dict[str, List[str]], hilbert_sysinfo=None, backend: str = "blas"):
+        """Rank-1 state: identity on every system leaf, each bath's own identity_product_state on its leaves."""
+        trace_topology = TopoTree(collapse_bond_dimensions(topo_min.tree), list(topo_min.leaf_labels))
+        product = self._trace_state_product(trace_topology.leaf_order(), raw_baths, bath_leaf_labels, hilbert_sysinfo)
+        trace_state = ttn(trace_topology.tree, dtype=np.complex128, backend=backend)
         trace_state.set_product(product)
         return trace_state
 

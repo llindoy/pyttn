@@ -19,6 +19,7 @@
 
 #include <ttns_lib/sop/coeff_type.hpp>
 #include <ttns_lib/sop/sSOP.hpp>
+#include <ttns_lib/sop/multiset_sSOP.hpp>
 #include <ttns_lib/sop/operator_dictionaries/operator_dictionary.hpp>
 #include <ttns_lib/sop/toDense.hpp>
 

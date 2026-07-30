@@ -105,7 +105,7 @@ namespace ttns
 
         size_type leaf_index() const
         {
-            return base_type::m_obj.is_leaf();
+            return base_type::m_obj.leaf_index();
         }
 
         size_type maxhrank(bool use_capacity = false) const { return base_type::m_obj.maxhrank(use_capacity); }

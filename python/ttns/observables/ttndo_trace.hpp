@@ -30,4 +30,8 @@ namespace py = pybind11;
 
 void initialise_ttndo_trace(py::module &m);
 
+#ifdef PYTTN_BUILD_CUDA
+void initialise_ttndo_trace_cuda(py::module &m);
+#endif
+
 #endif // PYTHON_BINDING_TTNS_TTNDO_TRACE_HPP

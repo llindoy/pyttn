@@ -21,6 +21,7 @@ from ...ttns.sop.labelled_SOP import lCSOP
 from ...ttns.sop.labelled_sSOP import lSOP
 from ...ttns.sop.super_operator import SuperOp
 from ...ttns.sop.system_information import SystemInfo
+from ...ttns.topology import collapse_bond_dimensions
 from ...ttns.ttns.topology_tree import TopoTree
 from ..baths.bath import BathSpec
 from ..baths.discretised_bath import DiscreteBosonicBath, DiscreteFermionicBath
@@ -32,49 +33,24 @@ from .phase_space import BathPhaseSpaceMethodBuilder, _validate_channels
 class LiouvilleUnitaryMethodBuilder(BathPhaseSpaceMethodBuilder):
     """Full system+discretised-bath unitary dynamics, represented in Liouville space.
 
-    Promotes the full system+bath Hamiltonian (paired tilde grouping, so the
-    trace state is rank 1) and builds/compiles the Liouvillian over one of two
-    ``topology_strategy`` choices:
-
-    - ``"hierarchical"`` (default): reuse :class:`~.hamiltonian.
-      HamiltonianBathMethodBuilder`'s own topology construction (system
-      topology, bath ``attach``/``joint`` placement, per-bath structural
-      expansion, ``channels="filled_empty"`` - everything) and re-fit the
-      promoted Liouvillian onto that same tree (leaf/bond dimensions come out
-      Liouville-paired automatically). Cheap; the tree shape is decided from
-      the Hilbert-space problem, not the doubled one.
-    - ``"joint"``: assemble the full labelled Hamiltonian from scratch (no
-      a-priori bath geometry/tree-degree choice, only the bath's own operator
-      representation via ``geom``) and run interaction-graph clustering
-      directly on the promoted Liouvillian over every mode, system and bath
-      jointly. More expensive, but the tree can better reflect the actual
-      (doubled) problem; does not support ``channels="filled_empty"`` (needs
-      a tree to exist first, which this path never builds one before
-      assembling).
-
-    Note (bath params, ``"hierarchical"`` only): per-method-keyed bath params
-    (``params={"unitary": {...}}``) are looked up under ``Method.UNITARY``,
-    since topology construction delegates to a ``HamiltonianBathMethodBuilder``
-    helper internally - only matters if a bath is configured differently per
-    method.
+    Promotes the full system+bath Hamiltonian to Liouville space (paired tilde grouping, so
+    the trace state is rank 1). ``build``'s ``topology_strategy`` picks "hierarchical"
+    (default: fit the tree to the Hilbert-space problem, cheaper) or "joint" (cluster the
+    full doubled Liouvillian jointly, more expensive but can better fit the actual problem).
     """
 
     handled_methods = (Method.LIOUVILLE_UNITARY,)
 
-    def build(self, method: Union[str, Method, None] = None, topology: Optional[TopoTree] = None, min_chi: int = 8, max_chi: int = 64, opdict=None, bath_placement: str = "attach", bath_weight=None, jordan_wigner_ordering=None, jordan_wigner_tol: float = 1e-15, topology_strategy: str = "hierarchical", representation: str = "paired", **kwargs) -> BuildResult:
+    def build(self, method: Union[str, Method, None] = None, topology: Optional[TopoTree] = None, min_chi: int = 8, max_chi: int = 64, opdict=None, bath_placement: str = "attach", bath_weight=None, jordan_wigner_ordering=None, jordan_wigner_tol: float = 1e-15, topology_strategy: str = "hierarchical", representation: str = "paired", backend: str = "blas", **kwargs) -> BuildResult:
         """Build the topology and Liouvillian for this method.
 
-        ``topology_strategy`` ({"hierarchical", "joint"}, default "hierarchical")
-        picks the topology-construction strategy - see the class docstring.
-        ``bath_placement``/``bath_weight`` only apply to ``"hierarchical"``.
-        ``representation`` ({"paired", "ttndo"}, default "paired") picks the
-        Liouville-space promotion (see :func:`pyttn.simulation.promote_to_liouville`);
-        ``"ttndo"`` requires ``topology_strategy="hierarchical"`` (a TTNDO's mirrored
-        standard/tilde branches are incompatible with joint clustering over the
-        whole doubled pool). For ``"ttndo"``, ``BuildResult.trace_state`` is
-        ``None`` - build a :func:`pyttn.ttndo_trace` evaluator against the result
-        directly instead.
-        ``**kwargs`` forwarded to :func:`propose_system_topology` either way.
+        :param topology_strategy: Topology-construction strategy - see the class docstring
+        :type topology_strategy: {"hierarchical", "joint"}, optional
+        :param representation: Liouville-space promotion to use. "ttndo" requires
+            topology_strategy="hierarchical", and leaves BuildResult.trace_state as None -
+            build a :func:`pyttn.ttndo_trace` evaluator against the result directly instead
+        :type representation: {"paired", "ttndo"}, optional
+        :param `**kwargs`: Forwarded to :func:`propose_system_topology`
         """
         if method is not None and _normalise_method(method) is not self.method:
             raise ValueError(f"{type(self).__name__} builds method '{self.method.value}'; got method='{method}'.")
@@ -93,12 +69,12 @@ class LiouvilleUnitaryMethodBuilder(BathPhaseSpaceMethodBuilder):
                 raise NotImplementedError(f"Bath '{spec.tag}' has {spec.nchannels()} coupling channels; only a single channel (symmetric, or asymmetric via BathCoupling) is currently supported.")
 
         if topology_strategy == "hierarchical":
-            return self._build_hierarchical(topology, min_chi, max_chi, opdict, bath_placement, bath_weight, jordan_wigner_ordering, jordan_wigner_tol, representation, **kwargs)
+            return self._build_hierarchical(topology, min_chi, max_chi, opdict, bath_placement, bath_weight, jordan_wigner_ordering, jordan_wigner_tol, representation, backend, **kwargs)
         if topology_strategy == "joint":
-            return self._build_joint(topology, min_chi, max_chi, opdict, jordan_wigner_ordering, jordan_wigner_tol, **kwargs)
+            return self._build_joint(topology, min_chi, max_chi, opdict, jordan_wigner_ordering, jordan_wigner_tol, backend, **kwargs)
         raise ValueError(f"Unknown topology_strategy '{topology_strategy}'; expected 'hierarchical' or 'joint'.")
 
-    def _build_hierarchical(self, topology, min_chi, max_chi, opdict, bath_placement, bath_weight, jordan_wigner_ordering, jordan_wigner_tol, representation, **kwargs) -> BuildResult:
+    def _build_hierarchical(self, topology, min_chi, max_chi, opdict, bath_placement, bath_weight, jordan_wigner_ordering, jordan_wigner_tol, representation, backend: str = "blas", **kwargs) -> BuildResult:
         # deferred import: hamiltonian.py doesn't depend on this module, so no cycle
         from .hamiltonian import HamiltonianBathMethodBuilder
 
@@ -112,7 +88,7 @@ class LiouvilleUnitaryMethodBuilder(BathPhaseSpaceMethodBuilder):
         # bond-dimension re-proposal, trace state) is bath-agnostic tensor-network
         # machinery - delegated to the general facility.
         pinned_kwargs = {"pinned_min": pinned_min, "pinned_max": pinned_max} if representation == "paired" else {}
-        build = promote_to_liouville(topo_min, topo_max, H_labelled, hilbert_sysinfo, min_chi, max_chi, representation=representation, opdict=opdict, **pinned_kwargs)
+        build = promote_to_liouville(topo_min, topo_max, H_labelled, hilbert_sysinfo, min_chi, max_chi, representation=representation, opdict=opdict, backend=backend, **pinned_kwargs)
 
         H_final = build.generator
         resolved_jw_ordering = None
@@ -121,9 +97,9 @@ class LiouvilleUnitaryMethodBuilder(BathPhaseSpaceMethodBuilder):
             resolved_jw_ordering = self._resolve_jordan_wigner_ordering(jordan_wigner_ordering, build.topology.leaf_order(), build.system_info)
             H_final = lCSOP(H_final, index_to_label_L).jordan_wigner(resolved_jw_ordering, build.system_info, tol=jordan_wigner_tol).compile(build.site_map, build.nmodes)
 
-        return BuildResult(generator=H_final, system_modes=build.system_modes, topology=build.topology, capacity=build.capacity, site_map=build.site_map, baths=raw_baths, trace_state=build.trace_state, jordan_wigner_ordering=resolved_jw_ordering, system_info=build.system_info)
+        return BuildResult(generator=H_final, system_modes=build.system_modes, topology=build.topology, capacity=build.capacity, site_map=build.site_map, baths=raw_baths, trace_state=build.trace_state, jordan_wigner_ordering=resolved_jw_ordering, system_info=build.system_info, backend=backend, bath_leaf_labels=bath_leaf_labels)
 
-    def _build_joint(self, topology, min_chi, max_chi, opdict, jordan_wigner_ordering, jordan_wigner_tol, **kwargs) -> BuildResult:
+    def _build_joint(self, topology, min_chi, max_chi, opdict, jordan_wigner_ordering, jordan_wigner_tol, backend: str = "blas", **kwargs) -> BuildResult:
         model = self.model
 
         # 1. Fully construct the labelled Hilbert-space system+bath Hamiltonian.
@@ -180,7 +156,7 @@ class LiouvilleUnitaryMethodBuilder(BathPhaseSpaceMethodBuilder):
         H = generator_labelled.compile(site_map, nmodes)
 
         has_fermionic = any(_is_fermionic(spec.bath) for spec in model.baths)
-        return self._finalise_build(topo_min, topo_max, H, lsys, site_map, nmodes, raw["system_modes"], min_chi, max_chi, raw_baths, bath_leaf_labels, has_fermionic, jordan_wigner_ordering, jordan_wigner_tol, hilbert_sysinfo=hilbert_sysinfo)
+        return self._finalise_build(topo_min, topo_max, H, lsys, site_map, nmodes, raw["system_modes"], min_chi, max_chi, raw_baths, bath_leaf_labels, has_fermionic, jordan_wigner_ordering, jordan_wigner_tol, hilbert_sysinfo=hilbert_sysinfo, backend=backend)
 
     def _resolve_geom(self, params: dict) -> str:
         geom = params.get("geom")
@@ -189,9 +165,7 @@ class LiouvilleUnitaryMethodBuilder(BathPhaseSpaceMethodBuilder):
         return geom
 
     def _build_raw_bath(self, spec: BathSpec):
-        """Used by the ``"joint"`` topology strategy only (``"hierarchical"``
-        reuses HamiltonianBathMethodBuilder's own, which also supports
-        channels="filled_empty")."""
+        """Discretise and truncate spec's bath. Used by the "joint" topology strategy only."""
         params = _resolve_params(spec, self.method)
         decomposition = params.get("decomposition")
         if decomposition is None:
@@ -219,11 +193,15 @@ class LiouvilleUnitaryMethodBuilder(BathPhaseSpaceMethodBuilder):
     def _bath_primitive_dims(self, raw_bath) -> List[int]:
         return raw_bath.primitive_mode_dims
 
-    def _build_trace_state(self, topo_min: TopoTree, raw_baths, bath_leaf_labels, hilbert_sysinfo: Optional[SystemInfo] = None):
+    def _trace_state_product(self, leaf_order: List[str], raw_baths, bath_leaf_labels, hilbert_sysinfo: Optional[SystemInfo] = None) -> List[np.ndarray]:
+        """Per-leaf (in leaf_order) rank-1 trace vector: identity on every leaf (system and bath alike)."""
+        return [np.identity(hilbert_sysinfo.local_dim(label), dtype=np.complex128).flatten() for label in leaf_order]
+
+    def _build_trace_state(self, topo_min: TopoTree, raw_baths, bath_leaf_labels, hilbert_sysinfo: Optional[SystemInfo] = None, backend: str = "blas"):
         """Rank-1 state: identity on every leaf (system and bath alike - both are ordinary Hilbert-space modes here)."""
-        trace_topology = TopoTree(self._collapse_bond_dimensions(topo_min.tree), list(topo_min.leaf_labels))
-        product = [np.identity(hilbert_sysinfo.local_dim(label), dtype=np.complex128).flatten() for label in trace_topology.leaf_order()]
-        trace_state = ttn(trace_topology.tree, dtype=np.complex128)
+        trace_topology = TopoTree(collapse_bond_dimensions(topo_min.tree), list(topo_min.leaf_labels))
+        product = self._trace_state_product(trace_topology.leaf_order(), raw_baths, bath_leaf_labels, hilbert_sysinfo)
+        trace_state = ttn(trace_topology.tree, dtype=np.complex128, backend=backend)
         trace_state.set_product(product)
         return trace_state
 

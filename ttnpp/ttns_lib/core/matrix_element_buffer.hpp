@@ -115,7 +115,34 @@ namespace ttns
             for (size_t i = 0; i < nthread; ++i)
             {
                 CALL_AND_HANDLE(res[i+tid*nthread].resize(s1, s2), "Failed to reszie temporary matrix.");
-                res[i].fill_zeros();
+                res[i+tid*nthread].fill_zeros();
+            }
+        }
+
+        // Resize the per-thread temp/temp2 working buffers used by the (indx-loop) evaluate_id/
+        // evaluate_olap helpers once per call, rather than once per loop iteration - v's shape is
+        // invariant across that whole loop, so re-resizing on every iteration is pure overhead
+        // (resize() recomputes stride/shape metadata even when the size is unchanged).
+        void reset_temp_buffers(size_t tid, size_t nthread, size_t s1, size_t s2) const
+        {
+            ASSERT( (tid+1)*nthread <= temp.size() && (tid+1)*nthread <= temp2.size(), "Requested out of index reset buffer.");
+            for (size_t i = 0; i < nthread; ++i)
+            {
+                CALL_AND_HANDLE(temp[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
+                CALL_AND_HANDLE(temp2[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
+            }
+        }
+
+        // As reset_temp_buffers, but also resizes HA - used by the branch-node evaluate helpers,
+        // which use HA as a third working buffer alongside temp/temp2.
+        void reset_branch_buffers(size_t tid, size_t nthread, size_t s1, size_t s2) const
+        {
+            ASSERT( (tid+1)*nthread <= HA.size() && (tid+1)*nthread <= temp.size() && (tid+1)*nthread <= temp2.size(), "Requested out of index reset buffer.");
+            for (size_t i = 0; i < nthread; ++i)
+            {
+                CALL_AND_HANDLE(HA[i+tid*nthread].resize(s1, s2), "Failed to resize working matrix.");
+                CALL_AND_HANDLE(temp[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
+                CALL_AND_HANDLE(temp2[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
             }
         }
         void clear()

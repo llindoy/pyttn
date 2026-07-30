@@ -27,16 +27,28 @@ def __spectral_split_indices(indices, W):
 
     subW = W[np.ix_(indices, indices)]
 
+    # A zero (or exactly-degenerate) weight submatrix - e.g. splitting a set of modes with no
+    # coupling among themselves at all, only through some other hub node outside this subset -
+    # gives a zero graph Laplacian, which ARPACK's iterative eigsh cannot handle (it fails with
+    # "Starting vector is zero" rather than returning the - mathematically valid but arbitrary -
+    # degenerate eigenvectors). There is no coupling signal to guide a split in this case, so
+    # fall back directly to an arbitrary balanced split instead of calling eigsh at all.
+    if not np.any(subW):
+        half = len(indices) // 2
+        return indices[:half], indices[half:]
+
     D = np.diag(subW.sum(axis=1))
     L = D - subW
 
-    vals, vecs = eigsh(L, k=2, which="SM")
-    fiedler = vecs[:, 1]
+    try:
+        vals, vecs = eigsh(L, k=2, which="SM")
+        fiedler = vecs[:, 1]
+        A = [indices[i] for i in range(len(indices)) if fiedler[i] >= 0]
+        B = [indices[i] for i in range(len(indices)) if fiedler[i] < 0]
+    except Exception:
+        A, B = [], []
 
-    A = [indices[i] for i in range(len(indices)) if fiedler[i] >= 0]
-    B = [indices[i] for i in range(len(indices)) if fiedler[i] < 0]
-
-    # fallback if degenerate
+    # fallback if degenerate (either eigsh failed to converge, or produced a one-sided split)
     if len(A) == 0 or len(B) == 0:
         half = len(indices) // 2
         A = indices[:half]

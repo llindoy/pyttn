@@ -595,3 +595,120 @@ def test_fermionic_pseudomode_not_implemented():
     model, _ = _expfit_fermionic_model()
     with pytest.raises(NotImplementedError):
         MethodBuilder(model, "pseudomode").build(jordan_wigner_ordering="tree")
+
+
+def _spin_boson_model_with_delta(delta):
+    """A variant of _spin_boson_model with a different system Hamiltonian (delta in
+    place of the module-level DELTA) but the same system_info/bath - used to exercise
+    MethodBuilder.build_generator's 'same tree, different system Hamiltonian' workflow."""
+    sysinfo = SystemInfo()
+    sysinfo["spin"] = tls_mode()
+
+    b = OperatorBuilder()
+    H = b.wrap(delta * b.op("sx", "spin") + EPS * b.op("sz", "spin")).to_lCSOP()
+    model = OQSModel(system_info=sysinfo, system_generator=H)
+
+    bath = BosonicBath(_spectral_density, beta=None)
+    coupling = OperatorBuilder()
+    A = coupling.wrap(coupling.op("sz", "spin")).to_lCSOP()
+    model.add_bath(
+        bath, A, tag="phonon",
+        params={"unitary": {"decomposition": OrthopolDiscretisation(16, bath.find_wmin(8 * WC), 8 * WC), "degree": 2, "chi0": 4, "chi": 16, "geom": "star"}},
+    )
+    return model
+
+
+def _run_sz_trajectory(result, nstep=8, dt=0.05):
+    A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
+    A.set_state([0 for _ in range(result.system_modes.nmodes())])
+    h = pyttn.sop_operator(result.generator, A, result.system_modes)
+    op = pyttn.site_operator(pyttn.sOP("sz", result.site_map["spin"]), result.system_modes)
+    mel = pyttn.matrix_element(A)
+    sweep = pyttn.tdvp(A, h, krylov_dim=16)
+    sweep.dt = dt
+    sweep.coefficient = -1.0j
+
+    vals = [np.real(mel(op, A, A))]
+    for _ in range(nstep):
+        sweep.step(A, h)
+        vals.append(np.real(mel(op, A, A)))
+    return np.array(vals)
+
+
+def test_build_generator_reuses_topology_and_site_map():
+    model0 = _spin_boson_model_with_delta(DELTA)
+    result0 = MethodBuilder(model0, "unitary").build()
+
+    model1 = _spin_boson_model_with_delta(2.0 * DELTA)
+    result1 = MethodBuilder(model1, "unitary").build_generator(result0)
+
+    # tree/site-map/backend reused as-is; only the generator differs
+    assert result1.topology is result0.topology
+    assert result1.capacity is result0.capacity
+    assert result1.site_map == result0.site_map
+    assert result1.backend == result0.backend
+    assert result1.generator.nmodes() == result0.generator.nmodes()
+
+
+def test_build_generator_runs_different_dynamics_on_same_tree():
+    model0 = _spin_boson_model_with_delta(DELTA)
+    result0 = MethodBuilder(model0, "unitary").build()
+
+    model1 = _spin_boson_model_with_delta(4.0 * DELTA)
+    result1 = MethodBuilder(model1, "unitary").build_generator(result0)
+
+    sz0 = _run_sz_trajectory(result0)
+    sz1 = _run_sz_trajectory(result1)
+
+    # both trajectories stay physical (bounded magnetisation) ...
+    assert np.all(np.abs(sz0) <= 1.0 + 1e-6)
+    assert np.all(np.abs(sz1) <= 1.0 + 1e-6)
+    # ... but a genuinely different system Hamiltonian on the same tree gives a
+    # genuinely different trajectory - confirming build_generator actually swapped H.
+    assert np.max(np.abs(sz0 - sz1)) > 1e-3
+
+
+def test_build_generator_heom_reuses_baths_and_trace_state():
+    model0 = _spin_boson_model()
+    result0 = MethodBuilder(model0, "heom").build()
+
+    sysinfo = model0.system_info
+    b = OperatorBuilder()
+    H1 = b.wrap(2.0 * DELTA * b.op("sx", "spin")).to_lCSOP()
+    model1 = OQSModel(system_info=sysinfo, system_generator=H1)
+    spec0 = model0.baths[0]
+    model1.add_bath(spec0.bath, spec0.channels[0].Sp, tag=spec0.tag, params=spec0.params)
+
+    result1 = MethodBuilder(model1, "heom").build_generator(result0)
+
+    assert result1.topology is result0.topology
+    assert result1.trace_state is result0.trace_state
+    assert result1.baths["phonon"] is result0.baths["phonon"]
+
+    A = pyttn.ttn(result1.topology.tree, result1.capacity.tree, dtype=np.complex128)
+    A.set_state([0 for _ in range(result1.system_modes.nmodes())])
+    mel = pyttn.matrix_element(A, result1.trace_state)
+    assert np.real(mel(A, result1.trace_state)) == pytest.approx(1.0, abs=1e-8)
+
+
+def test_build_records_backend_default():
+    model = _spin_boson_model()
+    result = MethodBuilder(model, "unitary").build()
+    assert result.backend == "blas"
+
+
+def test_build_cuda_backend_reaches_trace_state_construction():
+    model = _spin_boson_model()
+    if "cuda" in pyttn.available_backends():
+        # A CUDA build is available - backend="cuda" should thread all the way through to a
+        # genuinely CUDA-backed trace state (not silently fall back to "blas").
+        result = MethodBuilder(model, "heom").build(backend="cuda")
+        assert result.backend == "cuda"
+        assert result.trace_state.backend() == "cuda"
+    else:
+        # No CUDA build is available in this environment; requesting backend="cuda" should
+        # still reach the trace-state ttn(...) construction (proving the flag is threaded
+        # through MethodBuilder.build) and fail there with a clear backend error rather than
+        # silently building on "blas".
+        with pytest.raises(RuntimeError):
+            MethodBuilder(model, "heom").build(backend="cuda")

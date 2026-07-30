@@ -18,6 +18,7 @@
 #include <common/exception_handling.hpp>
 
 #include "ntree.hpp"
+#include <limits>
 #include <vector>
 
 namespace ttns
@@ -429,6 +430,22 @@ namespace ttns
             }
         }
 
+        // ensure that the factor is smaller than the target but also avoid overflow issues
+        static bool accumulate_product_below(T &acc, T factor, T target)
+        {
+            if (acc >= target)
+            {
+                return false;
+            }
+            if (factor != 0 && acc > std::numeric_limits<T>::max() / factor)
+            {
+                acc = target; // overflow would occur - the true product only exceeds target further
+                return false;
+            }
+            acc *= factor;
+            return acc < target;
+        }
+
         // iterate through the tree and ensure that the bond dimension is not larger than the number of states required to represent the state
         // Currently this only performs the operation up the tree.
         // TODO: Add an iteration down the tree to ensure that the number of single hole functions is bounded by the number of states that can
@@ -445,14 +462,20 @@ namespace ttns
                 if (!(tree_iter->is_leaf()))
                 {
                     T size2 = 1;
+                    T target = tree_iter->value();
                     // iterate over all of the children of the node and calculate the product of their values.  If the
                     // product of their values is less than the value stored at the current node we set the value at the
                     // current node to their product.
+                    bool below_target = true;
                     for (auto &topology_child : *tree_iter)
                     {
-                        size2 *= topology_child.value();
+                        if (!accumulate_product_below(size2, topology_child.value(), target))
+                        {
+                            below_target = false;
+                            break;
+                        }
                     }
-                    if (size2 < tree_iter->value())
+                    if (below_target)
                     {
                         tree_iter->value() = size2;
                     }
@@ -465,19 +488,35 @@ namespace ttns
             {
                 if (!(tree_iter->is_root()) && !(tree_iter->is_leaf()) )
                 {
-                    T size2 = tree_iter->parent().value();
-
-                    // iterate over all of the siblings of the node and calculate the product of their values.  If the
-                    // product of their values is less than the value stored at the current node we set the value at the
-                    // current node to their product.                  
-                    for (auto & topology_sibling: tree_iter->parent())
+                    T self_value = tree_iter->value();
+                    //check if bounds satisfied
+                    if (self_value != 0 && self_value > std::numeric_limits<T>::max() / self_value)
                     {
-                        size2 *= topology_sibling.value();
+                        // if there is an overflow we don't need to do anything
+                        continue;
                     }
-                    size2 /= tree_iter->value();
-                    if (size2 < tree_iter->value())
+                    T target = self_value * self_value;
+
+                    T size2 = 1;
+                    bool below_target = accumulate_product_below(size2, tree_iter->parent().value(), target);
+                    if (below_target)
                     {
-                        tree_iter->value() = size2;
+                        for (auto & topology_sibling: tree_iter->parent())
+                        {
+                            if (!accumulate_product_below(size2, topology_sibling.value(), target))
+                            {
+                                below_target = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (below_target)
+                    {
+                        size2 /= self_value;
+                        if (size2 < self_value)
+                        {
+                            tree_iter->value() = size2;
+                        }
                     }
                 }
             }

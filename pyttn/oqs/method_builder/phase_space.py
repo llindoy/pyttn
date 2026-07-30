@@ -13,11 +13,12 @@
 import abc
 from typing import Callable, Dict, List, Optional, Union
 
-from pyttn import boson_mode, fermion_mode, ntree, ntreeBuilder
+from pyttn import boson_mode, fermion_mode, ntree
 
+from ...ttns.sop.jordan_wigner import resolve_jordan_wigner_ordering
 from ...ttns.sop.labelled_SOP import lCSOP
 from ...ttns.sop.system_information import SystemInfo
-from ...ttns.topology import bond_dimension_inputs, build_interaction_graph, compute_tree_cut_metrics, propose_bond_dimensions
+from ...ttns.topology import propose_and_apply_bond_dimensions
 from ...ttns.ttns.topology_tree import TopoTree
 from ..baths.bath import BathSpec
 from ..topology import attach_bath_placeholders, build_joint_interaction_graph, propose_joint_topology, propose_system_topology
@@ -41,29 +42,80 @@ class BathPhaseSpaceMethodBuilder(MethodBuilder, metaclass=abc.ABCMeta):
     optionally override ``_build_trace_state`` (default: no trace state).
     """
 
-    def __init__(self, model, method: Union[str, Method, None] = None):
-        """:param method: Which of ``handled_methods`` this instance builds for; defaults to the first."""
+    def __init__(self, model, method: Union[str, Method, None] = None, multiset: bool = False):
+        """:param method: Which of ``handled_methods`` this instance builds for; defaults to the first.
+        :param multiset: Unused here - see :meth:`MethodBuilder.__init__`."""
         super().__init__(model)
         resolved = _normalise_method(method) if method is not None else self.handled_methods[0]
         if resolved not in self.handled_methods:
             raise ValueError(f"{type(self).__name__} does not support method '{resolved.value}'; expected one of {[m.value for m in self.handled_methods]}.")
         self.method = resolved
 
-    def build(self, method: Union[str, Method, None] = None, topology: Optional[TopoTree] = None, min_chi: int = 8, max_chi: int = 64, opdict=None, bath_placement: str = "attach", bath_weight: Optional[Callable[[BathSpec, SystemInfo], Dict[str, float]]] = None, jordan_wigner_ordering: Optional[Union[List[str], str]] = None, jordan_wigner_tol: float = 1e-15, **kwargs) -> BuildResult:
+    def build(self, method: Union[str, Method, None] = None, topology: Optional[TopoTree] = None, min_chi: int = 8, max_chi: int = 64, opdict=None, bath_placement: str = "attach", bath_weight: Optional[Callable[[BathSpec, SystemInfo], Dict[str, float]]] = None, jordan_wigner_ordering: Optional[Union[List[str], str]] = None, jordan_wigner_tol: float = 1e-15, backend: str = "blas", **kwargs) -> BuildResult:
         """Build the topology and generator to run dynamics under this method.
 
-        ``topology`` (TopoTree, optional): user-supplied system topology, proposed
-        automatically if omitted. ``bath_placement`` ({"attach","joint"}) and
-        ``bath_weight`` (callable ``(spec, sysinfo) -> {label: weight}``) control
-        automatic proposal. ``jordan_wigner_ordering`` (list[str] or "tree") is
-        required if the model has fermionic content. ``**kwargs`` forwarded to
-        :func:`propose_system_topology`/:func:`propose_joint_topology`.
+        :param topology: User-supplied system topology, proposed automatically if omitted
+        :type topology: TopoTree, optional
+        :param bath_placement: How to place bath modes in the topology
+        :type bath_placement: {"attach", "joint"}, optional
+        :param bath_weight: Callable (spec, sysinfo) -> {label: weight} controlling automatic proposal
+        :type bath_weight: Callable, optional
+        :param jordan_wigner_ordering: Fermionic ordering, required if the model has fermionic content
+        :type jordan_wigner_ordering: list[str] | str, optional
+        :param backend: Compute device this build's tensors target, recorded on the returned BuildResult
+        :type backend: {"blas", "cuda"}, optional
+        :param `**kwargs`: Forwarded to :func:`propose_system_topology`/:func:`propose_joint_topology`
+        :return: The built BuildResult
+        :rtype: BuildResult
         """
         if method is not None and _normalise_method(method) is not self.method:
             raise ValueError(f"{type(self).__name__} builds method '{self.method.value}'; got method='{method}'.")
 
         (topo_min, topo_max, H, merged_sysinfo, site_map, nmodes, system_modes_raw, raw_baths, bath_leaf_labels, has_fermionic, pinned_min, pinned_max) = self._build_topology_and_generator(topology, opdict, bath_placement, bath_weight, **kwargs)
-        return self._finalise_build(topo_min, topo_max, H, merged_sysinfo, site_map, nmodes, system_modes_raw, min_chi, max_chi, raw_baths, bath_leaf_labels, has_fermionic, jordan_wigner_ordering, jordan_wigner_tol, pinned_min=pinned_min, pinned_max=pinned_max)
+        return self._finalise_build(topo_min, topo_max, H, merged_sysinfo, site_map, nmodes, system_modes_raw, min_chi, max_chi, raw_baths, bath_leaf_labels, has_fermionic, jordan_wigner_ordering, jordan_wigner_tol, pinned_min=pinned_min, pinned_max=pinned_max, backend=backend)
+
+    def build_generator(self, previous: BuildResult, opdict=None, jordan_wigner_ordering: Optional[Union[List[str], str]] = None, jordan_wigner_tol: float = 1e-15) -> BuildResult:
+        """Recompile this builder's model's generator against a previous build's tree/site-map.
+
+        :param previous: The earlier BuildResult whose topology/site-map is reused
+        :type previous: BuildResult
+        :param opdict: Optional operator dictionary forwarded to the generator compile
+        :param jordan_wigner_ordering: Fermionic ordering, defaults to previous.jordan_wigner_ordering
+        :type jordan_wigner_ordering: list[str] | str, optional
+        :return: The recompiled BuildResult
+        :rtype: BuildResult
+        """
+        model = self.model
+        model.validate()
+        promoted, effective_system_info, effective_generator = self._effective_model()
+
+        ordering = previous.topology.leaf_order()
+        raw = previous.system_info.build_system_modes(ordering)
+        site_map = raw["primitive_label_to_index"]
+        nmodes = len(site_map)
+
+        raw_baths: Dict[str, object] = {}
+        bath_leaf_labels: Dict[str, List[str]] = {}
+        for spec in model.baths:
+            raw_bath = previous.baths.get(spec.tag)
+            if raw_bath is None:
+                raw_bath = self._build_raw_bath(spec)
+            raw_baths[spec.tag] = raw_bath
+
+            leaf_labels = previous.bath_leaf_labels.get(spec.tag)
+            if leaf_labels is None:
+                leaf_labels = [lx for lx in ordering if lx == spec.tag or lx.startswith(f"{spec.tag}_")]
+            bath_leaf_labels[spec.tag] = leaf_labels
+
+        H = self._compile_generator_with_baths(effective_generator, site_map, nmodes, model, raw_baths, bath_leaf_labels, opdict, effective_system_info, promoted)
+
+        resolved_jw_ordering = previous.jordan_wigner_ordering
+        if any(_is_fermionic(spec.bath) for spec in model.baths):
+            resolved_jw_ordering = self._resolve_jordan_wigner_ordering(jordan_wigner_ordering if jordan_wigner_ordering is not None else previous.jordan_wigner_ordering, ordering, previous.system_info)
+            index_to_label = {idx: label for label, idx in site_map.items()}
+            H = lCSOP(H, index_to_label).jordan_wigner(resolved_jw_ordering, previous.system_info, tol=jordan_wigner_tol).compile(site_map, nmodes)
+
+        return BuildResult(generator=H, system_modes=raw["system_modes"], topology=previous.topology, capacity=previous.capacity, site_map=site_map, baths=raw_baths, trace_state=previous.trace_state, jordan_wigner_ordering=resolved_jw_ordering, system_info=previous.system_info, backend=previous.backend, bath_leaf_labels=bath_leaf_labels)
 
     def _build_topology_and_generator(self, topology: Optional[TopoTree], opdict, bath_placement: str, bath_weight, **kwargs) -> tuple:
         """Propose topology, expand baths, and compile the generator - everything
@@ -124,18 +176,12 @@ class BathPhaseSpaceMethodBuilder(MethodBuilder, metaclass=abc.ABCMeta):
         site_map = raw["primitive_label_to_index"]
         nmodes = len(site_map)
 
-        H = effective_generator.compile(site_map, nmodes)
-
-        for spec in model.baths:
-            raw_bath = raw_baths[spec.tag]
-            prim_labels = self._bath_primitive_labels(raw_bath, bath_leaf_labels[spec.tag])
-            binds = [site_map[lx] for lx in prim_labels]
-            H = self._add_system_bath(H, spec, raw_bath, binds, site_map, nmodes, opdict, effective_system_info, promoted)
+        H = self._compile_generator_with_baths(effective_generator, site_map, nmodes, model, raw_baths, bath_leaf_labels, opdict, effective_system_info, promoted)
 
         has_fermionic = any(_is_fermionic(spec.bath) for spec in model.baths)
         return topo_min, topo_max, H, merged_sysinfo, site_map, nmodes, raw["system_modes"], raw_baths, bath_leaf_labels, has_fermionic, pinned_min, pinned_max
 
-    def _finalise_build(self, topo_min: TopoTree, topo_max: TopoTree, H, merged_sysinfo: SystemInfo, site_map: Dict[str, int], nmodes: int, system_modes_raw, min_chi: int, max_chi: int, raw_baths: Dict[str, object], bath_leaf_labels: Dict[str, List[str]], has_fermionic: bool, jordan_wigner_ordering, jordan_wigner_tol: float, pinned_min: Optional[set] = None, pinned_max: Optional[set] = None, hilbert_sysinfo: Optional[SystemInfo] = None) -> BuildResult:
+    def _finalise_build(self, topo_min: TopoTree, topo_max: TopoTree, H, merged_sysinfo: SystemInfo, site_map: Dict[str, int], nmodes: int, system_modes_raw, min_chi: int, max_chi: int, raw_baths: Dict[str, object], bath_leaf_labels: Dict[str, List[str]], has_fermionic: bool, jordan_wigner_ordering, jordan_wigner_tol: float, pinned_min: Optional[set] = None, pinned_max: Optional[set] = None, hilbert_sysinfo: Optional[SystemInfo] = None, backend: str = "blas") -> BuildResult:
         """Shared tail: bond-dimension proposal, sanitise, trace state, JW transform, BuildResult.
 
         Reused as-is by every family, however the tree/generator were built.
@@ -146,36 +192,17 @@ class BathPhaseSpaceMethodBuilder(MethodBuilder, metaclass=abc.ABCMeta):
         pinned_min = pinned_min or set()
         pinned_max = pinned_max or set()
 
-        # bond_dimension_inputs/compute_tree_cut_metrics key physical leaves by
-        # the raw `.value` on each tree leaf, which is overloaded elsewhere
-        # (e.g. local Hilbert space dimension) - reassigned to fresh unique
-        # indices here, then leaves get their real local dimension back via
-        # _set_system_node_values below.
-        index_to_label = {idx: label for label, idx in site_map.items()}
-        full_graph = build_interaction_graph(lCSOP(H, index_to_label), merged_sysinfo)
+        propose_and_apply_bond_dimensions(topo_min, topo_max, merged_sysinfo, H, site_map, min_chi, max_chi, pinned_min=pinned_min, pinned_max=pinned_max)
 
-        for i, path in enumerate(topo_min.tree.leaf_indices()):
-            topo_min.tree.at(path).value = i
-        M, local_dims = bond_dimension_inputs(topo_min, merged_sysinfo, full_graph)
-        metrics = compute_tree_cut_metrics(topo_min.tree, M, local_dims)
-        bond_dims = propose_bond_dimensions(metrics, min_chi=min_chi, max_chi=max_chi)
-
-        self._set_system_node_values(topo_min, merged_sysinfo, bond_dims, "min_chi", skip_paths=pinned_min)
-        self._set_system_node_values(topo_max, merged_sysinfo, bond_dims, "max_chi", skip_paths=pinned_max)
-
-        # bond dimensions were proposed per-cut independently, so clamp them
-        # back down to a valid TTN structure.
-        ntreeBuilder.sanitise(topo_min.tree)
-        ntreeBuilder.sanitise(topo_max.tree)
-
-        trace_state = self._build_trace_state(topo_min, raw_baths, bath_leaf_labels, hilbert_sysinfo)
+        trace_state = self._build_trace_state(topo_min, raw_baths, bath_leaf_labels, hilbert_sysinfo, backend=backend)
 
         resolved_jw_ordering = None
         if has_fermionic:
             resolved_jw_ordering = self._resolve_jordan_wigner_ordering(jordan_wigner_ordering, topo_min.leaf_order(), merged_sysinfo)
+            index_to_label = {idx: label for label, idx in site_map.items()}
             H = lCSOP(H, index_to_label).jordan_wigner(resolved_jw_ordering, merged_sysinfo, tol=jordan_wigner_tol).compile(site_map, nmodes)
 
-        return BuildResult(generator=H, system_modes=system_modes_raw, topology=topo_min, capacity=topo_max, site_map=site_map, baths=raw_baths, trace_state=trace_state, jordan_wigner_ordering=resolved_jw_ordering, system_info=merged_sysinfo)
+        return BuildResult(generator=H, system_modes=system_modes_raw, topology=topo_min, capacity=topo_max, site_map=site_map, baths=raw_baths, trace_state=trace_state, jordan_wigner_ordering=resolved_jw_ordering, system_info=merged_sysinfo, backend=backend, bath_leaf_labels=bath_leaf_labels)
 
     # -- hooks concrete families implement --------------------------------
 
@@ -204,41 +231,13 @@ class BathPhaseSpaceMethodBuilder(MethodBuilder, metaclass=abc.ABCMeta):
     def _bath_primitive_dims(self, raw_bath) -> List[int]:
         """Local Hilbert space dimension of each raw primitive mode, in raw mode order."""
 
-    def _build_trace_state(self, topo_min: TopoTree, raw_baths: Dict[str, object], bath_leaf_labels: Dict[str, List[str]], hilbert_sysinfo: Optional[SystemInfo] = None):
+    def _build_trace_state(self, topo_min: TopoTree, raw_baths: Dict[str, object], bath_leaf_labels: Dict[str, List[str]], hilbert_sysinfo: Optional[SystemInfo] = None, backend: str = "blas"):
         """Rank-1 identity/trace state for Tr[op rho] evaluation. None for Hilbert-space methods."""
         return None
 
     # -- shared helpers, identical across every family ---------------------
 
-    @staticmethod
-    def _resolve_jordan_wigner_ordering(jordan_wigner_ordering, tree_leaf_order: List[str], sysinfo: Optional[SystemInfo] = None) -> List[str]:
-        if jordan_wigner_ordering is None:
-            raise ValueError("This model has fermionic content; jordan_wigner_ordering=[...] must be supplied (or 'tree' to reuse the topology's own leaf order). Automatic ordering estimation is not yet implemented - pass jordan_wigner_ordering='auto' to see the reserved error for that path.")
-        if jordan_wigner_ordering == "tree":
-            # A tree leaf's label may be a composite housing several primitives sharing
-            # one physical leaf - a Liouville-promoted composite gains a "~" tilde
-            # primitive alongside its original, and a multi-primitive bath composite
-            # (e.g. pseudomode's i1/i2 pair) houses several sub-primitives - either way,
-            # every primitive needs its own JW position, in the composite's own order.
-            ordering = []
-            for label in tree_leaf_order:
-                if sysinfo is not None and label in sysinfo:
-                    ordering.extend(sysinfo.primitive_labels(label))
-                else:
-                    ordering.append(label)
-            return ordering
-        if jordan_wigner_ordering == "auto":
-            raise NotImplementedError("Automatic Jordan-Wigner ordering estimation is not yet implemented; pass an explicit ordering list, or 'tree' to reuse the topology leaf order.")
-        return list(jordan_wigner_ordering)
-
-    @staticmethod
-    def _collapse_bond_dimensions(tree):
-        """Deep copy of tree with every non-leaf bond dimension set to 1."""
-        collapsed = ntree(tree)
-        for node in collapsed.dfs():
-            if not node.is_leaf():
-                node.value = 1
-        return collapsed
+    _resolve_jordan_wigner_ordering = staticmethod(resolve_jordan_wigner_ordering)
 
     def _expand_bath(self, topology: TopoTree, tag: str, raw_bath, degree: int, chi: int, lhd, labels: Optional[List[str]] = None) -> tuple:
         """Replace a bath's placeholder leaf in ``topology`` with its expanded tree."""
@@ -272,21 +271,20 @@ class BathPhaseSpaceMethodBuilder(MethodBuilder, metaclass=abc.ABCMeta):
         walk(node, root_path)
         return paths
 
-    def _set_system_node_values(self, topology: TopoTree, sysinfo: SystemInfo, bond_dims: dict, key: str, skip_paths: Optional[set] = None) -> None:
-        skip_paths = skip_paths or set()
-        leaf_paths = topology.leaf_paths()
-        path_to_label = {tuple(p): lx for lx, p in leaf_paths.items()}
-        for node in topology.tree.dfs():
-            path = tuple(node.index())
-            if node.is_leaf():
-                label = path_to_label.get(path)
-                if label is not None and label in sysinfo:
-                    node.value = sysinfo.local_dim(label)
-                continue
-            if path in skip_paths:
-                continue
-            if path in bond_dims:
-                node.value = bond_dims[path][key]
+    def _compile_generator_with_baths(self, effective_generator, site_map: Dict[str, int], nmodes: int, model, raw_baths: Dict[str, object], bath_leaf_labels: Dict[str, List[str]], opdict, effective_system_info: SystemInfo, promoted: bool):
+        """Compile effective_generator and attach every bath's system-bath (and internal) terms.
+
+        Shared by :meth:`_build_topology_and_generator` (fresh topology) and :meth:`build_generator`
+        (reusing a previous build's topology/site-map) - only how ``raw_baths``/``bath_leaf_labels``
+        were obtained differs between the two callers.
+        """
+        H = effective_generator.compile(site_map, nmodes)
+        for spec in model.baths:
+            raw_bath = raw_baths[spec.tag]
+            prim_labels = self._bath_primitive_labels(raw_bath, bath_leaf_labels[spec.tag])
+            binds = [site_map[lx] for lx in prim_labels]
+            H = self._add_system_bath(H, spec, raw_bath, binds, site_map, nmodes, opdict, effective_system_info, promoted)
+        return H
 
     def _bath_primitive_labels(self, raw_bath, leaf_labels: List[str]) -> List[str]:
         """Flatten a bath's leaf labels into per-primitive labels, in raw mode order."""

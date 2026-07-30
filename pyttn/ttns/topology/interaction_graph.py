@@ -177,6 +177,12 @@ def build_interaction_graph(op: lCSOP, sysinfo : SystemInfo, store_term_data : b
 
     G = InteractionGraph()
 
+    # ensure every composite mode gets a node, even ones with no operator acting on them at
+    # all (interaction_terms only yields modes that actually appear in some term) - otherwise
+    # such a mode is silently dropped from the graph/topology entirely.
+    for c in sysinfo.composite_labels():
+        G.add_node(c)
+
     for comps, w, coeff, term in interaction_terms(op, sysinfo):
         for c in comps:
             G.add_node(c)

@@ -192,6 +192,9 @@ namespace ttns
                     CALL_AND_HANDLE(sop_ttn_contraction_branch(op, a, b, include_constant, Op.Eshift(), coeff), "Failed to perform branch contraction.")
                 }
             }
+
+            //force orthogonalisation after the contraction
+            CALL_AND_HANDLE(B.orthogonalise(true), "Failed to orthogonalise ttn after sop ttn contraction.");
         }
 
         static inline void sop_ttn_contraction_zip_up(const sop_type &Op, const ttn_type &A, ttn_type &B, T coeff = T(1.0), real_type tol = real_type(0), size_type nchi = 0, real_type cutoff = real_type(1e-12))
@@ -221,6 +224,9 @@ namespace ttns
                     CALL_AND_HANDLE(sop_ttn_contraction_branch(op, a, b, include_constant, Op.Eshift(), coeff), "Failed to perform branch contraction.")
                 }
             }
+
+            //force orthogonalisation after contraction
+            CALL_AND_HANDLE(B.orthogonalise(true), "Failed to orthogonalise ttn after sop ttn contraction.");
         }
 
     protected:

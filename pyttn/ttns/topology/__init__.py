@@ -27,6 +27,8 @@ from .topology_proposal import (
     join_disconnected_components,
     propose_topology_from_graph,
 )
+from .bond_dimensions import collapse_bond_dimensions, set_system_node_values, propose_and_apply_bond_dimensions, apply_fixed_bond_dimension
+from .generator_topology import propose_topology_for_generator
 __all__ = [
     "NodeSumSetter",
     "NodeIncrementSetter",
@@ -53,4 +55,9 @@ __all__ = [
     "build_topology_tree",
     "join_disconnected_components",
     "propose_topology_from_graph",
+    "collapse_bond_dimensions",
+    "set_system_node_values",
+    "propose_and_apply_bond_dimensions",
+    "apply_fixed_bond_dimension",
+    "propose_topology_for_generator",
 ]

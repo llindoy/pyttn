@@ -47,6 +47,7 @@ namespace ttns
             size_t nadd = add_Eshift ? 1 : 0;
 
             buffer.reset_result_buffer(tid, opsum_nthreads, v.shape(0), v.shape(1));
+            buffer.reset_temp_buffers(tid, opsum_nthreads, v.shape(0), v.shape(1));
 
 #ifdef USE_OPENMP
             #pragma omp parallel for num_threads(opsum_nthreads) default(shared) schedule(static)
@@ -57,12 +58,10 @@ namespace ttns
                 size_t ti = omp_get_thread_num()+ tid*opsum_nthreads;
 #else
                 size_t ti = tid*opsum_nthreads;
-#endif                
+#endif
                 auto &t1 = buffer.temp[ti];
                 auto &t2 = buffer.temp2[ti];
                 auto &rb = buffer.res[ti];
-                t1.resize(v.shape(0), v.shape(1));
-                t2.resize(v.shape(0), v.shape(1));
 
                 if (add_Eshift && indx == 0)
                 {
@@ -114,6 +113,7 @@ namespace ttns
             size_t nadd = add_Eshift ? 1 : 0;
 
             buffer.reset_result_buffer(tid, opsum_nthreads, v.shape(0), v.shape(1));
+            buffer.reset_temp_buffers(tid, opsum_nthreads, v.shape(0), v.shape(1));
 
 #ifdef USE_OPENMP
             #pragma omp parallel for num_threads(opsum_nthreads) default(shared) schedule(static)
@@ -129,9 +129,6 @@ namespace ttns
                 auto &t1 = buffer.temp[ti];
                 auto &t2 = buffer.temp2[ti];
                 auto &rb = buffer.res[ti];
-
-                t1.resize(v.shape(0), v.shape(1));
-                t2.resize(v.shape(0), v.shape(1));
 
                 if (add_Eshift && indx == 0)
                 {
@@ -200,6 +197,7 @@ namespace ttns
                 size_t nadd = add_Eshift ? 1 : 0;
 
                 buffer.reset_result_buffer(tid, opsum_nthreads, v.shape(0), v.shape(1));
+                buffer.reset_temp_buffers(tid, opsum_nthreads, v.shape(0), v.shape(1));
 
 #ifdef USE_OPENMP
                  #pragma omp parallel for num_threads(opsum_nthreads) default(shared)  schedule(static)
@@ -214,9 +212,6 @@ namespace ttns
                     auto &t1 = buffer.temp[ti];
                     auto &t2 = buffer.temp2[ti];
                     auto &rb = buffer.res[ti];
-
-                    t1.resize(v.shape(0), v.shape(1));
-                    t2.resize(v.shape(0), v.shape(1));
 
                     if (add_Eshift && indx == 0)
                     {
@@ -300,6 +295,7 @@ namespace ttns
                 size_t nadd = add_Eshift ? 1 : 0;
 
                 buffer.reset_result_buffer(tid, opsum_nthreads, v.shape(0), v.shape(1));
+                buffer.reset_temp_buffers(tid, opsum_nthreads, v.shape(0), v.shape(1));
 #ifdef USE_OPENMP
                 #pragma omp parallel for num_threads(opsum_nthreads) default(shared) schedule(static)
 #endif
@@ -309,12 +305,10 @@ namespace ttns
                     size_t ti = omp_get_thread_num()+ tid*opsum_nthreads;
 #else
                     size_t ti = tid*opsum_nthreads;
-#endif              
+#endif
                     auto &t1 = buffer.temp[ti];
                     auto &t2 = buffer.temp2[ti];
                     auto &rb = buffer.res[ti];
-                    t1.resize(v.shape(0), v.shape(1));
-                    t2.resize(v.shape(0), v.shape(1));
 
                     if (add_Eshift && indx == 0)
                     {
@@ -413,6 +407,7 @@ namespace ttns
             size_t nadd = add_Eshift ? 1 : 0;
 
             buffer.reset_result_buffer(tid, opsum_nthreads, v.shape(0), v.shape(1));
+            buffer.reset_branch_buffers(tid, opsum_nthreads, v.shape(0), v.shape(1));
 #ifdef USE_OPENMP
             #pragma omp parallel for num_threads(opsum_nthreads) default(shared) schedule(static)
 #endif
@@ -422,15 +417,11 @@ namespace ttns
                 size_t ti = omp_get_thread_num()+ tid*opsum_nthreads;
 #else
                 size_t ti = tid*opsum_nthreads;
-#endif                
+#endif
                 auto &t1 = buffer.HA[ti];
                 auto &t2 = buffer.temp[ti];
                 auto &t3 = buffer.temp2[ti];
                 auto &rb = buffer.res[ti];
-
-                t1.resize(v.shape(0), v.shape(1));
-                t2.resize(v.shape(0), v.shape(1));
-                t3.resize(v.shape(0), v.shape(1));
 
                 if (add_Eshift && indx == 0)
                 {
@@ -506,6 +497,7 @@ namespace ttns
             size_t nadd = add_Eshift ? 1 : 0;
 
             buffer.reset_result_buffer(tid, opsum_nthreads, v.shape(0), v.shape(1));
+            buffer.reset_branch_buffers(tid, opsum_nthreads, v.shape(0), v.shape(1));
 
 #ifdef USE_OPENMP
             #pragma omp parallel for num_threads(opsum_nthreads) default(shared) schedule(static)
@@ -522,10 +514,6 @@ namespace ttns
                 auto &t2 = buffer.temp[ti];
                 auto &t3 = buffer.temp2[ti];
                 auto &rb = buffer.res[ti];
-
-                t1.resize(v.shape(0), v.shape(1));
-                t2.resize(v.shape(0), v.shape(1));
-                t3.resize(v.shape(0), v.shape(1));
 
                 if (add_Eshift && indx == 0)
                 {
@@ -781,7 +769,7 @@ namespace ttns
 #endif
                     for (size_t row = 0; row < v.size(); ++row)
                     {
-                        res[row] *= 0.0;
+                        res[row].fill_zeros();
 #ifdef USE_OPENMP
                         size_t tid = omp_get_thread_num();
 #else
@@ -856,7 +844,7 @@ namespace ttns
                         size_t tid = 0;
 #endif
 
-                        res[row] *= 0.0;
+                        res[row].fill_zeros();
                         for (size_t ci = 0; ci < cinf[row].size(); ++ci)
                         {
                             size_t col = cinf[row][ci].col();
@@ -926,7 +914,7 @@ namespace ttns
                         size_t tid = 0;
 #endif
 
-                        res[row] *= 0.0;
+                        res[row].fill_zeros();
                         for (size_t ci = 0; ci < cinf[row].size(); ++ci)
                         {
                             size_t col = cinf[row][ci].col();

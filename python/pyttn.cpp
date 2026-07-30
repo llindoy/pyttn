@@ -227,6 +227,7 @@ PYBIND11_MODULE(ttnpp, m)
 #ifdef PYTTN_BUILD_CUDA
     initialise_matrix_element_cuda(m_cuda);
     initialise_rdm_cuda(m_cuda);
+    initialise_ttndo_trace_cuda(m_cuda);
 #endif
 
     initialise_site_operators(m_ops);

@@ -67,6 +67,10 @@ from .method_builder import (
     Method,
     MethodBuilder,
     PseudomodeMethodBuilder,
+    MultisetHamiltonianBathMethodBuilder,
+    MultisetHEOMMethodBuilder,
+    MultisetPseudomodeMethodBuilder,
+    MultisetLiouvilleUnitaryMethodBuilder,
 )
 from .topology import (
     attach_bath_placeholders,
@@ -126,6 +130,10 @@ __all__: list[str] = [
     "PseudomodeMethodBuilder",
     "LiouvilleUnitaryMethodBuilder",
     "InfluenceFunctionalMethodBuilder",
+    "MultisetHamiltonianBathMethodBuilder",
+    "MultisetHEOMMethodBuilder",
+    "MultisetPseudomodeMethodBuilder",
+    "MultisetLiouvilleUnitaryMethodBuilder",
     "Method",
     "BuildResult",
     "propose_system_topology",

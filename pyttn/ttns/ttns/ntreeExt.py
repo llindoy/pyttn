@@ -17,6 +17,8 @@ from pyttn.ttnpp import ntreeBuilder as _ntreeBuilder
 from abc import ABCMeta, abstractmethod
 from typing import Callable, Iterator, Optional, Union
 
+import numpy as np
+
 class ntreeNode(metaclass=ABCMeta):
     """A class for handling nodes in an ntree object"""
 
@@ -576,6 +578,8 @@ class ntreeBuilder:
         :return: A balanced tree with the structure determined by the users inputs
         :rtype: ntree
         """
+        if isinstance(lhd, np.ndarray):
+            lhd = lhd.tolist()
         if isinstance(lhd, (int, list)):
             return _ntreeBuilder.mlmctdh_tree(dims, degree, chi, lhd)
         else:
@@ -616,6 +620,8 @@ class ntreeBuilder:
             at the leaves of the tree defining a local basis transformation. This argument is only used if lhd is None defaults to True
         :type include_local_basis_transformation: Optional[bool]
         """
+        if isinstance(lhd, np.ndarray):
+            lhd = lhd.tolist()
         if isinstance(lhd, (int, list)):
             _ntreeBuilder.mlmctdh_subtree(node, dims, degree, chi, lhd)
         else:

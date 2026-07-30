@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-from .sSOPExt import OPBase, sOP, sSOP, sNBO
+from .sSOPExt import OPBase, sOP, sSOP, sNBO, coeff
 from .SOPExt import SOP
 from .system_information import SystemInfo
 
@@ -257,17 +257,22 @@ class lSOP:
 
 
 
-    def __add__(self, other : Union["lSOP", "lCSOP"]) -> "lSOP":
+    def __add__(self, other : Union["lSOP", "lCSOP", int, float, complex, "coeff"]) -> "lSOP":
         """
-        Add two labelled operator expressions.
+        Add two labelled operator expressions, or add a scalar/coeff (a mode-free constant term).
         The site-label mappings of both operators are merged and the underlying symbolic expressions are combined.
         If ``other`` is an ``lCSOP`` object, it is first expanded into its symbolic representation.
 
-        :param other: Operator to add
-        :type other: lSOP or lCSOP
+        :param other: Operator, scalar, or coeff to add
+        :type other: lSOP, lCSOP, int, float, complex, or coeff
         :return: Sum of the two labelled operators
         :rtype: lSOP
         """
+        if np.isscalar(other) or isinstance(other, coeff):
+            expr = copy.deepcopy(self._expr)
+            expr += other
+            return lSOP(expr, self.index_to_label.copy())
+
         # deferred import - see note in to_lCSOP()
         from .labelled_SOP import lCSOP
 
@@ -284,6 +289,19 @@ class lSOP:
 
         return lSOP(expr, idx_to_label)
 
+    def __radd__(self, other : Union[int, float, complex, "coeff"]) -> "lSOP":
+        """
+        Add this labelled operator to a scalar/coeff (right-hand add).
+
+        :param other: Scalar or coeff to add
+        :type other: int, float, complex, or coeff
+        :return: Sum of the scalar/coeff and this operator
+        :rtype: lSOP
+        """
+        if np.isscalar(other) or isinstance(other, coeff):
+            return self + other
+        return NotImplemented
+
     def __iadd__(self, other : Union["lSOP", "lCSOP"]) -> "lSOP":
         """
         Add another labelled operator in-place.
@@ -298,16 +316,33 @@ class lSOP:
         self.index_to_label = tmp.index_to_label
         return self
 
-    def __sub__(self, other : Union["lSOP", "lCSOP"]) -> "lSOP":
+    def __sub__(self, other : Union["lSOP", "lCSOP", int, float, complex, "coeff"]) -> "lSOP":
         """
-        Subtract another labelled operator.
+        Subtract another labelled operator, or a scalar/coeff, from this operator.
 
-        :param other: Operator to subtract
-        :type other: lSOP or lCSOP
+        :param other: Operator, scalar, or coeff to subtract
+        :type other: lSOP, lCSOP, int, float, complex, or coeff
         :return: Difference of the two operators
         :rtype: lSOP
         """
+        if np.isscalar(other) or isinstance(other, coeff):
+            expr = copy.deepcopy(self._expr)
+            expr -= other
+            return lSOP(expr, self.index_to_label.copy())
         return self + (-other)
+
+    def __rsub__(self, other : Union[int, float, complex, "coeff"]) -> "lSOP":
+        """
+        Subtract this labelled operator from a scalar/coeff (right-hand subtract).
+
+        :param other: Scalar or coeff to subtract this operator from
+        :type other: int, float, complex, or coeff
+        :return: Difference of the scalar/coeff and this operator
+        :rtype: lSOP
+        """
+        if np.isscalar(other) or isinstance(other, coeff):
+            return (-self) + other
+        return NotImplemented
 
     def __isub__(self, other : Union["lSOP", "lCSOP"]) -> "lSOP":
         """
@@ -371,6 +406,24 @@ class lSOP:
         if not np.isscalar(other):
             return NotImplemented
         return self * (1.0 / other)
+
+    def __pow__(self, n: int) -> "lSOP":
+        """
+        Raise this operator to a positive integer power via repeated operator products.
+
+        :param n: The (positive integer) power
+        :type n: int
+        :return: This operator raised to the n-th power
+        :rtype: lSOP
+        """
+        if not isinstance(n, (int, np.integer)) or isinstance(n, bool):
+            return NotImplemented
+        if n < 1:
+            raise ValueError(f"Integer power must be a positive integer, got {n}.")
+        result = self
+        for _ in range(n - 1):
+            result = result @ self
+        return result
 
     def __matmul__(self, other : "lSOP") -> "lSOP":
         """

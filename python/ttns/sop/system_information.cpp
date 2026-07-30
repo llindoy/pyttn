@@ -177,7 +177,7 @@ void initialise_system_info(py::module &m)
             :returns: The number of primitive modes in the composite mode
             :rtype: int
         )mydelim")
-        .def("__getitem__", static_cast<primitive_mode_data &(mode_data::*)(size_t)>(&mode_data::operator[]), py::return_value_policy::reference,
+        .def("__getitem__", static_cast<primitive_mode_data &(mode_data::*)(size_t)>(&mode_data::operator[]), py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
                 :param i: The index of the mode to access
                 :type i: int
@@ -474,7 +474,7 @@ void initialise_system_info(py::module &m)
             :returns: The number of composite modes in the system
             :rtype: int
         )mydelim")
-        .def("__getitem__", static_cast<mode_data &(system_modes::*)(size_t)>(&system_modes::operator[]), py::return_value_policy::reference,
+        .def("__getitem__", static_cast<mode_data &(system_modes::*)(size_t)>(&system_modes::operator[]), py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
                 :Parameters:    - **i** (int) - The index of the mode to access
 
@@ -522,7 +522,7 @@ void initialise_system_info(py::module &m)
                 :Returns:       The local Hilbert space dimensions of each mode of the system
                 :Return Type:   list(int)
         )mydelim")
-        .def("mode", static_cast<const mode_data &(system_modes::*)(size_t) const>(&system_modes::mode), py::return_value_policy::reference,
+        .def("mode", static_cast<const mode_data &(system_modes::*)(size_t) const>(&system_modes::mode), py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
                 Returns a reference to the mode_data object at position i
 
@@ -531,7 +531,7 @@ void initialise_system_info(py::module &m)
                 :Returns:       A reference to the mode_data object in location i
                 :Return Type:   :class:`mode_data`
         )mydelim")
-        .def("primitive_mode", static_cast<const primitive_mode_data &(system_modes::*)(size_t) const>(&system_modes::primitive_mode), py::return_value_policy::reference,
+        .def("primitive_mode", static_cast<const primitive_mode_data &(system_modes::*)(size_t) const>(&system_modes::primitive_mode), py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
                 Returns a reference to the ith primitive_mode_data object in the system
 

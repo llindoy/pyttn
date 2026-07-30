@@ -16,21 +16,21 @@ import time
 
 import numpy as np
 
-from pyttn import dmrg, matrix_element, sop_operator, tdvp
+from pyttn import dmrg, matrix_element, tdvp
 from pyttn.ttns.sop import lCSOP, lSOP
+from pyttn.ttns.operators.build import build_operator
 
 from .observable import Observable
 from .results import ResultsBuffer
 
 
-def _compiled_observable(obs: Observable, A, system_modes, site_map: Optional[Dict[str, int]]) -> Observable:
-    """Compile a labelled observable operator if required. Returns ``obs`` unchanged unless its operator is an ``lSOP``/``lCSOP``, in which case it is compiled against ``site_map`` and ``system_modes``.
-    """
+def _compiled_observable(obs: Observable, A, system_modes, site_map: Optional[Dict[str, int]], backend: str) -> Observable:
+    """Compile obs's operator if it is a labelled lSOP/lCSOP, otherwise return obs unchanged."""
     if not isinstance(obs.op, (lSOP, lCSOP)):
         return obs
     if site_map is None or system_modes is None:
         raise ValueError(f"Observable '{obs.label}' has a labelled (lSOP/lCSOP) operator, but no site_map/system_modes was given to compile it - pass site_map=... and system_modes=... (e.g. result.site_map/result.system_modes from a MethodBuilder.build(...) call) to the Simulation constructor.")
-    compiled = sop_operator(obs.op.compile(site_map, len(site_map)), A, system_modes)
+    compiled = build_operator(obs.op, system_modes, site_map=site_map, nmodes=len(site_map), A=A, backend=backend)
     return Observable(obs.label, op=compiled, mode=obs.mode)
 
 
@@ -104,18 +104,21 @@ class Simulation(ABC):
     :type nrecords: int
     :param dtype: The dtype used for the observable columns of the results buffer
     :type dtype: type, optional
+    :param backend: Compute backend ({"blas","cuda"}) used to compile labelled observable operators; defaults to ``A.backend()``
+    :type backend: str, optional
     """
 
-    def __init__(self, A, H, integrator=None, expansion: str = "onesite", integrator_kwargs: Optional[dict] = None, 
-                 mel=None, observables: Optional[Sequence[Observable]] = None, reference_states: Optional[Sequence] = None, 
-                 system_modes=None, site_map: Optional[Dict[str, int]] = None, extra_labels: Optional[Sequence[str]] = None, 
-                 nrecords: int = 1, dtype=np.complex128,
+    def __init__(self, A, H, integrator=None, expansion: str = "onesite", integrator_kwargs: Optional[dict] = None,
+                 mel=None, observables: Optional[Sequence[Observable]] = None, reference_states: Optional[Sequence] = None,
+                 system_modes=None, site_map: Optional[Dict[str, int]] = None, extra_labels: Optional[Sequence[str]] = None,
+                 nrecords: int = 1, dtype=np.complex128, backend: Optional[str] = None,
     ):
         self.A = A
         self.H = H
         self.integrator = integrator if integrator is not None else self._build_integrator(A, H, expansion, **(integrator_kwargs or {}))
         self.mel = mel if mel is not None else matrix_element(A)
-        self.observables: List[Observable] = [_compiled_observable(obs, A, system_modes, site_map) for obs in (observables or [])]
+        self.backend = backend if backend is not None else A.backend()
+        self.observables: List[Observable] = [_compiled_observable(obs, A, system_modes, site_map, self.backend) for obs in (observables or [])]
         self.reference_states = _normalise_states(reference_states)
 
         labels = [obs.label for obs in self.observables] + list(extra_labels or [])
@@ -215,16 +218,16 @@ class TDVPSimulation(Simulation):
     :type initial_ramp_scale: float, optional
     """
 
-    def __init__(self, A, H, dt: float, nstep: int, coefficient: Union[float, complex] = -1.0j, stride: int = 1, 
-                integrator=None, expansion: str = "onesite", integrator_kwargs: Optional[dict] = None, mel=None, 
-                observables: Optional[Sequence[Observable]] = None, reference_states: Optional[Sequence] = None, 
-                system_modes=None, site_map: Optional[Dict[str, int]] = None, dtype=np.complex128, output_file: Optional[str] = None, 
-                output_stride: int = 10, checkpoint_file: Optional[str] = None, checkpoint_stride: Optional[int] = None, 
-                initial_ramp_steps: int = 5, initial_ramp_scale: float = 1e-5,
+    def __init__(self, A, H, dt: float, nstep: int, coefficient: Union[float, complex] = -1.0j, stride: int = 1,
+                integrator=None, expansion: str = "onesite", integrator_kwargs: Optional[dict] = None, mel=None,
+                observables: Optional[Sequence[Observable]] = None, reference_states: Optional[Sequence] = None,
+                system_modes=None, site_map: Optional[Dict[str, int]] = None, dtype=np.complex128, output_file: Optional[str] = None,
+                output_stride: int = 10, checkpoint_file: Optional[str] = None, checkpoint_stride: Optional[int] = None,
+                initial_ramp_steps: int = 5, initial_ramp_scale: float = 1e-5, backend: Optional[str] = None,
     ):
-        super().__init__(A, H, integrator=integrator, expansion=expansion, integrator_kwargs=integrator_kwargs, mel=mel, 
-                         observables=observables, reference_states=reference_states, system_modes=system_modes, site_map=site_map, 
-                         nrecords=nstep // stride + 1, dtype=dtype,
+        super().__init__(A, H, integrator=integrator, expansion=expansion, integrator_kwargs=integrator_kwargs, mel=mel,
+                         observables=observables, reference_states=reference_states, system_modes=system_modes, site_map=site_map,
+                         nrecords=nstep // stride + 1, dtype=dtype, backend=backend,
         )
         self.integrator.dt = dt
         self.integrator.coefficient = coefficient
@@ -295,15 +298,15 @@ class DMRGSimulation(Simulation):
     :type checkpoint_stride: int, optional
     """
 
-    def __init__(self, A, H, nsweep: int, energy_tol: Optional[float] = None, integrator=None, expansion: str = "onesite", 
-                 integrator_kwargs: Optional[dict] = None, mel=None, observables: Optional[Sequence[Observable]] = None, 
-                 reference_states: Optional[Sequence] = None, system_modes=None, site_map: Optional[Dict[str, int]] = None, 
-                 dtype=np.complex128, output_file: Optional[str] = None, output_stride: int = 10, checkpoint_file: Optional[str] = None, 
-                 checkpoint_stride: Optional[int] = None,
+    def __init__(self, A, H, nsweep: int, energy_tol: Optional[float] = None, integrator=None, expansion: str = "onesite",
+                 integrator_kwargs: Optional[dict] = None, mel=None, observables: Optional[Sequence[Observable]] = None,
+                 reference_states: Optional[Sequence] = None, system_modes=None, site_map: Optional[Dict[str, int]] = None,
+                 dtype=np.complex128, output_file: Optional[str] = None, output_stride: int = 10, checkpoint_file: Optional[str] = None,
+                 checkpoint_stride: Optional[int] = None, backend: Optional[str] = None,
     ):
-        super().__init__(A, H, integrator=integrator, expansion=expansion, integrator_kwargs=integrator_kwargs, mel=mel, 
-                         observables=observables, reference_states=reference_states, system_modes=system_modes, site_map=site_map, 
-                         extra_labels=["E"], nrecords=nsweep, dtype=dtype,
+        super().__init__(A, H, integrator=integrator, expansion=expansion, integrator_kwargs=integrator_kwargs, mel=mel,
+                         observables=observables, reference_states=reference_states, system_modes=system_modes, site_map=site_map,
+                         extra_labels=["E"], nrecords=nsweep, dtype=dtype, backend=backend,
         )
 
         self.nsweep = nsweep

@@ -13,6 +13,7 @@
  */
 
 #include "sSOP.hpp"
+#include "SOP.hpp"
 #include "../../pyttn_typedef.hpp"
 #include "../../common_bindings.hpp"
 #include "common_bindings.hpp"
@@ -77,8 +78,8 @@ namespace python_bindings
             .def("__str__", [](const coef &o){std::ostringstream oss; oss << o; return oss.str(); });
 
         bind_mul_div_sop<real_type>(cls);
-        bind_all<bind_add, coef, coef, coeff<other_type>, real_type, complex_type>(cls);
-        bind_all<bind_sub, coef, coef, coeff<other_type>, real_type, complex_type>(cls);
+        bind_all<bind_add, coef, coef, coeff<other_type>, real_type, complex_type, sOP, sPOP, sNBO<real_type>, sNBO<complex_type>, sSOP<real_type>, sSOP<complex_type>, SOP<real_type>, SOP<complex_type>>(cls);
+        bind_all<bind_sub, coef, coef, coeff<other_type>, real_type, complex_type, sOP, sPOP, sNBO<real_type>, sNBO<complex_type>, sSOP<real_type>, sSOP<complex_type>, SOP<real_type>, SOP<complex_type>>(cls);
         bind_all<bind_mul, coef, coef, coeff<other_type>, real_type, complex_type>(cls);
         bind_all<bind_div, coef, real_type, complex_type>(cls);
         bind_all<bind_radd, coef, real_type, complex_type>(cls);
@@ -123,8 +124,13 @@ namespace python_bindings
         BIND_RW_PROPERTY(cls, _SOP, std::string, label, nullptr);
         BIND_RW_PROPERTY(cls, _SOP, container_type, terms, nullptr);
 
-        bind_all<bind_iadd, _SOP, sOP, sPOP, sNBO<T>, _SOP>(cls);
-        bind_all<bind_isub, _SOP, sOP, sPOP, sNBO<T>, _SOP>(cls);
+        // In-place addend types use `real_type, T` (not `real_type, complex_type`
+        // unconditionally) - a bare *complex* scalar (or coeff) added in place to a *real*
+        // sSOP<T> would require changing T, which += cannot do; when T=real_type this list
+        // never actually introduces a complex-typed entry. Mirrors bind_imul below (and
+        // SOP.cpp's own bind_iadd/isub), which uses the same `real_type, T` pattern.
+        bind_all<bind_iadd, _SOP, real_type, T, coeff<real_type>, coeff<T>, sOP, sPOP, sNBO<T>, _SOP>(cls);
+        bind_all<bind_isub, _SOP, real_type, T, coeff<real_type>, coeff<T>, sOP, sPOP, sNBO<T>, _SOP>(cls);
         bind_all<bind_imul, _SOP, real_type, sOP, sPOP, sNBO<T>, _SOP>(cls);
         bind_idiv<real_type>::apply(cls);
         bind_add_sub_sop<real_type>(cls);
@@ -353,6 +359,61 @@ void init_sSOP(py::module &m)
         python_bindings::bind_idiv<complex_type>::apply(cls);
         python_bindings::bind_all<python_bindings::bind_imul, _SOP, complex_type, sNBO<real_type>, sSOP<real_type>>(cls);
         python_bindings::bind_todense<complex_type>(cls);
+    }
+
+    {
+        // wrapper for the multiset_sSOP type - symbolic analogue of multiset_SOP (SOP.cpp),
+        // mirroring its pybind surface exactly but wrapping sSOP<real_type> blocks.
+        using _msSOP = multiset_sSOP<real_type>;
+        auto cls = py::class_<_msSOP>(m, "multiset_sSOP_real");
+        cls.def(py::init())
+            .def(py::init<size_t, size_t>())
+            .def(py::init<size_t, size_t, const std::string &>())
+            .def(py::init<const _msSOP &>())
+            .def("__iter__", [](_msSOP &s){ return py::make_iterator(s.begin(), s.end()); }, py::keep_alive<0, 1>())
+            .def("clear", &_msSOP::clear)
+            .def("resize", &_msSOP::resize)
+            .def("nmodes", &_msSOP::nmodes)
+            .def("nset", &_msSOP::nset)
+            .def("nterms", &_msSOP::nterms)
+            .def("set", static_cast<void (_msSOP::*)(size_t, size_t, const sSOP<real_type> &)>(&_msSOP::set))
+            .def("__getitem__", [](_msSOP &i, std::pair<size_t, size_t> ind) -> sSOP<real_type> & { return i(std::get<0>(ind), std::get<1>(ind)); }, py::return_value_policy::reference)
+            .def("__setitem__", [](_msSOP &i, std::pair<size_t, size_t> ind, const sSOP<real_type> &o){ i(std::get<0>(ind), std::get<1>(ind)) = o; })
+            .def_property("label", static_cast<const std::string &(_msSOP::*)() const>(&_msSOP::label), [](_msSOP &o, const std::string &i){ o.label() = i; })
+            .def("__str__", [](const _msSOP &o){std::ostringstream oss; oss << o; return oss.str(); });
+
+        using namespace python_bindings;
+        bind_todense<real_type>(cls);
+        bind_dtype<real_type>(cls);
+        bind_utils(cls);
+        bind_copyable(cls);
+        bind_pickleable(cls);
+    }
+    {
+        using _msSOP = multiset_sSOP<complex_type>;
+        auto cls = py::class_<_msSOP>(m, "multiset_sSOP_complex");
+        cls.def(py::init())
+            .def(py::init<size_t, size_t>())
+            .def(py::init<size_t, size_t, const std::string &>())
+            .def(py::init<const _msSOP &>())
+            .def("__iter__", [](_msSOP &s){ return py::make_iterator(s.begin(), s.end()); }, py::keep_alive<0, 1>())
+            .def("clear", &_msSOP::clear)
+            .def("resize", &_msSOP::resize)
+            .def("nmodes", &_msSOP::nmodes)
+            .def("nset", &_msSOP::nset)
+            .def("nterms", &_msSOP::nterms)
+            .def("set", static_cast<void (_msSOP::*)(size_t, size_t, const sSOP<complex_type> &)>(&_msSOP::set))
+            .def("__getitem__", [](_msSOP &i, std::pair<size_t, size_t> ind) -> sSOP<complex_type> & { return i(std::get<0>(ind), std::get<1>(ind)); }, py::return_value_policy::reference)
+            .def("__setitem__", [](_msSOP &i, std::pair<size_t, size_t> ind, const sSOP<complex_type> &o){ i(std::get<0>(ind), std::get<1>(ind)) = o; })
+            .def_property("label", static_cast<const std::string &(_msSOP::*)() const>(&_msSOP::label), [](_msSOP &o, const std::string &i){ o.label() = i; })
+            .def("__str__", [](const _msSOP &o){std::ostringstream oss; oss << o; return oss.str(); });
+
+        using namespace python_bindings;
+        bind_todense<complex_type>(cls);
+        bind_dtype<complex_type>(cls);
+        bind_utils(cls);
+        bind_copyable(cls);
+        bind_pickleable(cls);
     }
 }
 

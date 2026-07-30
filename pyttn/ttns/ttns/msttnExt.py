@@ -489,16 +489,24 @@ class msttn(metaclass=ABCMeta):
         """
         pass
 
-    # def set_product(self, state):
-    #    """Set the coefficients in the multiset TTN so that it represents a product of a set of one body states
+    @abstractmethod
+    def set_product(self, *args, random_internal: bool = True) -> None:
+        """Set the coefficients in the multiset TTN so that it represents a product of a set of
+        one body (dense vector) states.
 
-    #    :param `*args`:`:`: A variable length list of arguments. Valid options are
-    #
-    #        - **set_index** (int), **state** (list[list[dtype]]) - For setting the state to be a product state vector acting on a specific set index
-    #        - **coeff** (list[dtype]), **state** (list[list[list[dtype]]]) - For setting the system to be the state :math:`\sum_i c_i \|i\rangle \bigotimes \mathrm{state}_i`
+        :param `*args`: A variable length list of arguments. Valid options are
 
-    #    """
-    #    pass
+            - **set_index** (int), **state** (list[np.ndarray]) - For setting the state to be a
+              product of dense per-mode vectors acting on a specific set index
+            - **coeff** (list[dtype]), **state** (list[list[np.ndarray]]) - For setting the
+              system to be the state :math:`\\sum_i c_i \\|i\\rangle \\bigotimes \\mathrm{state}_i`,
+              where each :math:`\\mathrm{state}_i` is itself a list of dense per-mode vectors
+
+        :param random_internal: Whether or not to randomise internal (bond) tensors not fixed by
+            the requested product state. (Default: True)
+        :type random_internal: bool, optional
+        """
+        pass
 
     # def set_identity_purification(self):
     #    """Sets the state of the multiset TTN to a purification state representing the identity
@@ -668,13 +676,14 @@ class msttn(metaclass=ABCMeta):
     #    """
     #    pass
 
-    # def maximum_bond_dimension(self):
-    #    """
-    #    :return: The maximum bond dimension
-    #    :rtype: int
+    @abstractmethod
+    def maximum_bond_dimension(self) -> int:
+        """
+        :return: The maximum bond dimension across all set tensors in the multiset TTN
+        :rtype: int
 
-    #    """
-    #    pass
+        """
+        pass
 
     # def minimum_bond_dimension(self):
     #    """

@@ -15,12 +15,12 @@ from typing import Dict, Optional
 
 import numpy as np
 
-from pyttn import ntree, ntreeBuilder, ttn
+from pyttn import ntree, ttn
 
 from ..ttns.sop.labelled_SOP import lCSOP
 from ..ttns.sop.super_operator import SuperOp
 from ..ttns.sop.system_information import SystemInfo
-from ..ttns.topology import bond_dimension_inputs, build_interaction_graph, compute_tree_cut_metrics, propose_bond_dimensions
+from ..ttns.topology import collapse_bond_dimensions, propose_and_apply_bond_dimensions
 from ..ttns.ttns.topology_tree import TopoTree
 
 
@@ -56,54 +56,6 @@ class LiouvilleBuild:
         return {}
 
 
-def _collapse_bond_dimensions(tree):
-    """Deep copy of ``tree`` with every non-leaf bond dimension set to 1."""
-    collapsed = ntree(tree)
-    for node in collapsed.dfs():
-        if not node.is_leaf():
-            node.value = 1
-    return collapsed
-
-
-def _set_system_node_values(topology: TopoTree, sysinfo: SystemInfo, bond_dims: dict, key: str, skip_paths: Optional[set] = None) -> None:
-    skip_paths = skip_paths or set()
-    leaf_paths = topology.leaf_paths()
-    path_to_label = {tuple(p): lx for lx, p in leaf_paths.items()}
-    for node in topology.tree.dfs():
-        path = tuple(node.index())
-        if node.is_leaf():
-            label = path_to_label.get(path)
-            if label is not None and label in sysinfo:
-                node.value = sysinfo.local_dim(label)
-            continue
-        if path in skip_paths:
-            continue
-        if path in bond_dims:
-            node.value = bond_dims[path][key]
-
-
-def _propose_bond_dimensions(topology: TopoTree, capacity: TopoTree, sysinfo: SystemInfo, H, site_map: Dict[str, int], min_chi: int, max_chi: int, pinned_min: Optional[set] = None, pinned_max: Optional[set] = None) -> None:
-    """Propose and apply bond dimensions to ``topology``/``capacity`` in place, then sanitise.
-
-    ``pinned_min``/``pinned_max`` (paths already present on ``topology``/``capacity``, e.g.
-    from a caller-pinned subtree) are left untouched by the proposal.
-    """
-    index_to_label = {idx: label for label, idx in site_map.items()}
-    full_graph = build_interaction_graph(lCSOP(H, index_to_label), sysinfo)
-
-    for i, path in enumerate(topology.tree.leaf_indices()):
-        topology.tree.at(path).value = i
-    M, local_dims = bond_dimension_inputs(topology, sysinfo, full_graph)
-    metrics = compute_tree_cut_metrics(topology.tree, M, local_dims)
-    bond_dims = propose_bond_dimensions(metrics, min_chi=min_chi, max_chi=max_chi)
-
-    _set_system_node_values(topology, sysinfo, bond_dims, "min_chi", skip_paths=pinned_min)
-    _set_system_node_values(capacity, sysinfo, bond_dims, "max_chi", skip_paths=pinned_max)
-
-    ntreeBuilder.sanitise(topology.tree)
-    ntreeBuilder.sanitise(capacity.tree)
-
-
 def _mirror_topology(topology: TopoTree, capacity: TopoTree, suffix: str = "~") -> tuple:
     """Build the doubled ("standard"+"tilde") topology/capacity a TTNDO needs:
     a fresh root with two structurally identical branches attached below it."""
@@ -119,7 +71,7 @@ def _mirror_topology(topology: TopoTree, capacity: TopoTree, suffix: str = "~") 
     return TopoTree(combined_tree, combined_labels), TopoTree(combined_capacity, combined_labels)
 
 
-def promote_to_liouville(topology: TopoTree, capacity: TopoTree, generator: lCSOP, system_info: SystemInfo, min_chi: int, max_chi: int, representation: str = "paired", opdict=None, pinned_min: Optional[set] = None, pinned_max: Optional[set] = None) -> LiouvilleBuild:
+def promote_to_liouville(topology: TopoTree, capacity: TopoTree, generator: lCSOP, system_info: SystemInfo, min_chi: int, max_chi: int, representation: str = "paired", opdict=None, pinned_min: Optional[set] = None, pinned_max: Optional[set] = None, backend: str = "blas") -> LiouvilleBuild:
     """Promote a Hilbert-space (topology, generator, system_info) triple to a Liouville-space representation.
 
     This is purely a tensor-network/superoperator construction - it has no notion
@@ -169,7 +121,7 @@ def promote_to_liouville(topology: TopoTree, capacity: TopoTree, generator: lCSO
         nmodes = len(site_map)
         H_final = generator_labelled.compile(site_map, nmodes)
 
-        _propose_bond_dimensions(promoted_topology, promoted_capacity, lsys, H_final, site_map, min_chi, max_chi, pinned_min=pinned_min, pinned_max=pinned_max)
+        propose_and_apply_bond_dimensions(promoted_topology, promoted_capacity, lsys, H_final, site_map, min_chi, max_chi, pinned_min=pinned_min, pinned_max=pinned_max)
     else:
         # Propose bond dimensions ONCE on the original (un-doubled) topology,
         # using the un-promoted problem's own interaction graph (the same
@@ -179,7 +131,7 @@ def promote_to_liouville(topology: TopoTree, capacity: TopoTree, generator: lCSO
         # different cuts for the two (otherwise identical) branches -
         # mirroring after proposing guarantees the two stay exact structural
         # mirrors, which ttndo_trace's contraction requires.
-        _propose_bond_dimensions(topology, capacity, system_info, H_canonical, canonical_site_map, min_chi, max_chi)
+        propose_and_apply_bond_dimensions(topology, capacity, system_info, H_canonical, canonical_site_map, min_chi, max_chi)
         promoted_topology, promoted_capacity = _mirror_topology(topology, capacity)
 
         ordering = promoted_topology.leaf_order()
@@ -190,11 +142,11 @@ def promote_to_liouville(topology: TopoTree, capacity: TopoTree, generator: lCSO
 
     trace_state = None
     if representation == "paired":
-        trace_topology = TopoTree(_collapse_bond_dimensions(promoted_topology.tree), list(promoted_topology.leaf_labels))
+        trace_topology = TopoTree(collapse_bond_dimensions(promoted_topology.tree), list(promoted_topology.leaf_labels))
         # identity in the *original* (pre-promotion) Hilbert space, flattened -
         # lsys.local_dim would give the squared (paired) leaf dimension.
         product = [np.identity(system_info.local_dim(label), dtype=np.complex128).flatten() for label in trace_topology.leaf_order()]
-        trace_state = ttn(trace_topology.tree, dtype=np.complex128)
+        trace_state = ttn(trace_topology.tree, dtype=np.complex128, backend=backend)
         trace_state.set_product(product)
 
     return LiouvilleBuild(generator=H_final, system_info=lsys, topology=promoted_topology, capacity=promoted_capacity, representation=representation, site_map=site_map, nmodes=nmodes, system_modes=raw["system_modes"], trace_state=trace_state)

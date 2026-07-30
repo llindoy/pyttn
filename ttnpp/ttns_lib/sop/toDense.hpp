@@ -20,6 +20,8 @@
 #include "../operators/product_operator.hpp"
 #include "SOP.hpp"
 #include "sSOP.hpp"
+#include "multiset_SOP.hpp"
+#include "multiset_sSOP.hpp"
 #include "system_information.hpp"
 #include "operator_dictionaries/operator_dictionary.hpp"
 
@@ -135,11 +137,27 @@ inline void convert_to_dense(const sSOP<T>& op, const system_modes& sysinf, cons
     }
 }
 
+// adds op's Eshift (the constant, mode-free contribution accumulated by scalar/coeff
+// addition - see SOP<T>::Eshift) to a dense matrix directly, as shift * identity. Eshift
+// is a side-channel, not a term, so the per-term loops above never touch it.
+template <typename T, typename U>
+inline void add_eshift_dense(const SOP<T>& op, linalg::matrix<U>& ret)
+{
+    if (!op.Eshift().is_zero())
+    {
+        U shift = literal::coeff<U>(op.Eshift())(typename linalg::get_real_type<U>::type(0.0));
+        for (size_t i = 0; i < ret.shape(0); ++i)
+        {
+            ret(i, i) += shift;
+        }
+    }
+}
+
 template <typename T, typename U>
 inline void convert_to_dense(const SOP<T>& op, const system_modes& sysinf, linalg::matrix<U>& ret)
 {
     std::vector<size_t> dims;
-    sysinf.get_mode_dimensions(dims);    
+    sysinf.get_mode_dimensions(dims);
     size_t nhilb = 1;
     for(size_t i = 0; i < dims.size(); ++i)
     {
@@ -156,12 +174,13 @@ inline void convert_to_dense(const SOP<T>& op, const system_modes& sysinf, linal
         CALL_AND_HANDLE(_op.todense(dims, ret2), "Failed to convert sOP operator to dense matrix.");
         ret += ret2;
     }
+    add_eshift_dense(op, ret);
 }
 template <typename T, typename U>
 inline void convert_to_dense(const SOP<T>& op, const system_modes& sysinf, const operator_dictionary<U, linalg::blas_backend>& dict, linalg::matrix<U>& ret)
 {
     std::vector<size_t> dims;
-    sysinf.get_mode_dimensions(dims);    
+    sysinf.get_mode_dimensions(dims);
     size_t nhilb = 1;
     for(size_t i = 0; i < dims.size(); ++i)
     {
@@ -177,6 +196,125 @@ inline void convert_to_dense(const SOP<T>& op, const system_modes& sysinf, const
         product_operator<U> _op(expand_term(t, op.operator_dictionary()), sysinf, dict);
         CALL_AND_HANDLE(_op.todense(dims, ret2), "Failed to convert sOP operator to dense matrix.");
         ret += ret2;
+    }
+    add_eshift_dense(op, ret);
+}
+
+// dense conversion for the multiset types (a sparse nset x nset matrix of blocks sharing a
+// common "remaining modes" system_modes): each populated (i,j) block is densified via the
+// existing per-block convert_to_dense overload above, then placed into the (i,j) sub-block of
+// a (nset*D, nset*D) matrix, D = dim(sysinf). This makes the set index the leading (outer,
+// more-significant) index of both the row and column - "set as leading mode" - with no
+// transpose required, since block (i,j) occupies rows [i*D,(i+1)*D) and cols [j*D,(j+1)*D).
+template <typename T, typename U>
+inline void convert_to_dense(const multiset_sSOP<T>& op, const system_modes& sysinf, linalg::matrix<U>& ret)
+{
+    std::vector<size_t> dims;
+    sysinf.get_mode_dimensions(dims);
+    size_t D = 1;
+    for(size_t i = 0; i < dims.size(); ++i){D *= dims[i];}
+
+    size_t nset = op.nset();
+    ret.resize(nset*D, nset*D);
+    ret.fill_zeros();
+
+    linalg::matrix<U> block;
+    for (const auto& kv : op)
+    {
+        size_t i = kv.first.first;
+        size_t j = kv.first.second;
+        CALL_AND_HANDLE(convert_to_dense(kv.second, sysinf, block), "Failed to convert multiset_sSOP block to dense matrix.");
+        for (size_t a = 0; a < D; ++a)
+        {
+            for (size_t b = 0; b < D; ++b)
+            {
+                ret(i*D+a, j*D+b) += block(a, b);
+            }
+        }
+    }
+}
+
+template <typename T, typename U>
+inline void convert_to_dense(const multiset_sSOP<T>& op, const system_modes& sysinf, const operator_dictionary<U, linalg::blas_backend>& dict, linalg::matrix<U>& ret)
+{
+    std::vector<size_t> dims;
+    sysinf.get_mode_dimensions(dims);
+    size_t D = 1;
+    for(size_t i = 0; i < dims.size(); ++i){D *= dims[i];}
+
+    size_t nset = op.nset();
+    ret.resize(nset*D, nset*D);
+    ret.fill_zeros();
+
+    linalg::matrix<U> block;
+    for (const auto& kv : op)
+    {
+        size_t i = kv.first.first;
+        size_t j = kv.first.second;
+        CALL_AND_HANDLE(convert_to_dense(kv.second, sysinf, dict, block), "Failed to convert multiset_sSOP block to dense matrix.");
+        for (size_t a = 0; a < D; ++a)
+        {
+            for (size_t b = 0; b < D; ++b)
+            {
+                ret(i*D+a, j*D+b) += block(a, b);
+            }
+        }
+    }
+}
+
+template <typename T, typename U>
+inline void convert_to_dense(const multiset_SOP<T>& op, const system_modes& sysinf, linalg::matrix<U>& ret)
+{
+    std::vector<size_t> dims;
+    sysinf.get_mode_dimensions(dims);
+    size_t D = 1;
+    for(size_t i = 0; i < dims.size(); ++i){D *= dims[i];}
+
+    size_t nset = op.nset();
+    ret.resize(nset*D, nset*D);
+    ret.fill_zeros();
+
+    linalg::matrix<U> block;
+    for (const auto& kv : op)
+    {
+        size_t i = kv.first.first;
+        size_t j = kv.first.second;
+        CALL_AND_HANDLE(convert_to_dense(kv.second, sysinf, block), "Failed to convert multiset_SOP block to dense matrix.");
+        for (size_t a = 0; a < D; ++a)
+        {
+            for (size_t b = 0; b < D; ++b)
+            {
+                ret(i*D+a, j*D+b) += block(a, b);
+            }
+        }
+    }
+}
+
+template <typename T, typename U>
+inline void convert_to_dense(const multiset_SOP<T>& op, const system_modes& sysinf, const operator_dictionary<U, linalg::blas_backend>& dict, linalg::matrix<U>& ret)
+{
+    std::vector<size_t> dims;
+    sysinf.get_mode_dimensions(dims);
+    size_t D = 1;
+    for(size_t i = 0; i < dims.size(); ++i){D *= dims[i];}
+
+    size_t nset = op.nset();
+    ret.resize(nset*D, nset*D);
+    ret.fill_zeros();
+
+    linalg::matrix<U> block;
+    for (const auto& kv : op)
+    {
+        size_t i = kv.first.first;
+        size_t j = kv.first.second;
+        CALL_AND_HANDLE(convert_to_dense(kv.second, sysinf, dict, block), "Failed to convert multiset_SOP block to dense matrix.");
+        for (size_t a = 0; a < D; ++a)
+        {
+            for (size_t b = 0; b < D; ++b)
+            {
+                ret(i*D+a, j*D+b) += block(a, b);
+            }
+        }
     }
 }
 

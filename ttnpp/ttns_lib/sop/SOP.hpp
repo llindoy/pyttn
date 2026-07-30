@@ -885,6 +885,29 @@ typename std::enable_if<linalg::is_number<T>::value, ttns::SOP<decltype(T() * U(
     return ret;
 }
 
+// coeff<T>/SOP<U> may have different dtypes (e.g. a real coeff added to a complex SOP) -
+// promote to decltype(T()*U()) first (as every cross-type operator in this file does),
+// converting the coeff via its own cross-type constructor so the += below is same-type.
+template <typename T, typename U>
+ttns::SOP<decltype(T() * U())> operator+(const ttns::literal::coeff<T> &a, const ttns::SOP<U> &b)
+{
+    using V = decltype(T() * U());
+    ttns::SOP<V> ret(b.nmodes());
+    ret += b;
+    ret.Eshift() += ttns::literal::coeff<V>(a);
+    return ret;
+}
+
+template <typename T, typename U>
+ttns::SOP<decltype(T() * U())> operator+(const ttns::SOP<U> &b, const ttns::literal::coeff<T> &a)
+{
+    using V = decltype(T() * U());
+    ttns::SOP<V> ret(b.nmodes());
+    ret += b;
+    ret.Eshift() += ttns::literal::coeff<V>(a);
+    return ret;
+}
+
 template <typename T, typename U>
 ttns::SOP<decltype(T() * U())> operator+(const ttns::sSOP<T> &a, const ttns::SOP<U> &b)
 {
@@ -980,6 +1003,27 @@ typename std::enable_if<linalg::is_number<T>::value, ttns::SOP<decltype(T() * U(
 {
     ttns::SOP<decltype(T() * U())> ret(b);
     ret.Eshift() -= a;
+    return ret;
+}
+
+template <typename T, typename U>
+ttns::SOP<decltype(T() * U())> operator-(const ttns::literal::coeff<T> &a, const ttns::SOP<U> &b)
+{
+    using V = decltype(T() * U());
+    ttns::SOP<V> ret(b.nmodes());
+    ret += b;
+    ret *= V(-1.0);
+    ret.Eshift() += ttns::literal::coeff<V>(a);
+    return ret;
+}
+
+template <typename T, typename U>
+ttns::SOP<decltype(T() * U())> operator-(const ttns::SOP<U> &b, const ttns::literal::coeff<T> &a)
+{
+    using V = decltype(T() * U());
+    ttns::SOP<V> ret(b.nmodes());
+    ret += b;
+    ret.Eshift() -= ttns::literal::coeff<V>(a);
     return ret;
 }
 

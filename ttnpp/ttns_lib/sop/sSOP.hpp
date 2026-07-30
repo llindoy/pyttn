@@ -795,6 +795,40 @@ namespace ttns
             return *this;
         }
 
+        // a bare scalar/coeff addend is represented as a new term with an empty product
+        // (sPOP()) - i.e. a mode-free "identity" term, handled by the same term-insertion
+        // machinery as every other term (no separate constant/Eshift-style accumulator
+        // needed here - see SOP<T>::Eshift for that, used at the compiled-operator level).
+        template <typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+        sSOP<T> &operator+=(const U &a)
+        {
+            m_terms.push_back(sNBO<T>(T(a), sPOP()));
+            return *this;
+        }
+
+        template <typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+        sSOP<T> &operator+=(const literal::coeff<U> &a)
+        {
+            m_terms.push_back(sNBO<T>(literal::coeff<T>(a), sPOP()));
+            return *this;
+        }
+
+        template <typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+        sSOP<T> &operator-=(const U &a)
+        {
+            m_terms.push_back(sNBO<T>(T(-1.0) * T(a), sPOP()));
+            return *this;
+        }
+
+        template <typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+        sSOP<T> &operator-=(const literal::coeff<U> &a)
+        {
+            literal::coeff<T> c(a);
+            c *= T(-1.0);
+            m_terms.push_back(sNBO<T>(c, sPOP()));
+            return *this;
+        }
+
         template <typename U>
         sSOP<T> &operator*=(const U &a)
         {
@@ -1062,6 +1096,140 @@ inline ttns::sSOP<double> operator+(const ttns::sPOP &a, const ttns::sPOP &b)
     return ret;
 }
 
+// addition of a bare scalar or coeff object - represented as an empty-product ("identity")
+// term via sSOP<T>::operator+=, promoting sOP/sPOP/sNBO<T> to a sSOP<T> first (mirrors how
+// sOP+sOP already promotes to a sSOP<T> above). sSOP<T>/sNBO<T> already have their own
+// dtype T, which may differ from the scalar/coeff's own type U - construct the *promoted*
+// decltype(T()*U()) result first (mirroring every other cross-type operator in this file)
+// so the in-place += below is always a same-type (safe) operation.
+template <typename T, typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<decltype(T() * U())> operator+(const ttns::sSOP<T> &a, const U &b)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename T, typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<decltype(T() * U())> operator+(const U &b, const ttns::sSOP<T> &a)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename T, typename U>
+ttns::sSOP<decltype(T() * U())> operator+(const ttns::sSOP<T> &a, const ttns::literal::coeff<U> &b)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename T, typename U>
+ttns::sSOP<decltype(T() * U())> operator+(const ttns::literal::coeff<U> &b, const ttns::sSOP<T> &a)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename T, typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<decltype(T() * U())> operator+(const ttns::sNBO<T> &a, const U &b)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename T, typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<decltype(T() * U())> operator+(const U &b, const ttns::sNBO<T> &a)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename T, typename U>
+ttns::sSOP<decltype(T() * U())> operator+(const ttns::sNBO<T> &a, const ttns::literal::coeff<U> &b)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename T, typename U>
+ttns::sSOP<decltype(T() * U())> operator+(const ttns::literal::coeff<U> &b, const ttns::sNBO<T> &a)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<U> operator+(const ttns::sOP &a, const U &b)
+{
+    ttns::sSOP<U> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<U> operator+(const U &b, const ttns::sOP &a)
+{
+    ttns::sSOP<U> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename T>
+ttns::sSOP<T> operator+(const ttns::sOP &a, const ttns::literal::coeff<T> &b)
+{
+    ttns::sSOP<T> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename T>
+ttns::sSOP<T> operator+(const ttns::literal::coeff<T> &b, const ttns::sOP &a)
+{
+    ttns::sSOP<T> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<U> operator+(const ttns::sPOP &a, const U &b)
+{
+    ttns::sSOP<U> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<U> operator+(const U &b, const ttns::sPOP &a)
+{
+    ttns::sSOP<U> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename T>
+ttns::sSOP<T> operator+(const ttns::sPOP &a, const ttns::literal::coeff<T> &b)
+{
+    ttns::sSOP<T> ret(a);
+    ret += b;
+    return ret;
+}
+
+template <typename T>
+ttns::sSOP<T> operator+(const ttns::literal::coeff<T> &b, const ttns::sPOP &a)
+{
+    ttns::sSOP<T> ret(a);
+    ret += b;
+    return ret;
+}
+
 // subtraction functions
 template <typename T, typename U>
 ttns::sSOP<decltype(T() * U())> operator-(const ttns::sSOP<T> &a, const ttns::sSOP<U> &b)
@@ -1227,6 +1395,144 @@ inline ttns::sSOP<double> operator-(const ttns::sPOP &a, const ttns::sPOP &b)
     ret.reserve(2);
     ret.terms().push_back({1.0, a});
     ret.terms().push_back({-1.0, b});
+    return ret;
+}
+
+// subtraction of a bare scalar or coeff object - see the addition block above for both the
+// empty-product ("identity") term representation and the promote-then-operate rationale.
+template <typename T, typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<decltype(T() * U())> operator-(const ttns::sSOP<T> &a, const U &b)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret -= b;
+    return ret;
+}
+
+template <typename T, typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<decltype(T() * U())> operator-(const U &b, const ttns::sSOP<T> &a)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret *= decltype(T() * U())(-1);
+    ret += b;
+    return ret;
+}
+
+template <typename T, typename U>
+ttns::sSOP<decltype(T() * U())> operator-(const ttns::sSOP<T> &a, const ttns::literal::coeff<U> &b)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret -= b;
+    return ret;
+}
+
+template <typename T, typename U>
+ttns::sSOP<decltype(T() * U())> operator-(const ttns::literal::coeff<U> &b, const ttns::sSOP<T> &a)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret *= decltype(T() * U())(-1);
+    ret += b;
+    return ret;
+}
+
+template <typename T, typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<decltype(T() * U())> operator-(const ttns::sNBO<T> &a, const U &b)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret -= b;
+    return ret;
+}
+
+template <typename T, typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<decltype(T() * U())> operator-(const U &b, const ttns::sNBO<T> &a)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret *= decltype(T() * U())(-1);
+    ret += b;
+    return ret;
+}
+
+template <typename T, typename U>
+ttns::sSOP<decltype(T() * U())> operator-(const ttns::sNBO<T> &a, const ttns::literal::coeff<U> &b)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret -= b;
+    return ret;
+}
+
+template <typename T, typename U>
+ttns::sSOP<decltype(T() * U())> operator-(const ttns::literal::coeff<U> &b, const ttns::sNBO<T> &a)
+{
+    ttns::sSOP<decltype(T() * U())> ret(a);
+    ret *= decltype(T() * U())(-1);
+    ret += b;
+    return ret;
+}
+
+template <typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<U> operator-(const ttns::sOP &a, const U &b)
+{
+    ttns::sSOP<U> ret(a);
+    ret -= b;
+    return ret;
+}
+
+template <typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<U> operator-(const U &b, const ttns::sOP &a)
+{
+    ttns::sSOP<U> ret(a);
+    ret *= U(-1);
+    ret += b;
+    return ret;
+}
+
+template <typename T>
+ttns::sSOP<T> operator-(const ttns::sOP &a, const ttns::literal::coeff<T> &b)
+{
+    ttns::sSOP<T> ret(a);
+    ret -= b;
+    return ret;
+}
+
+template <typename T>
+ttns::sSOP<T> operator-(const ttns::literal::coeff<T> &b, const ttns::sOP &a)
+{
+    ttns::sSOP<T> ret(a);
+    ret *= T(-1);
+    ret += b;
+    return ret;
+}
+
+template <typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<U> operator-(const ttns::sPOP &a, const U &b)
+{
+    ttns::sSOP<U> ret(a);
+    ret -= b;
+    return ret;
+}
+
+template <typename U, typename = typename std::enable_if<linalg::is_number<U>::value, void>::type>
+ttns::sSOP<U> operator-(const U &b, const ttns::sPOP &a)
+{
+    ttns::sSOP<U> ret(a);
+    ret *= U(-1);
+    ret += b;
+    return ret;
+}
+
+template <typename T>
+ttns::sSOP<T> operator-(const ttns::sPOP &a, const ttns::literal::coeff<T> &b)
+{
+    ttns::sSOP<T> ret(a);
+    ret -= b;
+    return ret;
+}
+
+template <typename T>
+ttns::sSOP<T> operator-(const ttns::literal::coeff<T> &b, const ttns::sPOP &a)
+{
+    ttns::sSOP<T> ret(a);
+    ret *= T(-1);
+    ret += b;
     return ret;
 }
 

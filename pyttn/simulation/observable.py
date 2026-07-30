@@ -22,8 +22,9 @@ class Observable:
 
     :param label: Observable label
     :type label: str
-    :param op: Operator to evaluate, or ``None`` to measure a norm/overlap.
-    :type op: site_operator, list[site_operator], product_operator, sop_operator, ms_sop_operator, optional
+    :param op: Operator to evaluate, or ``None`` to measure a norm/overlap. A labelled ``lSOP``/
+        ``lCSOP`` is also accepted - :class:`Simulation` compiles it lazily to the cheapest form.
+    :type op: site_operator, list[site_operator], product_operator, sop_operator, ms_sop_operator, lSOP, lCSOP, optional
     :param mode: Mode acted on by ``op`` when ``op`` is a single  :class:`site_operator`.
     :type mode: int, optional
     """

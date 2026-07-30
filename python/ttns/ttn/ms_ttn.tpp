@@ -157,30 +157,26 @@ void init_msttn(py::module &m, const std::string &label)
         .def("set_state_purification", &_msttn::template set_state<int>, py::arg(), py::arg("random_primitive") = false, py::arg("random_internal") = true)
         .def("set_state_purification", &_msttn::template set_state<size_t>, py::arg(), py::arg("random_primitive") = false, py::arg("random_internal") = true)
 
-        /*
-        //.def("set_product", &_msttn::template set_product<real_type, backend>)
-        //.def("set_product", &_msttn::template set_product<T, backend>)
-        //.def("set_product", [](_msttn& self, std::vector<py::buffer>& ps)
-        //                    {
-        //                        std::vector<linalg::vector<T>> _ps(ps.size());
-        //                        for(size_t i = 0; i < ps.size(); ++i)
-        //                        {
-        //                            conv::copy_to_tensor(ps[i], _ps[i]);
-        //                        }
-        //                        self.set_product(_ps);
-        //                    }
-        //    )
-        //.def("set_identity_purification", &_msttn::set_identity_purification)
-        //.def(
-        //        "sample_product_state",
-        //        [](_msttn& o, const std::vector<std::vector<real_type>>& x)
-        //        {
-        //            std::vector<size_t> state;
-        //            o.sample_product_state(state, x);
-        //            return state;
-        //        }
-        //    )
-        */
+        .def("set_product", [](_msttn &self, size_t sind, std::vector<py::buffer> &ps, bool random_internal)
+             {
+                                std::vector<linalg::vector<T, backend>> _ps(ps.size());
+                                for(size_t i = 0; i < ps.size(); ++i)
+                                {
+                                    conv::copy_to_tensor(ps[i], _ps[i]);
+                                }
+                                self.set_product(sind, _ps, random_internal); }, py::arg(), py::arg(), py::arg("random_internal") = true, "For details see :meth:`pyttn.ms_ttn_dtype.set_product`")
+        .def("set_product", [](_msttn &self, std::vector<T> &coeff, std::vector<std::vector<py::buffer>> &ps, bool random_internal)
+             {
+                                std::vector<std::vector<linalg::vector<T, backend>>> _ps(ps.size());
+                                for(size_t i = 0; i < ps.size(); ++i)
+                                {
+                                    _ps[i].resize(ps[i].size());
+                                    for(size_t j = 0; j < ps[i].size(); ++j)
+                                    {
+                                        conv::copy_to_tensor(ps[i][j], _ps[i][j]);
+                                    }
+                                }
+                                self.set_product(coeff, _ps, random_internal); }, py::arg(), py::arg(), py::arg("random_internal") = true, "For details see :meth:`pyttn.ms_ttn_dtype.set_product`")
 
         .def("__imul__", [](_msttn &a, const real_type &b)
              { return a *= b; })
@@ -222,9 +218,10 @@ void init_msttn(py::module &m, const std::string &label)
         //.def("compute_maximum_bond_entropy", &_msttn::compute_maximum_bond_entropy)
         //.def("maximum_bond_entropy", [](const _msttn& o){return o.maximum_bond_entropy();})
         //.def("bond_entropy", &_msttn::bond_entropy)
-        //.def("maximum_bond_dimension", [](const _msttn& o){return o.maximum_bond_dimension();})
         //.def("minimum_bond_dimension", [](const _msttn& o){return o.minimum_bond_dimension();})
         */
+        .def("maximum_bond_dimension", [](const _msttn &o)
+             { return o.maximum_bond_dimension(); }, "For details see :meth:`pyttn.ttn_dtype.maximum_bond_dimension`")
         .def("has_orthogonality_centre", [](const _msttn &o)
              { return o.has_orthogonality_centre(); })
         .def("orthogonality_centre", [](const _msttn &o)

@@ -12,9 +12,12 @@
 
 from pyttn import ttndo_trace
 
+from .build_result import BuildResult
 from .ensemble import Ensemble
 from .liouville import LiouvilleBuild, promote_to_liouville
+from .model_builder import ModelBuilder, ModelBuilderBase, MultisetModelBuilder
 from .observable import Observable
+from .operators import compile_operator
 from .pipeline import Pipeline
 from .results import ResultsBuffer
 from .simulation import DMRGSimulation, Simulation, TDVPSimulation
@@ -30,4 +33,9 @@ __all__: list[str] = [
     "promote_to_liouville",
     "LiouvilleBuild",
     "ttndo_trace",
+    "BuildResult",
+    "ModelBuilder",
+    "ModelBuilderBase",
+    "MultisetModelBuilder",
+    "compile_operator",
 ]

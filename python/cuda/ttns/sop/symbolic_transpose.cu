@@ -12,121 +12,13 @@
  * limitations under the License
  */
 
-#include "symbolic_transpose.hpp"
-#include "../../pyttn_typedef.hpp"
-
-namespace py = pybind11;
+#include <linalg/linalg.cuh>
+#include "../../../ttns/sop/symbolic_transpose.tpp"
+#include "../../../pyttn_typedef.hpp"
+#include "../../../common_bindings.hpp"
 
 void initialise_symbolic_transpose(py::module &m)
 {
-  using namespace ttns;
-  using real_type = pyttn_real_type;
-
-  using complex_type = std::complex<real_type>;
-  using _T = typename linalg::numpy_converter<complex_type>::type;
-
-#ifdef BUILD_REAL_TTN
-  using opdictr = operator_dictionary<real_type, linalg::blas_backend>;
-#endif
-  using opdictc = operator_dictionary<complex_type, linalg::blas_backend>;
-
-#ifdef BUILD_REAL_TTN
-  using opdictr_gpu = operator_dictionary<real_type, linalg::cuda_backend>;
-#endif
-  using opdictc_gpu = operator_dictionary<complex_type, linalg::cuda_backend>;
-
-  py::class_<symbolic_transpose>(m, "symbolic_transpose")
-      .def_static(
-          "apply",
-          static_cast<void (*)(const sOP &, const system_modes &, sNBO<complex_type> &)>(&symbolic_transpose::apply)
-        )
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sPOP &, const system_modes &, sNBO<complex_type> &)>(&symbolic_transpose::apply)
-        )
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sNBO<complex_type> &, const system_modes &, sNBO<complex_type> &)>(&symbolic_transpose::apply)
-        )    
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sSOP<complex_type> &, const system_modes &, sSOP<complex_type> &)>(&symbolic_transpose::apply)
-        )    
-      .def_static(
-          "apply",
-          static_cast<void (*)(const sOP &, const opdictc&, const system_modes &, sNBO<complex_type> &, opdictc&)>(&symbolic_transpose::apply)
-        )
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sPOP &, const opdictc&, const system_modes &, sNBO<complex_type> &, opdictc&)>(&symbolic_transpose::apply)
-        )
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sNBO<complex_type> &, const opdictc&, const system_modes &, sNBO<complex_type> &, opdictc&)>(&symbolic_transpose::apply)
-        )    
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sSOP<complex_type> &, const opdictc&, const system_modes &, sSOP<complex_type> &, opdictc&)>(&symbolic_transpose::apply)
-        )    
-      .def_static(
-          "apply",
-          static_cast<void (*)(const sOP &, const opdictc_gpu&, const system_modes &, sNBO<complex_type> &, opdictc_gpu&)>(&symbolic_transpose::apply)
-        )
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sPOP &, const opdictc_gpu&, const system_modes &, sNBO<complex_type> &, opdictc_gpu&)>(&symbolic_transpose::apply)
-        )
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sNBO<complex_type> &, const opdictc_gpu&, const system_modes &, sNBO<complex_type> &, opdictc_gpu&)>(&symbolic_transpose::apply)
-        )    
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sSOP<complex_type> &, const opdictc_gpu&, const system_modes &, sSOP<complex_type> &, opdictc_gpu&)>(&symbolic_transpose::apply)
-        )    
-// Functions for handling real valued SOPs.  These should only be allowed if the user has compiled with the option BUILD_REAL_TTN
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sNBO<real_type> &, const system_modes &, sNBO<real_type> &)>(&symbolic_transpose::apply)
-        )    
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sSOP<real_type> &, const system_modes &, sSOP<real_type> &)>(&symbolic_transpose::apply)
-        )    
-      .def_static(
-          "apply",
-          static_cast<void (*)(const sOP &, const opdictr&, const system_modes &, sNBO<real_type> &, opdictr&)>(&symbolic_transpose::apply)
-        )
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sPOP &, const opdictr&, const system_modes &, sNBO<complex_type> &, opdictr&)>(&symbolic_transpose::apply)
-        )
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sNBO<real_type> &, const opdictr&, const system_modes &, sNBO<real_type> &, opdictr&)>(&symbolic_transpose::apply)
-        )    
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sSOP<real_type> &, const opdictr&, const system_modes &, sSOP<real_type> &, opdictr&)>(&symbolic_transpose::apply)
-        )    
-      .def_static(
-          "apply",
-          static_cast<void (*)(const sOP &, const opdictr_gpu&, const system_modes &, sNBO<real_type> &, opdictr_gpu&)>(&symbolic_transpose::apply)
-        )
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sPOP &, const opdictr_gpu&, const system_modes &, sNBO<real_type> &, opdictr_gpu&)>(&symbolic_transpose::apply)
-        )
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sNBO<real_type> &, const opdictr_gpu&, const system_modes &, sNBO<real_type> &, opdictr_gpu&)>(&symbolic_transpose::apply)
-        )    
-        .def_static(
-          "apply",
-          static_cast<void (*)(const sSOP<real_type> &, const opdictr_gpu&, const system_modes &, sSOP<real_type> &, opdictr_gpu&)>(&symbolic_transpose::apply)
-        ) 
-      ;
+    auto cls = initialise_symbolic_transpose_types(m);
+    initialise_symbolic_transpose_dict_types<linalg::cuda_backend>(cls);
 }
-
-
-

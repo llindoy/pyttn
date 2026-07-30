@@ -40,11 +40,11 @@ else()
         utils/orthopol.cpp utils/discretisation.cpp
         ttns/sop/sSOP.cpp ttns/sop/SOP.cpp ttns/sop/system_information.cpp ttns/sop/models/models.cpp
         ttns/sop/operator_dictionary.cpp cuda/ttns/sop/operator_dictionary.cu
-        cuda/ttns/sop/liouville_space.cu ttns/sop/symbolic_transpose.cu
+        cuda/ttns/sop/liouville_space.cu cuda/ttns/sop/symbolic_transpose.cu
         #ttns/sop/state.cpp 
         ttns/sop/toDense.cpp
         ttns/ttn/ntree.cpp cuda/ttns/ttn/ttn.cu cuda/ttns/ttn/ms_ttn.cu
-        cuda/ttns/observables/matrix_element.cu cuda/ttns/observables/rdm.cu
+        cuda/ttns/observables/matrix_element.cu cuda/ttns/observables/rdm.cu cuda/ttns/observables/ttndo_trace.cu
         cuda/ttns/operators/siteOperators.cu cuda/ttns/operators/product_operator.cu cuda/ttns/operators/sop_operator.cu cuda/ttns/operators/Op.cu
         cuda/ttns/algorithms/dmrg_onesite_ttn.cu  cuda/ttns/algorithms/dmrg_adapt_ttn.cu  cuda/ttns/algorithms/dmrg_onesite_msttn.cu
         cuda/ttns/algorithms/tdvp_onesite_ttn.cu  cuda/ttns/algorithms/tdvp_adapt_ttn.cu  cuda/ttns/algorithms/tdvp_onesite_msttn.cu

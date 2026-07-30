@@ -90,7 +90,16 @@ namespace ttns
         {
             if (has_identity())
             {
-                m_mf.id().fill_ones();
+                auto &id = m_mf.id();
+                linalg::matrix<T, linalg::blas_backend> ch(id.size(0), id.size(1));
+                for (size_type i = 0; i < id.size(0); ++i)
+                {
+                    for (size_type j = 0; j < id.size(1); ++j)
+                    {
+                        ch(i, j) = (i == j ? T(1.0) : T(0.0));
+                    }
+                }
+                id = ch;
             }
         }
 

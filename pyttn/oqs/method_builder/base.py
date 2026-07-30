@@ -11,18 +11,16 @@
 # limitations under the License
 
 import abc
-from dataclasses import dataclass
 from enum import Enum
-from typing import ClassVar, Dict, List, Optional, Type, Union
+from typing import ClassVar, Dict, Type, Union
 
-from ...ttns.sop.labelled_SOP import lCSOP
-from ...ttns.sop.labelled_sSOP import lSOP
-from ...ttns.sop.system_information import SystemInfo
-from ...ttns.ttns.topology_tree import TopoTree
+from ...simulation.build_result import BuildResult
 from ..baths.bath import BathSpec
 from ..baths.bosonic_bath import BosonicBath
 from ..baths.fermionic_bath import FermionicBath
 from ..model import OQSModel
+
+__all__ = ["BuildResult", "Method", "MethodBuilder"]
 
 
 class Method(Enum):
@@ -58,62 +56,34 @@ def _is_fermionic(bath) -> bool:
     raise TypeError(f"Cannot determine whether bath object {bath!r} is bosonic or fermionic.")
 
 
-@dataclass
-class BuildResult:
-    """Output of building an OQSModel for one method: generator + topology + supporting data.
-
-    trace_state (Liouville methods only) gives Tr[op rho] via mel(op, A, trace_state);
-    jordan_wigner_ordering/system_info are set only if the model has fermionic content.
-    """
-
-    generator: object
-    system_modes: object
-    topology: TopoTree
-    capacity: TopoTree
-    site_map: Dict[str, int]
-    baths: Dict[str, object]
-    trace_state: object = None
-    jordan_wigner_ordering: Optional[List[str]] = None
-    system_info: Optional[SystemInfo] = None
-
-    def jordan_wigner(self, op: Union[lSOP, lCSOP]) -> Union[lSOP, lCSOP]:
-        """Jordan-Wigner transform a labelled operator (lSOP/lCSOP) using this build's ordering."""
-        if self.jordan_wigner_ordering is None:
-            raise ValueError("This build has no Jordan-Wigner ordering to reuse (non-fermionic model?).")
-        return op.jordan_wigner(self.jordan_wigner_ordering, self.system_info, tol=1e-15)
-
-
 class MethodBuilder(metaclass=abc.ABCMeta):
     """Abstract base class for OQS simulation method builders.
 
-    Concrete subclasses each handle one or more :class:`Method` values,
-    declared via the ``handled_methods`` class attribute. ``MethodBuilder``
-    itself also serves as the dispatching entry point: ``MethodBuilder(model,
-    method)`` looks up the concrete class registered for ``method`` and
-    returns an instance of it directly (equivalently, construct that concrete
-    class yourself, e.g. ``HEOMMethodBuilder(model)``) - either way,
-    ``method`` is resolved once, at construction, so ``.build(**kwargs)``
-    never needs it again.
+    Concrete subclasses each handle one or more :class:`Method` values, declared via the
+    ``handled_methods`` class attribute. ``MethodBuilder(model, method)`` dispatches to the
+    registered concrete class directly. ``multiset=True`` dispatches to that method's
+    multiset-building sibling instead (see ``is_multiset``).
     """
 
     handled_methods: ClassVar[tuple] = ()
-    _registry: ClassVar[Dict[Method, Type["MethodBuilder"]]] = {}
+    is_multiset: ClassVar[bool] = False
+    _registry: ClassVar[Dict[tuple, Type["MethodBuilder"]]] = {}
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         for m in cls.handled_methods:
-            MethodBuilder._registry[m] = cls
+            MethodBuilder._registry[(m, cls.is_multiset)] = cls
 
-    def __new__(cls, model: OQSModel, method: Union[str, Method, None] = None, **kwargs):
+    def __new__(cls, model: OQSModel, method: Union[str, Method, None] = None, multiset: bool = False, **kwargs):
         if cls is MethodBuilder and method is not None:
-            concrete = MethodBuilder._registry[_normalise_method(method)]
+            concrete = MethodBuilder._registry[(_normalise_method(method), multiset)]
             return concrete.__new__(concrete, model, method=method, **kwargs)
         return super().__new__(cls)
 
-    def __init__(self, model: OQSModel, method: Union[str, Method, None] = None):
+    def __init__(self, model: OQSModel, method: Union[str, Method, None] = None, multiset: bool = False):
         """:param model: The open quantum system model to build simulations for
-        :param method: Unused on a bare ``MethodBuilder`` (already resolved by ``__new__``
-            for any registered method); present only for signature compatibility.
+        :param method: Unused on a bare MethodBuilder - already resolved by __new__
+        :param multiset: Unused here too - already resolved by __new__
         """
         self.model = model
 

@@ -19,7 +19,7 @@ from pyttn import ntree
 from ..ttns.sop.system_information import SystemInfo
 from ..ttns.sop.labelled_SOP import lCSOP
 from ..ttns.ttns.topology_tree import TopoTree
-from ..ttns.topology import InteractionGraph, build_interaction_graph, cluster_modes_graph, generate_spanning_tree, propose_topology_from_graph
+from ..ttns.topology import InteractionGraph, build_interaction_graph, cluster_modes_graph, generate_spanning_tree, propose_topology_for_generator, propose_topology_from_graph
 from ..ttns.topology.interaction_terms import interaction_terms
 
 from .baths.bath import BathSpec
@@ -74,15 +74,7 @@ def propose_system_topology(model: OQSModel, tree_generator: Callable = generate
     sysinfo = system_info if system_info is not None else model.system_info
     op = system_generator if system_generator is not None else model.system_generator
 
-    #cluster modes
-    if cluster_max_lhd is not None:
-        sysinfo = cluster_modes_graph(op, sysinfo, max_lhd=cluster_max_lhd)
-
-    #build graph
-    graph = build_interaction_graph(op, sysinfo)
-
-    #propose topology
-    return propose_topology_from_graph(graph, tree_generator, disconnected_strategy=disconnected_strategy, degree=degree, bridge_weight=bridge_weight, **tree_kwargs)
+    return propose_topology_for_generator(sysinfo, op, tree_generator=tree_generator, cluster_max_lhd=cluster_max_lhd, disconnected_strategy=disconnected_strategy, degree=degree, bridge_weight=bridge_weight, **tree_kwargs)
 
 
 def attach_bath_placeholders(model: OQSModel, topology: TopoTree) -> TopoTree:

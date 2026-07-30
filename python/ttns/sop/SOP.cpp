@@ -21,6 +21,7 @@ template <typename T>
 void init_SOP(py::module &m, const std::string &label)
 {
     using namespace ttns;
+    using namespace literal;
 
 
     using real_type = typename linalg::get_real_type<T>::type;
@@ -49,6 +50,8 @@ void init_SOP(py::module &m, const std::string &label)
             .def("jordan_wigner", static_cast<_SOP &(_SOP::*)(const system_modes &, double)>(&_SOP::jordan_wigner), py::arg(), py::arg("tol") = 1e-15)
             .def("expand", &_SOP::expand)
             .def_property("label", static_cast<const std::string &(_SOP::*)() const>(&_SOP::label), [](_SOP &o, const std::string &i){ o.label() = i; })
+            .def_property("Eshift", static_cast<const literal::coeff<T> &(_SOP::*)() const>(&_SOP::Eshift), [](_SOP &o, const literal::coeff<T> &i){ o.Eshift() = i; },
+                          "A constant (mode-free) energy shift accumulated by scalar/coeff addition - see SOP.__add__.")
             .def("__str__", [](const _SOP &o){std::ostringstream oss; oss << o; return oss.str(); })
             .doc() = R"mydelim(
                 A class for storing a compact representation of a sum-of-product string operators.  This class requires
@@ -78,12 +81,12 @@ void init_SOP(py::module &m, const std::string &label)
         using namespace python_bindings;
         bind_all<bind_imul, _SOP, real_type, T>(cls);
         bind_all<bind_idiv, _SOP, real_type, T>(cls);
-        bind_all<bind_iadd, _SOP, real_type, T, sOP, sPOP, sNBO<real_type>, sNBO<T>, sSOP<real_type>, sSOP<T>, SOP<real_type>, _SOP>(cls);
-        bind_all<bind_isub, _SOP, real_type, T, sOP, sPOP, sNBO<real_type>, sNBO<T>, sSOP<real_type>, sSOP<T>, SOP<real_type>, _SOP>(cls);
-        bind_all<bind_add, _SOP, real_type, T, sOP, sPOP, sNBO<real_type>, sNBO<T>, sSOP<real_type>, sSOP<T>, SOP<real_type>, _SOP>(cls);
-        bind_all<bind_radd, _SOP, real_type, T, sOP, sPOP, sNBO<real_type>, sNBO<T>, sSOP<real_type>, sSOP<T>, SOP<real_type>, _SOP>(cls);
-        bind_all<bind_sub, _SOP, real_type, T, sOP, sPOP, sNBO<real_type>, sNBO<T>, sSOP<real_type>, sSOP<T>, SOP<real_type>, _SOP>(cls);
-        bind_all<bind_rsub, _SOP, real_type, T, sOP, sPOP, sNBO<real_type>, sNBO<T>, sSOP<real_type>, sSOP<T>, SOP<real_type>, _SOP>(cls);
+        bind_all<bind_iadd, _SOP, real_type, T, coeff<real_type>, coeff<T>, sOP, sPOP, sNBO<real_type>, sNBO<T>, sSOP<real_type>, sSOP<T>, SOP<real_type>, _SOP>(cls);
+        bind_all<bind_isub, _SOP, real_type, T, coeff<real_type>, coeff<T>, sOP, sPOP, sNBO<real_type>, sNBO<T>, sSOP<real_type>, sSOP<T>, SOP<real_type>, _SOP>(cls);
+        bind_all<bind_add, _SOP, real_type, T, coeff<real_type>, coeff<T>, sOP, sPOP, sNBO<real_type>, sNBO<T>, sSOP<real_type>, sSOP<T>, SOP<real_type>, _SOP>(cls);
+        bind_all<bind_radd, _SOP, real_type, T, coeff<real_type>, coeff<T>, sOP, sPOP, sNBO<real_type>, sNBO<T>, sSOP<real_type>, sSOP<T>, SOP<real_type>, _SOP>(cls);
+        bind_all<bind_sub, _SOP, real_type, T, coeff<real_type>, coeff<T>, sOP, sPOP, sNBO<real_type>, sNBO<T>, sSOP<real_type>, sSOP<T>, SOP<real_type>, _SOP>(cls);
+        bind_all<bind_rsub, _SOP, real_type, T, coeff<real_type>, coeff<T>, sOP, sPOP, sNBO<real_type>, sNBO<T>, sSOP<real_type>, sSOP<T>, SOP<real_type>, _SOP>(cls);
         bind_todense<T>(cls);
         bind_dtype<T>(cls);
         bind_utils(cls);
@@ -98,6 +101,7 @@ void init_SOP(py::module &m, const std::string &label)
             .def(py::init<size_t, size_t>())
             .def(py::init<size_t, size_t, const std::string &>())
             .def(py::init<const _msSOP &>())
+            .def("__iter__", [](_msSOP &s){ return py::make_iterator(s.begin(), s.end()); }, py::keep_alive<0, 1>())
             .def("clear", &_msSOP::clear)
             .def("resize", &_msSOP::resize)
             .def("nmodes", &_msSOP::nmodes)
@@ -113,8 +117,9 @@ void init_SOP(py::module &m, const std::string &label)
             .def("__setitem__", [](_msSOP &i, std::pair<size_t, size_t> ind, const _SOP &o){ i(std::get<0>(ind), std::get<1>(ind)) = o; })
             .def_property("label", static_cast<const std::string &(_msSOP::*)() const>(&_msSOP::label), [](_msSOP &o, const std::string &i){ o.label() = i; })
             .def("__str__", [](const _msSOP &o){std::ostringstream oss; oss << o; return oss.str(); });
-            
+
         using namespace python_bindings;
+        bind_todense<T>(cls);
         bind_dtype<T>(cls);
         bind_utils(cls);
         bind_copyable(cls);

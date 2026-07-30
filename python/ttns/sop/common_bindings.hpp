@@ -26,27 +26,57 @@ namespace python_bindings
         using namespace ttns;
         using namespace literal;
 
-        bind_all<bind_add, CLS, sOP, sPOP, sNBO<real_type>, sNBO<complex_type>, sSOP<real_type>, sSOP<complex_type>>(c, R"mydelim(
-              Functions for adding two OPBase objects
-              depending on the dtype used.  
+        bind_all<bind_add, CLS, sOP, sPOP, sNBO<real_type>, sNBO<complex_type>, sSOP<real_type>, sSOP<complex_type>, real_type, complex_type, coeff<real_type>, coeff<complex_type>>(c, R"mydelim(
+              Functions for adding two OPBase objects, or an OPBase and a scalar/coeff,
+              depending on the dtype used.
 
               :Parameters:  - **a** (:class:`OPBase`) - The left term in the expression
-                            - **b** (class:`OPBase`) - The right term in the expression
+                            - **b** (class:`OPBase`, float, complex, or :class:`coeff`) - The right term in the expression
 
               :returns: The result of the sum
-              :rtype: :class:`sSOP` 
+              :rtype: :class:`sSOP`
           )mydelim");
 
-        bind_all<bind_sub, CLS, sOP, sPOP, sNBO<real_type>, sNBO<complex_type>, sSOP<real_type>, sSOP<complex_type>>(c, R"mydelim(
-              Functions for subtracting an OPBase object from another OPBase object 
-              depending on the dtype used.  
+        bind_all<bind_radd, CLS, real_type, complex_type, coeff<real_type>, coeff<complex_type>>(c, R"mydelim(
+              Functions for adding an OPBase object to a scalar/coeff (right-hand add).
+
+              :Parameters:  - **a** (:class:`OPBase`) - The right term in the expression
+                            - **b** (float, complex, or :class:`coeff`) - The left term in the expression
+
+              :returns: The result of the sum
+              :rtype: :class:`sSOP`
+          )mydelim");
+
+        c.def("__add__", [](const CLS &a, py::object b)
+              { return a + linalg::extract_scalar<real_type, complex_type>(b); });
+        c.def("__radd__", [](const CLS &a, py::object b)
+              { return linalg::extract_scalar<real_type, complex_type>(b) + a; });
+
+        bind_all<bind_sub, CLS, sOP, sPOP, sNBO<real_type>, sNBO<complex_type>, sSOP<real_type>, sSOP<complex_type>, real_type, complex_type, coeff<real_type>, coeff<complex_type>>(c, R"mydelim(
+              Functions for subtracting an OPBase object, or a scalar/coeff, from another
+              OPBase object depending on the dtype used.
 
               :Parameters:  - **a** (:class:`OPBase`) - The left term in the expression
-                            - **b** (class:`OPBase`) - The right term in the expression
+                            - **b** (class:`OPBase`, float, complex, or :class:`coeff`) - The right term in the expression
 
               :returns: The result of the sum
-              :rtype: :class:`sSOP` 
+              :rtype: :class:`sSOP`
           )mydelim");
+
+        bind_all<bind_rsub, CLS, real_type, complex_type, coeff<real_type>, coeff<complex_type>>(c, R"mydelim(
+              Functions for subtracting an OPBase object from a scalar/coeff (right-hand subtract).
+
+              :Parameters:  - **a** (:class:`OPBase`) - The right term in the expression
+                            - **b** (float, complex, or :class:`coeff`) - The left term in the expression
+
+              :returns: The result of the difference
+              :rtype: :class:`sSOP`
+          )mydelim");
+
+        c.def("__sub__", [](const CLS &a, py::object b)
+              { return a - linalg::extract_scalar<real_type, complex_type>(b); });
+        c.def("__rsub__", [](const CLS &a, py::object b)
+              { return linalg::extract_scalar<real_type, complex_type>(b) - a; });
     }
 
     template <typename real_type, typename CLS>

@@ -337,6 +337,19 @@ namespace ttns
         size_type &nthreads() { return m_orthog.nthreads(); }
         void set_nthreads(size_t nthreads) const{m_orthog.nthreads() = nthreads;}
 
+        size_type maximum_bond_dimension() const
+        {
+            size_type mbd = 0;
+            for (const auto &n : m_nodes)
+            {
+                if (n.maxhrank() > mbd)
+                {
+                    mbd = n.maxhrank();
+                }
+            }
+            return mbd;
+        }
+
         real_type bond_entropy(size_t /*bond_index*/)
         {
             /*

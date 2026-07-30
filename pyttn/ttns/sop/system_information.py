@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-from typing import Dict, Union, Optional, Iterator, List
+from typing import Dict, Union, Optional, Iterator, List, Tuple
 from pyttn.ttnpp import primitive_mode_data, mode_data, system_modes
 
 CompositeInput = Union[primitive_mode_data, Dict[str, primitive_mode_data]]
@@ -33,6 +33,10 @@ class SystemInfo:
         """
 
         self._data: Dict[str, Dict[str, primitive_mode_data]] = {}
+        # set when this SystemInfo is the result of extract_mode(): (label, primitive-dict) of
+        # the composite mode that was pulled out to become a multiset "set" index. None for an
+        # ordinary (non-promoted) SystemInfo.
+        self.set_mode_info: Optional[Tuple[str, Dict[str, primitive_mode_data]]] = None
         if initial is not None:
             for k, v in initial.items():
                 self[k] = v
@@ -354,6 +358,25 @@ class SystemInfo:
         for p in unused:
             new_sys[p] = primitive_lookup[p]
 
+        return new_sys
+
+    def extract_mode(self, label: str) -> "SystemInfo":
+        """Remove a composite mode, returning a new SystemInfo that records what was removed via its set_mode_info attribute.
+
+        :param label: Composite label to remove
+        :type label: str
+        :returns: A new SystemInfo without ``label``, with ``set_mode_info`` set to
+            ``(label, primitive_dict)`` for the removed mode
+        :rtype: SystemInfo
+
+        :raises ValueError: If ``label`` is not a known composite mode
+        """
+        if label not in self._data:
+            raise ValueError(f"Unknown composite mode '{label}'")
+
+        new_sys = SystemInfo()
+        new_sys._data = {k: v for k, v in self._data.items() if k != label}
+        new_sys.set_mode_info = (label, dict(self._data[label]))
         return new_sys
 
     def liouville_space(self, grouping : str = "paired", suffix : str = "~") -> "SystemInfo":

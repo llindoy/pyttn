@@ -20,6 +20,7 @@ from .productOperatorExt import ProductOperator, product_operator
 from .siteOperatorsExt import SiteOperator, site_operator
 from .sopOperatorExt import SOPOperator, sop_operator
 from .opExt import op, Op
+from .build import build_operator
 
 __all__: list[str] = [
     "Op",
@@ -34,6 +35,7 @@ __all__: list[str] = [
     "MultisetSOPOperator",
     "multiset_sop_operator",
     "ms_sop_operator",
+    "build_operator",
 ]
 
 
