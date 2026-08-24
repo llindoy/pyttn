@@ -81,7 +81,7 @@ class LiouvillePhaseSpaceMethodBuilder(BathPhaseSpaceMethodBuilder, metaclass=ab
             Sp, Sm = self._compile_liouville_coupling(spec, effective_system_info, promoted, local_site_map, local_nmodes, opdict)
             binds = [local_site_map[lx] for lx in prim_labels]
 
-            bath_term = raw_bath.add_system_bath_generator(sSOP(), Sp, Sm=Sm, method=self.method.value, binds=binds)
+            bath_term = raw_bath.add_system_bath_generator(sSOP(), Sp, Sm=Sm, method=self.method.value, binds=binds, **self._ado_scaling_kwargs(spec))
             full = full + lSOP(bath_term, index_to_label)
 
         H_labelled = full.to_lCSOP()
@@ -119,9 +119,6 @@ class LiouvillePhaseSpaceMethodBuilder(BathPhaseSpaceMethodBuilder, metaclass=ab
         channels = params.get("channels")
         _validate_channels(spec, channels, fermionic)
 
-        if fermionic and self.method is Method.HEOM:
-            raise NotImplementedError(f"Bath '{spec.tag}': fermionic HEOM baths are not yet supported (the ADO sign/Jordan-Wigner convention has not been validated - see add_fermionic_heom_bath_generator). Use method='pseudomode' in the meantime.")
-
         if fermionic:
             # A single-channel exponential-fit fermionic bath is never physically
             # meaningful (it can't correctly capture both the particle and hole content
@@ -134,7 +131,22 @@ class LiouvillePhaseSpaceMethodBuilder(BathPhaseSpaceMethodBuilder, metaclass=ab
             raw_bath = SplitExpFitFermionicBath(dkp, zkp, dkm, zkm, attachment=params.get("attachment", "branch"), ordering=params.get("ordering", "filled_first"))
         else:
             dk, zk = spec.bath.expfit(decomposition)[:2]
-            raw_bath = ExpFitBosonicBath(dk, zk)
+            # combine_real collapses an exactly-real exponent onto a SINGLE
+            # bath site instead of a forward/backward pair.  It is restricted
+            # to HEOM because the pseudomode generator requires every mode to
+            # carry both paths and raises otherwise.  Pair it with the pole
+            # refinement on the decomposition: without that, a fitted pole
+            # carries a small spurious imaginary part and no sane tolerance
+            # fires, so the collapse silently never happens.
+            combine_real = bool(params.get("combine_real", False))
+            if combine_real and self.method.value != "heom":
+                raise RuntimeError(
+                    "combine_real is only valid for HEOM; the pseudomode "
+                    "generator requires forward and backward paths for every "
+                    f"mode (method={self.method.value})")
+            raw_bath = ExpFitBosonicBath(
+                dk, zk, combine_real=combine_real,
+                tol=float(params.get("combine_real_tol", 1e-12)))
 
         if truncation is not None:
             raw_bath.truncate_modes(truncation)
@@ -165,7 +177,22 @@ class LiouvillePhaseSpaceMethodBuilder(BathPhaseSpaceMethodBuilder, metaclass=ab
 
     def _add_system_bath(self, H, spec: BathSpec, raw_bath, binds: List[int], site_map: Dict[str, int], nmodes: int, opdict, effective_system_info, promoted: bool):
         Sp, Sm = self._compile_liouville_coupling(spec, effective_system_info, promoted, site_map, nmodes, opdict)
-        return raw_bath.add_system_bath_generator(H, Sp, Sm=Sm, method=self.method.value, binds=binds)
+        return raw_bath.add_system_bath_generator(H, Sp, Sm=Sm, method=self.method.value, binds=binds, **self._ado_scaling_kwargs(spec))
+
+
+    @staticmethod
+    def _ado_scaling_kwargs(spec) -> dict:
+        """ADO rescaling options carried on the bath spec's params, if any.
+
+        The HEOM generator is non-normal when the correlation-function fit has a
+        near-static mode of appreciable weight (large |d_k/z_k|), which drives
+        unbounded growth of the state 2-norm while every observable stays finite;
+        the rescaling is a gauge transformation that leaves the spectrum alone.
+        Silently ignored by the pseudomode generator, which does not accept them.
+        """
+        params = getattr(spec, "params", None) or {}
+        keys = ("ado_scaling", "ado_scaling_power", "ado_scaling_threshold", "ado_scaling_maximum")
+        return {k: params[k] for k in keys if k in params}
 
     def _trace_state_product(self, leaf_order: List[str], raw_baths: Dict[str, object], bath_leaf_labels: Dict[str, List[str]], hilbert_sysinfo=None) -> List[np.ndarray]:
         """Per-leaf (in leaf_order) rank-1 trace vector: identity on every system leaf, each bath's own identity_product_state on its leaves.
@@ -184,8 +211,34 @@ class LiouvillePhaseSpaceMethodBuilder(BathPhaseSpaceMethodBuilder, metaclass=ab
         product = []
         for label in leaf_order:
             if label in system_labels:
-                d = self.model.system_info.local_dim(label)
-                product.append(np.identity(d, dtype=np.complex128).flatten())
+                sysinfo = self.model.system_info
+                fermi = [sysinfo[label][p].fermionic() for p in sysinfo.primitive_labels(label)]
+                if any(fermi):
+                    # Superfermion (Dzhioev-Kosov) vectorisation: the trace
+                    # vector of each fermionic (mode, tilde) pair is the phased
+                    # pairing state (1, 0, 0, -i), not a flattened identity.
+                    if not all(fermi):
+                        raise NotImplementedError(
+                            f"System composite '{label}' mixes fermionic and "
+                            "non-fermionic primitives; the Liouville-space trace "
+                            "state for mixed composites is not supported."
+                        )
+                    pair = np.array([1.0, 0.0, 0.0, -1.0j], dtype=np.complex128)
+                    vec = np.array([1.0], dtype=np.complex128)
+                    for p in sysinfo.primitive_labels(label):
+                        lhd = sysinfo[label][p].lhd
+                        lhd = lhd() if callable(lhd) else lhd
+                        if lhd != 2:
+                            raise NotImplementedError(
+                                f"Fermionic primitive '{p}' has local dimension "
+                                f"{lhd}; only dimension-2 fermionic modes are "
+                                "supported."
+                            )
+                        vec = np.kron(vec, pair)
+                    product.append(vec)
+                else:
+                    d = self.model.system_info.local_dim(label)
+                    product.append(np.identity(d, dtype=np.complex128).flatten())
             else:
                 tag = leaf_to_bath[label]
                 idx = bath_leaf_labels[tag].index(label)

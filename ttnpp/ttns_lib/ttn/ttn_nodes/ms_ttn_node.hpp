@@ -218,7 +218,7 @@ namespace ttns
             std::vector<matrix_type> &work() { return m_workspace; }
             std::vector<matrix_type> &R() { return m_R; }
             std::vector<matrix_type> &U() { return m_U; }
-            population_matrix_type &S() { return S; }
+            population_matrix_type &S() { return m_S; }
 
             const population_matrix_type &population_matrix() const { return m_S; }
             const std::vector<matrix_type> &bond_matrix() const { return m_R; }
@@ -358,7 +358,7 @@ namespace ttns
             }
         }
         size_type hrank(size_type i) const { return m_data[i].hrank(); }
-        size_type nmodes() const { return m_children.size(); }
+        size_type nmodes() const { return m_data[0].nmodes(); }
         size_type dimen(size_type i) const { return m_data[i].dimen(); }
         size_type nset() const { return m_data.size(); }
         size_type dim(size_type i, size_type n) const { return m_data[i].dim(n); }
@@ -368,7 +368,7 @@ namespace ttns
             for (size_t i = 0; i < nset(); ++i)
             {
                 size_t dim = m_data[i].max_dim(n);
-                if (mdim > dim)
+                if (dim > mdim)
                 {
                     mdim = dim;
                 }
@@ -377,6 +377,141 @@ namespace ttns
         }
         const std::vector<size_type> &dims(size_type i) const { return m_data[i].dims(); }
         size_type nbonds() const { return this->size() + (this->is_root() ? 0 : 1); }
+
+        // the  Hilbert-space dimension spanned by the subtree rooted at this node        
+        size_type true_dim(size_type i) const { return m_data[i].true_dim(); }
+
+        // the Hilbert-space dimension of everything *outside* the subtree rooted at this node
+        size_type complement_true_dim(size_type i) const { return m_data[i].complement_true_dim(); }
+
+        // whether this node is frozen
+        bool is_frozen() const { return !m_data.empty() && m_data[0].is_frozen(); }
+
+        // whether this node is itself not frozen but its parent is.
+        bool parent_bond_frozen() const
+        {
+            return !this->is_root() && !this->is_frozen() && this->parent().is_frozen();
+        }
+
+        void compute_true_dim()
+        {
+            if (this->is_leaf())
+            {
+                for (size_type i = 0; i < m_data.size(); ++i)
+                {
+                    m_data[i].set_true_dim(m_data[i].dim(0));
+                }
+            }
+            else
+            {
+                for (size_type i = 0; i < m_data.size(); ++i)
+                {
+                    size_type td = 1;
+                    for (size_type c = 0; c < this->size(); ++c)
+                    {
+                        td = ttn_node_data<T, backend>::saturating_dimension_product(td, this->operator[](c).true_dim(i));
+                    }
+                    m_data[i].set_true_dim(td);
+                }
+            }
+        }
+
+        void compute_complement_true_dim()
+        {
+            if (this->is_root())
+            {
+                for (size_type i = 0; i < m_data.size(); ++i)
+                {
+                    m_data[i].set_complement_true_dim(1);
+                }
+                return;
+            }
+            const auto &p = this->parent();
+            for (size_type i = 0; i < m_data.size(); ++i)
+            {
+                size_type cd = p.complement_true_dim(i);
+                for (size_type c = 0; c < p.size(); ++c)
+                {
+                    if (c != this->child_id())
+                    {
+                        cd = ttn_node_data<T, backend>::saturating_dimension_product(cd, p[c].true_dim(i));
+                    }
+                }
+                m_data[i].set_complement_true_dim(cd);
+            }
+        }
+        bool compute_bottom_up_frozen() const
+        {
+            bool children_frozen = true;
+            for (size_type c = 0; c < this->size(); ++c)
+            {
+                if (!this->operator[](c).is_frozen())
+                {
+                    children_frozen = false;
+                    break;
+                }
+            }
+            bool all_sets_saturated = true;
+            for (size_type i = 0; i < m_data.size(); ++i)
+            {
+                if (m_data[i].hrank() < m_data[i].true_dim())
+                {
+                    all_sets_saturated = false;
+                    break;
+                }
+            }
+            return !this->is_root() && all_sets_saturated && children_frozen;
+        }
+
+        void update_bottom_up_frozen_state()
+        {
+            bool frozen = compute_bottom_up_frozen();
+            for (size_type i = 0; i < m_data.size(); ++i)
+            {
+                m_data[i].set_frozen(frozen);
+            }
+        }
+
+        // re-evaluate whether this node is currently frozen 
+        void update_frozen_state()
+        {
+            bool bottom_up = compute_bottom_up_frozen();
+
+            bool top_down = false;
+            if ((this->is_root() || this->parent().is_frozen()) && this->size() > 0)
+            {
+                size_type unfrozen_count = 0;
+                size_type unfrozen_index = 0;
+                for (size_type c = 0; c < this->size(); ++c)
+                {
+                    if (!this->operator[](c).is_frozen())
+                    {
+                        ++unfrozen_count;
+                        unfrozen_index = c;
+                    }
+                }
+                if (unfrozen_count == 1)
+                {
+                    const auto &q = this->operator[](unfrozen_index);
+                    bool all_sets_ok = true;
+                    for (size_type i = 0; i < q.nset(); ++i)
+                    {
+                        if (q.hrank(i) < q.complement_true_dim(i))
+                        {
+                            all_sets_ok = false;
+                            break;
+                        }
+                    }
+                    top_down = all_sets_ok;
+                }
+            }
+
+            bool frozen = bottom_up || top_down;
+            for (size_type i = 0; i < m_data.size(); ++i)
+            {
+                m_data[i].set_frozen(frozen);
+            }
+        }
 
         size_type buffer_maxcapacity() const
         {
@@ -553,22 +688,35 @@ namespace ttns
 
     public:
         // Functions for handling subsections of the movement of the orthogonality centre up or down
-        void decompose_down(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_down(*this, orth, mode, tol, nchi, save_svd)); }
-        void decompose_up(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_up(*this, orth, tol, nchi, save_svd)); }
+        void decompose_down(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::decompose_down(*this, orth, mode, *s, tol, nchi, save_svd)); } else { CALL_AND_RETHROW(node_helper::decompose_down(*this, orth, mode, tol, nchi, save_svd)); } }
+        void decompose_down(orthogonality_type &orth, size_type mode, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_down(*this, orth, mode, selection, tol, nchi, save_svd)); }
+        void decompose_up(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::decompose_up(*this, orth, *s, tol, nchi, save_svd)); } else { CALL_AND_RETHROW(node_helper::decompose_up(*this, orth, tol, nchi, save_svd)); } }
+        void decompose_up(orthogonality_type &orth, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_up(*this, orth, selection, tol, nchi, save_svd)); }
+        void decompose_down_and_apply_to_node(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::decompose_down_and_apply_to_node(*this, orth, mode, *s, tol, nchi, save_svd)); } else { CALL_AND_RETHROW(node_helper::decompose_down_and_apply_to_node(*this, orth, mode, tol, nchi, save_svd)); } }
+        void decompose_down_and_apply_to_node(orthogonality_type &orth, size_type mode, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_down_and_apply_to_node(*this, orth, mode, selection, tol, nchi, save_svd)); }
+        void decompose_up_and_apply_to_node(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::decompose_up_and_apply_to_node(*this, orth, *s, tol, nchi, save_svd)); } else { CALL_AND_RETHROW(node_helper::decompose_up_and_apply_to_node(*this, orth, tol, nchi, save_svd)); } }
+        void decompose_up_and_apply_to_node(orthogonality_type &orth, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_up_and_apply_to_node(*this, orth, selection, tol, nchi, save_svd)); }
 
         // Function for applying results of orthogonality decomposition to a node
-        void apply_to_node(orthogonality_type &orth) { CALL_AND_RETHROW(node_helper::apply_to_node(*this, orth)); }
+        void apply_to_node(orthogonality_type &orth) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::apply_to_node(*this, orth, *s)); } else { CALL_AND_RETHROW(node_helper::apply_to_node(*this, orth)); } }
+        void apply_to_node(orthogonality_type &orth, const multiset_action_selection &selection) { CALL_AND_RETHROW(node_helper::apply_to_node(*this, orth, selection)); }
 
         // Functions for applying bond matrix.  Here we implement four functions that allow for us to apply bond matrices above this node
         // either to this node or its parent, or apply bond matrices below this node either to this node or its child
-        void apply_bond_matrix_to_parent(orthogonality_type &orth) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_parent(*this, orth)); }
-        void apply_bond_matrix_from_parent(orthogonality_type &orth) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_parent(*this, orth)); }
-        void apply_bond_matrix_to_child(orthogonality_type &orth, size_type mode) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_child(*this, orth, mode)); }
-        void apply_bond_matrix_from_child(orthogonality_type &orth, size_type mode) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_child(*this, orth, mode)); }
+        void apply_bond_matrix_to_parent(orthogonality_type &orth) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_parent(*this, orth, *s)); } else { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_parent(*this, orth)); } }
+        void apply_bond_matrix_to_parent(orthogonality_type &orth, const multiset_action_selection &selection) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_parent(*this, orth, selection)); }
+        void apply_bond_matrix_from_parent(orthogonality_type &orth) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_parent(*this, orth, *s)); } else { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_parent(*this, orth)); } }
+        void apply_bond_matrix_from_parent(orthogonality_type &orth, const multiset_action_selection &selection) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_parent(*this, orth, selection)); }
+        void apply_bond_matrix_to_child(orthogonality_type &orth, size_type mode) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_child(*this, orth, mode, *s)); } else { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_child(*this, orth, mode)); } }
+        void apply_bond_matrix_to_child(orthogonality_type &orth, size_type mode, const multiset_action_selection &selection) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_child(*this, orth, mode, selection)); }
+        void apply_bond_matrix_from_child(orthogonality_type &orth, size_type mode) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_child(*this, orth, mode, *s)); } else { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_child(*this, orth, mode)); } }
+        void apply_bond_matrix_from_child(orthogonality_type &orth, size_type mode, const multiset_action_selection &selection) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_child(*this, orth, mode, selection)); }
 
         // Functions for handling the movement of the orthogonality centre up or down
-        void shift_orthogonality_down(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::shift_orthogonality_down(*this, orth, mode, tol, nchi, save_svd)); }
-        void shift_orthogonality_up(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::shift_orthogonality_up(*this, orth, tol, nchi, save_svd)); }
+        void shift_orthogonality_down(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::shift_orthogonality_down(*this, orth, mode, *s, tol, nchi, save_svd)); } else { CALL_AND_RETHROW(node_helper::shift_orthogonality_down(*this, orth, mode, tol, nchi, save_svd)); } }
+        void shift_orthogonality_down(orthogonality_type &orth, size_type mode, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::shift_orthogonality_down(*this, orth, mode, selection, tol, nchi, save_svd)); }
+        void shift_orthogonality_up(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::shift_orthogonality_up(*this, orth, *s, tol, nchi, save_svd)); } else { CALL_AND_RETHROW(node_helper::shift_orthogonality_up(*this, orth, tol, nchi, save_svd)); } }
+        void shift_orthogonality_up(orthogonality_type &orth, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::shift_orthogonality_up(*this, orth, selection, tol, nchi, save_svd)); }
     };
 
 } // namespace ttns

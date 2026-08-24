@@ -124,22 +124,6 @@ class OperatorBuilder:
 # Global builder context
 _current_builder: Optional[OperatorBuilder] = None
 
-# Context manager
-@contextmanager
-def operator_context():
-    """Create a new operator builder context.
-
-    All calls to op(...) and fop(...) inside this context will use
-    the same underlying OperatorBuilder.
-    """
-    global _current_builder
-    old = _current_builder
-    _current_builder = OperatorBuilder()
-    try:
-        yield _current_builder
-    finally:
-        _current_builder = old
-
 # Operator construction functions
 def op(op_label: str, site: str):
     """Construct a non-fermionic operator within the current context."""
@@ -163,28 +147,81 @@ def wrap(expr):
     return _current_builder.wrap(expr)
 
 
-# Decorator (main user-facing API)
-def operator(func=None, *, N=None):
-    """Decorator to build a labelled operator.
+class operator:
+    """Decorator / context manager for building a labelled operator expression from
+    placeholder-index :func:`op`/:func:`fop` calls.
 
-    If N is provided, returns an lCSOP (compiled). Otherwise returns an lSOP (symbolic).
+    Used as a decorator (``@operator`` or ``@operator(N=...)``), the decorated function's own
+    return value (an operator expression built from :func:`op`/:func:`fop`) is automatically
+    wrapped into an :class:`~pyttn.ttns.sop.labelled_sSOP.lSOP` (or, if ``N`` is given, a
+    compiled :class:`~pyttn.ttns.sop.labelled_SOP.lCSOP`) - the decorated function's own contract
+    (it returns a labelled operator) is unaffected by which form is used. Used as a context
+    manager, only a fresh :class:`OperatorBuilder` is pushed as the active one for the block; there
+    is no single return value to wrap automatically, so call :meth:`OperatorBuilder.wrap`
+    explicitly on whichever expression matters. Mirrors :class:`pyttn.lazy`'s own dual usage.
+
+    :param func: The function to decorate, when used as a bare ``@operator`` (with no
+        parentheses). Left as ``None`` for the parametrised ``@operator(N=...)`` or context-
+        manager forms. (Default: None)
+    :type func: callable, optional
+    :param N: If given, the decorated function's returned expression is compiled to an
+        :class:`~pyttn.ttns.sop.labelled_SOP.lCSOP` acting on this many modes; otherwise an
+        uncompiled :class:`~pyttn.ttns.sop.labelled_sSOP.lSOP` is returned. Ignored for the
+        context-manager form. (Default: None)
+    :type N: int, optional
+
+    :Example:
+
+    >>> @operator
+    ... def H():
+    ...     return op("sx", "a") * op("sz", "b")
+    >>> h = H()  # h is an lSOP
+
+    >>> with operator() as b:
+    ...     expr = op("sx", "a")
+    ...     lsop = b.wrap(expr)
     """
 
-    def decorator(f):
-        @wraps(f)
-        def wrapper(*args, **kwargs):
-            global _current_builder
+    def __init__(self, func=None, *, N=None):
+        self._func = func
+        self._N = N
+        if func is not None:
+            wraps(func)(self)
 
-            with operator_context() as builder:
-                expr = f(*args, **kwargs)
-                return builder.wrap(expr, N=N)
+    def __call__(self, *args, **kwargs):
+        if self._func is not None:
+            # bare `@operator`/parametrised-and-already-decorated usage: this instance itself
+            # is the decorated callable.
+            with self as builder:
+                expr = self._func(*args, **kwargs)
+                return builder.wrap(expr, N=self._N)
+        # parametrised-decorator-factory usage: `operator(N=...)(func)` - args[0] is the
+        # function being decorated.
+        (func,) = args
+        return operator(func, N=self._N)
 
-        return wrapper
+    def __enter__(self):
+        global _current_builder
+        self._previous_builder = _current_builder
+        _current_builder = OperatorBuilder()
+        return _current_builder
 
-    if func is not None:
-        return decorator(func)
+    def __exit__(self, exc_type, exc_value, traceback):
+        global _current_builder
+        _current_builder = self._previous_builder
+        return False
 
-    return decorator
+
+# Backwards-compatible standalone context manager (equivalent to ``with operator() as b:``).
+@contextmanager
+def operator_context():
+    """Create a new operator builder context.
+
+    All calls to op(...) and fop(...) inside this context will use
+    the same underlying OperatorBuilder.
+    """
+    with operator() as builder:
+        yield builder
 
 #def sum(ops):
 #    return reduce(lambda a,b: a+b, ops)

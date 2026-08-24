@@ -256,6 +256,7 @@ class OrthopolDiscretisation:
         nquad: int = 100,
         alpha: float = 1,
         beta: float = 0,
+        singular_points: Optional[list] = None,
     ):
         BathDiscretisation.__init__(self, Nb, wmin, wmax)
         self.moment_scaling = moment_scaling
@@ -267,6 +268,13 @@ class OrthopolDiscretisation:
         self.nquad = nquad
         self.alpha = alpha
         self.beta = beta
+        # Locations of integrable algebraic divergences of S(w).  The exponent
+        # at each is measured from the integrand, so only the position is
+        # needed.  Required for finite-temperature baths, where
+        # S(w) = J(w)(coth(bw/2)+1)/2 diverges as w^(s-1) at the origin: without
+        # it the adaptive quadrature exhausts its subdivision budget and the
+        # discretisation fails outright for small s.
+        self.singular_points = [] if singular_points is None else list(singular_points)
 
     def find_moment_scaling_factor(
         S: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float, np.complex128]],
@@ -281,6 +289,7 @@ class OrthopolDiscretisation:
         nquad: int = 100,
         alpha: float = 1,
         beta: float = 0,
+        singular_points: Optional[list] = None,
     ) -> float:
         """Finds a constant to scale the frequency axis by in order to ensure well defined scaling of the modified moments as we go to very high moments.
         here this is done by computing the modified moments up to varying orders (with early termination if the values leave some min and max bounds)
@@ -320,7 +329,7 @@ class OrthopolDiscretisation:
         for Nbi in Nbs:
             Nbi = max(2, Nbi)
             moments = np.array(
-                orthopol_discretisation.moments(S, wmin, wmax, Nbi, moment_scaling=ms, atol=atol, rtol=rtol, minbound=minbound, maxbound=maxbound, nquad=nquad, alpha=alpha, beta=beta)
+                orthopol_discretisation.moments(S, wmin, wmax, Nbi, moment_scaling=ms, atol=atol, rtol=rtol, minbound=minbound, maxbound=maxbound, nquad=nquad, alpha=alpha, beta=beta, singular_points=[] if singular_points is None else list(singular_points))
             )
             nm = np.polyfit(np.arange(moments.shape[0]), np.log(np.abs(moments)), 1)[0]
             ms = ms * np.exp(-nm)
@@ -344,9 +353,9 @@ class OrthopolDiscretisation:
 
         # if the moment scaling parameter is not zero set its value
         if self.moment_scaling is None:
-            self.moment_scaling = OrthopolDiscretisation.find_moment_scaling_factor(S, self.wmin, self.wmax, self.Nb, atol=self.atol, rtol=self.rtol, minbound=self.minbound, maxbound=self.maxbound, Nsteps=self.moment_scaling_steps, nquad=self.nquad, alpha=self.alpha, beta=self.beta)
+            self.moment_scaling = OrthopolDiscretisation.find_moment_scaling_factor(S, self.wmin, self.wmax, self.Nb, atol=self.atol, rtol=self.rtol, minbound=self.minbound, maxbound=self.maxbound, Nsteps=self.moment_scaling_steps, nquad=self.nquad, alpha=self.alpha, beta=self.beta, singular_points=self.singular_points)
 
-        g, w = orthopol_discretisation.discretise(S, self.wmin, self.wmax, self.Nb, moment_scaling=self.moment_scaling, atol=self.atol, rtol=self.rtol, nquad=self.nquad, alpha=self.alpha, beta=self.beta)
+        g, w = orthopol_discretisation.discretise(S, self.wmin, self.wmax, self.Nb, moment_scaling=self.moment_scaling, atol=self.atol, rtol=self.rtol, nquad=self.nquad, alpha=self.alpha, beta=self.beta, singular_points=self.singular_points)
         return np.array(g), np.array(w)
 
     def fit_correlated(

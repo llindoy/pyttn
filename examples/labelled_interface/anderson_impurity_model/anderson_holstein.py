@@ -18,12 +18,12 @@ from numba import jit
 
 import pyttn
 from pyttn import oqs
-from pyttn.simulation import Observable, TDVPSimulation
+from pyttn.simulation import Observable, TDVPSimulation, compile_operator
 from pyttn.ttns.sop import SystemInfo
 
 
-def sisyphus_dynamics(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonator_dim, dt, chi0=8, beta=None, nstep=1, geom="star", ofname="sisyphus.h5", degree=1, adaptive=True, spawning_threshold=1e-5, unoccupied_threshold=1e-4, nunoccupied=0, init_state="up"):
-    """Dynamics of the single impurity Anderson model, built with the labelled OQS interface. Each spin channel's lead is declared once as a single fermionic bath, split internally into occupied/empty orbitals (`channels="filled_empty"`) and attached to the tree as two branches under one node - :class:`~pyttn.oqs.MethodBuilder` proposes the system topology automatically and Jordan-Wigner transforms the assembled Hamiltonian (and, via `result.jordan_wigner(...)`, the observables) using an explicit user-specified label ordering."""
+def sisyphus_build(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonator_dim, dt, chi0=8, beta=None, nstep=1, geom="star", degree=1, method="unitary", Nk=6):
+    """Declare the Sisyphus model and build it with the requested method, returning the :class:`~pyttn.oqs.method_builder.BuildResult` together with the system operator factories ``{"n", "q", "p", "nres", "cdag", "c"}`` used to construct observables.  See :func:`sisyphus_dynamics` for the model and method descriptions."""
     Ctot = Cj+Ct+Crf
     Ec = 1.0/(2*Ctot)
     @jit(nopython=True)
@@ -37,8 +37,17 @@ def sisyphus_dynamics(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonat
         nimp = pyttn.fop("n", f"c_{0}")
         for i in range(1, Nimp):
             nimp += pyttn.fop("n", f"c_{i}")
+        # nimp*nimp expanded without same-site products (n_i^2 = n_i for fermions):
+        # same-site operator products in SOP terms are not supported
+        nimp2 = pyttn.fop("n", f"c_{0}")
+        for i in range(1, Nimp):
+            nimp2 += pyttn.fop("n", f"c_{i}")
+        for i in range(Nimp):
+            for j in range(Nimp):
+                if i != j:
+                    nimp2 += pyttn.fop("n", f"c_{i}") * pyttn.fop("n", f"c_{j}")
         pres = pyttn.op("p", "resonator")
-        return Ec*(nimp*nimp - 2*Crf*Vrf*nimp*pres - 2*(Ct*Vt + Cj*Vj)*nimp + Crf*Vrf*Crf*Vrf*pres*pres +2*Crf*Vrf*(Ct*Vt + Cj*Vj)*pres) + pyttn.op("n", "resonator")
+        return Ec*(nimp2 - 2*Crf*Vrf*nimp*pres - 2*(Ct*Vt + Cj*Vj)*nimp + Crf*Vrf*Crf*Vrf*pres*pres +2*Crf*Vrf*(Ct*Vt + Cj*Vj)*pres) + pyttn.op("n", "resonator")
     
     @pyttn.operator
     def cdag():
@@ -76,46 +85,87 @@ def sisyphus_dynamics(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonat
         sysdict[f"c_{i}"] = pyttn.fermion_mode()
     sysdict["resonator"] = pyttn.boson_mode(resonator_dim)
     sysinfo = SystemInfo(sysdict)
-    print(sysinfo)
-    print(H())
     model = oqs.OQSModel(system_info=sysinfo, system_generator=H())
     # set up fermionic bath object
     bath = oqs.FermionicBath(V, beta=beta, wtol=1e-6)
 
-    #import matplotlib.pyplot as plt
-    #w = np.linspace(-10, 10)
-    #plt.plot(w, bath.Sw(w, sigma="+"))
-    #plt.plot(w, bath.Sw(w, sigma="-"))
-    #print(*bath.estimate_bounds(wmax=W, sigma="+"))
-    #print(*bath.estimate_bounds(wmax=W, sigma="-"))
-    #plt.show()
-
-    #and decomposition objects for the filled and empty contributions to the bath respectively
-    decomp_filled = oqs.OrthopolDiscretisation(Nb, *bath.estimate_bounds(wmax=W, sigma="+"))
-    decomp_empty = oqs.OrthopolDiscretisation(Nb, *bath.estimate_bounds(wmax=W, sigma="-"))
-    lead_params = {"decomposition": (decomp_filled, decomp_empty), "channels": "filled_empty", "Ef": 0.0, "attachment": "branch", "degree": degree, "chi0": chi0, "chi": chi, "geom": geom}
+    if method == "unitary":
+        # decomposition objects for the filled and empty contributions to the bath respectively
+        decomp_filled = oqs.OrthopolDiscretisation(Nb, *bath.estimate_bounds(wmax=W, sigma="+"))
+        decomp_empty = oqs.OrthopolDiscretisation(Nb, *bath.estimate_bounds(wmax=W, sigma="-"))
+        lead_params = {"decomposition": (decomp_filled, decomp_empty), "channels": "filled_empty", "Ef": 0.0, "attachment": "branch", "degree": degree, "chi0": chi0, "chi": chi, "geom": geom}
+    else:
+        # exponential fit of the filled and empty channel correlation functions; the
+        # Liouville builder splits the channels internally
+        decomp = oqs.ESPRITDecomposition(K=Nk, tmax=nstep * dt, Nt=nstep)
+        lead_params = {"decomposition": decomp, "Ef": 0.0, "attachment": "branch", "degree": degree, "chi0": chi0, "chi": chi}
 
     #set up the coupling operators and add them to the bath
     model.add_bath(bath, oqs.BathCoupling(cdag(), c()), tag="env", params=lead_params)
 
-    # Jordan-Wigner ordering: reversed within the down-spin channel, normal within the up-spin channel 
-    jw_ordering = [f"c_{i}" for i in range(Nimp)] + [f"env_{i}" for i in range(2 * Nb)] + ["resonator"]
+    if method == "unitary":
+        # explicit Jordan-Wigner ordering: impurity orbitals, then the discretised lead
+        # orbitals, with the (bosonic) resonator last
+        jw_ordering = [f"c_{i}" for i in range(Nimp)] + [f"env_{i}" for i in range(2 * Nb)] + ["resonator"]
+    else:
+        # the Liouville auxiliary-mode labels are generated by the builder, so use the
+        # tree ordering rather than an explicit list
+        jw_ordering = "tree"
 
-    result = oqs.MethodBuilder(model, "unitary").build(min_chi=chi0, max_chi=chi, jordan_wigner_ordering=jw_ordering)
+    result = oqs.MethodBuilder(model, method).build(min_chi=chi0, max_chi=chi, jordan_wigner_ordering=jw_ordering)
+    return result, {"n": n, "q": q, "p": p, "nres": nres, "cdag": cdag, "c": c}
+
+
+def sisyphus_initial_state(result, A, Nb, resonator_dim, method):
+    """Set the initial state of the tree: for the unitary method a Fermi sea in the lead with the resonator in its first excited state; for the Liouville methods the corresponding vectorised product state (empty impurity orbitals are vec(|0><0|) = (1,0,0,0) in the superfermion convention, the resonator is the plain flattening vec(|1><1|), and the bath supplies its own phased auxiliary-mode vectors)."""
+    if method == "unitary":
+        state = [0 for _ in range(len(result.site_map))]
+        for i in range(Nb):
+            state[result.site_map[f"env_{i}"]] = 1
+        state[result.site_map["resonator"]] = 1
+        A.set_state(state)
+    else:
+        impurity = np.array([1, 0, 0, 0], dtype=np.complex128)
+        res_vec = np.zeros(resonator_dim * resonator_dim, dtype=np.complex128)
+        res_vec[1 * resonator_dim + 1] = 1.0
+        bath_vecs = iter(result.baths["env"].initial_product_state(method=method))
+        product = []
+        for label in result.topology.leaf_order():
+            if label == "resonator":
+                product.append(res_vec)
+            elif label.startswith("c_"):
+                product.append(impurity)
+            else:
+                product.append(next(bath_vecs))
+        A.set_product(product)
+
+
+def sisyphus_dynamics(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonator_dim, dt, chi0=8, beta=None, nstep=1, geom="star", ofname="sisyphus.h5", degree=1, adaptive=True, spawning_threshold=1e-5, unoccupied_threshold=1e-4, nunoccupied=0, init_state="up", method="unitary", Nk=6):
+    """Dynamics of the Sisyphus model - Nimp spinless impurity orbitals coupled to one continuous lead and capacitively coupled, through the total impurity charge, to a bosonic resonator - built with the labelled OQS interface.
+
+    With ``method="unitary"`` the lead is declared as a single fermionic bath split internally into occupied/empty orbitals (``channels="filled_empty"``) and attached to the tree as two discretised branches under one node, propagating the joint wavefunction from a Fermi-sea initial state.  With ``method="heom"`` or ``method="pseudomode"`` the lead correlation functions are instead fitted with ``Nk`` exponentials per channel and the dynamics are run in Liouville space: :class:`~pyttn.oqs.MethodBuilder` vectorises the joint impurity+resonator+auxiliary space (fermionic modes in the superfermion convention, the resonator by plain flattening) and builds the trace state used to evaluate observables.  In either case the system topology is proposed automatically and the assembled Hamiltonian is Jordan-Wigner transformed - with an explicit label ordering for the unitary path and the tree ordering for the Liouville methods, where the auxiliary-mode labels are not known in advance.
+
+    Note that the Liouville methods carry the resonator as a ``resonator_dim**2`` dimensional site, so a smaller ``resonator_dim`` than the unitary path is usually appropriate."""
+    result, ops = sisyphus_build(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonator_dim, dt, chi0=chi0, beta=beta, nstep=nstep, geom=geom, degree=degree, method=method, Nk=Nk)
+    n, q, p, nres = ops["n"], ops["q"], ops["p"], ops["nres"]
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
 
-    # initial state: Fermi sea in both leads (occupied/"filled" orbitals populated, empty orbitals not)
-    state = [0 for _ in range(len(result.site_map))]
-    for i in range(Nb):
-        state[result.site_map[f"env_{i}"]] = 1
-    state[result.site_map["resonator"]] = 1
-    A.set_state(state)
+    sisyphus_initial_state(result, A, Nb, resonator_dim, method)
 
     h = pyttn.sop_operator(result.generator, A, result.system_modes)
-    nop = result.jordan_wigner(n())
     expansion, integrator_kwargs = ("subspace", {"krylov_dim": 12, "subspace_krylov_dim": 10, "subspace_neigs": 2}) if adaptive else ("onesite", {"krylov_dim": 12})
-    observables = [Observable("N", op=nop), Observable("p", op=p()), Observable("q", op=q()), Observable("n_res", op=nres())]
-    sim = TDVPSimulation(A, h, dt=dt, nstep=nstep, coefficient=-1.0j, observables=observables, system_modes=result.system_modes, site_map=result.site_map, expansion=expansion, integrator_kwargs=integrator_kwargs, output_file=ofname, output_stride=10)
+    if method == "unitary":
+        nop = result.jordan_wigner(n())
+        observables = [Observable("N", op=nop), Observable("p", op=p()), Observable("q", op=q()), Observable("n_res", op=nres())]
+        sim_kwargs = {}
+    else:
+        # in Liouville space observables are evaluated against the trace state; "norm"
+        # records Tr[rho](t).  n, p, q and number operators transpose trivially, so the
+        # compiled Hilbert-space operators act on the ket space directly
+        observables = [Observable(label, op=compile_operator(op, result, A=A)) for label, op in (("N", n()), ("p", p()), ("q", q()), ("n_res", nres()))]
+        observables += [Observable("norm")]
+        sim_kwargs = {"reference_states": result.trace_state}
+    sim = TDVPSimulation(A, h, dt=dt, nstep=nstep, coefficient=-1.0j, observables=observables, system_modes=result.system_modes, site_map=result.site_map, expansion=expansion, integrator_kwargs=integrator_kwargs, output_file=ofname, output_stride=10, **sim_kwargs)
     if adaptive:
         sim.integrator.spawning_threshold, sim.integrator.unoccupied_threshold, sim.integrator.minimum_unoccupied = spawning_threshold, unoccupied_threshold, nunoccupied
     sim.run()
@@ -150,19 +200,22 @@ if __name__ == "__main__":
     parser.add_argument("--spawning_threshold", type=float, default=1e-6)
     parser.add_argument("--unoccupied_threshold", type=float, default=1e-4)
     parser.add_argument("--initial_state", type=str, default="up")
+    parser.add_argument("--method", type=str, default="unitary", choices=["unitary", "heom", "pseudomode"])
+    parser.add_argument("--Nk", type=int, default=6, help="exponentials per bath channel (Liouville methods only)")
+    parser.add_argument("--nprocs", type=int, default=4, help="parallel Vt points")
 
     args = parser.parse_args()
     nstep = int(args.tmax / args.dt) + 1
 
     def run(Vt):
-        fname = f"sisyphus_{args.Gamma}_{Vt}.h5"
-        sisyphus_dynamics(args.Nimp, args.N, args.Gamma, args.W, args.Crf, args.Vrf, args.Ct, Vt, args.Cj, args.Vj, args.chi, args.Nhilb, args.dt, chi0=args.chi0, beta=args.beta, nstep=nstep, geom=args.geom, ofname=fname, nunoccupied=args.nunoccupied, spawning_threshold=args.spawning_threshold, unoccupied_threshold=args.unoccupied_threshold, adaptive=args.subspace, degree=args.degree, init_state=args.initial_state)
-    
+        fname = f"sisyphus_{args.method}_{args.Gamma}_{Vt}.h5"
+        sisyphus_dynamics(args.Nimp, args.N, args.Gamma, args.W, args.Crf, args.Vrf, args.Ct, Vt, args.Cj, args.Vj, args.chi, args.Nhilb, args.dt, chi0=args.chi0, beta=args.beta, nstep=nstep, geom=args.geom, ofname=fname, nunoccupied=args.nunoccupied, spawning_threshold=args.spawning_threshold, unoccupied_threshold=args.unoccupied_threshold, adaptive=args.subspace, degree=args.degree, init_state=args.initial_state, method=args.method, Nk=args.Nk)
+
     Vtmin = -12
     Vtmax = 12
     NVt = 32
     DVt = (Vtmax-Vtmin)/(NVt-1)
 
     Vt = [Vtmin + DVt*x for x in range(NVt)]
-    p = Pool(32)
+    p = Pool(args.nprocs)
     p.map(run, Vt)

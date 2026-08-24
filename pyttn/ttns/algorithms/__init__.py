@@ -10,7 +10,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
+from .alsExt import als, ALS
 from .dmrgExt import dmrg, DMRG, OneSiteDMRG, SubspaceExpansionDMRG
+from .tciExt import ms_tci, ms_ttn_matrix, MSTCI, pivot_strategy, tci, TCI
 from .tdvpExt import OneSiteTDVP, SubspaceExpansionTDVP, tdvp, TDVP
 
 __all__: list[str] = [
@@ -22,4 +24,12 @@ __all__: list[str] = [
     "SubspaceExpansionTDVP",
     "tdvp",
     "TDVP",
+    "tci",
+    "TCI",
+    "ms_tci",
+    "MSTCI",
+    "ms_ttn_matrix",
+    "pivot_strategy",
+    "als",
+    "ALS",
 ]

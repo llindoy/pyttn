@@ -54,6 +54,9 @@ namespace linalg
         void* current_stream() const;
         void increment_stream_id();
         void reset_stream_id();
+        void set_stream_id(size_type id);
+        size_type stream_id() const;
+        size_type nstreams() const;
 
         // accessors device specific properties required for determining kernel execution parameters
         size_type total_global_memory() const;

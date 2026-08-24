@@ -22,6 +22,8 @@ from .aaa import AAA_algorithm
 from .ESPRIT import ESPRIT, ESPRIT_frequencies
 from .softmspace import softmspace
 
+from .pole_refinement import refine_poles
+
 try:
     from scipy.interpolate import AAA
 
@@ -165,6 +167,10 @@ class ESPRITDecomposition(CtExpFitDecomposition):
     :type K: int
     :param t: Either the support points orr a key word used to generate the support points.  For details see the ESPRIT_support_points function.  (Default: "linear")
     :type t: str or np.ndarray or list, optional
+    :param refine_poles: Options for the constrained pole refinement applied after the fit, defaults to None
+    :type refine_poles: dict, optional
+    :param fast: Whether to extract the signal subspace with the fast partial-SVD ESPRIT (FFT-accelerated Hankel products and a Lanczos partial SVD, after Potts and Tasche); identical output at a fraction of the cost for large numbers of support points, defaults to True.  Set False for the dense-SVD reference path.
+    :type fast: bool, optional
     :param `**kwargs`: Keyword arguments to pass to ESPRIT_support_points
 
     Callable arguments:
@@ -178,9 +184,13 @@ class ESPRITDecomposition(CtExpFitDecomposition):
 
     """
 
-    def __init__(self, K: int, t: Union[str, list, np.ndarray] = "linear", **kwargs):
+    def __init__(self, K: int, t: Union[str, list, np.ndarray] = "linear",
+                 refine_poles: Optional[dict] = None, fast: bool = True, **kwargs):
         self.t = ESPRIT_support_points(t=t, **kwargs)
         self.K = K
+        self.refine_poles = refine_poles
+        self.refine_info = None
+        self.fast = fast
 
     def __call__(
         self, Ct: Callable[[np.ndarray], np.ndarray]
@@ -191,8 +201,20 @@ class ESPRITDecomposition(CtExpFitDecomposition):
     ]:
         dt = self.t[1] - self.t[0]
         C = Ct(self.t)
-        dk, zk, Ctres = ESPRIT(C, self.K)
+        if self.fast:
+            from .ESPRIT import fast_ESPRIT
+
+            dk, zk, Ctres = fast_ESPRIT(C, self.K)
+        else:
+            dk, zk, Ctres = ESPRIT(C, self.K)
         zk = zk / dt
+        if self.refine_poles is not None:
+            # refine on the SAME support points the fit was made on, so the
+            # refinement cannot improve the fit where it was never tested
+            opts = dict(self.refine_poles)
+            opts.setdefault("window", float(np.abs(self.t[-1])))
+            dk, zk, self.refine_info = refine_poles(
+                dk, zk, Ct=Ct, t=self.t, return_info=True, **opts)
         return dk, zk, Ctres
 
     def fit_correlated(
@@ -216,7 +238,12 @@ class ESPRITDecomposition(CtExpFitDecomposition):
         Ct1 = scalar_func(self.t)
 
         # extract the frequencies in the signal using ESPRIT
-        expnu = ESPRIT_frequencies(Ct1, self.K)
+        if self.fast:
+            from .ESPRIT import fast_ESPRIT_frequencies
+
+            expnu = fast_ESPRIT_frequencies(Ct1, self.K)
+        else:
+            expnu = ESPRIT_frequencies(Ct1, self.K)
 
         # construct the time dependence of each of the frequency signals
         ENU, Kn = np.meshgrid(expnu, np.arange(Ct1.shape[0]))

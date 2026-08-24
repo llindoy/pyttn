@@ -23,6 +23,7 @@
 #include <vector>
 #include <algorithm>
 #include <map>
+#include <type_traits>
 
 #include <linalg/linalg.hpp>
 #include "../sop/system_information.hpp"
@@ -39,7 +40,7 @@
 namespace ttns
 {
 
-    template <typename T>
+    template <typename T, typename backend = linalg::blas_backend>
     class sttn_node_data
     {
     public:
@@ -50,9 +51,59 @@ namespace ttns
         friend class operator_container;
 
     protected:
-        std::vector<operator_contraction_info<T>> m_terms;
+        struct payload
+        {
+            std::vector<operator_contraction_info<T>> terms;
+
+            // Dense section 
+            linalg::matrix<T, backend> dense;
+            std::vector<size_t> dense_child_dims;
+
+            // (possibly time-dependent) coefficient expressions 
+            std::vector<literal::coeff<T>> dense_raw;
+            bool dense_time_dependent = false;
+            size_t dense_mf_width = 0;
+
+#ifdef CEREAL_LIBRARY_FOUND
+            template <typename archive>
+            void serialize(archive &ar)
+            {
+                CALL_AND_HANDLE(ar(cereal::make_nvp("terms", terms)), "Failed to serialise operator node payload.  Error when serialising the terms.");
+                CALL_AND_HANDLE(ar(cereal::make_nvp("dense", dense)), "Failed to serialise operator node payload.  Error when serialising the dense section.");
+                CALL_AND_HANDLE(ar(cereal::make_nvp("dense_child_dims", dense_child_dims)), "Failed to serialise operator node payload.  Error when serialising the dense section's child dims.");
+                CALL_AND_HANDLE(ar(cereal::make_nvp("dense_mf_width", dense_mf_width)), "Failed to serialise operator node payload.  Error when serialising the dense section's mean field width.");
+                CALL_AND_HANDLE(ar(cereal::make_nvp("dense_raw", dense_raw)), "Failed to serialise operator node payload.  Error when serialising the dense section's raw coefficients.");
+                CALL_AND_HANDLE(ar(cereal::make_nvp("dense_time_dependent", dense_time_dependent)), "Failed to serialise operator node payload.  Error when serialising whether the dense section is time dependent.");
+            }
+#endif
+        };
+
+        std::shared_ptr<payload> m_p;
         size_t m_i_index = 0;
         size_t m_j_index = 0;
+
+        static const payload &empty_payload()
+        {
+            static const payload e{};
+            return e;
+        }
+
+        // read access: never allocates, never detaches
+        const payload &rp() const { return m_p ? *m_p : empty_payload(); }
+
+        // write access: allocate on first use; detach (clone) when aliased
+        payload &wp()
+        {
+            if (!m_p)
+            {
+                m_p = std::make_shared<payload>();
+            }
+            else if (m_p.use_count() > 1)
+            {
+                m_p = std::make_shared<payload>(*m_p);
+            }
+            return *m_p;
+        }
 
     public:
         sttn_node_data() {}
@@ -62,15 +113,93 @@ namespace ttns
         sttn_node_data &operator=(const sttn_node_data &o) = default;
         sttn_node_data &operator=(sttn_node_data &&o) = default;
 
+        void share_payload_from(const sttn_node_data &o) { m_p = o.m_p; }
+
+        bool payload_shared() const { return bool(m_p) && m_p.use_count() > 1; }
+
+        bool payload_time_dependent() const
+        {
+            const payload &p = rp();
+            if (p.dense_time_dependent)
+            {
+                return true;
+            }
+            for (const auto &t : p.terms)
+            {
+                if (t.is_time_dependent())
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         void set_contraction_info(const std::vector<operator_contraction_info<T>> &o)
         {
-            m_terms.clear();
-            m_terms.resize(o.size());
+            auto &p = wp();
+            p.terms.clear();
+            p.terms.resize(o.size());
             for (size_t i = 0; i < o.size(); ++i)
             {
-                m_terms[i] = o[i];
+                p.terms[i] = o[i];
             }
         }
+
+        void set_dense(const linalg::matrix<T, backend> &dense, const std::vector<size_t> &child_dense_dims)
+        {
+            size_t expected_rows = 1;
+            for (auto d : child_dense_dims)
+            {
+                expected_rows *= d;
+            }
+            ASSERT(dense.shape(0) == expected_rows, "Failed to set dense section.  Row dimension is not the product of child_dense_dims.");
+            auto &p = wp();
+            p.dense = dense;
+            p.dense_child_dims = child_dense_dims;
+            p.dense_raw.clear();
+            p.dense_time_dependent = false;
+        }
+
+        void set_dense(const std::vector<literal::coeff<T>> &raw, const std::vector<size_t> &child_dense_dims, size_t dense_width)
+        {
+            size_t expected_rows = 1;
+            for (auto d : child_dense_dims)
+            {
+                expected_rows *= d;
+            }
+            ASSERT(raw.size() == expected_rows * dense_width, "Failed to set dense section.  Raw coefficient array size does not match prod(child_dense_dims) * dense_width.");
+            auto &p = wp();
+            p.dense_raw = raw;
+            p.dense_child_dims = child_dense_dims;
+            p.dense.resize(expected_rows, dense_width);
+            p.dense_time_dependent = false;
+            for (const auto &c : p.dense_raw)
+            {
+                if (c.is_time_dependent())
+                {
+                    p.dense_time_dependent = true;
+                    break;
+                }
+            }
+            update_dense_coefficients(p, real_type(0.0), true);
+        }
+
+        void clear_dense()
+        {
+            if (!m_p)
+            {
+                return;
+            }
+            auto &p = wp();
+            p.dense.clear();
+            p.dense_child_dims.clear();
+            p.dense_raw.clear();
+            p.dense_time_dependent = false;
+            p.dense_mf_width = 0;
+        }
+
+
+        void set_dense_mf_width(size_t w) { wp().dense_mf_width = w; }
 
         ~sttn_node_data() {}
 
@@ -78,11 +207,7 @@ namespace ttns
         {
             try
             {
-                for (size_t i = 0; i < m_terms.size(); ++i)
-                {
-                    m_terms[i].clear();
-                }
-                m_terms.clear();
+                m_p.reset();
             }
             catch (const std::exception &ex)
             {
@@ -93,28 +218,112 @@ namespace ttns
 
         void update_coefficients(real_type t, bool force_update = true)
         {
-            for (size_t i = 0; i < m_terms.size(); ++i)
+            if (!m_p)
             {
-                m_terms[i].update_coefficients(t, force_update);
+                return;
+            }
+            if (m_p.use_count() > 1 && !payload_time_dependent())
+            {
+                return;
+            }
+            auto &p = wp();
+            for (size_t i = 0; i < p.terms.size(); ++i)
+            {
+                p.terms[i].update_coefficients(t, force_update);
+            }
+            if (p.dense_time_dependent || force_update)
+            {
+                update_dense_coefficients(p, t, force_update);
             }
         }
 
-        size_t nterms() const { return m_terms.size(); }
+        bool is_dense_time_dependent() const { return rp().dense_time_dependent; }
+
+    protected:
+        static void update_dense_coefficients(payload &p, real_type t, bool force_update)
+        {
+            if (p.dense_raw.empty())
+            {
+                return;
+            }
+            if constexpr (std::is_same<backend, linalg::blas_backend>::value)
+            {
+                size_t nrows = p.dense.shape(0);
+                size_t ncols = p.dense.shape(1);
+                for (size_t row = 0; row < nrows; ++row)
+                {
+                    for (size_t col = 0; col < ncols; ++col)
+                    {
+                        size_t idx = row * ncols + col;
+                        if (p.dense_raw[idx].is_time_dependent() || force_update)
+                        {
+                            p.dense(row, col) = p.dense_raw[idx](t);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                RAISE_EXCEPTION("Failed to update dense coefficients.  Raw (time-dependent) dense coefficients are only supported for the blas backend.");
+            }
+        }
+
+    public:
+        size_t dense_width() const
+        {
+            const payload &p = rp();
+            return p.dense.size() == 0 ? 0 : p.dense.shape(1);
+        }
+
+        bool is_dense_index(size_t i) const { return i < dense_width(); }
+
+        const linalg::matrix<T, backend> &dense_tensor() const { return rp().dense; }
+        linalg::matrix<T, backend> &dense_tensor() { return wp().dense; }
+
+        const std::vector<size_t> &dense_child_dims() const { return rp().dense_child_dims; }
+
+        const std::vector<literal::coeff<T>> &dense_raw() const { return rp().dense_raw; }
+
+        size_t nterms() const { return dense_width() + rp().terms.size(); }
 
         const elem_type &term(size_t i) const
         {
-            ASSERT(i < m_terms.size(), "Index out of bounds.");
-            return m_terms[i];
+            ASSERT(!is_dense_index(i), "Index refers to the dense section - term() only accesses sparse terms.");
+            size_t si = i - dense_width();
+            const payload &p = rp();
+            ASSERT(si < p.terms.size(), "Index out of bounds.");
+            return p.terms[si];
         }
 
         elem_type &term(size_t i)
         {
-            ASSERT(i < m_terms.size(), "Index out of bounds.");
-            return m_terms[i];
+            ASSERT(!is_dense_index(i), "Index refers to the dense section - term() only accesses sparse terms.");
+            size_t si = i - dense_width();
+            auto &p = wp();
+            ASSERT(si < p.terms.size(), "Index out of bounds.");
+            return p.terms[si];
         }
 
-        const elem_type &operator[](size_t i) const { return m_terms[i]; }
-        elem_type &operator[](size_t i) { return m_terms[i]; }
+        const elem_type &operator[](size_t i) const { return term(i); }
+        elem_type &operator[](size_t i) { return term(i); }
+
+        size_t dense_mf_width() const { return rp().dense_mf_width; }
+
+        T coeff_at(size_t i) const { return is_dense_index(i) ? T(1.0) : term(i).coeff(); }
+
+        bool is_identity_spf_at(size_t i) const { return is_dense_index(i) ? false : term(i).is_identity_spf(); }
+
+        bool is_identity_mf_at(size_t i) const
+        {
+            if (i < rp().dense_mf_width)
+            {
+                return false;
+            }
+            return is_dense_index(i) ? true : term(i).is_identity_mf();
+        }
+
+        // A dense index's time-dependence is tracked at the whole-block level.
+        bool is_time_dependent_at(size_t i) const { return is_dense_index(i) ? is_dense_time_dependent() : term(i).is_time_dependent(); }
 
         const size_t &row() const { return m_i_index; }
         size_t &row() { return m_i_index; }
@@ -124,8 +333,9 @@ namespace ttns
 
         size_t nnz() const
         {
-            size_t ret = 0;
-            for (const auto &t : m_terms)
+            const payload &p = rp();
+            size_t ret = dense_width() * (p.dense.size() == 0 ? 0 : p.dense.shape(0));
+            for (const auto &t : p.terms)
             {
                 ret += t.nspf_terms();
             }
@@ -137,7 +347,9 @@ namespace ttns
         template <typename archive>
         void serialize(archive &ar)
         {
-            CALL_AND_HANDLE(ar(cereal::make_nvp("terms", m_terms)), "Failed to serialise operator node object.  Error when serialising the terms.");
+            // shared payloads round-trip as aliases (cereal tracks shared_ptr
+            // identity), preserving the memory collapse across save/load.
+            CALL_AND_HANDLE(ar(cereal::make_nvp("payload", m_p)), "Failed to serialise operator node object.  Error when serialising the payload.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("i_index", m_i_index)), "Failed to serialise operator node object.  Error when serialising i index.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("j_index", m_j_index)), "Failed to serialise operator node object.  Error when serialising j index.");
         }
@@ -148,18 +360,18 @@ namespace ttns
     namespace node_data_traits
     {
         // clear traits for the operator node data object
-        template <typename T>
-        struct clear_traits<sttn_node_data<T>>
+        template <typename T, typename backend>
+        struct clear_traits<sttn_node_data<T, backend>>
         {
-            void operator()(sttn_node_data<T> &t) { CALL_AND_RETHROW(t.clear()); }
+            void operator()(sttn_node_data<T, backend> &t) { CALL_AND_RETHROW(t.clear()); }
         };
 
         // assignment traits for the tensor and matrix objects
-        template <typename T>
-        struct assignment_traits<sttn_node_data<T>, sttn_node_data<T>>
+        template <typename T, typename backend>
+        struct assignment_traits<sttn_node_data<T, backend>, sttn_node_data<T, backend>>
         {
             using is_applicable = std::true_type;
-            inline void operator()(sttn_node_data<T> &o, const sttn_node_data<T> &i) { CALL_AND_RETHROW(o = i); }
+            inline void operator()(sttn_node_data<T, backend> &o, const sttn_node_data<T, backend> &i) { CALL_AND_RETHROW(o = i); }
         };
     } // namespace node_data_traits
 
@@ -175,7 +387,7 @@ namespace ttns
         using op_type = ops::primitive<T, backend>;
         using element_type = site_operator<T, backend>;
 
-        using tree_type = tree<sttn_node_data<T>>;
+        using tree_type = tree<sttn_node_data<T, backend>>;
         using node_type = typename tree_type::node_type;
 
         using mode_terms_type = std::vector<element_type>;
@@ -213,6 +425,13 @@ namespace ttns
         sop_operator(SOP<T> &sop, const ttn_type &A, const system_modes &sys, const operator_dictionary<T, backend> &opdict, bool compress = true, bool exploit_identity = true, bool use_sparse = true) : _m_Eshift(T(0.0)), m_Eshift(T(0.0))
         {
             CALL_AND_HANDLE(initialise(sop, A, sys, opdict, compress, exploit_identity, use_sparse), "Failed to construct sop operator.");
+        }
+
+        sop_operator(tree_type contraction_info, container_type mode_operators, T Eshift = T(0.0))
+            : m_contraction_info(std::move(contraction_info)), m_mode_operators(std::move(mode_operators)), _m_Eshift(literal::coeff<T>(Eshift)), m_Eshift(Eshift)
+        {
+            setup_time_dependence();
+            update_coefficients(real_type(0.0), true);
         }
 
         sop_operator &operator=(const sop_operator &o) = default;
@@ -364,9 +583,14 @@ namespace ttns
             {
                 auto &n = *it;
                 auto &cinf = n();
+                if (cinf.is_dense_time_dependent())
+                {
+                    m_time_dependent_operators = true;
+                    m_time_dependent_coefficients = true;
+                }
                 if (n.is_leaf())
                 {
-                    for (size_type ind = 0; ind < cinf.nterms(); ++ind)
+                    for (size_type ind = cinf.dense_width(); ind < cinf.nterms(); ++ind)
                     {
                         bool time_dependent = false;
                         for (size_type i = 0; i < cinf[ind].nspf_terms(); ++i)
@@ -399,7 +623,7 @@ namespace ttns
                 }
                 else
                 {
-                    for (size_type ind = 0; ind < cinf.nterms(); ++ind)
+                    for (size_type ind = cinf.dense_width(); ind < cinf.nterms(); ++ind)
                     {
                         bool time_dependent = false;
                         for (size_type i = 0; i < cinf[ind].nspf_terms(); ++i)

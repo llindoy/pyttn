@@ -113,13 +113,22 @@ void init_SOP(py::module &m, const std::string &label)
             .def("prune_zeros", &_msSOP::prune_zeros, py::arg("tol") = 1e-15)
             .def("jordan_wigner", static_cast<_msSOP &(_msSOP::*)(const system_modes &, double)>(&_msSOP::jordan_wigner), py::arg(), py::arg("tol") = 1e-15)
 
-            .def("__getitem__", [](_msSOP &i, std::pair<size_t, size_t> ind) -> _SOP & { return i(std::get<0>(ind), std::get<1>(ind)); }, py::return_value_policy::reference)
+            .def("__getitem__", [](_msSOP &i, std::pair<size_t, size_t> ind) -> _SOP & { return i(std::get<0>(ind), std::get<1>(ind)); }, py::return_value_policy::reference, py::keep_alive<0, 1>())
+            // multiset merging (incl. identity-only objects produced by the
+            // set_identity() promotion algebra):  H += set_identity() * op
+            .def("has_set_identity", &_msSOP::has_set_identity)
+            .def("__iadd__", [](_msSOP &o, const _msSOP &t) -> _msSOP & { o += t; return o; })
+            .def("__iadd__", [](_msSOP &o, const multiset_sSOP<T> &t) -> _msSOP & { o += t; return o; })
+            .def("__iadd__", [](_msSOP &o, const multiset_SOP<real_type> &t) -> _msSOP &
+                 { if constexpr (!std::is_same<T, real_type>::value) { o += t; } return o; })
+            .def("__iadd__", [](_msSOP &o, const multiset_sSOP<real_type> &t) -> _msSOP &
+                 { if constexpr (!std::is_same<T, real_type>::value) { o += t; } return o; })
             .def("__setitem__", [](_msSOP &i, std::pair<size_t, size_t> ind, const _SOP &o){ i(std::get<0>(ind), std::get<1>(ind)) = o; })
             .def_property("label", static_cast<const std::string &(_msSOP::*)() const>(&_msSOP::label), [](_msSOP &o, const std::string &i){ o.label() = i; })
             .def("__str__", [](const _msSOP &o){std::ostringstream oss; oss << o; return oss.str(); });
 
         using namespace python_bindings;
-        bind_todense<T>(cls);
+        bind_multiset_todense<T>(cls);
         bind_dtype<T>(cls);
         bind_utils(cls);
         bind_copyable(cls);

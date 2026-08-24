@@ -50,6 +50,62 @@ Nodes
    :undoc-members:
    :show-inheritance:
 
+Lazy Evaluation
+---------------
+
+.. autoclass:: pyttn.ttns.ttns.ttnExpression
+   :members:
+   :special-members: __new__,__iadd__,__isub__,__add__,__sub__,__radd__,__rsub__,__mul__,__rmul__,__matmul__,__rmatmul__
+   :exclude-members: __module__,__annotations__
+   :undoc-members:
+   :show-inheritance:
+
+.. autoclass:: pyttn.ttns.ttns.ttn_scal_op
+   :members:
+   :special-members: __new__
+   :exclude-members: __module__,__annotations__
+   :undoc-members:
+   :show-inheritance:
+
+.. autoclass:: pyttn.ttns.ttns.sop_ttn_contraction
+   :members:
+   :special-members: __new__
+   :exclude-members: __module__,__annotations__
+   :undoc-members:
+   :show-inheritance:
+
+.. autoclass:: pyttn.ttns.ttns.msttnExpression
+   :members:
+   :special-members: __new__,__iadd__,__isub__,__add__,__sub__,__radd__,__rsub__,__mul__,__rmul__,__matmul__,__rmatmul__
+   :exclude-members: __module__,__annotations__
+   :undoc-members:
+   :show-inheritance:
+
+.. autoclass:: pyttn.ttns.ttns.ms_ttn_scal_op
+   :members:
+   :special-members: __new__
+   :exclude-members: __module__,__annotations__
+   :undoc-members:
+   :show-inheritance:
+
+.. autoclass:: pyttn.ttns.ttns.ms_sop_ttn_contraction_term
+   :members:
+   :special-members: __new__
+   :exclude-members: __module__,__annotations__
+   :undoc-members:
+   :show-inheritance:
+
+.. autoclass:: pyttn.ttnpp.eval_mode
+   :members:
+   :undoc-members:
+
+.. autoclass:: pyttn.lazy.lazy
+   :members:
+   :special-members: __new__,__init__,__call__,__enter__,__exit__
+   :exclude-members: __module__,__annotations__
+   :undoc-members:
+   :show-inheritance:
+
 Helper Functions
 ----------------
 .. autofunction:: pyttn.ttns.ttns.available_backends

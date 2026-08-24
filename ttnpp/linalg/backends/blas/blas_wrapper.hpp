@@ -206,7 +206,7 @@ namespace linalg
         static inline std::complex<float> dot(bool conj, const blas_int_type *const N, const std::complex<float> *const X, const blas_int_type *const INCX, const std::complex<float> *const Y, const blas_int_type *const INCY)
         {
             using ctype = const std::complex<float> *;
-            using cctype = const std::complex<float> *;
+            using cctype = std::complex<float> *;
             std::complex<float> ret;
             if (conj)
             {
@@ -221,7 +221,7 @@ namespace linalg
         static inline std::complex<double> dot(bool conj, const blas_int_type *const N, const std::complex<double> *const X, const blas_int_type *const INCX, const std::complex<double> *const Y, const blas_int_type *const INCY)
         {
             using ctype = const std::complex<double> *;
-            using cctype = const std::complex<double> *;
+            using cctype = std::complex<double> *;
             std::complex<double> ret;
             if (conj)
             {

@@ -429,9 +429,13 @@ namespace utils
     }
 
     // construct nonclassical orthogonal polynomial object from a weight function f using the polynomials in orthref to compute modified moments.
-    // This function will likely fail if the function f has a divergence at zero as the adaptive integration scheme does not necessarily handle this gracefully.
+    // If f has an integrable algebraic divergence, pass its location in
+    // singular_points: the quadrature then measures the local exponent and
+    // removes the singularity by a change of variable.  Without that, an
+    // algebraic divergence makes the adaptive scheme exhaust its subdivision
+    // budget and throw.
     template <typename T, typename F>
-    void polynomial_moments(std::vector<T> &modified_moments, const orthopol<T> &orthref, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, T minbound = 0, T maxbound = std::numeric_limits<T>::max())
+    void polynomial_moments(std::vector<T> &modified_moments, const orthopol<T> &orthref, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, T minbound = 0, T maxbound = std::numeric_limits<T>::max(), const std::vector<T> &singular_points = {})
     {
         try
         {
@@ -447,8 +451,8 @@ namespace utils
             modified_moments.resize(2 * nmax);
             for (size_t i = 0; i < 2 * nmax; ++i)
             {
-                modified_moments[i] = quad::adaptive_integrate([&](T x)
-                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, false, tol, true, rel_tol, 0.0, max_order, false);
+                modified_moments[i] = quad::adaptive_integrate_singular<T>([&](T x)
+                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, singular_points, false, tol, true, rel_tol, 0.0, max_order, false);
                 // allow for early exit if moments are out of bounds
                 if (std::abs(modified_moments[i]) < minbound || std::abs(modified_moments[i]) > maxbound)
                 {
@@ -465,9 +469,13 @@ namespace utils
     }
 
     // construct nonclassical orthogonal polynomial object from a weight function f using the polynomials in orthref to compute modified moments.
-    // This function will likely fail if the function f has a divergence at zero as the adaptive integration scheme does not necessarily handle this gracefully.
+    // If f has an integrable algebraic divergence, pass its location in
+    // singular_points: the quadrature then measures the local exponent and
+    // removes the singularity by a change of variable.  Without that, an
+    // algebraic divergence makes the adaptive scheme exhaust its subdivision
+    // budget and throw.
     template <typename T, typename F>
-    void polynomial_moments(std::vector<T> &modified_moments, const orthopol<T> &orthref, T xmin, T xmax, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, T minbound = 0, T maxbound = std::numeric_limits<T>::max())
+    void polynomial_moments(std::vector<T> &modified_moments, const orthopol<T> &orthref, T xmin, T xmax, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, T minbound = 0, T maxbound = std::numeric_limits<T>::max(), const std::vector<T> &singular_points = {})
     {
         try
         {
@@ -481,8 +489,8 @@ namespace utils
             modified_moments.resize(2 * nmax);
             for (size_t i = 0; i < 2 * nmax; ++i)
             {
-                modified_moments[i] = quad::adaptive_integrate([&](T x)
-                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, false, tol, true, rel_tol, 0.0, max_order, false);
+                modified_moments[i] = quad::adaptive_integrate_singular<T>([&](T x)
+                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, singular_points, false, tol, true, rel_tol, 0.0, max_order, false);
                 // allow for early exit if moments are out of bounds
                 if (std::abs(modified_moments[i]) < minbound || std::abs(modified_moments[i]) > maxbound)
                 {
@@ -565,9 +573,13 @@ namespace utils
     }
 
     // construct nonclassical orthogonal polynomial object from a weight function f using the polynomials in orthref to compute modified moments.
-    // This function will likely fail if the function f has a divergence at zero as the adaptive integration scheme does not necessarily handle this gracefully.
+    // If f has an integrable algebraic divergence, pass its location in
+    // singular_points: the quadrature then measures the local exponent and
+    // removes the singularity by a change of variable.  Without that, an
+    // algebraic divergence makes the adaptive scheme exhaust its subdivision
+    // budget and throw.
     template <typename T, typename F>
-    void nonclassical_polynomial(orthopol<T> &orth, const orthopol<T> &orthref, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100)
+    void nonclassical_polynomial(orthopol<T> &orth, const orthopol<T> &orthref, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, const std::vector<T> &singular_points = {})
     {
         try
         {
@@ -584,8 +596,8 @@ namespace utils
             linalg::vector<T> modified_moments(2 * nmax);
             for (size_t i = 0; i < 2 * nmax; ++i)
             {
-                modified_moments[i] = quad::adaptive_integrate([&](T x)
-                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, false, tol, true, rel_tol, 0.0, max_order, false);
+                modified_moments[i] = quad::adaptive_integrate_singular<T>([&](T x)
+                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, singular_points, false, tol, true, rel_tol, 0.0, max_order, false);
             }
             CALL_AND_HANDLE(nonclassical_polynomial(orth, orthref, modified_moments, scale_factor), "An issues occured when applying modified Chebyshev algorithm.  This is likely a result of a poor choice of the monic polynomials, resulting in inaccurate evaluation of moments.");
             orth.set_domain(xmin, xmax);
@@ -598,9 +610,13 @@ namespace utils
     }
 
     // construct nonclassical orthogonal polynomial object from a weight function f using the polynomials in orthref to compute modified moments.
-    // This function will likely fail if the function f has a divergence at zero as the adaptive integration scheme does not necessarily handle this gracefully.
+    // If f has an integrable algebraic divergence, pass its location in
+    // singular_points: the quadrature then measures the local exponent and
+    // removes the singularity by a change of variable.  Without that, an
+    // algebraic divergence makes the adaptive scheme exhaust its subdivision
+    // budget and throw.
     template <typename T, typename F>
-    void nonclassical_polynomial(orthopol<T> &orth, const orthopol<T> &orthref, T xmin, T xmax, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100)
+    void nonclassical_polynomial(orthopol<T> &orth, const orthopol<T> &orthref, T xmin, T xmax, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, const std::vector<T> &singular_points = {})
     {
         try
         {
@@ -615,8 +631,8 @@ namespace utils
             linalg::vector<T> modified_moments(2 * nmax);
             for (size_t i = 0; i < 2 * nmax; ++i)
             {
-                modified_moments[i] = quad::adaptive_integrate([&](T x)
-                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, false, tol, true, rel_tol, 0.0, max_order, false);
+                modified_moments[i] = quad::adaptive_integrate_singular<T>([&](T x)
+                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, singular_points, false, tol, true, rel_tol, 0.0, max_order, false);
             }
             CALL_AND_HANDLE(nonclassical_polynomial(orth, orthref, modified_moments, scale_factor), "An issues occured when applying modified Chebyshev algorithm.  This is likely a result of a poor choice of the monic polynomials, resulting in inaccurate evaluation of moments.");
             orth.set_domain(xmin, xmax);

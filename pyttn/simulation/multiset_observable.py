@@ -12,7 +12,7 @@
 
 """Evaluate an observable acting (at least in part) on a multiset build's promoted set mode."""
 
-from typing import Optional, Union
+from typing import Union
 
 from .build_result import BuildResult
 from ..ttns.sop.labelled_SOP import lCSOP

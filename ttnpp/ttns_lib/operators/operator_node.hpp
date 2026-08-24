@@ -28,6 +28,29 @@ namespace ttns
     class operator_node_data;
 
     template <typename T, typename B>
+    inline void resize_environment_matrix(linalg::matrix<T, B> &mat, size_t n, size_t m)
+    {
+        const size_t on = mat.shape(0);
+        const size_t om = mat.shape(1);
+        if (on == n && om == m)
+        {
+            return;
+        }
+        if (n >= on && m >= om && on != 0 && om != 0)
+        {
+            linalg::matrix<T, B> temp(mat);
+            CALL_AND_HANDLE(mat.resize(n, m), "Failed to resize environment matrix.");
+            CALL_AND_HANDLE(mat.fill_zeros(), "Failed to zero resized environment matrix.");
+            CALL_AND_HANDLE(mat.set_subblock(temp), "Failed to restore environment matrix block.");
+        }
+        else
+        {
+            CALL_AND_HANDLE(mat.resize(n, m), "Failed to resize environment matrix.");
+            CALL_AND_HANDLE(mat.fill_zeros(), "Failed to zero resized environment matrix.");
+        }
+    }
+
+    template <typename T, typename B>
     class operator_term
     {
     public:
@@ -123,11 +146,11 @@ namespace ttns
             m_matsize[1] = m;
             if (!m_exploit_identity_opt || !m_oci.is_identity_spf())
             {
-                CALL_AND_HANDLE(m_spf.resize(n, m), "Failed to resize spf matrix.");
+                CALL_AND_HANDLE(resize_environment_matrix(m_spf, n, m), "Failed to resize spf matrix.");
             }
             if (!m_exploit_identity_opt || !m_oci.is_identity_mf())
             {
-                CALL_AND_HANDLE(m_mf.resize(n, m), "Failed to resize spf matrix.");
+                CALL_AND_HANDLE(resize_environment_matrix(m_mf, n, m), "Failed to resize spf matrix.");
             }
         }
 
@@ -277,8 +300,8 @@ namespace ttns
 
             if (m_has_idmat)
             {
-                CALL_AND_HANDLE(m_idmatspf.resize(n, m), "Failed to resize id operator matrices needed when dealing with matrix elements between tensor networks of different sizes.");
-                CALL_AND_HANDLE(m_idmatmf.resize(n, m), "Failed to resize id operator matrices needed when dealing with matrix elements between tensor networks of different sizes.");
+                CALL_AND_HANDLE(resize_environment_matrix(m_idmatspf, n, m), "Failed to resize id operator matrices needed when dealing with matrix elements between tensor networks of different sizes.");
+                CALL_AND_HANDLE(resize_environment_matrix(m_idmatmf, n, m), "Failed to resize id operator matrices needed when dealing with matrix elements between tensor networks of different sizes.");
             }
         }
 

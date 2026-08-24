@@ -263,12 +263,15 @@ class BathPhaseSpaceMethodBuilder(MethodBuilder, metaclass=abc.ABCMeta):
         node = tree.root() if len(root_path) == 0 else tree.at(list(root_path))
         paths = set()
 
-        def walk(n, prefix):
+        # iterative walk: deep chain topologies (e.g. >1000 bath modes as an
+        # MPS tail) overflow Python's recursion limit with a recursive visit
+        stack = [(node, root_path)]
+        while stack:
+            n, prefix = stack.pop()
             paths.add(prefix)
             for i in range(n.size()):
-                walk(n.at(i), prefix + (i,))
-
-        walk(node, root_path)
+                child = n.at(i)
+                stack.append((child, prefix + (i,)))
         return paths
 
     def _compile_generator_with_baths(self, effective_generator, site_map: Dict[str, int], nmodes: int, model, raw_baths: Dict[str, object], bath_leaf_labels: Dict[str, List[str]], opdict, effective_system_info: SystemInfo, promoted: bool):

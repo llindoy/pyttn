@@ -29,6 +29,11 @@
 
 void initialise_blas_backend(py::module &m);
 
+// Bound on the top level module rather than the linalg submodule: the BLAS
+// thread count is genuinely global process state, so it gets a global entry
+// point rather than being threaded through per-object constructors.
+void initialise_blas_thread_control(py::module &m);
+
 #ifdef PYTTN_BUILD_CUDA
 void initialise_cuda_backend(py::module &m);
 #endif

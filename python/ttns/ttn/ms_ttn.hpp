@@ -17,8 +17,12 @@
 
 #include <ttns_lib/ttn/ms_ttn.hpp>
 #include <ttns_lib/ttn/multiset_ttn_slice.hpp>
+#include <ttns_lib/ttn/ttn_to_dense.hpp>
 #include <ttns_lib/operators/site_operators/site_operator.hpp>
+#include <ttns_lib/operators/multiset_sop_operator.hpp>
+#include <ttns_lib/ttn/ttnAlgebra/msttnExpression.hpp>
 #include "../../utils.hpp"
+#include "../../lazy_context.hpp"
 
 #include <pybind11/operators.h>
 #include <pybind11/stl.h>

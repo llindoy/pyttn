@@ -97,6 +97,48 @@ def test_operator_decorator_basic():
     assert h.sites() == {"p0", "p1"}
 
 
+def test_operator_used_directly_as_context_manager():
+    # operator (the decorator) is also usable as a context manager, equivalent to
+    # operator_context() - mirroring pyttn.lazy's own dual decorator/context-manager API.
+    with operator() as b:
+        expr = op("sx", "p0")
+        lsop = b.wrap(expr)
+
+    assert isinstance(lsop, lSOP)
+    assert lsop.sites() == {"p0"}
+
+
+def test_operator_parametrised_decorator_and_context_manager_dont_leak():
+    import pyttn.ttns.sop.operator_builder as operator_builder_module
+
+    @operator(N=None)
+    def H():
+        return op("sx", "p0")
+
+    h = H()
+    assert isinstance(h, lSOP)
+
+    with operator():
+        pass
+
+    assert operator_builder_module._current_builder is None
+
+
+def test_operator_context_manager_supports_nesting():
+    # an outer operator()/operator_context() scope must be restored correctly after an inner
+    # one exits, not left inactive.
+    with operator() as outer:
+        with operator() as inner:
+            inner.op("sx", "a")
+            assert inner is not outer
+        # still inside the outer scope - op(...) here should use `outer`, not a stale builder
+        expr = op("sz", "b")
+        lsop = outer.wrap(expr)
+
+    assert isinstance(lsop, lSOP)
+    assert lsop.sites() == {"b"}
+
+
 # lSOP basic behaviour
 def test_lsop_sites_and_repr():
     @operator

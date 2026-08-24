@@ -688,7 +688,12 @@ public:
         static inline void copy_matrix_subblock(size_type m1, size_type n1, const T *src, size_type lda, T *dest, size_type ldb)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend copy_matrix_subblock operation failed.  The cuda environment has not yet been initialised.");
-            CALL_AND_HANDLE(cuda_safe_call((cudaMemcpy2D(dest, lda * sizeof(T), src, ldb * sizeof(T), n1, m1, cudaMemcpyDeviceToDevice))), "Failed to copy memory buffer from one buffer to another.  cudaMemcpy2D call failed.");
+            // lda/ldb are src's/dest's own row strides respectively (matching blas_algebra's
+            // identical copy_matrix_subblock: dest[i*ldb+j] = src[i*lda+j]) - cudaMemcpy2D's own
+            // parameter order is (dst, dpitch, src, spitch, ...), so dpitch must come from ldb and
+            // spitch from lda, not the other way around (this was previously swapped, which only
+            // produced a wrong result/cudaErrorInvalidValue for calls where lda != ldb).
+            CALL_AND_HANDLE(cuda_safe_call((cudaMemcpy2D(dest, ldb * sizeof(T), src, lda * sizeof(T), n1 * sizeof(T), m1, cudaMemcpyDeviceToDevice))), "Failed to copy memory buffer from one buffer to another.  cudaMemcpy2D call failed.");
         }
 
         // function for filling a buffer with a value
@@ -866,9 +871,107 @@ public:
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
 
-            cuda_kernels::copy_tensor_subblock_nd<<<dg, db, 0, hCuda()>>>(src, &src_stride[0], &src_dims[0], dest, &dest_stride[0], &skip[0], D, n);    
+            // src_stride/src_dims/dest_stride/skip are small host-resident arrays (D <= a handful
+            // of elements) - the kernel runs on the device and cannot dereference host addresses,
+            // so each must be copied to device memory first (this used to pass the host
+            // std::array addresses straight into the kernel launch, which is invalid and silently
+            // corrupted the result).
+            size_type *d_src_stride, *d_src_dims, *d_dest_stride, *d_skip;
+            cuda_safe_call(cudaMalloc(&d_src_stride, D*sizeof(size_type)));
+            cuda_safe_call(cudaMalloc(&d_src_dims, D*sizeof(size_type)));
+            cuda_safe_call(cudaMalloc(&d_dest_stride, D*sizeof(size_type)));
+            cuda_safe_call(cudaMalloc(&d_skip, D*sizeof(size_type)));
+
+            cuda_safe_call(cudaMemcpy(d_src_stride, src_stride.data(), D*sizeof(size_type), cudaMemcpyHostToDevice));
+            cuda_safe_call(cudaMemcpy(d_src_dims, src_dims.data(), D*sizeof(size_type), cudaMemcpyHostToDevice));
+            cuda_safe_call(cudaMemcpy(d_dest_stride, dest_stride.data(), D*sizeof(size_type), cudaMemcpyHostToDevice));
+            cuda_safe_call(cudaMemcpy(d_skip, skip.data(), D*sizeof(size_type), cudaMemcpyHostToDevice));
+
+            cuda_kernels::copy_tensor_subblock_nd<<<dg, db, 0, hCuda()>>>(src, d_src_stride, d_src_dims, dest, d_dest_stride, d_skip, D, n);
+
+            cuda_safe_call(cudaFree(d_src_stride));
+            cuda_safe_call(cudaFree(d_src_dims));
+            cuda_safe_call(cudaFree(d_dest_stride));
+            cuda_safe_call(cudaFree(d_skip));
         }
 
+        //arbitrary-rank fallback for D beyond whatever compile-time dispatch the caller maintains -
+        //src_dims/dest_dims/skip are ordinary host arrays of runtime length D (the strides derived
+        //from them are computed here, on the host, then staged to device memory exactly as the
+        //compile-time-D overload above does).  D must not exceed cuda_kernels::copy_tensor_subblock_nd's
+        //MAX_D template parameter (32 by default), since the kernel keeps a per-thread coordinate
+        //array of that fixed size on its local stack.
+        template <typename T>
+        static inline void set_tensor_block(const T* src, const size_type* src_dims, T* dest, const size_type* dest_dims, const size_type* skip, size_type D)
+        {
+            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend fill_n operation failed.  The cuda environment has not yet been initialised.");
+            ASSERT(D <= 32, "cuda backend set_tensor_block call failed.  D exceeds the maximum rank supported by the copy_tensor_subblock_nd kernel.");
+
+            std::vector<size_type> dest_stride(D, 1);
+            std::vector<size_type> src_stride(D, 1);
+
+            for(size_type k = 1; k < D; ++k)
+            {
+                size_type kd = D-(k+1);
+                dest_stride[kd] = dest_stride[kd+1]*dest_dims[kd+1];
+                src_stride[kd] = src_stride[kd+1]*src_dims[kd+1];
+            }
+            size_t n = src_stride[0]*src_dims[0];
+
+            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
+            dim3 dg((n + nthreads - 1) / nthreads);
+            dim3 db(nthreads);
+
+            size_type *d_src_stride, *d_src_dims, *d_dest_stride, *d_skip;
+            cuda_safe_call(cudaMalloc(&d_src_stride, D*sizeof(size_type)));
+            cuda_safe_call(cudaMalloc(&d_src_dims, D*sizeof(size_type)));
+            cuda_safe_call(cudaMalloc(&d_dest_stride, D*sizeof(size_type)));
+            cuda_safe_call(cudaMalloc(&d_skip, D*sizeof(size_type)));
+
+            cuda_safe_call(cudaMemcpy(d_src_stride, src_stride.data(), D*sizeof(size_type), cudaMemcpyHostToDevice));
+            cuda_safe_call(cudaMemcpy(d_src_dims, src_dims, D*sizeof(size_type), cudaMemcpyHostToDevice));
+            cuda_safe_call(cudaMemcpy(d_dest_stride, dest_stride.data(), D*sizeof(size_type), cudaMemcpyHostToDevice));
+            cuda_safe_call(cudaMemcpy(d_skip, skip, D*sizeof(size_type), cudaMemcpyHostToDevice));
+
+            cuda_kernels::copy_tensor_subblock_nd<<<dg, db, 0, hCuda()>>>(src, d_src_stride, d_src_dims, dest, d_dest_stride, d_skip, D, n);
+
+            cuda_safe_call(cudaFree(d_src_stride));
+            cuda_safe_call(cudaFree(d_src_dims));
+            cuda_safe_call(cudaFree(d_dest_stride));
+            cuda_safe_call(cudaFree(d_skip));
+        }
+
+        // GPU port of sop_ttn_contraction.hpp's add_block - see that file's own comment for the
+        // meaning of lcoeff/coeff_index/Adims/dest_stride (the same dest_dims/offset generalisation
+        // used there).  Adims/dest_stride are host-resident (built once per add_block call, small -
+        // length nmodes()+1), staged to device memory exactly like set_tensor_block above.  Ai is a
+        // device buffer of shape (Ai_rows, Ai_cols); Bv (dest) is the destination's own device
+        // buffer, scatter-accumulated into atomically (see cuda_kernels::scatter_accumulate_block's
+        // own comment for why this needs atomics rather than plain placement).
+        template <typename T>
+        static inline void scatter_accumulate_block(const T &lcoeff, size_type coeff_index, const T *Ai, size_type Ai_rows, size_type Ai_cols, T *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &dest_stride)
+        {
+            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend scatter_accumulate_block operation failed.  The cuda environment has not yet been initialised.");
+            size_type N = Adims.size() - 1;
+            ASSERT(N <= 32, "cuda backend scatter_accumulate_block call failed.  N exceeds the maximum rank supported by the scatter_accumulate_block kernel.");
+
+            size_t nelem = Ai_rows * Ai_cols;
+            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
+            dim3 dg((nelem + nthreads - 1) / nthreads);
+            dim3 db(nthreads);
+
+            size_type *d_Adims, *d_dest_stride;
+            cuda_safe_call(cudaMalloc(&d_Adims, N * sizeof(size_type)));
+            cuda_safe_call(cudaMalloc(&d_dest_stride, (N + 1) * sizeof(size_type)));
+
+            cuda_safe_call(cudaMemcpy(d_Adims, Adims.data(), N * sizeof(size_type), cudaMemcpyHostToDevice));
+            cuda_safe_call(cudaMemcpy(d_dest_stride, dest_stride.data(), (N + 1) * sizeof(size_type), cudaMemcpyHostToDevice));
+
+            cuda_kernels::scatter_accumulate_block<<<dg, db, 0, hCuda()>>>(Ai, Ai_rows, Ai_cols, d_Adims, d_dest_stride, N, lcoeff, coeff_index, Bv);
+
+            cuda_safe_call(cudaFree(d_Adims));
+            cuda_safe_call(cudaFree(d_dest_stride));
+        }
 
         template <typename T, typename U>
         static inline void transfer_coo_tuple_to_csr(const std::vector<std::tuple<index_type, index_type, T>> &coo, U *vals, index_type *colinds)

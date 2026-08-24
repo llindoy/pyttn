@@ -35,7 +35,13 @@ def evaluate_bosonic_bath_correlation_function(
     epsrel: float = 1.49e-12,
     limit: int = 2000,
     epsomega: float = 1e-6,
+    singular_points: Optional[list] = None,
 ) -> Union[np.ndarray, float]:
+    # Handle integrable algebraic divergences of Sw (at finite temperature, w=0 for a sub-ohmic bath)
+    if singular_points:
+        return _bath_correlation_with_singularities(
+            Sw, wmin, wmax, t, singular_points, epsabs=epsabs, epsrel=epsrel,
+            limit=limit, epsomega=epsomega)
     Ctr = np.zeros(t.shape, dtype=np.complex128)
     Cti = np.zeros(t.shape, dtype=np.complex128)
 
@@ -87,7 +93,129 @@ def evaluate_bosonic_bath_correlation_function(
             else:
                 Ctr += sp.integrate.quad_vec(lambda x: Sw(x) * np.cos(x * t), wmin, wc, epsabs=epsabs, epsrel=epsrel, limit=limit)[0]
                 Cti += sp.integrate.quad_vec(lambda x: Sw(x) * np.sin(x * t), wmin, wc, epsabs=epsabs, epsrel=epsrel, limit=limit)[0]
-        return (Ctr - 1.0j * Cti) / np.pi
+
+    return (Ctr - 1.0j * Cti) / np.pi
+
+
+
+def _singular_exponent(f, x0, direction, hmax, nsamp=14):
+    """Local power law of |f| approaching x0, from a geometric probe ladder.
+
+    Returns 0.0 (i.e. "regular") if too few usable samples are obtained, so a
+    failed estimate can only fall back to ordinary quadrature.
+    """
+    lh, lf = [], []
+    for i in range(nsamp):
+        h = hmax * 10.0 ** (-i)
+        try:
+            v = abs(float(f(x0 + direction * h)))
+        except Exception:
+            break
+        if not np.isfinite(v):
+            break
+        if v <= 0.0:
+            return 0.0
+        lh.append(np.log(h))
+        lf.append(np.log(v))
+    if len(lh) < 4:
+        return 0.0
+    sl = [(lf[i + 1] - lf[i]) / (lh[i + 1] - lh[i]) for i in range(len(lh) - 1)]
+    return float(np.median(sl[-3:]))
+
+
+def _regular_region(Sw, a, b, ts, epsabs, epsrel, limit):
+    """Oscillatory-weighted quadrature over an interval free of singularities.
+
+    Written out rather than delegating to
+    evaluate_bosonic_bath_correlation_function, whose region logic assumes the
+    interval straddles or sits above the origin and so cannot be applied to a
+    purely negative stretch.
+    """
+    r = np.zeros(ts.shape, dtype=float)
+    i = np.zeros(ts.shape, dtype=float)
+    for k in range(ts.shape[0]):
+        r[k] = sp.integrate.quad(Sw, a, b, weight="cos", wvar=ts[k],
+                                 epsabs=epsabs, epsrel=epsrel, limit=limit)[0]
+        i[k] = sp.integrate.quad(Sw, a, b, weight="sin", wvar=ts[k],
+                                 epsabs=epsabs, epsrel=epsrel, limit=limit)[0]
+    return (r - 1.0j * i) / np.pi
+
+
+def _bath_correlation_with_singularities(
+    Sw, wmin, wmax, t, singular_points, epsabs=1.49e-12, epsrel=1.49e-12,
+    limit=2000, epsomega=1e-6):
+    """C(t) with integrable algebraic singularities removed by substitution.
+
+    A neighbourhood of half-width delta is peeled off each singular point and
+    mapped by w = w0 +- delta u^q with q = 1/(1+p), which flattens |w-w0|^p
+    exactly.  delta is chosen so the phase across the peeled region stays below
+    ~0.1 rad at the largest time requested, so exp(-i w t) is smooth there and
+    the oscillatory rule is not needed.  Everything outside is integrated by the
+    ordinary weighted quadrature.
+    """
+    ts = np.asarray(t, dtype=float)
+    tmax = max(float(np.max(np.abs(ts))), 1.0)
+
+    def _finite_cap(sign, start):
+        w = max(abs(start), 1.0)
+        for _ in range(200):
+            if abs(float(np.asarray(Sw(np.array([sign * w]))).ravel()[0])) < 1e-3 * epsabs:
+                return sign * w
+            w *= 1.5
+        return sign * w
+    if not np.isfinite(wmax):
+        wmax = _finite_cap(+1.0, 1.0)
+    if not np.isfinite(wmin):
+        wmin = _finite_cap(-1.0, 1.0)
+
+    pts = sorted(x for x in singular_points if wmin < x < wmax)
+    if not pts:
+        return evaluate_bosonic_bath_correlation_function(
+            Sw, wmin, wmax, ts, epsabs, epsrel, limit, epsomega)
+
+    delta = min(0.1 / tmax, 1e-2 * (wmax - wmin))
+
+    def sample(w):
+        return float(np.asarray(Sw(np.array([w]))).ravel()[0])
+    exponents = {}
+    for x0 in pts:
+        lo, hi = max(x0 - delta, wmin), min(x0 + delta, wmax)
+        for direction, (a, b) in ((-1.0, (lo, x0)), (1.0, (x0, hi))):
+            if b > a:
+                exponents[(x0, direction)] = _singular_exponent(
+                    sample, x0, direction, (b - a) * 1e-2)
+    if all(p >= -0.05 for p in exponents.values()):
+        return evaluate_bosonic_bath_correlation_function(
+            Sw, wmin, wmax, ts, epsabs, epsrel, limit, epsomega)
+
+    out = np.zeros(ts.shape, dtype=np.complex128)
+    edges = [wmin]
+    for x0 in pts:
+        lo, hi = max(x0 - delta, wmin), min(x0 + delta, wmax)
+        for direction, (a, b) in ((-1.0, (lo, x0)), (1.0, (x0, hi))):
+            if b <= a:
+                continue
+            h = b - a
+            p = exponents[(x0, direction)]
+            q = 1.0 / (1.0 + max(min(p, 0.0), -0.999))
+
+            def integrand(u, _x0=x0, _d=direction, _h=h, _q=q):
+                w = _x0 + _d * _h * u ** _q
+                jac = _h * _q * u ** (_q - 1.0)
+                sw = float(np.asarray(Sw(np.array([w]))).ravel()[0])
+                return sw * jac * np.exp(-1j * w * ts)
+
+            out += sp.integrate.quad_vec(
+                integrand, 0.0, 1.0, epsabs=epsabs, epsrel=epsrel,
+                limit=limit)[0] / np.pi
+        edges += [lo, hi]
+    edges.append(wmax)
+
+    for a, b in zip(edges[::2], edges[1::2]):
+        if b > a:
+            out += _regular_region(Sw, a, b, ts, epsabs, epsrel, limit)
+    return out
+
 
 
 def evaluate_bosonic_spectral_function(Jw : Callable[[Union[np.ndarray, float]], Union[np.ndarray, float]], w : Union[np.ndarray, float], beta : Optional[float]  = None) -> Union[np.ndarray, float]:
@@ -236,6 +364,7 @@ class BosonicBath(Bath):
             epsrel=epsrel,
             limit=limit,
             epsomega=epsomega,
+            singular_points=self.singular_points,
         )
         if return_scalar:
             return Ctv[0]
@@ -309,6 +438,19 @@ class BosonicBath(Bath):
         result = sp.integrate.quad(lambda w: self.Jw(w) / w, lo, hi, **kwargs)[0]
         return result / np.pi
 
+    @property
+    def singular_points(self) -> list:
+        """Locations at which the spectral function has an integrable divergence
+
+        At finite temperature :math:`S(\\omega) = J(\\omega)(\\coth(\\beta\\omega/2)+1)/2`
+        behaves as :math:`J(\\omega)/(\\beta\\omega)` near the origin, so it diverges
+        for any sub-ohmic bath.  
+
+        :return: The frequencies at which S(w) diverges
+        :rtype: list
+        """
+        return [] if self.beta is None else [0.0]
+
     def discretise(
         self, discretisation_engine: BathDiscretisation, **kwargs
     ) -> tuple[np.ndarray, np.ndarray]:
@@ -329,6 +471,9 @@ class BosonicBath(Bath):
                 discretisation_engine.wmin = self.wmin
         if discretisation_engine.wmax is None:
             discretisation_engine.wmin = 2 * self.wmax
+
+        if hasattr(discretisation_engine, "singular_points") and not discretisation_engine.singular_points:
+            discretisation_engine.singular_points = self.singular_points
         return discretisation_engine(self.Sw)
 
     def expfit(

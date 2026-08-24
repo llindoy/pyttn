@@ -42,7 +42,7 @@ namespace ttns
         sop_env_node_data &operator=(sop_env_node_data &&o) = default;
 
         template <typename hnode>
-        void initialise(const sttn_node_data<T> &h, const hnode &a)
+        void initialise(const sttn_node_data<T, backend_type> &h, const hnode &a)
         {
             if (h.nterms() > m_spf.size())
             {

@@ -32,6 +32,7 @@
 #include <tuple>
 #include <vector>
 #include <algorithm>
+#include <unordered_map>
 
 namespace ttns
 {
@@ -47,8 +48,7 @@ namespace ttns
         using const_reverse_iterator = typename container_type::const_reverse_iterator;
         
     protected:
-        container_type m_ops; // the ops object has been made mutable so that we can edit it while using it as a key in a unordered_map.
-                              // additionally we have ensured that the
+        container_type m_ops; 
         bool m_has_hash = false;
         std::size_t m_hash;
 
@@ -338,6 +338,14 @@ namespace ttns
                                 ++jiter;
                             }
 
+                            // a non-fermionic mode carries no fermion parity: the jordan-wigner string acts as the
+                            // identity on it, contributing neither a sign nor a string operator.  Any operators acting
+                            // on it are consumed by the mode-index advance at the next iteration.
+                            if (!is_fermion_mode[i])
+                            {
+                                continue;
+                            }
+
                             // if the current operator is acting on i and it isn't the operator we are jw mapping
                             if (std::get<1>(*jiter) == i && jiter != iter)
                             {
@@ -423,7 +431,6 @@ struct std::hash<ttns::prodOP>
     }
 };
 
-#include <unordered_map>
 namespace ttns
 {
 
@@ -869,6 +876,11 @@ namespace ttns
 
 }
 
+// free operators for the compiled SOP container, declared in namespace ttns
+// so ADL finds them from any calling context (see the note in sSOP.hpp).
+namespace ttns
+{
+
 template <typename T, typename U>
 typename std::enable_if<linalg::is_number<T>::value, ttns::SOP<decltype(T() * U())>>::type operator+(const T &a, const ttns::SOP<U> &b)
 {
@@ -1101,12 +1113,13 @@ template<typename T, typename U>
 ttns::SOP<decltype(T()*U())> operator-(const ttns::SOP<T>& a, const ttns::SOP<U>& b)
 {
     ASSERT(a.nmodes() == b.nmodes(), "Cannot add SOP objects with different numbers of modes.");
-    using value_type = decltype(T()*U());
 
     ttns::SOP<decltype(T()*U())> ret(a.nmodes());
     ret += a;
     ret -= b;
     return ret;
 }
+
+} // namespace ttns
 
 #endif // PYTTN_TTNS_LIB_SOP_SOP_HPP_

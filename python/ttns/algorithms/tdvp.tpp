@@ -17,6 +17,7 @@
 
 #include "tdvp.hpp"
 #include "common_bindings.hpp"
+#include <type_traits>
 
 namespace py = pybind11;
 
@@ -91,12 +92,12 @@ void init_tdvp_onesite(py::module &m, const std::string &label)
 
 }
 
-template <typename T, template <typename, typename> class ttn_class, typename backend>
-void init_tdvp_adaptive(py::module &m, const std::string &label)
+template <typename T, template <typename, typename> class ttn_class, typename backend, template <typename, typename, template <typename, typename> class> class Alg_t>
+void init_tdvp_adaptive_generic(py::module &m, const std::string &label)
 {
     using namespace ttns;
 
-    using atdvp = _adaptive_one_site_tdvp<T, backend, ttn_class>;
+    using atdvp = Alg_t<T, backend, ttn_class>;
     using _ttn = ttn_class<T, backend>;
     using _sop = typename atdvp::env_type;
 
@@ -124,10 +125,52 @@ void init_tdvp_adaptive(py::module &m, const std::string &label)
     BIND_RW_PROPERTY(cls, atdvp, bool, eval_but_dont_apply, "A flag to set whether to evaluate the metric for subspace expansion but not to apply the results. This should only be used for timing executation of the subspace expansion scheme.");
     BIND_RW_PROPERTY(cls, atdvp, size_type, minimum_unoccupied, "The minimum number of unoccupied variables required at each subspace expansion step.  If fewer are detected, additional vectors will be added to reach this limit.");
     BIND_RW_PROPERTY(cls, atdvp, size_type, maximum_bond_dimension, "The maximum bond dimension we can expand to through a subspace expansion step.");
+    BIND_RW_PROPERTY(cls, atdvp, orthogonality::truncation_mode, truncation_mode, "The convention used for the subspace-expansion spawning criteria: truncation_mode.singular_values_truncation (the default) compares c*sqrt(lambda_s) against spawning_threshold/unoccupied_threshold; truncation_mode.weight_truncation compares c^2*lambda_s directly.");
+
+    if constexpr (std::is_same<_ttn, ms_ttn<T, backend>>::value)
+    {
+        BIND_RW_PROPERTY(cls, atdvp, bool, energy_variance_expansion_enabled, "Whether the two-site energy-variance subspace expansion criterion is applied (default: True). When False, only population/unoccupied-based expansion is used - useful for debugging bond-dimension growth, or for production runs that only want population-based expansion.");
+        BIND_RW_PROPERTY(cls, atdvp, bool, freeze_sets, "Enable transient multiset set freezing for adaptive TDVP (disabled by default).");
+        BIND_RW_PROPERTY(cls, atdvp, real_type, freeze_weight_relative_tolerance, "Relative current-weight threshold, scaled by total state weight.");
+        BIND_RW_PROPERTY(cls, atdvp, real_type, freeze_weight_absolute_tolerance, "Absolute current-weight threshold.");
+        BIND_RW_PROPERTY(cls, atdvp, real_type, freeze_predicted_relative_tolerance, "Relative predicted-weight growth threshold, scaled by total state weight.");
+        BIND_RW_PROPERTY(cls, atdvp, real_type, freeze_predicted_absolute_tolerance, "Absolute predicted-weight growth threshold.");
+        BIND_RW_PROPERTY(cls, atdvp, real_type, freeze_safety_factor, "Conservative multiplier applied to predicted set weight (must be at least one).");
+        BIND_RW_PROPERTY(cls, atdvp, size_type, freeze_estimator_actions, "Number of Krylov lookahead actions used by the estimator (must be at least 1 whenever freeze_sets is enabled: weight-only freezing, with no lookahead, is not supported - a set with exactly zero current weight could never regain weight once frozen).");
+        BIND_RW_PROPERTY(cls, atdvp, size_type, freeze_buffer_distance, "Buffer veto depth for set freezing (default 1): a set within this many hops - over the Hamiltonian's set-coupling graph - of any weight-active set is never frozen, independent of the flux estimator, so a live ring of sets is maintained around the populated region and a transport front never runs into a frozen wall.  Depth m gives H^m connectivity without forming H^m; 0 disables the veto (the pre-buffer behaviour).");
+        cls.def_property_readonly("frozen_set_mask", &atdvp::frozen_set_mask);
+        cls.def_property_readonly("current_set_weights", &atdvp::current_set_weights);
+        cls.def_property_readonly("predicted_set_weights", &atdvp::predicted_set_weights);
+        cls.def_property_readonly("accumulated_neglected_weights", &atdvp::accumulated_neglected_weights, "Per-set error budget spent so far: the accumulated |predicted - current| weight change forgone over each set's current contiguous frozen episode.  A set is revived once safety_factor times this accumulation (plus the current step's neglected flux) would exceed the predicted tolerance, making freezing a controlled approximation with a per-set error bound.");
+        cls.def_property_readonly("revived_set_mask", [](const atdvp &o) { return o.revived_set_mask(); }, "Mask of sets that transitioned frozen -> active on the most recent step.");
+        cls.def_property("revival_neigenvalues",
+                         [](const atdvp &o) { return o.revival_neigenvalues(); },
+                         [](atdvp &o, size_type k) { o.set_revival_neigenvalues(k); },
+                         "Eigenpair budget for the revival warm-start: on the first sweep after a set revives, the subspace-expansion eigensolver request for that set is boosted to this value (0, the default, disables the boost) so the revived set catches up in one targeted expansion instead of crawling at the ordinary per-step allowance.  The spawning threshold still gates every candidate vector.");
+        cls.def_property_readonly("estimator_actions_requested", &atdvp::requested_estimator_actions);
+        cls.def_property_readonly("estimator_actions_executed", &atdvp::executed_estimator_actions);
+        cls.def_property_readonly("freeze_fast_path_used", &atdvp::freeze_fast_path_used);
+        cls.def_property_readonly("number_frozen_sets", &atdvp::number_frozen_sets);
+        cls.def_property_readonly("freeze_selection_id", &atdvp::freeze_selection_id);
+    }
 
     bind_dtype<T>(cls);
     bind_copyable(cls);
     bind_pickleable(cls);
+}
+
+template <typename T, template <typename, typename> class ttn_class, typename backend>
+void init_tdvp_adaptive(py::module &m, const std::string &label)
+{
+    using namespace ttns;
+    init_tdvp_adaptive_generic<T, ttn_class, backend, _adaptive_one_site_tdvp>(m, label);
+}
+
+template <typename T, template <typename, typename> class ttn_class, typename backend>
+void init_tdvp_adaptive_diagonal(py::module &m, const std::string &label)
+{
+    using namespace ttns;
+    init_tdvp_adaptive_generic<T, ttn_class, backend, _adaptive_one_site_tdvp_diagonal>(m, label);
 }
 
 template <typename T, template <typename, typename> class ttn_class, typename backend>
@@ -164,6 +207,7 @@ void init_tdvp_adaptive_ts_cost(py::module &m, const std::string &label)
     BIND_RW_PROPERTY(cls, atdvp, bool, eval_but_dont_apply, "A flag to set whether to evaluate the metric for subspace expansion but not to apply the results. This should only be used for timing executation of the subspace expansion scheme.");
     BIND_RW_PROPERTY(cls, atdvp, size_type, minimum_unoccupied, "The minimum number of unoccupied variables required at each subspace expansion step.  If fewer are detected, additional vectors will be added to reach this limit.");
     BIND_RW_PROPERTY(cls, atdvp, size_type, maximum_bond_dimension, "The maximum bond dimension we can expand to through a subspace expansion step.");
+    BIND_RW_PROPERTY(cls, atdvp, orthogonality::truncation_mode, truncation_mode, "The convention used for the subspace-expansion spawning criteria: truncation_mode.singular_values_truncation (the default) compares c*sqrt(lambda_s) against spawning_threshold/unoccupied_threshold; truncation_mode.weight_truncation compares c^2*lambda_s directly.");
 
     bind_dtype<T>(cls);
     bind_copyable(cls);

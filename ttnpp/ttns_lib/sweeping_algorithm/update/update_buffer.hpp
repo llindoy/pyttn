@@ -16,6 +16,7 @@
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_UPDATE_BUFFER_HPP_
 
 #include "../../ttn/ms_ttn.hpp"
+#include "../../ttn/multiset_action_selection.hpp"
 
 #ifdef CEREAL_LIBRARY_FOUND
 #include <cereal/types/vector.hpp>
@@ -32,10 +33,12 @@ namespace ttns
 
 protected:
     linalg::vector<T, backend> m_Abuf;
+    linalg::vector<T, backend> m_original;
     linalg::vector<T, backend> m_resbuf;
     std::vector<linalg::matrix<T, backend>> m_res;
     size_type m_maxcapacity;
     std::vector<size_t> m_set_capacity;
+    std::vector<size_t> m_offsets;
 
   public:
     template <typename buftype>
@@ -46,14 +49,32 @@ protected:
             m_res.resize(A.size());
         }
         size_t size = 0;
+        m_offsets.resize(A.size());
         for (size_t i = 0; i < m_res.size(); ++i)
         {
+            m_offsets[i] = size;
             m_res[i].resize(A[i].size(0), A[i].size(1));
             size += A[i].size();
         }
         m_Abuf.resize(size);
         CALL_AND_HANDLE(ttn_type::flatten(A, m_Abuf), "Failed to flatten buffer.");
+        m_original.resize(size);
+        CALL_AND_HANDLE(linalg::backend_algebra<backend>::copy(m_Abuf.buffer(), size, m_original.buffer()), "Failed to preserve the multiset update input.");
         m_resbuf.resize(size);
+    }
+
+    void restore_inactive(const multiset_action_selection &selection)
+    {
+        ASSERT(selection.bound(), "Cannot restore inactive multiset blocks from an unbound selection.");
+        ASSERT(selection.input_active().size() == m_offsets.size(), "Selection and multiset update buffer have different set counts.");
+        for (size_t id = 0; id < m_offsets.size(); ++id)
+        {
+            if (!selection.output_active(id))
+            {
+                const size_t end = (id + 1 == m_offsets.size()) ? m_Abuf.size() : m_offsets[id + 1];
+                linalg::backend_algebra<backend>::copy(m_original.buffer() + m_offsets[id], end - m_offsets[id], m_Abuf.buffer() + m_offsets[id]);
+            }
+        }
     }
 
     void unpack_results()
@@ -100,16 +121,20 @@ protected:
     void clear()
     {
         m_Abuf.clear();
+        m_original.clear();
         m_resbuf.clear();
         for (size_t i = 0; i < m_res.size(); ++i)
         {
             m_res[i].clear();
         }
         m_res.clear();
+        m_offsets.clear();
     }
 
     linalg::vector<T, backend> &A() { return m_Abuf; }
     const linalg::vector<T, backend> &A() const { return m_Abuf; }
+    const std::vector<size_t> &offsets() const { return m_offsets; }
+    const linalg::vector<T, backend> &original() const { return m_original; }
     linalg::vector<T, backend> &resbuf() { return m_resbuf; }
     const linalg::vector<T, backend> &resbuf() const { return m_resbuf; }
     std::vector<linalg::matrix<T, backend>> &res() { return m_res; }

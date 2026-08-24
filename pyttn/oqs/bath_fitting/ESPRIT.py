@@ -13,10 +13,6 @@
 import numpy as np
 import scipy
 
-# Here we have not made use of any of the knowledge of the form of the A matrix
-# This will be left as future updates.
-
-
 def ESPRIT(Ct: np.ndarray, K: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Implementation of the Estimation of Signal Parameters via Rotational Invariant Techniques (ESPRIT)
     method for decomposing a signal into the form
@@ -51,11 +47,6 @@ def ESPRIT(Ct: np.ndarray, K: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nd
     return weights, -np.log(expnu), A @ weights
 
 
-# Here we have not made use of any of the knowledge of the form of the Y matrix.
-# This will seriously limit the number of points in Ct that can be efficiently
-# fit using this approach.
-
-
 def ESPRIT_frequencies(Ct: np.ndarray, K: np.ndarray) -> np.ndarray:
     """Extract the frequencies to be used in the ESPRIT algorithm
 
@@ -85,3 +76,94 @@ def ESPRIT_frequencies(Ct: np.ndarray, K: np.ndarray) -> np.ndarray:
     P = np.linalg.lstsq(S1, S2, rcond=None)[0]
     ls, _ = np.linalg.eig(P)
     return ls[np.argsort(np.abs(ls))[::-1]]
+
+def _hankel_matvec_factory(c: np.ndarray, m: int, n: int):
+    """FFT-accelerated matrix-vector products for the Hankel matrix :math:`Y_{ij} = c_{i+j}`.
+
+    :param c: The defining sequence of the Hankel matrix, of length at least m + n - 1
+    :type c: np.ndarray
+    :param m: The number of rows
+    :type m: int
+    :param n: The number of columns
+    :type n: int
+    :return: A pair of callables evaluating Y @ x and Y^H @ x
+    :rtype: tuple[Callable, Callable]
+    """
+    L = int(2 ** np.ceil(np.log2(m + n - 1)))
+    cf = np.fft.fft(c[: m + n - 1], L)
+
+    def matvec(x):
+        x = np.ravel(x)
+        xf = np.fft.fft(x[::-1], L)
+        full = np.fft.ifft(cf * xf)
+        return full[n - 1 : n - 1 + m]
+
+    cfc = np.fft.fft(np.conj(c[: m + n - 1]), L)
+
+    def rmatvec(x):
+        # (Y^H x)_j = sum_i conj(c_{i+j}) x_i: the same correlation with conj(c)
+        # and the roles of the row and column dimensions exchanged
+        x = np.ravel(x)
+        xf = np.fft.fft(x[::-1], L)
+        full = np.fft.ifft(cfc * xf)
+        return full[m - 1 : m - 1 + n]
+
+    return matvec, rmatvec
+
+
+def fast_ESPRIT_frequencies(Ct: np.ndarray, K: int, tol: float = 0.0) -> np.ndarray:
+    """Extract the ESPRIT frequencies using a partial SVD of the Hankel matrix.
+
+    Follows the fast-ESPRIT approach of Potts and Tasche (Appl. Numer. Math. 88, 31 (2015))
+
+    :param Ct: An array containing the values to be fit
+    :type Ct: np.ndarray
+    :param K: The number of exponential terms
+    :type K: int
+    :param tol: The Lanczos singular value tolerance, defaults to 0 (machine precision)
+    :type tol: float, optional
+    :returns:
+        - expnu(np.ndarray) - The exponential of the frequencies to be used in the ESPRIT decomposition
+    """
+    from scipy.sparse.linalg import LinearOperator, svds
+
+    ndata = Ct.shape[0]
+    T = (ndata + 1) // 2
+    m, n = T, ndata - T + 1
+
+    if K >= min(m, n) - 1:
+        # the partial solver needs k < min(shape); tiny problems go dense
+        return ESPRIT_frequencies(Ct, K)
+
+    matvec, rmatvec = _hankel_matvec_factory(Ct, m, n)
+    Y = LinearOperator((m, n), matvec=matvec, rmatvec=rmatvec, dtype=np.complex128)
+    U, _, _ = svds(Y, k=K, tol=tol)
+    # svds returns singular values ascending; order is irrelevant for the subspace
+    Us = U
+
+    S1 = Us[: m - 1, :]
+    S2 = Us[1:, :]
+    P = np.linalg.lstsq(S1, S2, rcond=None)[0]
+    ls, _ = np.linalg.eig(P)
+    return ls[np.argsort(np.abs(ls))[::-1]]
+
+
+def fast_ESPRIT(Ct: np.ndarray, K: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The ESPRIT decomposition of :func:`ESPRIT` computed with the fast partial-SVD
+    frequency extraction of :func:`fast_ESPRIT_frequencies`; identical output
+    conventions.
+
+    :param Ct: An array containing the values to be fit
+    :type Ct: np.ndarray
+    :param K: The number of exponential terms
+    :type K: int
+    :returns:
+        - w(np.ndarray) - The weights in the decomposition
+        - nu(np.ndarray) - The exponents in the decomposition
+        - Ctfit(np.ndarray) - The function fit at the same points as the original Ct
+    """
+    expnu = fast_ESPRIT_frequencies(Ct, K)
+    ENU, Kn = np.meshgrid(expnu, np.arange(Ct.shape[0]))
+    A = np.power(ENU, Kn)
+    weights = np.linalg.lstsq(A, Ct, rcond=None)[0]
+    return weights, -np.log(expnu), A @ weights

@@ -10,8 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-#TODO: Update for fermionic HEOM and pseudofermion
-
 import abc
 from typing import Callable, Optional, Union
 
@@ -351,6 +349,10 @@ class ExpFitBosonicBath(ExpFitOQSBath):
         method: str = "heom",
         binds: Optional[list[int]] = None,
         bskip: Optional[int] = 2,
+        ado_scaling: str = "damping",
+        ado_scaling_power: float = 0.5,
+        ado_scaling_threshold: float = 1.0,
+        ado_scaling_maximum: float = 1e8,
     ) -> Union[sSOP, SOP]:
         """Attach the bath and system bath coupling Generators associated with this bath object to an existing SOP Generator
 
@@ -374,7 +376,10 @@ class ExpFitBosonicBath(ExpFitOQSBath):
         dks, zks = super()._get_composite_params()
 
         H = add_bosonic_bath_generator(
-            H, Sp, dks, zks, Sm=Sm, binds=binds, bskip=bskip, method=method
+            H, Sp, dks, zks, Sm=Sm, binds=binds, bskip=bskip, method=method,
+            ado_scaling=ado_scaling, ado_scaling_power=ado_scaling_power,
+            ado_scaling_threshold=ado_scaling_threshold,
+            ado_scaling_maximum=ado_scaling_maximum,
         )
         return H
 
@@ -386,6 +391,10 @@ class ExpFitBosonicBath(ExpFitOQSBath):
         binds: Optional[list[int]] = None,
         bskip: Optional[int] = 2,
         dtype: Union[np.float64, np.complex128, float, complex] = np.complex128,
+        ado_scaling: str = "damping",
+        ado_scaling_power: float = 0.5,
+        ado_scaling_threshold: float = 1.0,
+        ado_scaling_maximum: float = 1e8,
     ) -> sSOP:
         """Construct a sSOP containing the system bath Generator of the object.
 
@@ -399,6 +408,15 @@ class ExpFitBosonicBath(ExpFitOQSBath):
         :type binds: list, optional
         :param bskip: The index to start the contiguous block of bath indices.  This object is ignored if the binds parameter is specified. (Default: 1)
         :type bskip: int, optional
+        :param ado_scaling: Strategy for rescaling the ADO basis (HEOM only); see
+            :mod:`pyttn.oqs.heom.ado_scaling`.  Defaults to "damping".
+        :type ado_scaling: str, optional
+        :param ado_scaling_power: Exponent applied to the scaling ratio, defaults to 0.5
+        :type ado_scaling_power: float, optional
+        :param ado_scaling_threshold: Only rescale modes with ratio above this, defaults to 1.0
+        :type ado_scaling_threshold: float, optional
+        :param ado_scaling_maximum: Cap on the scaling factors, defaults to 1e8
+        :type ado_scaling_maximum: float, optional
 
         :return: The total Generator now including the system bath terms
         :rtype: sSOP
@@ -409,9 +427,14 @@ class ExpFitBosonicBath(ExpFitOQSBath):
         H = sSOP(dtype=dtype)
 
         H = add_bosonic_bath_generator(
-            H, Sp, dks, zks, Sm=Sm, binds=binds, bskip=bskip, method=method
+            H, Sp, dks, zks, Sm=Sm, binds=binds, bskip=bskip, method=method,
+            ado_scaling=ado_scaling, ado_scaling_power=ado_scaling_power,
+            ado_scaling_threshold=ado_scaling_threshold,
+            ado_scaling_maximum=ado_scaling_maximum,
         )
         return H
+
+
 class _ExpFitFermionicBath(ExpFitOQSBath):
     """A class for handling a simple fermionic bath representing an exponential fit to a bath correlation function
     of the form
@@ -423,16 +446,20 @@ class _ExpFitFermionicBath(ExpFitOQSBath):
     :type dk: np.ndarray
     :param zk: The decay rates in the exponential decomposition
     :type zk: np.ndarray
+    :param sigma: The bath channel this fit describes ("+" filled or "-" empty),
+        either a single label for every composite or one label per composite (default "+")
+    :type sigma: str or list, optional
     :param combine_real: Whether or not to combine real frequency modes (default False)
     :type combine_real: bool, optional
     :param tol: The tolerance used to determine if a mode is a real frequency mode (default 1e-12)
     :type tol: float, optional
     """
 
-    def __init__(self, dk, zk, combine_real=False, tol=1e-12):
+    def __init__(self, dk, zk, sigma="+", combine_real=False, tol=1e-12):
         ExpFitOQSBath.__init__(
             self, dk, zk, fermionic=True, combine_real=combine_real, tol=tol
         )
+        self._sigma = sigma
         self.truncate_modes()
 
     def truncate_modes(self, truncation: Optional[TruncationBase] = None):
@@ -480,6 +507,81 @@ class _ExpFitFermionicBath(ExpFitOQSBath):
                 self._sysinf = mode_comb(self._sysinf)
         return self._sysinf
 
+    def identity_product_state(self, method: str = "heom") -> list[np.ndarray]:
+        """Per-leaf trace-state vectors for a fermionic exponential-fit bath.
+
+        For ``method="heom"`` this is the auxiliary-mode vacuum on every leaf.
+        For ``method="pseudomode"`` each composite leaf holds a pseudomode and
+        its tilde partner in the superfermion (Dzhioev-Kosov) vectorisation, so
+        the trace vector is the phased pairing state ``(1, 0, 0, -i)`` per
+        (mode, tilde) pair rather than a flattened identity.
+
+        :param method: The method used to represent the bath.
+        :type method: {"heom", "pseudomode"}
+
+        :return: A list of numpy arrays, one per composite leaf.
+        :rtype: list[np.ndarray]
+        """
+        if method == "heom":
+            return super().identity_product_state(method=method)
+        if method != "pseudomode":
+            raise RuntimeError(
+                "Failed to set up bath identity product state.  Unknown method argument."
+            )
+        pair = np.array([1.0, 0.0, 0.0, -1.0j], dtype=np.complex128)
+        res = []
+        for dim in self._sysinf.mode_dimensions():
+            vec = np.array([1.0], dtype=np.complex128)
+            rem = dim
+            while rem > 1:
+                if rem % 4 != 0:
+                    raise RuntimeError(
+                        "Failed to set up fermionic pseudomode identity product "
+                        "state.  Composite leaves must consist of (mode, tilde) pairs."
+                    )
+                vec = np.kron(vec, pair)
+                rem //= 4
+            res.append(vec)
+        return res
+
+    def _composite_sigmas(self) -> list[str]:
+        """The channel label of each composite mode, as a list."""
+        if isinstance(self._sigma, str):
+            return [self._sigma] * len(self._composite_modes)
+        return list(self._sigma)
+
+    def initial_product_state(self, method: str = "pseudomode") -> list[np.ndarray]:
+        """Per-leaf initial-state vectors for a fermionic exponential-fit bath.
+
+        For ``method="heom"`` every auxiliary mode starts in its vacuum.  For
+        ``method="pseudomode"`` an empty-channel pseudomode starts unoccupied
+        (``vec(|0><0|) = (1,0,0,0)``) while a filled-channel one starts occupied,
+        which in the superfermion vectorisation is the phased ``(0,0,0,-i)``.
+
+        :param method: The method used to represent the bath.
+        :type method: {"heom", "pseudomode"}
+
+        :return: A list of numpy arrays, one per composite leaf.
+        :rtype: list[np.ndarray]
+        """
+        if method == "heom":
+            return super().identity_product_state(method="heom")
+        if method != "pseudomode":
+            raise RuntimeError(
+                "Failed to set up bath initial product state.  Unknown method argument."
+            )
+        empty = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.complex128)
+        filled = np.array([0.0, 0.0, 0.0, -1.0j], dtype=np.complex128)
+        res = []
+        for dim, s in zip(self._sysinf.mode_dimensions(), self._composite_sigmas()):
+            if dim != 4:
+                raise RuntimeError(
+                    "Failed to set up fermionic pseudomode initial product "
+                    "state.  Composite leaves must consist of a single (mode, tilde) pair."
+                )
+            res.append(filled.copy() if s == "+" else empty.copy())
+        return res
+
     def add_system_bath_generator(
         self,
         H: Union[SOP, sSOP],
@@ -488,6 +590,7 @@ class _ExpFitFermionicBath(ExpFitOQSBath):
         method: str = "heom",
         binds: Optional[list[int]] = None,
         bskip: Optional[int] = 2,
+        **ado_scaling_kwargs,
     ) -> Union[SOP, sSOP]:
         """Attach the bath and system bath coupling Generators associated with this bath object to an existing SOP Generator
 
@@ -503,6 +606,9 @@ class _ExpFitFermionicBath(ExpFitOQSBath):
         :type binds: list[int], optional
         :param bskip: The index to start the contiguous block of bath indices.  This object is ignored if the binds parameter is specified. (Default: 1)
         :type bskip: int, optional
+        :param ado_scaling_kwargs: ADO-rescaling options forwarded to the HEOM
+            generator (ignored by the pseudomode generator)
+        :type ado_scaling_kwargs: dict, optional
 
         :return: The total Generator now including the system bath terms
         :rtype: type(H)
@@ -510,8 +616,11 @@ class _ExpFitFermionicBath(ExpFitOQSBath):
 
         dks, zks = super()._get_composite_params()
 
+        if method != "heom" and ado_scaling_kwargs:
+            ado_scaling_kwargs = {}
         H = add_fermionic_bath_generator(
-            H, Sp, Sm, dks, zks, binds=binds, bskip=bskip, method=method
+            H, Sp, Sm, dks, zks, sigma=self._composite_sigmas(), binds=binds,
+            bskip=bskip, method=method, **ado_scaling_kwargs
         )
         return H
 
@@ -542,8 +651,8 @@ class SplitExpFitFermionicBath:
     def __init__(self, dkp: np.ndarray, zkp: np.ndarray, dkm: np.ndarray, zkm: np.ndarray, attachment: str = "branch", ordering: Union[str, list] = "filled_first"):
         if attachment not in ("branch", "merge"):
             raise ValueError(f"Unknown attachment '{attachment}'; expected 'branch' or 'merge'.")
-        self._filled = _ExpFitFermionicBath(dkp, zkp)
-        self._empty = _ExpFitFermionicBath(dkm, zkm)
+        self._filled = _ExpFitFermionicBath(dkp, zkp, sigma="+")
+        self._empty = _ExpFitFermionicBath(dkm, zkm, sigma="-")
         self._attachment = attachment
         self._ordering = ordering
         self._leaf_source: Optional[list] = None
@@ -607,8 +716,14 @@ class SplitExpFitFermionicBath:
                 zk.append([src_zk[x] for x in comp])
             flat_dk = [x for group in dk for x in group]
             flat_zk = [x for group in zk for x in group]
-            self._merged = _ExpFitFermionicBath(np.array(flat_dk, dtype=np.complex128), np.array(flat_zk, dtype=np.complex128), combine_real=False)
-            # rebuild composite groupings to match the original (already-paired) structure
+            merged_sigmas = ["+" if ch == "filled" else "-" for ch, _ in order]
+            self._merged = _ExpFitFermionicBath(np.array(flat_dk, dtype=np.complex128), np.array(flat_zk, dtype=np.complex128), sigma=merged_sigmas, combine_real=False)
+            # The flat inputs are the channels' already-processed (square-rooted,
+            # conjugate-paired) values, which the constructor would process a
+            # second time - restore them directly, along with composite
+            # groupings matching the original (already-paired) structure.
+            self._merged._dk = np.array(flat_dk, dtype=np.complex128)
+            self._merged._zk = np.array(flat_zk, dtype=np.complex128)
             offset = 0
             merged_composites = []
             for group in dk:
@@ -668,20 +783,41 @@ class SplitExpFitFermionicBath:
         empty_states = iter(self._empty.identity_product_state(method=method))
         return [next(filled_states) if ch == "filled" else next(empty_states) for ch, _ in self._leaf_source]
 
-    def add_system_bath_generator(self, H, Sp, Sm, method="pseudomode", binds=None, bskip=2):
+    def initial_product_state(self, method: str = "pseudomode") -> list[np.ndarray]:
+        """Per-leaf initial-state arrays (one per composite leaf, in the same order as
+        :meth:`add_bath_tree`'s resulting tree leaves), delegating to each channel's own
+        :meth:`_ExpFitFermionicBath.initial_product_state` - filled-channel pseudomodes
+        start occupied, empty-channel ones start unoccupied, HEOM auxiliary modes start
+        in their vacuum.
+
+        :param method: The method used to represent the bath.
+        :type method: {"heom", "pseudomode"}
+
+        :return: A list of numpy arrays, one per composite leaf.
+        :rtype: list[np.ndarray]
+        """
+        if self._leaf_source is None:
+            raise RuntimeError("add_bath_tree must be called before initial_product_state is available.")
+        if self._attachment == "merge":
+            return self._merged.initial_product_state(method=method)
+        filled_states = iter(self._filled.initial_product_state(method=method))
+        empty_states = iter(self._empty.initial_product_state(method=method))
+        return [next(filled_states) if ch == "filled" else next(empty_states) for ch, _ in self._leaf_source]
+
+    def add_system_bath_generator(self, H, Sp, Sm, method="pseudomode", binds=None, bskip=2, **ado_scaling_kwargs):
         """Add both channels' system-bath coupling generators to ``H``, splitting ``binds``
         between channels according to the tree layout chosen by :meth:`add_bath_tree`
         (which must be called first). See :meth:`_ExpFitFermionicBath.add_system_bath_generator`
         for parameter meanings - identical here, just applied once per channel, using the
-        same ``Sp``/``Sm`` for both (each exponent, regardless of source channel, is passed
-        through the same generator)."""
+        same ``Sp``/``Sm`` for both (each channel's generator selects the appropriate
+        left/right slots from its own ``sigma``)."""
         if self._leaf_source is None:
             raise RuntimeError("add_bath_tree must be called before add_system_bath_generator.")
         if binds is None:
             nb = sum(len(c) for c in self._composite_modes)
             binds = list(range(bskip, bskip + nb))
         if self._attachment == "merge":
-            return self._merged.add_system_bath_generator(H, Sp, Sm, method=method, binds=binds)
+            return self._merged.add_system_bath_generator(H, Sp, Sm, method=method, binds=binds, **ado_scaling_kwargs)
         # binds is flat over composite-groups in _leaf_source order; expand per-group to raw-mode binds
         composite_binds = []
         idx = 0
@@ -691,6 +827,6 @@ class SplitExpFitFermionicBath:
             idx += n
         binds_filled = [b for (ch, _), bs in zip(self._leaf_source, composite_binds) if ch == "filled" for b in bs]
         binds_empty = [b for (ch, _), bs in zip(self._leaf_source, composite_binds) if ch == "empty" for b in bs]
-        H = self._filled.add_system_bath_generator(H, Sp, Sm, method=method, binds=binds_filled)
-        H = self._empty.add_system_bath_generator(H, Sp, Sm, method=method, binds=binds_empty)
+        H = self._filled.add_system_bath_generator(H, Sp, Sm, method=method, binds=binds_filled, **ado_scaling_kwargs)
+        H = self._empty.add_system_bath_generator(H, Sp, Sm, method=method, binds=binds_empty, **ado_scaling_kwargs)
         return H

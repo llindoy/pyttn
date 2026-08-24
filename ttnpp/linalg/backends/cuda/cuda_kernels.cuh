@@ -46,7 +46,14 @@ namespace linalg
                 local += A[i*incx+i];
             }
 
-            extern __shared__ T sdata[];
+            // extern __shared__ arrays share one symbol across every instantiation of
+            // every kernel in this translation unit regardless of element type, so a
+            // dynamic-shared-memory array must always be declared with the same
+            // (byte) type here and reinterpret_cast to whatever T this instantiation
+            // actually needs - otherwise mixing e.g. T=complex<float> and
+            // T=complex<double> kernels in one build is a hard compile error.
+            extern __shared__ unsigned char sdata_raw[];
+            T *sdata = reinterpret_cast<T *>(sdata_raw);
             int tid = threadIdx.x;
             sdata[tid] = local;
             __syncthreads();
@@ -101,7 +108,11 @@ namespace linalg
             size_t tmp = idx;
             for(size_t id = 0; id < D; ++id)
             {
-                size_t d  = id-(D+1);
+                // peel off axes fastest-varying first (row-major unravelling, matching
+                // set_tensor_block's stride convention where the last axis has stride 1):
+                // id=0 -> d=D-1, id=D-1 -> d=0.  The previous "id-(D+1)" formula underflowed
+                // (size_t is unsigned and id < D+1), reading/writing far out of bounds.
+                size_t d = D-1-id;
                 coord[d] = tmp % src_dims[d];
                 tmp /= src_dims[d];
             }
@@ -116,6 +127,63 @@ namespace linalg
             }
 
             dst[dst_off] = src[src_off];
+        }
+
+        // CUDA's native atomicAdd has no overload for cuda::std::complex<T> - decompose into two
+        // real atomicAdd calls against the real/imaginary parts, relying on the same
+        // guaranteed-contiguous two-scalars layout std::complex itself guarantees.  Real T
+        // (the non-complex overload) just forwards straight to the native atomicAdd.
+        template <typename T>
+        __device__ inline void atomic_add_helper(T* addr, const T& val)
+        {
+            atomicAdd(addr, val);
+        }
+
+        template <typename T>
+        __device__ inline void atomic_add_helper(cuda::std::complex<T>* addr, const cuda::std::complex<T>& val)
+        {
+            T* real_ptr = reinterpret_cast<T*>(addr);
+            atomicAdd(real_ptr, val.real());
+            atomicAdd(real_ptr + 1, val.imag());
+        }
+
+        // GPU port of sop_ttn_contraction.hpp's add_block: scatter-accumulates lcoeff*Ai(ad,ah) into
+        // dest[coeff_index + matrix_index] for every (ad, ah) in Ai (shape Ai_rows x Ai_cols), where
+        // matrix_index is computed from Ai's row index `ad` unravelled into Aind[0..N-1] (odometer
+        // over Adims[0..N-1], same row-major/last-axis-fastest convention as copy_tensor_subblock_nd
+        // above - reused verbatim) plus Aind[N]=ah, dotted against dest_stride.  Different calls (one
+        // per (ind,ri) sparse operator term, from the host-side loop in sop_ttn_contraction_branch)
+        // can legitimately target the same dest index, so this must accumulate atomically, not just
+        // scatter-place - see sop_ttn_contraction.hpp's own comment on why add_block's `+=` is a real
+        // accumulation.
+        template <typename T, size_t MAX_D = 32>
+        __global__ void scatter_accumulate_block(const T* __restrict__ Ai, size_t Ai_rows, size_t Ai_cols,
+            const size_t* __restrict__ Adims, const size_t* __restrict__ dest_stride, size_t N,
+            T lcoeff, size_t coeff_index, T* __restrict__ dest)
+        {
+            size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+            size_t nelem = Ai_rows * Ai_cols;
+            if (idx >= nelem) { return; }
+
+            size_t ah = idx % Ai_cols;
+            size_t ad = idx / Ai_cols;
+
+            size_t coord[MAX_D];
+            size_t tmp = ad;
+            for (size_t id = 0; id < N; ++id)
+            {
+                size_t d = N - 1 - id;
+                coord[d] = tmp % Adims[d];
+                tmp /= Adims[d];
+            }
+
+            size_t matrix_index = ah * dest_stride[N];
+            for (size_t d = 0; d < N; ++d)
+            {
+                matrix_index += coord[d] * dest_stride[d];
+            }
+
+            atomic_add_helper(dest + (coeff_index + matrix_index), lcoeff * Ai[ad * Ai_cols + ah]);
         }
 
         template <typename T>
@@ -594,7 +662,9 @@ namespace linalg
 
             size_t sstr = TILE_DIM;
             size_t bskip = TILE_DIM * sstr;
-            extern __shared__ T5 local_buffer[];
+            // see sdata_raw comment above re: extern __shared__ symbol sharing
+            extern __shared__ unsigned char local_buffer_raw[];
+            T5 *local_buffer = reinterpret_cast<T5 *>(local_buffer_raw);
             T3 *blocal = reinterpret_cast<T3 *>(local_buffer);
             decltype(T1() * T2()) *alocal = reinterpret_cast<decltype(T1() * T2()) *>(local_buffer + bskip);
 
@@ -686,7 +756,9 @@ namespace linalg
 
             size_t sstr = TILE_DIM + 1;
             size_t bskip = TILE_DIM * sstr;
-            extern __shared__ T5 local_buffer[];
+            // see sdata_raw comment above re: extern __shared__ symbol sharing
+            extern __shared__ unsigned char local_buffer_raw[];
+            T5 *local_buffer = reinterpret_cast<T5 *>(local_buffer_raw);
             T3 *blocal = reinterpret_cast<T3 *>(local_buffer);
             decltype(T1() * T2()) *alocal = reinterpret_cast<decltype(T1() * T2()) *>(local_buffer + bskip);
 
@@ -772,7 +844,9 @@ namespace linalg
 
             size_t sstr = TILE_DIM;
             size_t askip = TILE_DIM * sstr;
-            extern __shared__ T5 local_buffer[];
+            // see sdata_raw comment above re: extern __shared__ symbol sharing
+            extern __shared__ unsigned char local_buffer_raw[];
+            T5 *local_buffer = reinterpret_cast<T5 *>(local_buffer_raw);
             T2 *alocal = reinterpret_cast<T2 *>(local_buffer);
             decltype(T3() * T1()) *blocal = reinterpret_cast<decltype(T3() * T1()) *>(local_buffer + askip);
 
@@ -857,7 +931,9 @@ namespace linalg
 
             size_t sstr = TILE_DIM + 1;
             size_t askip = TILE_DIM * sstr;
-            extern __shared__ T5 local_buffer[];
+            // see sdata_raw comment above re: extern __shared__ symbol sharing
+            extern __shared__ unsigned char local_buffer_raw[];
+            T5 *local_buffer = reinterpret_cast<T5 *>(local_buffer_raw);
             T2 *alocal = reinterpret_cast<T2 *>(local_buffer);
             decltype(T3() * T1()) *blocal = reinterpret_cast<decltype(T3() * T1()) *>(local_buffer + askip);
 

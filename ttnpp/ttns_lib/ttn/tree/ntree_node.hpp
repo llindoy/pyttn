@@ -627,6 +627,91 @@ namespace ttns
         }
 
     protected:
+        void recompute_levels_internal(size_type lvl)
+        {
+            m_level = lvl;
+            for (auto &ch : m_children)
+            {
+                ch->recompute_levels_internal(lvl + 1);
+            }
+        }
+
+        void recompute_size_and_nleaves_internal()
+        {
+            if (this->empty())
+            {
+                m_size = 1;
+                m_nleaves = 1;
+                return;
+            }
+            size_type total_size = 1;
+            size_type total_leaves = 0;
+            for (auto &ch : m_children)
+            {
+                ch->recompute_size_and_nleaves_internal();
+                total_size += ch->m_size;
+                total_leaves += ch->m_nleaves;
+            }
+            m_size = total_size;
+            m_nleaves = total_leaves;
+        }
+
+    public:
+        // Re-root the tree that this node belongs to at this node.  Every edge on the
+        // path from the current root down to this node has its parent/child
+        // orientation reversed - e.g. if the current root is P0 and the path down to
+        // this node (Pk) is P0 -> P1 -> ... -> Pk, then afterwards Pk is the new root
+        // and the path runs Pk -> P_{k-1} -> ... -> P0.  Every other subtree hanging
+        // off this path keeps its original orientation and is otherwise untouched.
+        //
+        // Each edge's own stored value (the bond dimension it represents, conventionally
+        // held at whichever endpoint is the child) has to move with it: reversing the
+        // edge P_{i-1} -> P_i means the value that used to live at P_i (the old child)
+        // must now live at P_{i-1} (the new child).  This is a shift-by-one of the
+        // values along the whole path, carried via `carry` below, with the new root
+        // itself taking the conventional root value of 1 (it has no parent edge left to
+        // describe).
+        void reroot()
+        {
+            if (this->is_root())
+            {
+                return;
+            }
+            ASSERT(m_tree != nullptr, "Failed to reroot ntree.  The node is not associated with a tree.");
+
+            node_type *new_root = static_cast<node_type *>(this);
+            node_type *child = new_root;
+            node_type *parent = child->m_parent;
+
+            value_type carry = child->m_data;
+            child->m_data = value_type(1);
+
+            while (parent != nullptr)
+            {
+                node_type *grandparent = parent->m_parent;
+                value_type parent_old_value = parent->m_data;
+
+                auto it = std::find(parent->m_children.begin(), parent->m_children.end(), child);
+                ASSERT(it != parent->m_children.end(), "Failed to reroot ntree.  Internal tree structure is inconsistent.");
+                parent->m_children.erase(it);
+
+                parent->m_parent = child;
+                child->m_children.push_back(parent);
+                parent->m_data = carry;
+                carry = parent_old_value;
+
+                child = parent;
+                parent = grandparent;
+            }
+
+            new_root->m_parent = nullptr;
+            new_root->m_tree->m_root = new_root;
+
+            new_root->recompute_levels_internal(0);
+            new_root->recompute_size_and_nleaves_internal();
+        }
+
+    protected:
         void remove_child(child_iterator it)
         {
             size_type _size = (*it)->m_size;

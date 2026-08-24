@@ -18,6 +18,7 @@
 
 void initialise_dmrg_onesite_ttn(py::module &m)
 {
+    python_bindings::initialise_truncation_mode_enum(m);
     using complex_type = std::complex<pyttn_real_type>;
     init_dmrg_onesite<complex_type, ttns::ttn, linalg::blas_backend>(m, std::string("one_site_dmrg_complex"));
 #ifdef BUILD_REAL_TTN

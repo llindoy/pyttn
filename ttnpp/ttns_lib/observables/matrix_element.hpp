@@ -27,6 +27,8 @@
 
 namespace ttns
 {
+    template <typename T, typename backend>
+    class ms_ttn;
 
     namespace helper
     {
@@ -336,6 +338,60 @@ namespace ttns
             }
         }
 
+        template <typename state_type>
+        std::vector<real_type> set_norms(const state_type &psi)
+        {
+            ASSERT(psi.nset() > 0, "Cannot compute per-set norms for an empty multiset state.");
+            CALL_AND_RETHROW(resize_to_fit(psi, psi));
+
+            std::vector<real_type> result(psi.nset(), real_type(0));
+            size_type r = 0;
+            ancestor_index inds;
+            if (psi.has_orthogonality_centre())
+            {
+                psi.ancestor_indexing(psi.orthogonality_centre(), inds);
+                for (const auto &pair : reverse(inds))
+                {
+                    size_type ind = std::get<0>(pair);
+                    if (!psi[ind].is_leaf())
+                    {
+                        for (auto &c : m_is_identity[ind]) c() = true;
+                    }
+                    m_is_identity[ind]() = false;
+                }
+                for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
+                {
+                    for (const auto &pair : inds)
+                    {
+                        size_type ind = std::get<0>(pair);
+                        update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf);
+                    }
+                    result[set_index] = std::real(gather_result(m_matel[0]()[r]));
+                }
+            }
+            else
+            {
+                for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
+                {
+                    for (size_type i = 0; i < psi.size(); ++i)
+                    {
+                        size_type ind = psi.size() - (i + 1);
+                        update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf);
+                    }
+                    result[set_index] = std::real(gather_result(m_matel[0]()[r]));
+                }
+            }
+            // The exact diagonal identity contractions are nonnegative.  A
+            // negative value can only be round-off from the backend
+            // reduction; clamp it so the public population API cannot feed a
+            // nonphysical value into the freezing policy.
+            for (auto &w : result)
+            {
+                if (w < real_type(0)) w = real_type(0);
+            }
+            return result;
+        }
+
     protected:
         template <typename state_type, typename optype>
         bool validate_operator(optype && /* op */, size_type mode, const state_type &psi)
@@ -623,7 +679,7 @@ namespace ttns
         }
 
     protected:
-        inline T accum_root(const sttn_node_data<T> &hr, T Eshift = T(0), bool use_identity = false)
+        inline T accum_root(const sttn_node_data<T, backend> &hr, T Eshift = T(0), bool use_identity = false)
         {
             T retval = T(0.0) * 0.0;
 
@@ -637,18 +693,18 @@ namespace ttns
             }
             for (size_t j = 0; j < hr.nterms(); ++j)
             {
-                CALL_AND_HANDLE(retval += hr[j].coeff() * gather_result(m_matel[0]()[j]), "Failed to return result.");
+                CALL_AND_HANDLE(retval += hr.coeff_at(j) * gather_result(m_matel[0]()[j]), "Failed to return result.");
             }
             return retval;
         }
 
-        inline T accum_root(const sttn_node_data<T> &hr, size_t i, size_t c, T Eshift = T(0), bool use_identity = false)
+        inline T accum_root(const sttn_node_data<T, backend> &hr, size_t i, size_t c, T Eshift = T(0), bool use_identity = false)
         {
             ASSERT(i == 0 && c == 0, "Index out of bounds.");
             return accum_root(hr, Eshift, use_identity);
         }
 
-        inline T accum_root(const multiset_sttn_node_data<T> &hr, size_t i, size_t c, T Eshift = T(0), bool use_identity = false)
+        inline T accum_root(const multiset_sttn_node_data<T, backend> &hr, size_t i, size_t c, T Eshift = T(0), bool use_identity = false)
         {
             return accum_root(hr[i][c], Eshift, use_identity);
         }
@@ -673,7 +729,12 @@ namespace ttns
                     {
                         T Eshift = sop.Eshift_val(set_index, nr);
                         size_t col = sop.column_index(set_index, nr);
-                        bool compute_identity = !(psi.is_orthogonalised()) || (set_index != col);
+                        // this accumulation always finishes with accum_root() and never itself
+                        // consults psi.orthogonality_centre() - it hard-codes the assumption that
+                        // root holds the identity/normalisation, so the shortcut needs root
+                        // specifically, not just "some valid centre" (which, with the top-down
+                        // freeze criterion, can legitimately sit elsewhere).
+                        bool compute_identity = !(psi.is_orthogonalised_at_root()) || (set_index != col);
                         if (col == set_index && sop.is_scalar(set_index, nr) && std::abs(Eshift) > 1e-14)
                         {
                             CALL_AND_HANDLE(this->compute_norm_internal(psi, true, set_index, 0), "Failed to compute norm of diagonal term.");
@@ -981,13 +1042,13 @@ namespace ttns
         }
 
     protected:
-        inline size_t get_nterms(const sttn_node_data<T> &hr, size_t i, size_t c)
+        inline size_t get_nterms(const sttn_node_data<T, backend> &hr, size_t i, size_t c)
         {
             ASSERT(i == 0 && c == 0, "Index out of bounds.");
             return hr.nterms();
         }
 
-        inline size_t get_nterms(const multiset_sttn_node_data<T> &hr, size_t i, size_t c)
+        inline size_t get_nterms(const multiset_sttn_node_data<T, backend> &hr, size_t i, size_t c)
         {
             return hr[i][c].nterms();
         }
@@ -1015,7 +1076,9 @@ namespace ttns
                     const auto &h = sop.contraction_info()[ind];
                     m_is_identity[ind]() = false;
 
-                    m_matel[ind]().has_identity() = (&A != &B) && A.is_orthogonalised() && B.is_orthogonalised();
+                    // see the identical reasoning in the single-state operator() overload above -
+                    // this also hard-codes root as the accumulation point.
+                    m_matel[ind]().has_identity() = (&A != &B) && A.is_orthogonalised_at_root() && B.is_orthogonalised_at_root();
 
                     size_t nterms = 0;
 
@@ -1144,6 +1207,14 @@ namespace ttns
             }
         }
     };
+
+    template <typename T, typename backend>
+    std::vector<typename linalg::get_real_type<T>::type> multiset_set_weights(const ms_ttn<T, backend> &state)
+    {
+        ASSERT(state.has_orthogonality_centre(), "Set weights require a current orthogonality centre.");
+        matrix_element<T, backend> mel(state);
+        return mel.set_norms(state);
+    }
 
 } // namespace ttns
 

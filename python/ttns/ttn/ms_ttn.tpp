@@ -16,6 +16,7 @@
 #define PYTHON_BINDING_MS_TTN_TPP
 
 #include "ms_ttn.hpp"
+#include "../../../ttnpp/ttns_lib/observables/matrix_element.hpp"
 namespace py = pybind11;
 
 template <typename T, typename backend>
@@ -36,6 +37,10 @@ void init_msttn(py::module &m, const std::string &label)
     using _msttn_node = typename _msttn::node_type;
     using _msttn_node_data = multiset_node_data<T, backend>;
     using _msttn_slice = multiset_ttn_slice<T, backend, false>;
+    using _mssop = multiset_sop_operator<T, backend>;
+    using _msttnExpression = msttnExpression<T, backend>;
+    using _ms_ttn_scal_op = ms_ttn_scal_op<T, backend>;
+    using _ms_sop_ttn_contraction_term = ms_sop_ttn_contraction_term<T, backend>;
     // using _msttn_slice_real = multiset_ttn_slice<real_type, backend, false>;
 
     py::class_<_msttn_node>(m, (std::string("ms_ttn_node_") + label).c_str())
@@ -60,9 +65,9 @@ void init_msttn(py::module &m, const std::string &label)
              {std::ostringstream oss; oss << o; return oss.str(); })
 
         .def("child", [](_msttn_node &i, size_t ind)
-              { return i.at(ind); }, py::return_value_policy::reference)
+              { return i.at(ind); }, py::return_value_policy::reference, py::keep_alive<0, 1>())
         .def("__getitem__", [](_msttn_node &i, size_t ind)
-              { return i.at(ind); }, py::return_value_policy::reference)
+              { return i.at(ind); }, py::return_value_policy::reference, py::keep_alive<0, 1>())
         .def(
             "__iter__",
             [](_msttn_node &s)
@@ -187,6 +192,79 @@ void init_msttn(py::module &m, const std::string &label)
         .def("__idiv__", [](_msttn &a, const numpy_type &b)
              { return a *= T(b); })
 
+        .def("__add__", [](const _msttn &a, const _msttn &b) -> py::object
+             {
+                  _msttnExpression expr = a + b;
+                  if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                  _msttn r; expr.evaluate(r); return py::cast(r);
+             }, "Returns a+b - a concrete ms_ttn by default, or a lazy msttnExpression inside a pyttn.lazy() scope.")
+        .def("__sub__", [](const _msttn &a, const _msttn &b) -> py::object
+             {
+                  _msttnExpression expr = a - b;
+                  if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                  _msttn r; expr.evaluate(r); return py::cast(r);
+             }, "Returns a-b - a concrete ms_ttn by default, or a lazy msttnExpression inside a pyttn.lazy() scope.")
+        .def("__add__", [](const _msttn &a, const _msttnExpression &b) -> py::object
+             {
+                  _msttnExpression expr = a + b;
+                  if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                  _msttn r; expr.evaluate(r); return py::cast(r);
+             }, "Returns a+b - a concrete ms_ttn by default, or a lazy msttnExpression inside a pyttn.lazy() scope.")
+        .def("__radd__", [](const _msttn &a, const _msttnExpression &b) -> py::object
+             {
+                  _msttnExpression expr = b + a;
+                  if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                  _msttn r; expr.evaluate(r); return py::cast(r);
+             }, "Returns b+a - a concrete ms_ttn by default, or a lazy msttnExpression inside a pyttn.lazy() scope.")
+        .def("__sub__", [](const _msttn &a, const _msttnExpression &b) -> py::object
+             {
+                  _msttnExpression expr = a - b;
+                  if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                  _msttn r; expr.evaluate(r); return py::cast(r);
+             }, "Returns a-b - a concrete ms_ttn by default, or a lazy msttnExpression inside a pyttn.lazy() scope.")
+        .def("__rsub__", [](const _msttn &a, const _msttnExpression &b) -> py::object
+             {
+                  _msttnExpression expr = b - a;
+                  if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                  _msttn r; expr.evaluate(r); return py::cast(r);
+             }, "Returns b-a - a concrete ms_ttn by default, or a lazy msttnExpression inside a pyttn.lazy() scope.")
+        .def("__mul__", [](const _msttn &a, const real_type &b) -> py::object
+             {
+                  _msttnExpression expr; expr += _ms_ttn_scal_op(a, T(b));
+                  if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                  _msttn r; expr.evaluate(r); return py::cast(r);
+             }, "Returns a*b - a concrete ms_ttn by default, or a lazy msttnExpression inside a pyttn.lazy() scope.")
+        .def("__mul__", [](const _msttn &a, const numpy_type &b) -> py::object
+             {
+                  _msttnExpression expr; expr += _ms_ttn_scal_op(a, T(b));
+                  if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                  _msttn r; expr.evaluate(r); return py::cast(r);
+             }, "For details see :meth:`pyttn.ms_ttn_dtype.__mul__`")
+        .def("__rmul__", [](const _msttn &a, const real_type &b) -> py::object
+             {
+                  _msttnExpression expr; expr += _ms_ttn_scal_op(a, T(b));
+                  if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                  _msttn r; expr.evaluate(r); return py::cast(r);
+             }, "Returns b*a - a concrete ms_ttn by default, or a lazy msttnExpression inside a pyttn.lazy() scope.")
+        .def("__rmul__", [](const _msttn &a, const numpy_type &b) -> py::object
+             {
+                  _msttnExpression expr; expr += _ms_ttn_scal_op(a, T(b));
+                  if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                  _msttn r; expr.evaluate(r); return py::cast(r);
+             }, "For details see :meth:`pyttn.ms_ttn_dtype.__rmul__`")
+        .def("__matmul__", [](const _msttn &a, _mssop &op) -> py::object
+             {
+                  _msttnExpression expr; expr += _ms_sop_ttn_contraction_term(op, a);
+                  if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                  _msttn r; expr.evaluate(r); return py::cast(r);
+             }, "Returns a @ op - a concrete ms_ttn by default, or a lazy msttnExpression inside a pyttn.lazy() scope.")
+        .def("__rmatmul__", [](const _msttn &a, _mssop &op) -> py::object
+             {
+                  _msttnExpression expr; expr += _ms_sop_ttn_contraction_term(op, a);
+                  if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                  _msttn r; expr.evaluate(r); return py::cast(r);
+             }, "For details see :meth:`pyttn.ms_ttn_dtype.__matmul__`")
+
         .def("conj", &_msttn::conj)
         .def("random", &_msttn::random)
         .def("zero", &_msttn::zero)
@@ -203,12 +281,14 @@ void init_msttn(py::module &m, const std::string &label)
              { return o.dim(i); })
         .def("nmodes", [](const _msttn &o)
              { return o.nmodes(); })
-        .def("is_purification", &_msttn::is_purification)
+        .def("is_purification", [](const _msttn &o)
+             { return o.is_purification(); })
         .def("ntensors", [](const _msttn &o)
              { return o.ntensors(); })
         .def("nsites", [](const _msttn &o)
              { return o.ntensors(); })
-        .def("nset", &_msttn::nset)
+        .def("nset", [](const _msttn &o)
+             { return o.nset(); })
         .def("nelems", [](const _msttn &o)
              { return o.nelems(); })
         .def("__len__", [](const _msttn &o)
@@ -222,6 +302,17 @@ void init_msttn(py::module &m, const std::string &label)
         */
         .def("maximum_bond_dimension", [](const _msttn &o)
              { return o.maximum_bond_dimension(); }, "For details see :meth:`pyttn.ttn_dtype.maximum_bond_dimension`")
+        .def("maximum_bond_dimension_per_set", [](const _msttn &o)
+             { return o.maximum_bond_dimension_per_set(); }, R"mydelim(
+            The per-set analogue of maximum_bond_dimension(): the maximum bond
+            dimension reached by each set variable, taken across every node in
+            the tree.  Intended for diagnosing adaptive bond-dimension growth
+            alongside set_weights() - correct behaviour is bond dimension
+            growing largest for the most heavily-populated sets.
+
+            :returns: The maximum bond dimension of each set, in set order.
+            :rtype: list[int]
+            )mydelim")
         .def("has_orthogonality_centre", [](const _msttn &o)
              { return o.has_orthogonality_centre(); })
         .def("orthogonality_centre", [](const _msttn &o)
@@ -235,7 +326,10 @@ void init_msttn(py::module &m, const std::string &label)
         .def("set_orthogonality_centre", static_cast<void (_msttn::*)(size_t, double, size_t)>(&_msttn::set_orthogonality_centre), py::arg(), py::arg("tol") = 0, py::arg("nchi") = 0)
         .def("set_orthogonality_centre", static_cast<void (_msttn::*)(const std::list<size_t> &, double, size_t)>(&_msttn::set_orthogonality_centre), py::arg(), py::arg("tol") = 0, py::arg("nchi") = 0)
         .def("orthogonalise", &_msttn::orthogonalise, py::arg("force") = false)
-        .def("truncate", &_msttn::truncate, py::arg("tol") = 0, py::arg("nchi") = 0)
+        .def("truncate", &_msttn::truncate, py::arg("tol") = 0, py::arg("nchi") = 0, py::arg("include_frozen") = false)
+
+        .def("generation", &_msttn::generation, "Monotonic counter bumped whenever this ms_ttn's tensor content/bond dimension changes - used by sweeping algorithms to detect out-of-band modification.")
+        .def("mark_modified", &_msttn::mark_modified, "Explicitly signal that this ms_ttn's tensor content was changed by code this object cannot observe itself (e.g. direct mutation of a node-data reference obtained via .at()/.node()) - call after such a mutation so sweeping algorithms sharing this state correctly detect it as stale.")
 
         .def("normalise", &_msttn::normalise)
         .def("norm", &_msttn::norm)
@@ -244,14 +338,19 @@ void init_msttn(py::module &m, const std::string &label)
              {std::stringstream oss;   oss << o; return oss.str(); })
 
         .def("__setitem__", [](_msttn &i, size_t ind, const _msttn_node_data &o)
-             { i[ind]() = o; })
+             {
+                  // matches ttn's __setitem__ binding - overwriting a whole node's data must
+                  // invalidate any tracked orthogonality centre, not just leave it stale.
+                  i[ind]() = o;
+                  i.reset_orthogonality_centre();
+             })
         .def("__getitem__", [](_msttn &i, size_t ind) -> _msttn_node_data &
-             { return i[ind](); }, py::return_value_policy::reference)
+             { return i[ind](); }, py::return_value_policy::reference, py::keep_alive<0, 1>())
 
          .def("at", [](_msttn &i, const std::vector<size_t> &ind) -> _msttn_node_data &
-              { return i.at(ind)(); }, py::return_value_policy::reference, "For details see :meth:`pyttn.ttn_dtype.resize`")
+              { return i.at(ind)(); }, py::return_value_policy::reference, py::keep_alive<0, 1>(), "For details see :meth:`pyttn.ttn_dtype.resize`")
          .def("node", [](_msttn &i, size_t ind) -> _msttn_node &
-              { return i[ind]; }, py::return_value_policy::reference)
+              { return i[ind]; }, py::return_value_policy::reference, py::keep_alive<0, 1>())
     
         .def("site_tensor", 
             [](_msttn& self, size_t i)
@@ -385,7 +484,13 @@ void init_msttn(py::module &m, const std::string &label)
         
         .def("backend", [](const _msttn &)
              { return linalg::traits<backend>::label(); })
-             
+
+        .def("todense", [](const _msttn &o)
+             { linalg::matrix<T, backend> state; CALL_AND_RETHROW(to_dense(o, state)); return state; },
+             "Contract every set of this ms_ttn down to its own dense amplitude vector, returned as one (nset, dim) matrix with the set index as the leading axis.")
+        .def("set_weights", &_msttn::set_weights,
+             "Return exact gauge-invariant physical squared norms for every multiset component.")
+
 #ifdef CEREAL_LIBRARY_FOUND
          .def("save", 
             [](const _msttn & a, const std::string& ofname, bool as_binary){serialisation_utilities::save_obj(a, ofname, as_binary);},

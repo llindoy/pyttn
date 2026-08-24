@@ -46,14 +46,26 @@ namespace linalg
                                  // krylov subspace dimension to be stored.
 
         real_type m_threshold;
+        // running max magnitude of Hessenberg entries computed so far this
+        // call - used to make the breakdown threshold relative to the
+        // operator's actual scale rather than a fixed absolute value.
+        real_type m_hscale;
+        // formation-stability diagnostics: set when the running Hessenberg
+        // magnitude goes non-finite or beyond the abort threshold during
+        // formation, together with the largest FINITE magnitude observed -
+        // the caller can use the latter to choose a stabilising rescale of
+        // the operator REPRESENTATION (not the timestep)
+        bool m_overflowed = false;
+        real_type m_hscale_finite = 0;
+        static constexpr real_type overflow_threshold() { return real_type(1e100); }
 
         // two quantities useful for setting the error estimate
         real_type m_beta;
 
     public:
-        arnoldi_iteration() : m_max_krylov_dim(0), m_max_dim(0), m_krylov_dim(0), m_dim(0), m_threshold(1e-36), m_beta(0) {}
+        arnoldi_iteration() : m_max_krylov_dim(0), m_max_dim(0), m_krylov_dim(0), m_dim(0), m_threshold(1e-14), m_hscale(0), m_beta(0) {}
         arnoldi_iteration(size_type krylov_dim, size_type max_dim)
-        try : m_max_krylov_dim(0), m_max_dim(0), m_threshold(1e-36), m_beta(0)
+        try : m_max_krylov_dim(0), m_max_dim(0), m_threshold(1e-14), m_hscale(0), m_beta(0)
         {
             resize(krylov_dim, max_dim);
         }
@@ -151,6 +163,9 @@ namespace linalg
             m_H.fill_zeros();
             m_Hv.fill_zeros();
             m_beta = 0.0;
+            m_hscale = 0.0;
+            m_overflowed = false;
+            m_hscale_finite = 0.0;
         }
 
         //////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -207,11 +222,33 @@ namespace linalg
                             auto qj = m_Q[j];
                             CALL_AND_HANDLE(m_Hv(i - 1, j) = dot_product(conj(qj), m_w), "Failed to compute the partial krylov subspace.  Failed to compute overlap necessary for modified Gram-Schmitd.");
                             CALL_AND_HANDLE(m_w -= m_Hv(i - 1, j) * qj, "Failed to compute partial krylov subspace.  Failed to orthogonalise vector.");
+                            using std::abs;
+                            real_type hij = abs(m_Hv(i - 1, j));
+                            if (!std::isfinite(hij) || hij > overflow_threshold())
+                            {
+                                m_overflowed = true;
+                            }
+                            else if (hij > m_hscale_finite) { m_hscale_finite = hij; }
+                            if (hij > m_hscale) { m_hscale = hij; }
                         }
                         real_type norm = sqrt(real(dot_product(conj(m_w), m_w)));
+                        if (!std::isfinite(norm) || norm > overflow_threshold())
+                        {
+                            m_overflowed = true;
+                        }
+                        else if (norm > m_hscale_finite) { m_hscale_finite = norm; }
+                        if (m_overflowed)
+                        {
+                            // abort formation: the subspace beyond this point
+                            // is numerically meaningless, and completing it
+                            // wastes operator applications
+                            cur_krylov_dim = (i > 1) ? (i - 1) : 1;
+                            CALL_AND_HANDLE(finalise_krylov_rep(cur_krylov_dim), "Failed to finalise krylov representation after overflow abort.");
+                            return true;
+                        }
                         cur_krylov_dim = i;
                         m_Hv(i - 1, i) = norm;
-                        if (norm < m_threshold)
+                        if (norm < m_threshold * (m_hscale > real_type(1) ? m_hscale : real_type(1)))
                         {
                             iteration_completed_early = true;
                         }
@@ -304,11 +341,33 @@ namespace linalg
                             auto qj = m_Q[j];
                             CALL_AND_HANDLE(m_Hv(i - 1, j) = dot_product(conj(qj), m_w), "Failed to compute the partial krylov subspace.  Failed to compute overlap necessary for modified Gram-Schmitd.");
                             CALL_AND_HANDLE(m_w -= m_Hv(i - 1, j) * qj, "Failed to compute partial krylov subspace.  Failed to orthogonalise vector.");
+                            using std::abs;
+                            real_type hij = abs(m_Hv(i - 1, j));
+                            if (!std::isfinite(hij) || hij > overflow_threshold())
+                            {
+                                m_overflowed = true;
+                            }
+                            else if (hij > m_hscale_finite) { m_hscale_finite = hij; }
+                            if (hij > m_hscale) { m_hscale = hij; }
                         }
                         real_type norm = sqrt(real(dot_product(conj(m_w), m_w)));
+                        if (!std::isfinite(norm) || norm > overflow_threshold())
+                        {
+                            m_overflowed = true;
+                        }
+                        else if (norm > m_hscale_finite) { m_hscale_finite = norm; }
+                        if (m_overflowed)
+                        {
+                            // abort formation: the subspace beyond this point
+                            // is numerically meaningless, and completing it
+                            // wastes operator applications
+                            cur_krylov_dim = (i > 1) ? (i - 1) : 1;
+                            CALL_AND_HANDLE(finalise_krylov_rep(cur_krylov_dim), "Failed to finalise krylov representation after overflow abort.");
+                            return true;
+                        }
                         cur_krylov_dim = i;
                         m_Hv(i - 1, i) = norm;
-                        if (norm < m_threshold)
+                        if (norm < m_threshold * (m_hscale > real_type(1) ? m_hscale : real_type(1)))
                         {
                             iteration_completed_early = true;
                         }
@@ -337,6 +396,9 @@ namespace linalg
         real_type hk1k() const { return std::real(m_Hv(m_cur_krylov_dim - 1, m_cur_krylov_dim)); }
         real_type &threshold() { return m_threshold; }
         const real_type &threshold() const { return m_threshold; }
+        const real_type &hscale() const { return m_hscale; }
+        bool overflowed() const { return m_overflowed; }
+        const real_type &overflow_scale() const { return m_hscale_finite; }
         const size_type &current_krylov_dim() const { return m_cur_krylov_dim; }
         const size_type &krylov_dim() const { return m_krylov_dim; }
 

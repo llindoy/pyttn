@@ -102,8 +102,17 @@ void init_ntree_node(py::module &m)
              })
         .def("depth", &node_type::depth)
 
-        .def("parent", &node_type::parent, py::return_value_policy::reference)
+        .def("parent", &node_type::parent, py::return_value_policy::reference, py::keep_alive<0, 1>())
         .def("clear", &node_type::clear)
+        .def("reroot", &node_type::reroot, R"mydelim(
+            Re-root the tree that this node belongs to at this node.  Every edge on the
+            path from the tree's current root down to this node has its parent/child
+            orientation reversed (this node becomes the new root); every other subtree
+            hanging off that path is left with its original orientation.  Bond dimension
+            values stored along the reversed path move with their edge, so the resulting
+            tree remains a valid topology.
+
+            )mydelim")
         .def_property(
             "value",
             static_cast<const T &(node_type::*)() const>(&node_type::value),
@@ -117,36 +126,56 @@ void init_ntree_node(py::module &m)
         .def("at",
              static_cast<const node_type &(node_type::*)(size_t) const>(
                  &node_type::at),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
         .def("at", static_cast<node_type &(node_type::*)(size_t)>(&node_type::at),
-             py::return_value_policy::reference)
-        .def("at",
-             static_cast<const node_type &(
-                 node_type::*)(const std::vector<size_t> &) const>(
-                 &node_type::at),
-             py::return_value_policy::reference)
-        .def("at",
-             static_cast<node_type &(node_type::*)(const std::vector<size_t> &)>(&node_type::at),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
+        .def(
+            "at",
+            [](py::object self, const std::vector<size_t>& inds) -> py::object {
+                node_type& node = self.cast<node_type&>();
+                node_type& result = node.at(inds);
+
+                if (&result == &node)
+                    return self;
+
+                return py::cast(
+                    result,
+                    py::return_value_policy::reference_internal,
+                    self
+                );
+            }
+        )
         .def("__getitem__",
              static_cast<node_type &(node_type::*)(size_t)>(
                  &node_type::operator[]),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
         .def("__getitem__",
-             static_cast<node_type &(node_type::*)(const std::vector<size_t> &)>(&node_type::at),
-             py::return_value_policy::reference)
+            [](py::object self, const std::vector<size_t>& inds) -> py::object {
+                node_type& node = self.cast<node_type&>();
+                node_type& result = node.at(inds);
+
+                if (&result == &node)
+                    return self;
+
+                return py::cast(
+                    result,
+                    py::return_value_policy::reference_internal,
+                    self
+                );
+            }
+        )
         .def("back",
              static_cast<const node_type &(node_type::*)() const>(
                  &node_type::back),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
         .def("back", static_cast<node_type &(node_type::*)()>(&node_type::back),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
         .def("front",
              static_cast<const node_type &(node_type::*)() const>(
                  &node_type::front),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
         .def("front", static_cast<node_type &(node_type::*)()>(&node_type::front),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
         .def("insert", static_cast<size_t (node_type::*)(const node_type &)>(
                            &node_type::insert))
         .def("insert",
@@ -370,7 +399,7 @@ void init_ntree(py::module &m)
         .def("__call__",
              static_cast<const node_type &(ntree<T>::*)() const>(
                  &ntree<T>::operator()),
-             py::return_value_policy::reference,
+             py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
 
                 :Returns: The value of the root node
@@ -379,7 +408,7 @@ void init_ntree(py::module &m)
                 )mydelim")
         .def("__call__",
              static_cast<node_type &(ntree<T>::*)()>(&ntree<T>::operator()),
-             py::return_value_policy::reference,
+             py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
 
                 :returns: The value of the root node
@@ -388,7 +417,7 @@ void init_ntree(py::module &m)
                 )mydelim")
         .def("__getitem__",
              static_cast<node_type &(ntree<T>::*)(size_t)>(&ntree<T>::operator[]),
-             py::return_value_policy::reference,
+             py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
                 Returns the value stored at the ith child of the root
 
@@ -402,7 +431,7 @@ void init_ntree(py::module &m)
         .def("at",
              static_cast<const node_type &(
                  ntree<T>::*)(const std::vector<size_t> &) const>(&ntree<T>::at),
-             py::return_value_policy::reference, R"mydelim(
+             py::return_value_policy::reference, py::keep_alive<0, 1>(), R"mydelim(
                 Returns a constant reference to a specific node in the tree
 
                 :Paramters:     - **inds** (list[int]) - The index of the node where we aim to insert a child.  
@@ -414,7 +443,7 @@ void init_ntree(py::module &m)
         .def("at",
              static_cast<node_type &(ntree<T>::*)(const std::vector<size_t> &)>(
                  &ntree<T>::at),
-             py::return_value_policy::reference, R"mydelim(
+             py::return_value_policy::reference, py::keep_alive<0, 1>(), R"mydelim(
                 Returns a reference to a specific node in the tree
 
                 :Paramters:     - **inds** (list[int]) - The index of the node where we aim to insert a child.  
@@ -425,7 +454,7 @@ void init_ntree(py::module &m)
                 )mydelim")
         .def("root",
              static_cast<const node_type &(ntree<T>::*)() const>(&ntree<T>::root),
-             py::return_value_policy::reference,
+             py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
 
                 :returns: A constant reference to the root node
@@ -433,7 +462,7 @@ void init_ntree(py::module &m)
 
                 )mydelim")
         .def("root", static_cast<node_type &(ntree<T>::*)()>(&ntree<T>::root),
-             py::return_value_policy::reference,
+             py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
 
                 :returns: A reference to the root node

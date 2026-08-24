@@ -19,6 +19,15 @@
 
 namespace python_bindings
 {
+    inline void initialise_truncation_mode_enum(py::module &m)
+    {
+        using namespace ttns;
+        py::enum_<orthogonality::truncation_mode>(m, "truncation_mode")
+            .value("weight_truncation", orthogonality::truncation_mode::weight_truncation, "Compare the raw (squared-singular-value) weight against the threshold.")
+            .value("singular_values_truncation", orthogonality::truncation_mode::singular_values_truncation, "Compare the singular value itself (the square root of the weight) against the threshold - the default, and the convention used by the c*sqrt(lambda_s) >= spawning_threshold subspace-expansion criterion.")
+            .value("second_order_truncation", orthogonality::truncation_mode::second_order_truncation, "Second-order variant of the weight-based comparison.");
+    }
+
     namespace docs
     {
         inline void add_AH_types(std::ostringstream& ss, const std::string& alg_name)
@@ -48,7 +57,10 @@ namespace python_bindings
             ss  << ":param num_threads: The number of openmp threads to be used for parallelising over the Hamiltonian sum in the solver. (Default: 1)\n"
                 << ":type num_threads: int, optional\n"
                 << ":param set_var_num_threads: The number of openmp threads to be used for parallelising over the set by the solver. (Default: 1)\n"
-                << ":type set_var_num_threads: int, optional\n";
+                << ":type set_var_num_threads: int, optional\n"
+                << "\n"
+                << ".. note::\n"
+                << "   Both of the above control pyTTN's own openmp dispatch and are per-object settings.  The thread count used *inside* the linked BLAS library is separate, genuinely process-wide state and is set with :func:`pyttn.set_blas_num_threads`.  It defaults to 1 on purpose: BLAS's own internal threading is uncoordinated with the dispatch-level parallelism above, and letting both thread at once oversubscribes the machine - for the matrix sizes typical here that is measurably slower in wall-clock time than leaving BLAS serial.\n";
         }
         inline std::string constructor(const std::string& alg_name, bool adaptive = false, bool tdvp = false)
         {
@@ -107,6 +119,9 @@ namespace python_bindings
             py::arg(), py::arg(), py::arg("update_env") = false, docs::step(alg_name).c_str());
         cls.def("prepare_environment", &Alg::prepare_environment, py::arg(), py::arg(), py::arg("attempt_expansion") = false, docs::prepare_environment(alg_name).c_str());
         cls.def("backend", [](const Alg &){ return linalg::traits<backend>::label(); });
+
+        BIND_RW_PROPERTY(cls, Alg, bool, freeze_saturated_nodes, "Whether nodes whose bond dimension fully saturates the true Hilbert-space dimension of the subtree they root are treated as fixed, gauge-only basis transforms and skipped during sweeps (exact, not an approximation). (Default: True)");
+
         cls.doc() = docs::class_doc(alg_name).c_str();
     }
 

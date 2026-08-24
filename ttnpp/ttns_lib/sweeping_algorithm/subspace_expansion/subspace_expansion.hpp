@@ -78,6 +78,11 @@ namespace ttns
         bool m_only_apply_when_no_unoccupied = false;
         bool m_eval_but_dont_apply = false;
 
+        bool m_energy_variance_expansion_enabled = true;
+
+        size_type m_opsum_nthreads = 1;
+        size_type m_set_var_nthreads = 1;
+
     public:
         subspace_expansion() : m_twosite() {}
         subspace_expansion(const ttn<T, backend> &A, const env_type &ham, size_type neigs) : m_twosite()
@@ -196,7 +201,7 @@ namespace ttns
             try
             {
                 bool unoccupied_spawning = m_unoccupied_threshold > 0;
-                bool subspace_spawning = m_spawning_threshold > 0;
+                bool subspace_spawning = m_spawning_threshold > 0 && m_energy_variance_expansion_enabled;
 
                 if (A2.is_root() || A1.is_root())
                 {
@@ -280,9 +285,9 @@ namespace ttns
                         twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                         // compute the one site objects that are used to compute the two site projected energy
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, m_inds, r, true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, m_inds, r, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the lower site.");
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the upper site.");
 
                         // now we compute the singular value using the sparse functions
@@ -310,43 +315,7 @@ namespace ttns
                         if(neigs_evaluated > m_S.shape(0)){neigs_evaluated = m_S.shape(0);}
                         CALL_AND_HANDLE(m_V = linalg::conj(m_V), "Failed to conjugate the right singular vectors.");
 
-                        for (size_type i = 0; i < neigs_evaluated; ++i)
-                        {
-                            //std::cerr << m_S.shape(0) << " " << m_S.shape(1) << " " << i << std::endl;
-
-                            real_type sv = 0;
-                            CALL_AND_HANDLE(sv = std::real(m_S.at(i)), "Failed to access two site energy variance eigenvalues.");
-                            // check if any of the dominant svds of the Hamiltonian acting on the twosite coefficient tensor are occupied through the half step
-                            if (m_trunc_mode == orthogonality::truncation_mode::singular_values_truncation)
-                            {
-                                
-                                if (sv > 0)
-                                {
-                                    sv = std::sqrt(sv) * svd_scale;
-                                }
-                                if (!std::isnan(sv))
-                                {
-                                    if (sv > m_spawning_threshold)
-                                    {
-                                        ++nadd;
-                                    }
-                                }
-                            }
-                            else
-                            {
-                                if (sv > 0)
-                                {
-                                    sv = std::real(sv) * svd_scale * svd_scale;
-                                }
-                                if (!std::isnan(sv))
-                                {
-                                    if (sv > m_spawning_threshold)
-                                    {
-                                        ++nadd;
-                                    }
-                                }
-                            }
-                        }
+                        nadd = twosite::count_truncation_survivors(m_S, neigs_evaluated, m_trunc_mode, svd_scale, m_spawning_threshold);
 
                         if (nadd > max_add)
                         {
@@ -358,6 +327,9 @@ namespace ttns
                         if (nadd != 0)
 #endif
                         {
+                            nadd = A2().prepare_bond_padding(mode, m_V, nadd);
+                            if (nadd != 0)
+                            {
                             // expand the A1 tensor zero padding
                             CALL_AND_HANDLE(A1().expand_bond(A1.nmodes(), nadd, buf.temp[0]), "Failed to expand A1 tensor.");
 
@@ -365,13 +337,14 @@ namespace ttns
                             CALL_AND_HANDLE(twosite::expand_matrix(r, buf.temp[0], nadd), "Failed to expand R matrix.");
 
                             // expand the A2 tensor padding with the right singular vectors
-                            CALL_AND_HANDLE(A2().expand_bond(mode, nadd, buf.temp[0], m_V), "Failed to expand A1 tensor.");
+                            CALL_AND_HANDLE(A2().append_bond_padding(mode, nadd, buf.temp[0], m_V), "Failed to expand A1 tensor.");
 
                             // resize the Hamiltonian object stored at the child node to the correct size.  Here we don't care about the values
                             // stored in these matrices as they will be updated before they are used for anything.
                             CALL_AND_HANDLE(h().resize_matrices(r.shape(0), r.shape(1)), "Failed to resize Hamiltonian matrices.");
 
                             subspace_expanded = true;
+                            }
                         }
                         ++m_twosite_expansions;
                     }
@@ -421,7 +394,7 @@ namespace ttns
             try
             {
                 bool unoccupied_spawning = m_unoccupied_threshold > 0;
-                bool subspace_spawning = m_spawning_threshold > 0;
+                bool subspace_spawning = m_spawning_threshold > 0 && m_energy_variance_expansion_enabled;
 
                 size_type mode = A1.child_id();
 
@@ -500,9 +473,9 @@ namespace ttns
                         twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                         // compute the one site objects that are used to compute the two site projected energy
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the upper site.");
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, m_inds, r, true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, m_inds, r, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the lower site.");
 
                         // CALL_AND_HANDLE(m_twosite.generate_orthogonal_trial_vector(A1(), A1().nmodes(), rng, m_rvec), "Failed to generate othrogonal tensor.");
@@ -527,41 +500,7 @@ namespace ttns
                         size_type neigs_evaluated = 0;
                         CALL_AND_HANDLE(neigs_evaluated = eigensolver(m_U, m_S, m_twosite, m_coeffs, m_2s_1, m_2s_2, nterms, m_trvec, m_trvec2, buf.temp[0], buf.temp2[0], mconjm), "Failed to compute sparse svd.");
                         if(neigs_evaluated > m_S.shape(0)){neigs_evaluated = m_S.shape(0);}
-                        for (size_type i = 0; i < neigs_evaluated; ++i)
-                        {
-                            real_type sv = 0;
-                            CALL_AND_HANDLE(sv = std::real(m_S.at(i)), "Failed to access two site energy variance eigenvalues.");
-
-                            // check if any of the dominant svds of the Hamiltonian acting on the twosite coefficient tensor are occupied through the half step
-                            if (m_trunc_mode == orthogonality::truncation_mode::singular_values_truncation)
-                            {
-                                if (sv > 0)
-                                {
-                                    sv = std::sqrt(sv) * svd_scale;
-                                }
-                                if (!std::isnan(sv))
-                                {
-                                    if (sv > m_spawning_threshold)
-                                    {
-                                        ++nadd;
-                                    }
-                                }
-                            }
-                            else
-                            {
-                                if (sv > 0)
-                                {
-                                    sv = sv * svd_scale * svd_scale;
-                                }
-                                if (!std::isnan(sv))
-                                {
-                                    if (sv > m_spawning_threshold)
-                                    {
-                                        ++nadd;
-                                    }
-                                }
-                            }
-                        }
+                        nadd = twosite::count_truncation_survivors(m_S, neigs_evaluated, m_trunc_mode, svd_scale, m_spawning_threshold);
 
                         if (nadd > max_add)
                         {
@@ -574,6 +513,9 @@ namespace ttns
                         if (nadd != 0)
 #endif
                         {
+                            nadd = A1().prepare_bond_padding(A1.nmodes(), m_U, nadd);
+                            if (nadd != 0)
+                            {
                             // expand the A2 tensor padding with the right singular vectors
                             CALL_AND_HANDLE(A2().expand_bond(mode, nadd, buf.temp[0]), "Failed to expand A2 tensor.");
 
@@ -581,7 +523,7 @@ namespace ttns
                             CALL_AND_HANDLE(twosite::expand_matrix(r, buf.temp[0], nadd), "Failed to expand R matrix.");
 
                             // expand the A1 tensor around the index pointing to the root zero padding
-                            CALL_AND_HANDLE(A1().expand_bond(A1.nmodes(), nadd, buf.temp[0], m_U), "Failed to expand A1 tensor.");
+                            CALL_AND_HANDLE(A1().append_bond_padding(A1.nmodes(), nadd, buf.temp[0], m_U), "Failed to expand A1 tensor.");
 
                             // resize the Hamiltonian object stored at the child node to the correct size.  Here we don't care about the values
                             // stored in these matrices as they will be updated before they are used for anything.
@@ -589,6 +531,7 @@ namespace ttns
 
                             subspace_expanded = true;
                             ++m_twosite_expansions;
+                            }
                         }
                     }
                 }
@@ -630,12 +573,25 @@ namespace ttns
             }
         }
 
+        void set_expansion_nthreads(size_type opsum_nthreads, size_type set_var_nthreads)
+        {
+            m_opsum_nthreads = opsum_nthreads < 1 ? 1 : opsum_nthreads;
+            m_set_var_nthreads = set_var_nthreads < 1 ? 1 : set_var_nthreads;
+            m_twosite.set_nthreads(static_cast<size_type>(ttns::total_worker_count(0, m_opsum_nthreads, m_set_var_nthreads)));
+        }
+
+        size_type opsum_nthreads() const { return m_opsum_nthreads; }
+        size_type set_var_nthreads() const { return m_set_var_nthreads; }
+
         // accessor functions for the subspace expansion object
         bool &only_apply_when_no_unoccupied() { return m_only_apply_when_no_unoccupied; }
         const bool &only_apply_when_no_unoccupied() const { return m_only_apply_when_no_unoccupied; }
 
         bool &eval_but_dont_apply() { return m_eval_but_dont_apply; }
         const bool &eval_but_dont_apply() const { return m_eval_but_dont_apply; }
+
+        bool &energy_variance_expansion_enabled() { return m_energy_variance_expansion_enabled; }
+        const bool &energy_variance_expansion_enabled() const { return m_energy_variance_expansion_enabled; }
 
         real_type &spawning_threshold() { return m_spawning_threshold; }
         const real_type &spawning_threshold() const { return m_spawning_threshold; }
@@ -658,46 +614,21 @@ namespace ttns
         const size_type &Ntwosite() const { return m_twosite_expansions; }
 
     protected:
+        template <typename BufType>
+        size_type twosite_workers(const BufType &buf) const
+        {
+            return static_cast<size_type>(ttns::total_worker_count(buf.HA.size(), m_opsum_nthreads, m_set_var_nthreads));
+        }
+
         void resize_two_site_energy_buffers(size_type n, const hdata &a1, const hdata &a2, size_type mode)
         {
-            auto atens = a2.as_rank_3(mode);
-            for (size_type _n = 0; _n < n; ++_n)
-            {
-                CALL_AND_HANDLE(m_2s_1[_n].resize(a1.shape(0), a1.shape(1)), "Failed to reshape two-site energy buffer object.");
-                CALL_AND_HANDLE(m_2s_2[_n].resize(atens.shape(0), atens.shape(1), atens.shape(2)), "Failed to reshape two-site energy buffer object.");
-            }
+            CALL_AND_RETHROW(twosite::resize_two_site_buffers(m_2s_1, m_2s_2, n, a1, a2, mode));
         }
 
         size_type get_nunoccupied(const dmat_type &pops, real_type &scale_factor)
         {
-            pops.from_host();
-            scale_factor = 0.0;
-            size_type nunocc = 0;
-
-            for (size_type i = 0; i < pops.size(); ++i)
-            {
-                scale_factor += pops.at(i) * pops.at(i);
-            }
-            scale_factor = std::sqrt(scale_factor);
-
-            for (size_type i = 0; i < pops.size(); ++i)
-            {
-                if (m_trunc_mode == orthogonality::truncation_mode::singular_values_truncation)
-                {
-                    if ( pops.at(i) / scale_factor < m_unoccupied_threshold)
-                    {
-                        ++nunocc;
-                    }
-                }
-                else
-                {
-                    if ( pops.at(i) * pops.at(i)/ scale_factor < m_unoccupied_threshold)
-                    {
-                        ++nunocc;
-                    }
-                }
-            }
-            return nunocc;
+            scale_factor = std::sqrt(twosite::sum_of_squares(pops));
+            return twosite::count_below_threshold(pops, scale_factor, m_unoccupied_threshold, m_trunc_mode);
         }
 
 
@@ -722,10 +653,11 @@ namespace ttns
             CALL_AND_HANDLE(ar(cereal::make_nvp("trunc_mode", m_trunc_mode)), "Failed to serialise subspace expansions engine.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("apply_when_no_unoccupied", m_only_apply_when_no_unoccupied)), "Failed to serialise subspace expansions engine.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("eval_but_dont_apply", m_eval_but_dont_apply)), "Failed to serialise subspace expansions engine.");
+            CALL_AND_HANDLE(ar(cereal::make_nvp("energy_variance_expansion_enabled", m_energy_variance_expansion_enabled)), "Failed to serialise subspace expansions engine.");
         }
 
         template <typename archive>
-        void load(archive& ar) 
+        void load(archive& ar)
         {
 #ifdef TRACE_LOG
             logging::trace("loading subspace expansion engine.");
@@ -744,6 +676,7 @@ namespace ttns
             CALL_AND_HANDLE(ar(cereal::make_nvp("trunc_mode", m_trunc_mode)), "Failed to serialise subspace expansions engine.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("apply_when_no_unoccupied", m_only_apply_when_no_unoccupied)), "Failed to serialise subspace expansions engine.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("eval_but_dont_apply", m_eval_but_dont_apply)), "Failed to serialise subspace expansions engine.");
+            CALL_AND_HANDLE(ar(cereal::make_nvp("energy_variance_expansion_enabled", m_energy_variance_expansion_enabled)), "Failed to serialise subspace expansions engine.");
 
             m_twosite = twosite();
 

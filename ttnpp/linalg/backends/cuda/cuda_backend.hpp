@@ -28,6 +28,8 @@
 #include <utility>
 #include <type_traits>
 #include <string>
+#include <algorithm>
+#include <functional>
 
 namespace linalg
 {
@@ -66,7 +68,72 @@ namespace linalg
         static void synchronise();
         static void set_cublas_stream();
 
+        static size_type nstreams();
+
+        static constexpr size_type default_internal_dispatch_nthreads = 1;
+        static size_type &internal_dispatch_nthreads()
+        {
+            static size_type _internal_dispatch_nthreads = default_internal_dispatch_nthreads;
+            return _internal_dispatch_nthreads;
+        }
+        static void set_internal_dispatch_num_threads(size_type _nthreads)
+        {
+            internal_dispatch_nthreads() = (_nthreads < size_type(1) ? size_type(1) : _nthreads);
+        }
+        static size_type get_internal_dispatch_num_threads() { return internal_dispatch_nthreads(); }
+
+        static size_type stream_id();
+        static void set_stream_id(size_type id);
+        static void reset_stream_id();
+
+        class stream_scope
+        {
+        public:
+            explicit stream_scope(size_type id) : m_previous(cuda_backend::stream_id())
+            {
+                cuda_backend::set_stream_id(id);
+            }
+            stream_scope(const stream_scope &) = delete;
+            stream_scope &operator=(const stream_scope &) = delete;
+            ~stream_scope() { cuda_backend::set_stream_id(m_previous); }
+
+        private:
+            size_type m_previous;
+        };
+
         static std::ostream &device_properties(std::ostream &out);
+
+        // Round robin binding to different streams
+        template <typename Function>
+        static void parallel_for(size_type nitems, size_type requested_nthreads, size_type worker_group, Function &&function)
+        {
+            parallel_for(nitems, requested_nthreads, worker_group, size_type(0), std::forward<Function>(function));
+        }
+
+        template <typename Function>
+        static void parallel_for(size_type nitems, size_type requested_nthreads, size_type worker_group, size_type /*chunk_hint*/, Function &&function)
+        {
+            const size_type requested = std::max<size_type>(size_type(1), requested_nthreads);
+            const size_type effective_streams = std::min({requested, nstreams(), nitems});
+
+            if (effective_streams <= size_type(1) || nitems <= size_type(1))
+            {
+                const size_type worker = worker_group * requested;
+                for (size_type i = 0; i < nitems; ++i)
+                {
+                    std::invoke(function, i, worker);
+                }
+                return;
+            }
+
+            for (size_type i = 0; i < nitems; ++i)
+            {
+                const size_type sid = worker_group + (i % effective_streams);
+                stream_scope scope(sid);
+                std::invoke(function, i, sid);
+            }
+            synchronise();
+        }
     }; // cuda_backend
 
     template <>

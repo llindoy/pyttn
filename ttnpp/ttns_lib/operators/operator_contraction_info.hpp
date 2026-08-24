@@ -140,6 +140,17 @@ namespace ttns
         const accum_coeff_type &mf_coeff() const { return m_mf_coeff; }
         const T &mf_coeff(size_type i) const { return m_mf_coeff[i]; }
 
+        // Raw (possibly time-dependent) coefficient expressions - the actual
+        // literal::coeff<T> objects behind coeff()/spf_coeff()/mf_coeff()'s
+        // evaluated values.  Needed by anything that reconstructs a term (e.g.
+        // combine(), materialise_to_sparse(), materialise_to_dense() in
+        // ttn_to_sop.hpp) and wants to preserve genuine time-dependence rather
+        // than freezing it at whatever value happened to be cached when the
+        // reconstruction ran.
+        const literal::coeff<T> &raw_coeff() const { return _m_coeff; }
+        const accum_coeff_int_type &raw_spf_coeff() const { return _m_spf_coeff; }
+        const accum_coeff_int_type &raw_mf_coeff() const { return _m_mf_coeff; }
+
         const spf_index_type &spf_indexing() const { return m_spf_index; }
         const mf_index_type &mf_indexing() const { return m_mf_index; }
 

@@ -316,7 +316,7 @@ namespace ttns
             {
                 env.ceb.set_pointer(&(A()));
                 CALL_AND_HANDLE(
-                    ret = m_eigensolver(mbuf.A(), m_curr_E, env.ceb, h, op, env.buffer(), mbuf.res()),
+                    ret = m_eigensolver(mbuf.A(), m_curr_E, env.ceb, h, op, env.buffer()),
                     "Failed to evolve the branch coefficient matrix.");
                 env.ceb.unset_pointer();
             }
@@ -324,7 +324,7 @@ namespace ttns
             {
                 env.cel.set_pointer(&(A()));
                 CALL_AND_HANDLE(
-                    ret = m_eigensolver(mbuf.A(), m_curr_E, env.cel, h, op, env.buffer(), mbuf.res()),
+                    ret = m_eigensolver(mbuf.A(), m_curr_E, env.cel, h, op, env.buffer()),
                     "Failed to evolve the leaf coefficient matrix.");
                 env.cel.unset_pointer();
             }

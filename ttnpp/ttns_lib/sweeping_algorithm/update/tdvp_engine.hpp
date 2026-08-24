@@ -44,7 +44,13 @@ namespace ttns
         using bond_matrix_type = typename ttn_type::bond_matrix_type;
 
         using buffer_type = typename environment_type::buffer_type;
-        using expmv_type = utils::expmv<T, backend, false>;
+        // adaptive variant: variable order up to krylov_dim AND adaptive
+        // sub-stepping so the error_tolerance (expmv_tol) is actually
+        // enforced.  The fixed-substep variant (adaptive=false) proceeds
+        // with whatever error the capped order gives, which sprays
+        // population into near-vacuum sets of a multiset state whenever
+        // ||H_eff*dt|| exceeds what the order cap resolves.
+        using expmv_type = utils::expmv<T, backend, true>;
 
         using parameter_list = simple_update_parameter_list;
 
@@ -118,7 +124,7 @@ namespace ttns
             }
         }
 
-        void advance_half_step() { m_t += m_dt / 2.0; }
+        void advance_half_step() { m_t += m_dt / real_type(2.0); }
 
         T &coefficient() { return m_coeff; }
         const T &coefficient() const { return m_coeff; }
@@ -152,16 +158,16 @@ namespace ttns
                 {
                     env.ceb.set_pointer(&(A()));
                     CALL_AND_HANDLE(
-                        return m_expmv(A().as_matrix(), m_dt / 2.0, m_coeff, env.ceb, h, op, env.buffer()),
+                        return m_expmv(A().as_matrix(), m_dt / real_type(2.0), m_coeff, env.ceb, h, op, env.buffer()),
                                "Failed to evolve the branch coefficient matrix.");
                     env.ceb.unset_pointer();
                 }
                 else
                 {
                     // if we are at a leaf node we update its child operators.  This is simply done by calling the update yunction
-                    CALL_AND_HANDLE(op.update(A.leaf_index(), m_t, m_dt / 2.0), "Failed to update primitive Hamiltonian object.");
+                    CALL_AND_HANDLE(op.update(A.leaf_index(), m_t, m_dt / real_type(2.0)), "Failed to update primitive Hamiltonian object.");
                     CALL_AND_HANDLE(
-                        return m_expmv(A().as_matrix(), m_dt / 2.0, m_coeff, env.cel, h, op, env.buffer()),
+                        return m_expmv(A().as_matrix(), m_dt / real_type(2.0), m_coeff, env.cel, h, op, env.buffer()),
                                "Failed to evolve the leaf coefficient matrix.");
                 }
             }
@@ -177,14 +183,14 @@ namespace ttns
             }
         }
 
-        void update_bond_tensor(bond_matrix_type &r, const environment_type &env, env_node_type &h, env_type &op)
+        void update_bond_tensor(bond_matrix_type &r, const environment_type &env, env_node_type &h, env_type &op, const multiset_action_selection * = nullptr)
         {
 #ifdef TRACE_LOG
             logging::trace("performing tdvp bond tensor update.");
 #endif
             try
             {
-                CALL_AND_HANDLE(m_expmv(r, -m_dt / 2.0, m_coeff, env.fha, h, op, env.buffer()), "Failed to time evolve the r matrix backwards in time.");
+                CALL_AND_HANDLE(m_expmv(r, -m_dt / real_type(2.0), m_coeff, env.fha, h, op, env.buffer()), "Failed to time evolve the r matrix backwards in time.");
             }
             catch (const common::invalid_value &ex)
             {
@@ -208,10 +214,16 @@ namespace ttns
                 op.update_coefficients(m_t + (m_dt / 4.0));
                 if (op.has_time_dependent_operators())
                 {
+            
+                    size_type centre = A.highest_unfrozen_node_id();
                     for (auto z : common::rzip(A, h))
                     {
                         const auto &a = std::get<0>(z);
                         auto &hspf = std::get<1>(z);
+                        if (a.id() == centre)
+                        {
+                            continue;
+                        }
                         CALL_AND_HANDLE(env.update_env_up(op, a, hspf, true), "Failed to update the environment tensor.");
                     }
                 }
@@ -268,7 +280,13 @@ namespace ttns
         using bond_matrix_type = typename ttn_type::bond_matrix_type;
 
         using buffer_type = typename environment_type::buffer_type;
-        using expmv_type = utils::expmv<T, backend, false>;
+        // adaptive variant: variable order up to krylov_dim AND adaptive
+        // sub-stepping so the error_tolerance (expmv_tol) is actually
+        // enforced.  The fixed-substep variant (adaptive=false) proceeds
+        // with whatever error the capped order gives, which sprays
+        // population into near-vacuum sets of a multiset state whenever
+        // ||H_eff*dt|| exceeds what the order cap resolves.
+        using expmv_type = utils::expmv<T, backend, true>;
 
         using parameter_list = simple_update_parameter_list;
         static constexpr std::string_view class_info{"tdvp:"};
@@ -284,7 +302,11 @@ namespace ttns
         bool m_use_time_dependent_hamiltonian = true;
 
         multiset_update_buffer<T, backend> mbuf;
-
+        linalg::vector<T, backend> m_est_q0, m_est_q, m_est_next, m_estimate, m_est_term, m_est_block;
+        multiset_flat_layout m_est_layout;
+        size_type m_est_layout_centre = 0;
+        bool m_est_layout_valid = false;
+        
     public:
         tdvp_engine() : m_dt(0), m_t(0), m_coeff(1) {}
         tdvp_engine(const ttn_type &A, size_type krylov_dim = 12, size_type ndt = 1) : m_dt(0), m_t(0), m_coeff(1)
@@ -338,6 +360,8 @@ namespace ttns
             {
                 CALL_AND_RETHROW(mbuf.clear());
                 CALL_AND_HANDLE(m_expmv.clear(), "Failed to clear the krylov subspace engine.");
+                m_est_layout = multiset_flat_layout{};
+                m_est_layout_valid = false;
             }
             catch (const std::exception &ex)
             {
@@ -346,7 +370,7 @@ namespace ttns
             }
         }
 
-        void advance_half_step() { m_t += m_dt / 2.0; }
+        void advance_half_step() { m_t += m_dt / real_type(2.0); }
 
         T &coefficient() { return m_coeff; }
         const T &coefficient() const { return m_coeff; }
@@ -369,6 +393,111 @@ namespace ttns
         const bool &use_time_dependent_hamiltonian() const { return m_use_time_dependent_hamiltonian; }
         bool &use_time_dependent_hamiltonian() { return m_use_time_dependent_hamiltonian; }
 
+        size_type estimate_population_growth(ttn_type &A, const environment_type &env, env_node_type &h, env_type &op, size_type actions, std::vector<real_type> &predicted)
+        {
+            predicted.clear();
+            if (actions == 0 || !A.has_orthogonality_centre()) return 0;
+            auto &centre = A[A.orthogonality_centre()];
+            bool layout_matches = m_est_layout_valid && m_est_layout_centre == A.orthogonality_centre() &&
+                                  m_est_layout.blocks.size() == centre().size();
+            if (layout_matches)
+            {
+                for (size_type alpha = 0; alpha < centre().size(); ++alpha)
+                {
+                    const auto &block = m_est_layout.blocks[alpha];
+                    if (block.size != centre()[alpha].size() ||
+                        block.shape[0] != centre()[alpha].size(0) ||
+                        block.shape[1] != centre()[alpha].size(1))
+                    {
+                        layout_matches = false;
+                        break;
+                    }
+                }
+            }
+            if (!layout_matches)
+            {
+                m_est_layout = multiset_flat_layout{};
+                m_est_layout.blocks.resize(centre().size());
+                size_type offset = 0;
+                for (size_type alpha = 0; alpha < centre().size(); ++alpha)
+                {
+                    m_est_layout.blocks[alpha].global_set_id = alpha;
+                    m_est_layout.blocks[alpha].offset = offset;
+                    m_est_layout.blocks[alpha].size = centre()[alpha].size();
+                    m_est_layout.blocks[alpha].shape = {centre()[alpha].size(0), centre()[alpha].size(1)};
+                    offset += m_est_layout.blocks[alpha].size;
+                }
+                m_est_layout.total_size = offset;
+                m_est_layout.validate();
+                m_est_layout_centre = A.orthogonality_centre();
+                m_est_layout_valid = true;
+            }
+            const auto &layout = m_est_layout;
+            const size_type offset = layout.total_size;
+
+            ttn_type::flatten(centre(), m_est_q0);
+            m_est_q = m_est_q0;
+            m_estimate = m_est_q0;
+            if (m_est_next.size() != offset) m_est_next.resize(offset);
+            if (m_est_term.size() != offset) m_est_term.resize(offset);
+            size_type executed = 0;
+            try
+            {
+                if (!centre.is_leaf())
+                {
+                    env.ceb.set_pointer(&(centre()));
+                    for (size_type j = 1; j <= actions; ++j)
+                    {
+                        env.ceb(m_est_q, h, op, env.buffer(), m_est_next);
+                        const real_type nrm = std::sqrt(std::real(linalg::dot_product(linalg::conj(m_est_next), m_est_next)));
+                        if (!std::isfinite(nrm)) break;
+                        m_est_term = m_est_next;
+                        T factor = T(1);
+                        for (size_type p = 1; p <= j; ++p) factor *= (m_coeff * m_dt) / static_cast<real_type>(p);
+                        m_est_term *= factor;
+                        m_estimate += m_est_term;
+                        m_est_q = m_est_next;
+                        ++executed;
+                    }
+                    env.ceb.unset_pointer();
+                }
+                else
+                {
+                    env.cel.set_pointer(&(centre()));
+                    for (size_type j = 1; j <= actions; ++j)
+                    {
+                        env.cel(m_est_q, h, op, env.buffer(), m_est_next);
+                        const real_type nrm = std::sqrt(std::real(linalg::dot_product(linalg::conj(m_est_next), m_est_next)));
+                        if (!std::isfinite(nrm)) break;
+                        m_est_term = m_est_next;
+                        T factor = T(1);
+                        for (size_type p = 1; p <= j; ++p) factor *= (m_coeff * m_dt) / static_cast<real_type>(p);
+                        m_est_term *= factor;
+                        m_estimate += m_est_term;
+                        m_est_q = m_est_next;
+                        ++executed;
+                    }
+                    env.cel.unset_pointer();
+                }
+
+                predicted.resize(layout.nset(), real_type(0));
+                for (size_type alpha = 0; alpha < layout.nset(); ++alpha)
+                {
+                    const auto &block = layout[alpha];
+                    if (m_est_block.size() != block.size) m_est_block.resize(block.size);
+                    linalg::backend_algebra<backend>::copy(m_estimate.buffer() + block.offset, block.size, m_est_block.buffer());
+                    predicted[alpha] = std::real(linalg::dot_product(linalg::conj(m_est_block), m_est_block));
+                    if (!std::isfinite(predicted[alpha]) || predicted[alpha] < real_type(0)) { predicted.clear(); return executed; }
+                }
+            }
+            catch (...)
+            {
+                if (centre.is_leaf()) env.cel.unset_pointer(); else env.ceb.unset_pointer();
+                predicted.clear();
+            }
+            return executed;
+        }
+
         size_type update_site_tensor(hnode &A, const environment_type &env, env_node_type &h, env_type &op)
         {
 #ifdef TRACE_LOG
@@ -378,25 +507,29 @@ namespace ttns
             {
                 size_type nevals = 0;
                 mbuf.setup(A());
+
+                const auto *selection = A().empty() ? nullptr : A()[0].active_selection();
                 if (!A.is_leaf())
                 {
                     env.ceb.set_pointer(&(A()));
+                    if (selection) env.ceb.bind_selection(*selection);
                     CALL_AND_HANDLE(
-                        nevals += m_expmv(mbuf.A(), m_dt / 2.0, m_coeff, env.ceb, h, op, env.buffer(), mbuf.res()),
+                        nevals += m_expmv(mbuf.A(), m_dt / real_type(2.0), m_coeff, env.ceb, h, op, env.buffer()),
                         "Failed to evolve the branch coefficient matrix.");
                     env.ceb.unset_pointer();
                 }
                 else
                 {
                     // if we are at a leaf node we update its child operators.  This is simply done by calling the update yunction
-                    CALL_AND_HANDLE(op.update(A.leaf_index(), m_t, m_dt / 2.0), "Failed to update primitive Hamiltonian object.");
+                    CALL_AND_HANDLE(op.update(A.leaf_index(), m_t, m_dt / real_type(2.0)), "Failed to update primitive Hamiltonian object.");
 
                     env.cel.set_pointer(&(A()));
-                    CALL_AND_HANDLE(
-                        nevals += m_expmv(mbuf.A(), m_dt / 2.0, m_coeff, env.cel, h, op, env.buffer(), mbuf.res()),
+                    if (selection) env.cel.bind_selection(*selection);
+                    CALL_AND_HANDLE(nevals += m_expmv(mbuf.A(), m_dt / real_type(2.0), m_coeff, env.cel, h, op, env.buffer()),
                         "Failed to evolve the leaf coefficient matrix.");
                     env.cel.unset_pointer();
                 }
+                if (selection) mbuf.restore_inactive(*selection);
                 ttn_type::unpack(mbuf.A(), A());
                 return nevals;
             }
@@ -412,7 +545,9 @@ namespace ttns
             }
         }
 
-        void update_bond_tensor(bond_matrix_type &r, const environment_type &env, env_node_type &h, env_type &op)
+        // Bond matrices do not carry state context; this explicit pointer is
+        // retained solely for that ownership gap.
+        void update_bond_tensor(bond_matrix_type &r, const environment_type &env, env_node_type &h, env_type &op, const multiset_action_selection *selection = nullptr)
         {
 #ifdef TRACE_LOG
             logging::trace("performing tdvp bond tensor update.");
@@ -420,9 +555,12 @@ namespace ttns
             try
             {
                 mbuf.setup(r);
+
                 env.fha.set_pointer(&(r));
-                CALL_AND_HANDLE(m_expmv(mbuf.A(), -m_dt / 2.0, m_coeff, env.fha, h, op, env.buffer(), mbuf.res()), "Failed to time evolve the r matrix backwards in time.");
+                if (selection) env.fha.bind_selection(*selection);
+                CALL_AND_HANDLE(m_expmv(mbuf.A(), -m_dt / real_type(2.0), m_coeff, env.fha, h, op, env.buffer()), "Failed to time evolve the r matrix backwards in time.");
                 env.fha.unset_pointer();
+                if (selection) mbuf.restore_inactive(*selection);
                 ttn_type::unpack(mbuf.A(), r);
             }
             catch (const common::invalid_value &ex)
@@ -448,10 +586,15 @@ namespace ttns
 
                 if (op.has_time_dependent_operators())
                 {
+                    size_type centre = A.highest_unfrozen_node_id();
                     for (auto z : common::rzip(A, h))
                     {
                         const auto &a = std::get<0>(z);
                         auto &hspf = std::get<1>(z);
+                        if (a.id() == centre)
+                        {
+                            continue;
+                        }
                         CALL_AND_HANDLE(env.update_env_up(op, a, hspf, true), "Failed to update the environment tensor.");
                     }
                 }

@@ -175,7 +175,7 @@ public:
             {
                 env.ceb.set_pointer(&(A()));
                 CALL_AND_HANDLE(
-                    env.ceb(mbuf.A(), h, op, env.buffer(), mbuf.res(), mbuf.resbuf()),
+                    env.ceb(mbuf.A(), h, op, env.buffer(), mbuf.resbuf()),
                     "Failed to evolve the branch coefficient matrix.");
                 env.ceb.unset_pointer();
             }
@@ -183,7 +183,7 @@ public:
             {
                 env.cel.set_pointer(&(A()));
                 CALL_AND_HANDLE(
-                    env.cel(mbuf.A(), h, op, env.buffer(), mbuf.res(), mbuf.resbuf()),
+                    env.cel(mbuf.A(), h, op, env.buffer(), mbuf.resbuf()),
                     "Failed to evolve the leaf coefficient matrix.");
                 env.cel.unset_pointer();
             }
@@ -208,7 +208,7 @@ public:
             mbuf.setup(r);
 
             env.fha.set_pointer(&(r));
-            CALL_AND_HANDLE(env.fha(mbuf.A(), h, op, env.buffer(), mbuf.res(), mbuf.resbuf()), "Failed to compute action of hamiltonian on node");
+            CALL_AND_HANDLE(env.fha(mbuf.A(), h, op, env.buffer(), mbuf.resbuf()), "Failed to compute action of hamiltonian on node");
             env.fha.unset_pointer();
 
             mbuf.unpack_results();

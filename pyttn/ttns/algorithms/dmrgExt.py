@@ -15,6 +15,8 @@ from typing import Union
 
 from pyttn.ttnpp import (
     adaptive_one_site_dmrg_complex,
+    multiset_adaptive_diagonal_one_site_dmrg_complex,
+    multiset_adaptive_one_site_dmrg_complex,
     multiset_one_site_dmrg_complex,
     one_site_dmrg_complex,
 )
@@ -27,8 +29,14 @@ from pyttn.ttns.ttns.ttnExt import ttn
 try:
     from pyttn.ttnpp.cuda import multiset_one_site_dmrg_complex as multiset_one_site_dmrg_complex_cuda
     from pyttn.ttnpp.cuda import one_site_dmrg_complex as one_site_dmrg_complex_cuda
-    #from pyttn.ttnpp.cuda import adaptive_one_site_dmrg_complex as adaptive_one_site_dmrg_complex_cuda
-    
+    from pyttn.ttnpp.cuda import adaptive_one_site_dmrg_complex as adaptive_one_site_dmrg_complex_cuda
+    from pyttn.ttnpp.cuda import (
+        multiset_adaptive_one_site_dmrg_complex as multiset_adaptive_one_site_dmrg_complex_cuda,
+    )
+    from pyttn.ttnpp.cuda import (
+        multiset_adaptive_diagonal_one_site_dmrg_complex as multiset_adaptive_diagonal_one_site_dmrg_complex_cuda,
+    )
+
     _cuda_import = True
 
 except ImportError:
@@ -62,36 +70,35 @@ def _one_site_dmrg(A, H, **kwargs):
         raise RuntimeError("Invalid backend arguments.")
 
 
-def _subspace_dmrg_blas(A, H, **kwargs):
+def _subspace_dmrg_blas(A, H, cross_set_coupling: bool = True, **kwargs):
     if isinstance(A, ttn) and isinstance(H, sop_operator):
         return adaptive_one_site_dmrg_complex(A, H, **kwargs)
     elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        raise RuntimeError(
-            "Subspace expansion based integrator has not yet been implemented for Multiset TTNs"
-        )
+        if cross_set_coupling:
+            return multiset_adaptive_one_site_dmrg_complex(A, H, **kwargs)
+        else:
+            return multiset_adaptive_diagonal_one_site_dmrg_complex(A, H, **kwargs)
     else:
         raise RuntimeError("Invalid inputs for one site dmrg")
 
 
-def _subspace_dmrg_cuda(A, H, **kwargs):
+def _subspace_dmrg_cuda(A, H, cross_set_coupling: bool = True, **kwargs):
     if isinstance(A, ttn) and isinstance(H, sop_operator):
-        #return adaptive_one_site_dmrg_complex_cuda(A, H, **kwargs)
-        raise RuntimeError("Invalid inputs for one site dmrg")
-
+        return adaptive_one_site_dmrg_complex_cuda(A, H, **kwargs)
     elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        raise RuntimeError(
-            "Subspace expansion based integrator has not yet been implemented for Multiset TTNs"
-        )
+        if cross_set_coupling:
+            return multiset_adaptive_one_site_dmrg_complex_cuda(A, H, **kwargs)
+        else:
+            return multiset_adaptive_diagonal_one_site_dmrg_complex_cuda(A, H, **kwargs)
     else:
         raise RuntimeError("Invalid inputs for one site dmrg")
 
 
-def _subspace_dmrg(A, H, **kwargs):
-    print(_cuda_import)
+def _subspace_dmrg(A, H, cross_set_coupling: bool = True, **kwargs):
     if A.backend() == "blas":
-        return _subspace_dmrg_blas(A, H, **kwargs)
+        return _subspace_dmrg_blas(A, H, cross_set_coupling=cross_set_coupling, **kwargs)
     elif _cuda_import and A.backend() == "cuda":
-        return _subspace_dmrg_cuda(A, H, **kwargs)
+        return _subspace_dmrg_cuda(A, H, cross_set_coupling=cross_set_coupling, **kwargs)
     else:
         raise RuntimeError("Backend not recognised.")
 
@@ -122,6 +129,7 @@ class DMRG(metaclass=ABCMeta):
             - **subspace_krylov_dim** (int, optional): Only when expansion="subspace". The subspace expansion based krylov subspace dimension. This is only used if expansion="subspace". (Default: 6)
             - **subspace_neigs** (int, optional): Only when expansion="subspace".The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
             - **set_var_num_threads** (int, optional): The number of openmp threads to be used by the solver for parallelising over the set variable. (Default: 1)
+            - **cross_set_coupling** (bool, optional): Only when expansion="subspace" and A is a multiset TTN. Whether the two-site energy variance metric used to determine bond expansion includes cross-set Hamiltonian coupling (True), or restricts the metric to each set's own diagonal block (False). Ignored for single-set TTNs. (Default: True)
 
         :returns: The DMRG evaluation object
         :rtype: DMRG
@@ -331,6 +339,7 @@ class SubspaceExpansionDMRG(DMRG):
         subspace_krylov_dim: int = 4,
         subspace_neigs: int = 2,
         num_threads: int = 1,
+        cross_set_coupling: bool = True,
     ) -> "SubspaceExpansionDMRG":
         """A factory method for constructing an object used for performing single set DMRG calculations
 
@@ -346,6 +355,8 @@ class SubspaceExpansionDMRG(DMRG):
         :type subspace_neigs: int, optional
         :param num_threads: The number of openmp threads to be used by the solver. (Default: 1)
         :type num_threads: int, optional
+        :param cross_set_coupling: Only used when A is a multiset TTN. Whether the two-site energy variance metric includes cross-set Hamiltonian coupling (True), or is restricted to each set's own diagonal block (False). Ignored for single-set TTNs. (Default: True)
+        :type cross_set_coupling: bool, optional
 
         :returns: The DMRG evaluation object
         :rtype: SubspaceExpansionDMRG
@@ -362,6 +373,7 @@ class SubspaceExpansionDMRG(DMRG):
             subspace_krylov_dim=subspace_krylov_dim,
             subspace_neigs=subspace_neigs,
             num_threads=num_threads,
+            cross_set_coupling=cross_set_coupling,
         )
 
     def initialise(
@@ -371,6 +383,7 @@ class SubspaceExpansionDMRG(DMRG):
         subspace_krylov_dim: int = 4,
         subspace_neigs: int = 2,
         num_threads: int = 1,
+        cross_set_coupling: bool = True,
     ) -> "SubspaceExpansionDMRG":
         """ Initialise adaptive one-site DMRG object initialising all buffers needed to perform DMRG on a Tree Tensor Network A, with Hamiltonian H.
 
@@ -386,6 +399,8 @@ class SubspaceExpansionDMRG(DMRG):
         :type subspace_neigs: int, optional
         :param num_threads: The number of openmp threads to be used by the solver. (Default: 1)
         :type num_threads: int, optional
+        :param cross_set_coupling: Only used when A is a multiset TTN. Whether the two-site energy variance metric includes cross-set Hamiltonian coupling (True), or is restricted to each set's own diagonal block (False). Ignored for single-set TTNs. (Default: True)
+        :type cross_set_coupling: bool, optional
         """
 
     @property
@@ -440,7 +455,11 @@ class SubspaceExpansionDMRG(DMRG):
         pass
 
 SubspaceExpansionDMRG.register(adaptive_one_site_dmrg_complex)
-#if _cuda_import:
-#    SubspaceExpansionDMRG.register(adaptive_one_site_dmrg_complex_cuda)
+SubspaceExpansionDMRG.register(multiset_adaptive_one_site_dmrg_complex)
+SubspaceExpansionDMRG.register(multiset_adaptive_diagonal_one_site_dmrg_complex)
+if _cuda_import:
+    SubspaceExpansionDMRG.register(adaptive_one_site_dmrg_complex_cuda)
+    SubspaceExpansionDMRG.register(multiset_adaptive_one_site_dmrg_complex_cuda)
+    SubspaceExpansionDMRG.register(multiset_adaptive_diagonal_one_site_dmrg_complex_cuda)
 
 dmrg = DMRG

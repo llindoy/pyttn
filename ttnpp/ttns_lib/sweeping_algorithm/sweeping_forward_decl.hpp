@@ -141,6 +141,8 @@ namespace ttns
         static inline void initialise(const ttn_type &, const env_type &, parameter_list &&) {}
         void clear() {}
 
+        void set_expansion_nthreads(size_type, size_type) {}
+
         // perform the subspace expansion as we are moving down a tree.  This requires us to evaluate the optimal functions to add
         // into A2.  For A1 they will be overwriten by the r matrix in the next step so we just
         // here the A1 and A2 tensors must be left and right orthogonal respectively with the non-orthogonal component stored in r
@@ -166,13 +168,16 @@ namespace ttns
     }; // class single_site
 
     template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
-    class population_subspace_expansion;
-
-    template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
     class variance_subspace_expansion;
 
     template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
     class variance_subspace_expansion_full_two_site;
+
+    // Multiset-only diagonal-block variant of variance_subspace_expansion (ignores cross-set
+    // Hamiltonian coupling in the two-site energy variance metric) - see
+    // variance_subspace_expansion_engine_multiset.hpp.
+    template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
+    class variance_subspace_expansion_diagonal;
 
     /*
      *  Forward declaration of the different update types that have been implemented

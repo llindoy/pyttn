@@ -11,10 +11,8 @@
 # limitations under the License
 
 from abc import ABCMeta, abstractmethod
-from typing import Union, Optional, TYPE_CHECKING
+from typing import Union
 
-if TYPE_CHECKING:
-    from .opdictExt import OperatorDictionary
 
 import numpy as np
 
@@ -30,8 +28,6 @@ from pyttn.ttnpp import (
 )
 from pyttn.ttnpp import sOP as _sOP
 from pyttn.ttnpp import sPOP as _sPOP
-
-from pyttn.ttnpp import system_modes
 
 
 class OPBase(metaclass=ABCMeta):
@@ -1171,67 +1167,6 @@ class sSOP(OPBase):
         pass
 
 
-def _todense_impl(self, sys, opdict=None):
-    if opdict is None:
-        return self._todense(sys)
-    else:
-        return self._todense(sys, opdict)
-
-def todense(
-        self,
-        sys: system_modes,
-        opdict: Optional["OperatorDictionary"] = None,
-    ):
-        """
-        Convert the operator to a dense matrix representation.
-        If an operator dictionary is provided, it is used to resolve
-        the site operators when constructing the dense matrix. Otherwise,
-        the default operator definitions associated with the system modes
-        are used.
-        :param sys: System mode information describing the Hilbert space
-        :type sys: system_modes
-        :param opdict: Operator dictionary defining site operators, defaults to None
-        :type opdict: Optional[OperatorDictionary], optional
-        :return: Dense matrix representation of the operator
-        :rtype: Matrix
-        """
-        if opdict is None:
-            return self._todense(sys)
-        else:
-            return self._todense(sys, opdict)
-
-def _attach_todense(cls):
-    cls.todense = _todense_impl
-    cls.todense.__name__ = "todense"
-    cls.todense.__qualname__ = f"{cls.__name__}.todense"
-
-for cls in (_sOP, _sPOP, sNBO_complex, sNBO_real, sSOP_complex, sSOP_real):
-    _attach_todense(cls)
-
-
-def _integer_power_impl(self, n):
-    """Raise this operator to a positive integer power via repeated multiplication."""
-    if not isinstance(n, (int, np.integer)) or isinstance(n, bool):
-        return NotImplemented
-    if n < 1:
-        raise ValueError(f"Integer power must be a positive integer, got {n}.")
-    result = self
-    for _ in range(n - 1):
-        result = result * self
-    return result
-
-
-def attach_integer_power(cls):
-    """Attach __pow__ (repeated multiplication, positive integers only) to an operator class."""
-    cls.__pow__ = _integer_power_impl
-    cls.__pow__.__name__ = "__pow__"
-    cls.__pow__.__qualname__ = f"{cls.__name__}.__pow__"
-
-
-for cls in (_sOP, _sPOP, sNBO_complex, sNBO_real, sSOP_complex, sSOP_real):
-    attach_integer_power(cls)
-
-
 sSOP.register(sSOP_complex)
 sSOP.register(sSOP_real)
 
@@ -1333,66 +1268,6 @@ class multiset_sSOP(metaclass=ABCMeta):
     def __str__(self) -> str:
         """Return the string representation of the multiset_sSOP object"""
 
-
-def _multiset_ssop_compile_impl(self, nmodes: Optional[int] = None):
-    """Compile every populated block's sSOP into a SOP (raw indices, already physical - no
-    site_map is needed since a multiset_sSOP has no label information of its own).
-
-    :param nmodes: The number of (remaining) modes to compile for (Default: self.nmodes())
-    :type nmodes: int, optional
-    :return: The compiled multiset_SOP
-    :rtype: multiset_SOP
-    """
-    # deferred import: SOPExt.py imports from this module (sSOPExt.py) at module load time,
-    # so importing multiset_SOP here at module scope would be circular.
-    from .SOPExt import multiset_SOP
-
-    n = self.nmodes() if nmodes is None else nmodes
-    result = multiset_SOP(self.nset(), n, dtype=self.dtype)
-    for (i, j), block in self:
-        result[i, j] += block
-    return result
-
-
-def _attach_compile(cls):
-    cls.compile = _multiset_ssop_compile_impl
-    cls.compile.__name__ = "compile"
-    cls.compile.__qualname__ = f"{cls.__name__}.compile"
-
-
-def _multiset_todense_impl(self, sys: system_modes, opdict: Optional["OperatorDictionary"] = None, reshape: bool = False):
-    """
-    Convert the multiset operator to a dense matrix representation, with the set index as the
-    leading (outer, more-significant) index of both the row and column.
-
-    :param sys: System mode information describing the (shared, "remaining modes") Hilbert space
-    :type sys: system_modes
-    :param opdict: Operator dictionary defining site operators, defaults to None
-    :type opdict: Optional[OperatorDictionary], optional
-    :param reshape: If True, return the un-flattened (nset, D, nset, D) tensor instead of the
-        flat (nset*D, nset*D) matrix. (Default: False)
-    :type reshape: bool, optional
-    :return: Dense matrix (or tensor, if reshape=True) representation of the operator
-    :rtype: numpy.ndarray
-    """
-    mat = self._todense(sys) if opdict is None else self._todense(sys, opdict)
-    mat = np.asarray(mat)
-    if reshape:
-        nset = self.nset()
-        d = mat.shape[0] // nset
-        return mat.reshape(nset, d, nset, d)
-    return mat
-
-
-def _attach_multiset_todense(cls):
-    cls.todense = _multiset_todense_impl
-    cls.todense.__name__ = "todense"
-    cls.todense.__qualname__ = f"{cls.__name__}.todense"
-
-
-for cls in (multiset_sSOP_complex, multiset_sSOP_real):
-    _attach_multiset_todense(cls)
-    _attach_compile(cls)
 
 multiset_sSOP.register(multiset_sSOP_complex)
 multiset_sSOP.register(multiset_sSOP_real)

@@ -40,7 +40,7 @@ def plot(fnames):
             res[:, i] = res[:, i] / np.max(res[:, i])
 
         plt.figure(fname)
-        plt.imshow(res)
+        plt.imshow((res))
     plt.show()
 
 

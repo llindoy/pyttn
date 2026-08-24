@@ -12,6 +12,7 @@
 
 from pyttn.ttnpp import (
     boson_mode,
+    set_identity,
     combine_systems,
     convert_to_dense,
     fermion_mode,
@@ -66,6 +67,7 @@ __all__: list[str] = [
     "sNBO",
     "sSOP",
     "sSOP",
+    "set_identity",
     "OPBase",
     "OperatorBuilder",
     "lSOP",

@@ -16,6 +16,7 @@
 #define PYTHON_BINDING_TTN_TPP
 
 #include "ttn.hpp"
+#include "../../lazy_context.hpp"
 
 
 
@@ -91,11 +92,11 @@ void init_ttn(py::module &m, const std::string &label)
          .def(
              "as_matrix",
              static_cast<const linalg::matrix<T, backend> &(_ttn_node_data::*)() const>(&_ttn_node_data::as_matrix),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference, py::keep_alive<0, 1>())
          .def(
              "as_matrix",
              static_cast<linalg::matrix<T, backend> &(_ttn_node_data::*)()>(&_ttn_node_data::as_matrix),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference, py::keep_alive<0, 1>())
          .def("backend", [](const _ttn_node_data &)
               { return linalg::traits<backend>::label(); });
 
@@ -107,6 +108,16 @@ void init_ttn(py::module &m, const std::string &label)
          .def("__call__", static_cast<const _ttn_node_data &(_ttn_node::*)() const>(&_ttn_node::operator()))         
          .def("is_root", &_ttn_node::is_root)
          .def("is_leaf", &_ttn_node::is_leaf)
+         .def("is_frozen", &_ttn_node::is_frozen, R"mydelim(
+            :returns: Whether or not this node is currently frozen by the freeze_saturated_nodes optimisation (either the bottom-up or the top-down/complement-saturation criterion) - i.e. whether its own site update, orthogonality shift, subspace expansion and environment updates are all being skipped.
+            :rtype: bool
+
+            )mydelim")
+         .def("parent_bond_frozen", &_ttn_node::parent_bond_frozen, R"mydelim(
+            :returns: Whether this node's parent is frozen while this node itself is not - i.e. whether this node is the active boundary of a top-down frozen region (its own site update still runs, but its bond towards its parent is fixed).
+            :rtype: bool
+
+            )mydelim")
          .def("complex_dtype", [](const _ttn_node &)
               { return !std::is_same<T, real_type>::value; })
          .def_property_readonly("dtype", [](const  _ttn_node &){
@@ -119,9 +130,9 @@ void init_ttn(py::module &m, const std::string &label)
               {std::ostringstream oss; oss << o; return oss.str(); })
 
          .def("child", [](_ttn_node &i, size_t ind) -> _ttn_node &
-              { return i.at(ind); }, py::return_value_policy::reference)
+              { return i.at(ind); }, py::return_value_policy::reference, py::keep_alive<0, 1>())
          .def("__getitem__", [](_ttn_node &i, size_t ind) -> _ttn_node &
-              { return i.at(ind); }, py::return_value_policy::reference)
+              { return i.at(ind); }, py::return_value_policy::reference, py::keep_alive<0, 1>())
          .def("__iter__", [](_ttn_node &s)
               { return py::make_iterator(s.begin(), s.end()); }, py::keep_alive<0, 1>())
          .def("backend", [](const _ttn_node &)
@@ -231,6 +242,73 @@ void init_ttn(py::module &m, const std::string &label)
          .def("__idiv__", [](_ttn &a, const numpy_type &b)
               { return a /= T(b); }, "For details see :meth:`pyttn.ttn_dtype.__idiv__`")
 
+         // __add__/__sub__/__mul__/__matmul__ (and their reflected forms) are eager by default -
+         // they immediately evaluate and return a concrete ttn, matching ordinary numpy-style
+         // semantics - and only build/return the underlying lazy ttnExpression when called inside
+         // a `with pyttn.lazy():` scope (see python/lazy_context.hpp). This mirrors what was
+         // previously done via a Python-side contextvars-gated monkey-patch in pyttn/lazy.py;
+         // that indirection is now unnecessary since the eager/lazy decision is made right here.
+         .def("__add__", [](const _ttn &a, const _ttn &b) -> py::object
+              {
+                   ttnExpression<T, backend> expr = a + b;
+                   if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                   _ttn r; expr.evaluate(r); return py::cast(r);
+              }, "Returns a+b - a concrete ttn by default, or a lazy ttnExpression inside a pyttn.lazy() scope.")
+         .def("__sub__", [](const _ttn &a, const _ttn &b) -> py::object
+              {
+                   ttnExpression<T, backend> expr = a - b;
+                   if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                   _ttn r; expr.evaluate(r); return py::cast(r);
+              }, "Returns a-b - a concrete ttn by default, or a lazy ttnExpression inside a pyttn.lazy() scope.")
+         .def("__add__", [](const _ttn &a, const ttnExpression<T, backend> &b) -> py::object
+              {
+                   ttnExpression<T, backend> expr = a + b;
+                   if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                   _ttn r; expr.evaluate(r); return py::cast(r);
+              }, "Returns a+b - a concrete ttn by default, or a lazy ttnExpression inside a pyttn.lazy() scope.")
+         .def("__radd__", [](const _ttn &a, const ttnExpression<T, backend> &b) -> py::object
+              {
+                   ttnExpression<T, backend> expr = b + a;
+                   if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                   _ttn r; expr.evaluate(r); return py::cast(r);
+              }, "Returns b+a - a concrete ttn by default, or a lazy ttnExpression inside a pyttn.lazy() scope.")
+         .def("__sub__", [](const _ttn &a, const ttnExpression<T, backend> &b) -> py::object
+              {
+                   ttnExpression<T, backend> expr = a - b;
+                   if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                   _ttn r; expr.evaluate(r); return py::cast(r);
+              }, "Returns a-b - a concrete ttn by default, or a lazy ttnExpression inside a pyttn.lazy() scope.")
+         .def("__rsub__", [](const _ttn &a, const ttnExpression<T, backend> &b) -> py::object
+              {
+                   ttnExpression<T, backend> expr = b - a;
+                   if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                   _ttn r; expr.evaluate(r); return py::cast(r);
+              }, "Returns b-a - a concrete ttn by default, or a lazy ttnExpression inside a pyttn.lazy() scope.")
+         .def("__mul__", [](const _ttn &a, const real_type &b) -> py::object
+              {
+                   ttnExpression<T, backend> expr; expr += ttn_scal_op<_ttn>(a, T(b));
+                   if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                   _ttn r; expr.evaluate(r); return py::cast(r);
+              }, "Returns a*b - a concrete ttn by default, or a lazy ttnExpression inside a pyttn.lazy() scope.")
+         .def("__mul__", [](const _ttn &a, const numpy_type &b) -> py::object
+              {
+                   ttnExpression<T, backend> expr; expr += ttn_scal_op<_ttn>(a, T(b));
+                   if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                   _ttn r; expr.evaluate(r); return py::cast(r);
+              }, "For details see :meth:`pyttn.ttn_dtype.__mul__`")
+         .def("__rmul__", [](const _ttn &a, const real_type &b) -> py::object
+              {
+                   ttnExpression<T, backend> expr; expr += ttn_scal_op<_ttn>(a, T(b));
+                   if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                   _ttn r; expr.evaluate(r); return py::cast(r);
+              }, "Returns b*a - a concrete ttn by default, or a lazy ttnExpression inside a pyttn.lazy() scope.")
+         .def("__rmul__", [](const _ttn &a, const numpy_type &b) -> py::object
+              {
+                   ttnExpression<T, backend> expr; expr += ttn_scal_op<_ttn>(a, T(b));
+                   if (python_bindings::is_lazy_active()) { return py::cast(expr); }
+                   _ttn r; expr.evaluate(r); return py::cast(r);
+              }, "For details see :meth:`pyttn.ttn_dtype.__rmul__`")
+
          .def("conj", &_ttn::conj, "For details see :meth:`pyttn.ttn_dtype.conj`")
          .def("random", &_ttn::random, "For details see :meth:`pyttn.ttn_dtype.random`")
          .def("zero", &_ttn::zero, "For details see :meth:`pyttn.ttn_dtype.zero`")
@@ -283,10 +361,19 @@ void init_ttn(py::module &m, const std::string &label)
          .def("set_orthogonality_centre", static_cast<void (_ttn::*)(size_t, double, size_t)>(&_ttn::set_orthogonality_centre), py::arg(), py::arg("tol") = 0, py::arg("nchi") = 0)
          .def("set_orthogonality_centre", static_cast<void (_ttn::*)(const std::list<size_t> &, double, size_t)>(&_ttn::set_orthogonality_centre), py::arg(), py::arg("tol") = 0, py::arg("nchi") = 0, "For details see :meth:`pyttn.ttn_dtype.set_orthogonality_centre`")
          .def("orthogonalise", &_ttn::orthogonalise, py::arg("force") = false, "For details see :meth:`pyttn.ttn_dtype.orthogonalise`")
-         .def("truncate", &_ttn::truncate, py::arg("tol") = 0, py::arg("nchi") = 0, "For details see :meth:`pyttn.ttn_dtype.truncate`")
+         .def("truncate", &_ttn::truncate, py::arg("tol") = 0, py::arg("nchi") = 0, py::arg("include_frozen") = false, "For details see :meth:`pyttn.ttn_dtype.truncate`")
+
+         .def("generation", [](const _ttn &o)
+              { return o.generation(); }, "Monotonic counter bumped whenever this ttn's tensor content/bond dimension changes - used by sweeping algorithms to detect out-of-band modification.")
+         .def("mark_modified", [](_ttn &o)
+              { o.mark_modified(); }, "Explicitly signal that this ttn's tensor content was changed by code this object cannot observe itself (e.g. direct mutation of a node-data reference obtained via .at()/.node()) - call after such a mutation so sweeping algorithms sharing this state correctly detect it as stale.")
 
          .def("normalise", &_ttn::normalise, "For details see :meth:`pyttn.ttn_dtype.normalise`")
          .def("norm", &_ttn::norm, "For details see :meth:`pyttn.ttn_dtype.norm`")
+
+         .def("todense", [](const _ttn &o)
+              { linalg::vector<T, backend> state; CALL_AND_RETHROW(to_dense(o, state)); return state; },
+              "Contract this ttn down to its full dense amplitude vector (size = product of every leaf's own physical dimension, in left-to-right depth-first leaf order).  The root node's hrank must be 1 (a single, normalised quantum state).")
 
          .def("__str__", [](const _ttn &o)
               {std::stringstream oss;   oss << o; return oss.str(); })
@@ -298,13 +385,13 @@ void init_ttn(py::module &m, const std::string &label)
                     i.reset_orthogonality_centre();
                }, "For details see :meth:`pyttn.ttn_dtype.__setitem__`")
          .def("__getitem__", [](_ttn &i, size_t ind) -> _ttn_node_data &
-              { return i[ind](); }, py::return_value_policy::reference, "For details see :meth:`pyttn.ttn_dtype.resize`")
+              { return i[ind](); }, py::return_value_policy::reference, py::keep_alive<0, 1>(), "For details see :meth:`pyttn.ttn_dtype.resize`")
          .def("at", [](_ttn &i, const std::vector<size_t> &ind) -> _ttn_node_data &
-              { return i.at(ind)(); }, py::return_value_policy::reference, "For details see :meth:`pyttn.ttn_dtype.resize`")
+              { return i.at(ind)(); }, py::return_value_policy::reference, py::keep_alive<0, 1>(), "For details see :meth:`pyttn.ttn_dtype.resize`")
          .def("node", [](_ttn &i, size_t ind) -> _ttn_node &
-              { return i[ind]; }, py::return_value_policy::reference)
+              { return i[ind]; }, py::return_value_policy::reference, py::keep_alive<0, 1>())
          .def("site_tensor", [](_ttn &self, size_t i)
-              { CALL_AND_HANDLE(return self.site_tensor(i).as_matrix(), "Failed to return site tensor.");}, py::return_value_policy::reference, "For details see :meth:`pyttn.ttn_dtype.site_tensor`")
+              { CALL_AND_HANDLE(return self.site_tensor(i).as_matrix(), "Failed to return site tensor.");}, py::return_value_policy::reference, py::keep_alive<0, 1>(), "For details see :meth:`pyttn.ttn_dtype.site_tensor`")
 #ifdef PYTTN_BUILD_CUDA_NO
          .def("set_site_tensor", [](_ttn &self, size_t i, const linalg::matrix<T, otherbackend> &mat)
               { CALL_AND_HANDLE(self.site_tensor(i).as_matrix() = mat, "Failed to set site tensor."); })
@@ -409,12 +496,18 @@ void init_ttn(py::module &m, const std::string &label)
               {
                     _ttn i(o);
                     CALL_AND_RETHROW(return i.apply_operator(op)); })
-         .def("__rmatmul__", [](const _ttn &o, sop &op)
+         .def("__rmatmul__", [](const _ttn &o, sop &op) -> py::object
               {
+                    if (python_bindings::is_lazy_active())
+                    {
+                         ttnExpression<T, backend> expr;
+                         expr += sop_ttn_contraction<_ttn>(op, o);
+                         return py::cast(expr);
+                    }
                     _ttn i;
                     using contr = sop_ttn_contraction_engine<T, backend>;
                     CALL_AND_RETHROW(contr::sop_ttn_contraction(op, o, i));
-                    return i; }, "For details see :meth:`pyttn.ttn_dtype.__rmatmul__`")
+                    return py::cast(i); }, "Returns o @ op - a concrete ttn by default, or a lazy ttnExpression inside a pyttn.lazy() scope.")
          .def("__matmul__", [](const _ttn &o, siteop &op)
               {
                     _ttn i(o);
@@ -427,12 +520,18 @@ void init_ttn(py::module &m, const std::string &label)
               {
                     _ttn i(o);
                     CALL_AND_RETHROW(return i.apply_operator(op)); })
-         .def("__matmul__", [](const _ttn &o, sop &op)
+         .def("__matmul__", [](const _ttn &o, sop &op) -> py::object
               {
+                    if (python_bindings::is_lazy_active())
+                    {
+                         ttnExpression<T, backend> expr;
+                         expr += sop_ttn_contraction<_ttn>(op, o);
+                         return py::cast(expr);
+                    }
                     _ttn i;
                     using contr = sop_ttn_contraction_engine<T, backend>;
                     CALL_AND_RETHROW(contr::sop_ttn_contraction(op, o, i));
-                    return i; }, "For details see :meth:`pyttn.ttn_dtype.__rmatmul__`")
+                    return py::cast(i); }, "Returns o @ op - a concrete ttn by default, or a lazy ttnExpression inside a pyttn.lazy() scope.")
          .def("backend", [](const _ttn &)
               { return linalg::traits<backend>::label(); })
 #ifdef CEREAL_LIBRARY_FOUND

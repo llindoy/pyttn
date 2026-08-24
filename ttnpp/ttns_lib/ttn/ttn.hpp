@@ -22,15 +22,21 @@
 
 #include "ttn_nodes/ms_ttn_node.hpp"
 #include "ttn_nodes/ttn_node.hpp"
+#include "multiset_flat_layout.hpp"
+#include "multiset_action_selection.hpp"
 #include "../op.hpp"
 #include "../operators/site_operators/site_operator.hpp"
 #include "../operators/product_operator.hpp"
 
 #include "ttnbase.hpp"
 #include "ms_ttn.hpp"
+#include "ttnTraits.hpp"
 
 namespace ttns
 {
+    // forward declaration only 
+    template <typename T, typename backend>
+    class ttnExpression;
 
     template <typename T, typename backend>
     using ttn_node = typename tree<ttn_node_data<T, backend>>::node_type;
@@ -163,6 +169,35 @@ namespace ttns
 
         size_type nset() const noexcept { return 1; }
 
+        template <typename U, typename be>
+        void construct_structure(const ttn<U, be> &other)
+        {
+            CALL_AND_HANDLE(tree_type::construct_topology(other), "Failed to construct structure from ttn.");
+        }
+
+        template <typename U, typename be, bool CONST>
+        void construct_structure(const multiset_ttn_slice<U, be, CONST> &other)
+        {
+            CALL_AND_HANDLE(tree_type::construct_topology(static_cast<const typename ms_ttn<U, be>::tree_type &>(other.obj())), "Failed to construct structure from multiset ttn slice.");
+        }
+
+        using base_type::copy_mode_structure;
+
+        template <typename U, typename be, bool CONST>
+        void copy_mode_structure(const multiset_ttn_slice<U, be, CONST> &other)
+        {
+            this->m_dim_sizes = other.obj().mode_dimensions();
+            this->m_dim_sizes_lhd = other.obj().mode_dimensions_lhd();
+            this->m_leaf_indices = other.obj().leaf_indices();
+            this->m_nset = 1;
+            this->m_nset_lhd = 1;
+            if (other.obj().euler_tour_initialised())
+            {
+                this->m_euler_tour = other.obj().euler_tour();
+                this->m_euler_tour_initialised = other.obj().euler_tour_initialised();
+            }
+        }
+
     public:
         ttn &operator=(const ttn &other) = default;
         template <typename U, typename be>
@@ -226,6 +261,9 @@ namespace ttns
             }
             return *this;
         }
+
+        // assign ttn from a ttnExpression - evaluates expr directly into *this
+        ttn &operator=(const ttnExpression<T, backend> &expr);
 
         size_type maximum_bond_dimension() const
         {
@@ -451,6 +489,7 @@ namespace ttns
                 // now we apply the operator to the state
                 linalg::matrix<T, backend> temp = M * m_nodes[index]().as_matrix();
                 m_nodes[index]().as_matrix() = temp;
+                this->mark_modified();
             }
             catch (const std::exception &ex)
             {
@@ -464,7 +503,7 @@ namespace ttns
         _apply_one_body_operator(OpType &op, size_type index, bool shift_orthogonality = true)
         {
 #ifdef TRACE_LOG
-            logging::trace("applying operator valued one body operator."); 
+            logging::trace("applying operator valued one body operator.");
 #endif
             CALL_AND_RETHROW(_setup_orthogonality_1bop(index, shift_orthogonality));
 
@@ -473,6 +512,7 @@ namespace ttns
                 // now we apply the operator to the state
                 linalg::matrix<T, backend> temp = m_nodes[index]().as_matrix();
                 op.apply(temp, m_nodes[index]().as_matrix());
+                this->mark_modified();
             }
             catch (const std::exception &ex)
             {
@@ -483,7 +523,7 @@ namespace ttns
         void _apply_one_body_operator(std::shared_ptr<ops::primitive<T, backend>> op, size_type index, bool shift_orthogonality = true)
         {
 #ifdef TRACE_LOG
-            logging::trace("applying primitive one body operator."); 
+            logging::trace("applying primitive one body operator.");
 #endif
             CALL_AND_RETHROW(_setup_orthogonality_1bop(index, shift_orthogonality));
 
@@ -492,6 +532,7 @@ namespace ttns
                 // now we apply the operator to the state
                 linalg::matrix<T, backend> temp = m_nodes[index]().as_matrix();
                 op->apply(temp, m_nodes[index]().as_matrix());
+                this->mark_modified();
             }
             catch (const std::exception &ex)
             {
@@ -991,6 +1032,17 @@ namespace ttns
 
     template <typename T, typename backend>
     using httensor = ttn<T, backend>;
+
+    template <typename T, typename backend>
+    class ttn_traits<ttn<T, backend>>
+    {
+    public:
+        using value_type = T;
+        using backend_type = backend;
+        using ref = ttn<T, backend> &;
+        using const_ref = const ttn<T, backend> &;
+        static constexpr bool is_resizeable() { return true; }
+    };
 } // namespace ttns
 
 #endif // PYTTN_TTNS_LIB_TTN_TTN_HPP_ //

@@ -34,7 +34,7 @@ namespace ttns
         using ms_hdata = multiset_node_data<T, backend>;
 
         using mat = linalg::matrix<T, backend>;
-        using cinftype = sttn_node_data<T>;
+        using cinftype = sttn_node_data<T, backend>;
 
         using ob_type = observable_node_data<T, backend>;
         using observable_node = typename tree<ob_type>::node_type;
@@ -254,7 +254,7 @@ namespace ttns
         }
 
         template <typename A1, typename R1, typename t1>
-        static void finalise(A1 &A, R1 &res, t1 &temp, bool first_call, bool res_set, bool allow_swap = true)
+        static void finalise(const A1 &A, R1 &res, t1 &temp, bool first_call, bool res_set, bool allow_swap = true)
         {
             if (first_call)
             {
@@ -263,21 +263,15 @@ namespace ttns
             }
             if (!res_set)
             {
-                if (allow_swap)
-                {
-                    res.swap_buffer(temp);
-                }
-                else
-                {
-                    res = temp;
-                }
+                if (allow_swap){res.swap_buffer(temp);}
+                else{res = temp;}
             }
         }
 
     public:
         // kronecker product operators for the operator ype
-        template <typename spfnode, typename spindtype>
-        static void kron_prod(spfnode &&op, const spindtype &spinds, const hdata &A, mat &temp, mat &res)
+        template <typename spfnode, typename spindtype, typename Atype>
+        static void kron_prod(spfnode &&op, const spindtype &spinds, const Atype &A, mat &temp, mat &res)
         {
             try
             {
@@ -377,8 +371,8 @@ namespace ttns
         }
 
     public:
-        template <typename spfnode>
-        static void kpo_id(const spfnode &op, const hdata &A, mat &temp, mat &res)
+        template <typename spfnode, typename Atype>
+        static void kpo_id(const spfnode &op, const Atype &A, mat &temp, mat &res)
         {
             try
             {
@@ -415,8 +409,8 @@ namespace ttns
                 RAISE_EXCEPTION("Failed to apply kronecker product operator.");
             }
         }
-        template <typename spfnode>
-        static void kpo_id(const spfnode &op, const hdata &A, size_t nuskip, mat &temp, mat &res)
+        template <typename spfnode, typename Atype>
+        static void kpo_id(const spfnode &op, const Atype &A, size_t nuskip, mat &temp, mat &res)
         {
             try
             {
@@ -472,8 +466,8 @@ namespace ttns
         }
 
         // kronecker product operators for the operator type
-        template <typename spfnode, typename spfidnode, typename spindtype>
-        static void kron_prod(spfnode &&op, spfidnode &&opid, const spindtype &spinds, const hdata &B, const hdata &A, mat &temp, mat &res)
+        template <typename spfnode, typename spfidnode, typename spindtype, typename Btype, typename Atype>
+        static void kron_prod(spfnode &&op, spfidnode &&opid, const spindtype &spinds, const Btype &B, const Atype &A, mat &temp, mat &res)
         {
             try
             {
@@ -486,8 +480,7 @@ namespace ttns
                 size_t ni = 0;
                 for (size_type _nu = 0; _nu < A.nmodes(); ++_nu)
                 {
-                    size_type nu = spinds[ni][0];
-                    size_type cri = spinds[ni][1];
+                    bool matches = (ni < spinds.size()) && (spinds[ni][0] == _nu);
                     size_type m = B.dim(_nu);
 
                     auto _A = A.as_rank_3(_nu);
@@ -503,8 +496,10 @@ namespace ttns
                         Rshape = m;
                     }
 
-                    if (_nu == nu)
+                    if (matches)
                     {
+                        size_type nu = spinds[ni][0];
+                        size_type cri = spinds[ni][1];
                         kron_prod_rect_internal(op(nu, cri), _A, res, temp, Mshape, Rshape, first_call, res_set);
                         if (ni + 1 < spinds.size())
                         {
@@ -526,8 +521,8 @@ namespace ttns
         }
 
         // kronecker product operators for the operator type
-        template <typename spfnode, typename spfidnode, typename spindtype>
-        static void kron_prod(spfnode &&op, spfidnode &&opid, const spindtype &spinds, const hdata &B, const hdata &A, size_type nuskip, mat &temp, mat &res)
+        template <typename spfnode, typename spfidnode, typename spindtype, typename Btype, typename Atype>
+        static void kron_prod(spfnode &&op, spfidnode &&opid, const spindtype &spinds, const Btype &B, const Atype &A, size_type nuskip, mat &temp, mat &res)
         {
             try
             {
@@ -540,8 +535,7 @@ namespace ttns
                 size_t ni = 0;
                 for (size_type _nu = 0; _nu < A.nmodes(); ++_nu)
                 {
-                    size_type nu = spinds[ni][0];
-                    size_type cri = spinds[ni][1];
+                    bool matches = (ni < spinds.size()) && (spinds[ni][0] == _nu);
                     size_type m = B.dim(_nu);
 
                     auto _A = A.as_rank_3(_nu);
@@ -559,8 +553,10 @@ namespace ttns
                             Rshape = m;
                         }
 
-                        if (_nu == nu)
+                        if (matches)
                         {
+                            size_type nu = spinds[ni][0];
+                            size_type cri = spinds[ni][1];
                             kron_prod_rect_internal(op(nu, cri), _A, res, temp, Mshape, Rshape, first_call, res_set);
                             if (ni + 1 < spinds.size())
                             {

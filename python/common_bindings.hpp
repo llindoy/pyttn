@@ -223,6 +223,34 @@ namespace python_bindings
                   CALL_AND_HANDLE(convert_to_dense(op, sys, dict, mat), "Failed to convert OPBase to dense matrix.");
                   return mat;
               });
+        c.def("todense",
+              [](const CLS &op, const system_modes &sys, py::object opdict) -> py::object
+              {
+                  if (opdict.is_none())
+                  {
+                      linalg::matrix<complex_type> mat;
+                      CALL_AND_HANDLE(convert_to_dense(op, sys, mat), "Failed to convert OPBase to dense matrix.");
+                      return py::cast(mat);
+                  }
+                  try
+                  {
+                      const auto &dict = opdict.cast<const operator_dictionary<real_type, linalg::blas_backend> &>();
+                      linalg::matrix<real_type> mat;
+                      CALL_AND_HANDLE(convert_to_dense(op, sys, dict, mat), "Failed to convert OPBase to dense matrix.");
+                      return py::cast(mat);
+                  }
+                  catch (const py::cast_error &)
+                  {
+                      const auto &dict = opdict.cast<const operator_dictionary<complex_type, linalg::blas_backend> &>();
+                      linalg::matrix<complex_type> mat;
+                      CALL_AND_HANDLE(convert_to_dense(op, sys, dict, mat), "Failed to convert OPBase to dense matrix.");
+                      return py::cast(mat);
+                  }
+              }, py::arg("sys"), py::arg("opdict") = py::none(),
+              "Convert the operator to a dense matrix representation. If an operator dictionary "
+              "is provided, it is used to resolve the site operators when constructing the dense "
+              "matrix. Otherwise, the default operator definitions associated with the system "
+              "modes are used.");
     }
 
     template <typename T, typename CLS>
@@ -246,6 +274,120 @@ namespace python_bindings
                   CALL_AND_HANDLE(convert_to_dense(op, sys, dict, mat), "Failed to convert OPBase to dense matrix.");
                   return mat;
               });
+        c.def("todense",
+              [](const CLS &op, const system_modes &sys, py::object opdict) -> py::object
+              {
+                  if (opdict.is_none())
+                  {
+                      linalg::matrix<complex_type> mat;
+                      CALL_AND_HANDLE(convert_to_dense(op, sys, mat), "Failed to convert OPBase to dense matrix.");
+                      return py::cast(mat);
+                  }
+                  const auto &dict = opdict.cast<const operator_dictionary<complex_type, linalg::blas_backend> &>();
+                  linalg::matrix<complex_type> mat;
+                  CALL_AND_HANDLE(convert_to_dense(op, sys, dict, mat), "Failed to convert OPBase to dense matrix.");
+                  return py::cast(mat);
+              }, py::arg("sys"), py::arg("opdict") = py::none(),
+              "Convert the operator to a dense matrix representation. If an operator dictionary "
+              "is provided, it is used to resolve the site operators when constructing the dense "
+              "matrix. Otherwise, the default operator definitions associated with the system "
+              "modes are used.");
+    }
+
+    // Multiset analogue of bind_todense: same dict-vs-no-dict dense conversion (split the same
+    // way, via SFINAE on whether T is already real, since convert_to_dense against a real-valued
+    // operator_dictionary is only a valid instantiation when T is real - attempting it
+    // unconditionally for complex T fails to compile inside toDense.hpp's sNBO<real_type>
+    // conversion, it is not just a runtime concern), plus an optional `reshape` (default False,
+    // matching the previous Python-side _multiset_todense_impl) that returns the un-flattened
+    // (nset, D, nset, D) tensor - with the set index as the leading (outer, more-significant)
+    // index of both row and column - instead of the flat (nset*D, nset*D) matrix.
+    template <typename T, typename CLS>
+    typename std::enable_if<std::is_same_v<typename linalg::get_real_type<T>::type, T>,void>::type bind_multiset_todense(py::class_<CLS> &c)
+    {
+        using real_type = typename linalg::get_real_type<T>::type;
+        using complex_type = std::complex<real_type>;
+        using namespace ttns;
+        using namespace literal;
+        c.def("todense",
+              [](const CLS &op, const system_modes &sys, py::object opdict, bool reshape) -> py::object
+              {
+                  py::object mat_obj;
+                  if (opdict.is_none())
+                  {
+                      linalg::matrix<complex_type> mat;
+                      CALL_AND_HANDLE(convert_to_dense(op, sys, mat), "Failed to convert multiset operator to dense matrix.");
+                      mat_obj = py::cast(mat);
+                  }
+                  else
+                  {
+                      try
+                      {
+                          const auto &dict = opdict.cast<const operator_dictionary<real_type, linalg::blas_backend> &>();
+                          linalg::matrix<real_type> mat;
+                          CALL_AND_HANDLE(convert_to_dense(op, sys, dict, mat), "Failed to convert multiset operator to dense matrix.");
+                          mat_obj = py::cast(mat);
+                      }
+                      catch (const py::cast_error &)
+                      {
+                          const auto &dict = opdict.cast<const operator_dictionary<complex_type, linalg::blas_backend> &>();
+                          linalg::matrix<complex_type> mat;
+                          CALL_AND_HANDLE(convert_to_dense(op, sys, dict, mat), "Failed to convert multiset operator to dense matrix.");
+                          mat_obj = py::cast(mat);
+                      }
+                  }
+                  py::object np_arr = py::module_::import("numpy").attr("asarray")(mat_obj);
+                  if (reshape)
+                  {
+                      size_t nset = op.nset();
+                      size_t d = np_arr.attr("shape").cast<py::tuple>()[0].cast<size_t>() / nset;
+                      return np_arr.attr("reshape")(nset, d, nset, d);
+                  }
+                  return np_arr;
+              }, py::arg("sys"), py::arg("opdict") = py::none(), py::arg("reshape") = false,
+              "Convert the multiset operator to a dense matrix representation, with the set "
+              "index as the leading (outer, more-significant) index of both the row and column. "
+              "If reshape is True, returns the un-flattened (nset, D, nset, D) tensor instead of "
+              "the flat (nset*D, nset*D) matrix.");
+    }
+
+    template <typename T, typename CLS>
+    typename std::enable_if<!std::is_same_v<typename linalg::get_real_type<T>::type, T>,void>::type bind_multiset_todense(py::class_<CLS> &c)
+    {
+        using real_type = typename linalg::get_real_type<T>::type;
+        using complex_type = std::complex<real_type>;
+        using namespace ttns;
+        using namespace literal;
+        c.def("todense",
+              [](const CLS &op, const system_modes &sys, py::object opdict, bool reshape) -> py::object
+              {
+                  py::object mat_obj;
+                  if (opdict.is_none())
+                  {
+                      linalg::matrix<complex_type> mat;
+                      CALL_AND_HANDLE(convert_to_dense(op, sys, mat), "Failed to convert multiset operator to dense matrix.");
+                      mat_obj = py::cast(mat);
+                  }
+                  else
+                  {
+                      const auto &dict = opdict.cast<const operator_dictionary<complex_type, linalg::blas_backend> &>();
+                      linalg::matrix<complex_type> mat;
+                      CALL_AND_HANDLE(convert_to_dense(op, sys, dict, mat), "Failed to convert multiset operator to dense matrix.");
+                      mat_obj = py::cast(mat);
+                  }
+                  py::object np_arr = py::module_::import("numpy").attr("asarray")(mat_obj);
+                  if (reshape)
+                  {
+                      size_t nset = op.nset();
+                      size_t d = np_arr.attr("shape").cast<py::tuple>()[0].cast<size_t>() / nset;
+                      return np_arr.attr("reshape")(nset, d, nset, d);
+                  }
+                  return np_arr;
+              }, py::arg("sys"), py::arg("opdict") = py::none(), py::arg("reshape") = false,
+              "Convert the multiset operator to a dense matrix representation, with the set "
+              "index as the leading (outer, more-significant) index of both the row and column. "
+              "If reshape is True, returns the un-flattened (nset, D, nset, D) tensor instead of "
+              "the flat (nset*D, nset*D) matrix.");
     }
 
     template <typename CLS>

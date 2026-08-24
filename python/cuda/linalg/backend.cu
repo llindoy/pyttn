@@ -4,7 +4,7 @@
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
- *     http://www.apache.org/licenses/LICEN_ZN6linalglsERSoRKNS_16cuda_environmentESE-2.0
+ *     http://www.apache.org/licenses/LICENSE-2.0
  * Unless required by applicable law or agreed to in writing, software
  * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
@@ -93,6 +93,25 @@ void initialise_cuda_backend(py::module &m)
                 return oss.str(); }, R"mydelim(
             :returns: A string of the cuda device properties
             :rtype: str
+            )mydelim")
+        .def_static("nstreams", &cuda_backend::nstreams, R"mydelim(
+            :returns: The number of cuda streams the backend was initialised with.
+            :rtype: int
+            )mydelim")
+        .def_static("stream_id", &cuda_backend::stream_id, R"mydelim(
+            :returns: The stream index currently selected on the calling thread (default: 0).
+            :rtype: int
+            )mydelim")
+        .def_static("set_stream_id", &cuda_backend::set_stream_id, py::arg("id"), R"mydelim(
+            Select a stream, and its associated cublas/cusolver/cusparse handles, for use by
+            subsequent operations on the calling thread.  This selection is per-thread, so
+            different threads may select different streams concurrently.
+
+            :param id: The stream index to select, in ``[0, nstreams())``.
+            :type id: int
+            )mydelim")
+        .def_static("reset_stream_id", &cuda_backend::reset_stream_id, R"mydelim(
+            Reset the calling thread's selected stream back to stream 0.
             )mydelim");
 }
 

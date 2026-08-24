@@ -21,12 +21,25 @@
 
 #include "ttn_nodes/ms_ttn_node.hpp"
 #include "ttn_nodes/ttn_node.hpp"
+#include "multiset_flat_layout.hpp"
+#include "multiset_action_selection.hpp"
+#include "multiset_execution_context.hpp"
 
 #include "ttnbase.hpp"
 #include "ttn.hpp"
+#include "ttnTraits.hpp"
 
 namespace ttns
 {
+    template <typename T, typename backend>
+    class ms_ttn;
+
+    template <typename T, typename backend>
+    std::vector<typename linalg::get_real_type<T>::type> multiset_set_weights(const ms_ttn<T, backend> &state);
+
+    template <typename T, typename backend>
+    class msttnExpression;
+
     template <typename T, typename backend>
     using ms_ttn_node = typename tree<multiset_node_data<T, backend>>::node_type;
 
@@ -63,6 +76,17 @@ namespace ttns
         friend class ttn;
 
     private:
+        std::shared_ptr<multiset_execution_context> m_execution_context;
+
+        void rebind_execution_context()
+        {
+            if (!m_execution_context) m_execution_context = std::make_shared<multiset_execution_context>();
+            for (auto &node : m_nodes)
+            {
+                for (auto &data : node()) data.bind_execution_context(m_execution_context);
+            }
+        }
+
         // provide access to base class operators
         using base_type::m_hrengine;
         using base_type::m_nleaves;
@@ -78,11 +102,16 @@ namespace ttns
     public:
         using base_type::size;
 
+        std::vector<real_type> set_weights() const
+        {
+            return multiset_set_weights(*this);
+        }
+
     public:
-        ms_ttn() : base_type() {}
+        ms_ttn() : base_type(), m_execution_context(std::make_shared<multiset_execution_context>()) { rebind_execution_context(); }
 
         ms_ttn(const ms_ttn &other)
-        try : base_type(other) {}
+        try : base_type(other), m_execution_context(std::make_shared<multiset_execution_context>()) { rebind_execution_context(); }
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
@@ -91,7 +120,7 @@ namespace ttns
 
         template <typename U, typename = typename std::enable_if<not std::is_same<T, U>::value, void>::type>
         ms_ttn(const ms_ttn<U, backend> &other)
-        try : base_type(other) {}
+        try : base_type(other), m_execution_context(std::make_shared<multiset_execution_context>()) { rebind_execution_context(); }
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
@@ -100,7 +129,7 @@ namespace ttns
 
         template <typename INTEGER, typename Alloc>
         ms_ttn(size_type nset, const ntree<INTEGER, Alloc> &topology, bool collapse_bond_matrices=true, bool purification = false)
-        try : base_type(topology, nset, collapse_bond_matrices, purification) {}
+        try : base_type(topology, nset, collapse_bond_matrices, purification), m_execution_context(std::make_shared<multiset_execution_context>()) { rebind_execution_context(); }
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
@@ -109,7 +138,7 @@ namespace ttns
 
         template <typename INTEGER, typename Alloc>
         ms_ttn(size_type nset, const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, bool collapse_bond_matrices=true, bool purification = false)
-        try : base_type(topology, capacity, nset, collapse_bond_matrices, purification) {}
+        try : base_type(topology, capacity, nset, collapse_bond_matrices, purification), m_execution_context(std::make_shared<multiset_execution_context>()) { rebind_execution_context(); }
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
@@ -117,7 +146,7 @@ namespace ttns
         }
 
         ms_ttn(size_type nset, const std::string &_topology, bool collapse_bond_matrices=true, bool purification = false)
-        try : base_type(_topology, nset, collapse_bond_matrices, purification) {}
+        try : base_type(_topology, nset, collapse_bond_matrices, purification), m_execution_context(std::make_shared<multiset_execution_context>()) { rebind_execution_context(); }
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
@@ -125,7 +154,7 @@ namespace ttns
         }
 
         ms_ttn(size_type nset, const std::string &_topology, const std::string &_capacity, bool collapse_bond_matrices=true, bool purification = false)
-        try : base_type(_topology, _capacity, nset, collapse_bond_matrices, purification) {}
+        try : base_type(_topology, _capacity, nset, collapse_bond_matrices, purification), m_execution_context(std::make_shared<multiset_execution_context>()) { rebind_execution_context(); }
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
@@ -133,9 +162,110 @@ namespace ttns
         }
 
     public:
-        ms_ttn &operator=(const ms_ttn &other) = default;
+        ms_ttn &operator=(const ms_ttn &other)
+        {
+            if (this != &other)
+            {
+                CALL_AND_RETHROW(base_type::operator=(other));
+                m_execution_context = std::make_shared<multiset_execution_context>();
+                rebind_execution_context();
+            }
+            return *this;
+        }
+
+        ms_ttn(ms_ttn &&other) noexcept : base_type(std::move(other)), m_execution_context(std::move(other.m_execution_context))
+        {
+            rebind_execution_context();
+            other.m_execution_context = std::make_shared<multiset_execution_context>();
+            other.rebind_execution_context();
+        }
+
+        ms_ttn &operator=(ms_ttn &&other) noexcept
+        {
+            if (this != &other)
+            {
+                base_type::operator=(std::move(other));
+                m_execution_context = std::move(other.m_execution_context);
+                rebind_execution_context();
+                other.m_execution_context = std::make_shared<multiset_execution_context>();
+                other.rebind_execution_context();
+            }
+            return *this;
+        }
+
+        std::shared_ptr<multiset_execution_context> execution_context() const { return m_execution_context; }
+        void clear_execution_context() const noexcept { if (m_execution_context) m_execution_context->clear(); }
+        void invalidate_execution_context() const noexcept { if (m_execution_context) m_execution_context->invalidate(); }
+        void begin_execution_selection(const multiset_flat_layout &layout, const multiset_action_selection &selection, size_type id = 0)
+        {
+            ASSERT(this->has_orthogonality_centre(), "Cannot bind a multiset selection without an orthogonality centre.");
+            rebind_execution_context();
+            m_execution_context->begin(layout, selection, this->generation(), this->orthogonality_centre(), id);
+        }
+        multiset_execution_context::scope scoped_execution_selection(const multiset_flat_layout &layout, const multiset_action_selection &selection, size_type id = 0)
+        {
+            begin_execution_selection(layout, selection, id);
+            return multiset_execution_context::scope(m_execution_context);
+        }
+        const multiset_action_selection *active_selection() const
+        {
+            if (m_execution_context && this->has_orthogonality_centre())
+                m_execution_context->set_current_position(this->generation(), this->orthogonality_centre());
+            return m_execution_context && m_execution_context->valid(this->generation(), this->has_orthogonality_centre() ? this->orthogonality_centre() : multiset_step_selection::invalid_index) ? &m_execution_context->selection : nullptr;
+        }
+
+        void force_set_orthogonality_centre(size_t index)
+        {
+            base_type::force_set_orthogonality_centre(index);
+            if (m_execution_context) m_execution_context->set_current_position(this->generation(), this->orthogonality_centre());
+        }
+
+        void shift_orthogonality_centre(size_t bond_index, real_type tol = real_type(0), size_type nchi = 0)
+        {
+            base_type::shift_orthogonality_centre(bond_index, tol, nchi);
+            if (m_execution_context) m_execution_context->set_current_position(this->generation(), this->orthogonality_centre());
+        }
+
+        template <typename INTEGER, typename Alloc>
+        void resize(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices = true, bool purification = false, bool ttndo = false)
+        {
+            base_type::resize(topology, nset, collapse_bond_matrices, purification, ttndo);
+            m_execution_context = std::make_shared<multiset_execution_context>();
+            rebind_execution_context();
+        }
+
+        template <typename INTEGER, typename Alloc>
+        void resize(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices = true, bool purification = false, bool ttndo = false)
+        {
+            base_type::resize(topology, capacity, nset, collapse_bond_matrices, purification, ttndo);
+            m_execution_context = std::make_shared<multiset_execution_context>();
+            rebind_execution_context();
+        }
+
+        void resize(const std::string &topology, size_type nset = 1, bool collapse_bond_matrices = true, bool purification = false, bool ttndo = false)
+        {
+            base_type::resize(topology, nset, collapse_bond_matrices, purification, ttndo);
+            m_execution_context = std::make_shared<multiset_execution_context>();
+            rebind_execution_context();
+        }
+
+        void resize(const std::string &topology, const std::string &capacity, size_type nset = 1, bool collapse_bond_matrices = true, bool purification = false, bool ttndo = false)
+        {
+            base_type::resize(topology, capacity, nset, collapse_bond_matrices, purification, ttndo);
+            m_execution_context = std::make_shared<multiset_execution_context>();
+            rebind_execution_context();
+        }
+
+        void force_set_orthogonality_centre(const std::list<size_type> &index)
+        {
+            base_type::force_set_orthogonality_centre(index);
+            if (m_execution_context && this->has_orthogonality_centre()) m_execution_context->set_current_position(this->generation(), this->orthogonality_centre());
+        }
         template <typename U, typename be>
         ms_ttn &operator=(const ms_ttn<U, be> &other) { CALL_AND_RETHROW(return base_type::operator=(other)); }
+
+        // assign ms_ttn from a (lazy) msttnExpression 
+        ms_ttn &operator=(const msttnExpression<T, backend> &expr);
 
         template <typename U, typename be>
         ms_ttn &assign_set(size_type set, const ttn<U, be> &other)
@@ -146,6 +276,7 @@ namespace ttns
             {
                 std::get<0>(z)()[set] = std::get<1>(z)();
             }
+            this->mark_modified();
             return *this;
         }
 
@@ -182,6 +313,7 @@ namespace ttns
                     this->reset_orthogonality_centre();
                 }
             }
+            this->mark_modified();
         }
 
         template <typename U, typename be, bool C2>
@@ -216,13 +348,14 @@ namespace ttns
                     this->reset_orthogonality_centre();
                 }
             }
+            this->mark_modified();
         }
 
         template <typename int_type>
-        void set_state(size_type sind, const std::vector<int_type> &si, bool randomise_internal = true) { CALL_AND_RETHROW(this->_set_state(si, sind, randomise_internal, randomise_internal)); }
+        void set_state(size_type sind, const std::vector<int_type> &si, bool randomise_internal = true) { invalidate_execution_context(); CALL_AND_RETHROW(this->_set_state(si, sind, randomise_internal, randomise_internal)); }
 
         template <typename U, typename be>
-        void set_product(size_type sind, const std::vector<linalg::vector<U, be>> &ps, bool randomise_internal = true) { CALL_AND_RETHROW(this->_set_product(ps, sind, randomise_internal)); }
+        void set_product(size_type sind, const std::vector<linalg::vector<U, be>> &ps, bool randomise_internal = true) { invalidate_execution_context(); CALL_AND_RETHROW(this->_set_product(ps, sind, randomise_internal)); }
 
         template <typename Rvec>
         void sample_product_state(size_type sind, std::vector<size_t> &state, const std::vector<Rvec> &relval, bool randomise_internal = true) { CALL_AND_RETHROW(this->_sample_product_state(state, relval, sind, randomise_internal)); }
@@ -335,7 +468,7 @@ namespace ttns
     public:
         size_type nthreads() const { return m_orthog.nthreads(); }
         size_type &nthreads() { return m_orthog.nthreads(); }
-        void set_nthreads(size_t nthreads) const{m_orthog.nthreads() = nthreads;}
+        void set_nthreads(size_t nthreads) const{const_cast<typename ms_ttn<T, backend>::orthogonality_type &>(m_orthog).nthreads() = nthreads;}
 
         size_type maximum_bond_dimension() const
         {
@@ -345,6 +478,24 @@ namespace ttns
                 if (n.maxhrank() > mbd)
                 {
                     mbd = n.maxhrank();
+                }
+            }
+            return mbd;
+        }
+
+        std::vector<size_type> maximum_bond_dimension_per_set() const
+        {
+            size_type ns = this->nset();
+            std::vector<size_type> mbd(ns, 0);
+            for (const auto &n : m_nodes)
+            {
+                for (size_type alpha = 0; alpha < ns; ++alpha)
+                {
+                    size_type hr = n.hrank(alpha);
+                    if (hr > mbd[alpha])
+                    {
+                        mbd[alpha] = hr;
+                    }
                 }
             }
             return mbd;
@@ -469,6 +620,8 @@ namespace ttns
         void load(archive &ar)
         {
             CALL_AND_HANDLE(ar(cereal::base_class<base_type>(this)), "Failed to serialise ttn object.  Error when serialising the base object.");
+            m_execution_context = std::make_shared<multiset_execution_context>();
+            rebind_execution_context();
         }
 #endif
 
@@ -541,6 +694,17 @@ namespace ttns
 
     template <typename T, typename backend>
     using multiset_httensor = ms_ttn<T, backend>;
+
+    template <typename T, typename backend>
+    class ttn_traits<ms_ttn<T, backend>>
+    {
+    public:
+        using value_type = T;
+        using backend_type = backend;
+        using ref = ms_ttn<T, backend> &;
+        using const_ref = const ms_ttn<T, backend> &;
+        static constexpr bool is_resizeable() { return true; }
+    };
 
 } // namespace ttns
 

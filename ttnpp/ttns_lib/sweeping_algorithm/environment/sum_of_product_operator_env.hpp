@@ -24,6 +24,7 @@
 #include "../../core/matrix_element_buffer.hpp"
 #include "../../core/single_particle_operator.hpp"
 #include "../../core/mean_field_operator.hpp"
+#include "../../ttn/multiset_action_selection.hpp"
 
 #include "sop_environment_traits.hpp"
 
@@ -77,7 +78,7 @@ namespace ttns
         bond_action fha;
         site_action_leaf cel;
         site_action_branch ceb;
-        size_type m_operator_sum_nthreads = 1;
+        size_type m_opsum_nthreads = 1;
         size_type m_set_var_nthreads = 1;
         size_type m_maxcapacity = 0;
         size_type m_maxsize = 0;
@@ -117,7 +118,7 @@ namespace ttns
                 size_type os_nt = params.opsum_nthreads < 1 ? 1 : params.opsum_nthreads;
                 size_type sv_nt = set_var_nthreads < 1 ? 1 : set_var_nthreads;
 
-                m_operator_sum_nthreads = os_nt;
+                m_opsum_nthreads = os_nt;
                 m_set_var_nthreads = sv_nt;
 
                 m_maxcapacity = maxcapacity;
@@ -179,7 +180,15 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("updating all mean field operators in the sum of product operator environment.");
 #endif
-            CALL_AND_HANDLE(mfo_core::evaluate(op.contraction_info()[_h.id()], _a1, m_buf, _h, m_operator_sum_nthreads, m_set_var_nthreads), "Failed to evaluate the mean field operator.");
+            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
+            {
+                const auto *selection = !op.is_time_dependent() && !_a1().empty() ? _a1()[0].active_selection() : nullptr;
+                CALL_AND_HANDLE(mfo_core::evaluate(op.contraction_info()[_h.id()], _a1, m_buf, _h, m_opsum_nthreads, m_set_var_nthreads, selection), "Failed to evaluate the mean field operator.");
+            }
+            else
+            {
+                CALL_AND_HANDLE(mfo_core::evaluate(op.contraction_info()[_h.id()], _a1, m_buf, _h, m_opsum_nthreads, m_set_var_nthreads), "Failed to evaluate the mean field operator.");
+            }
         }
 
         inline void update_env_up(const environment_type &op, const hnode &_a1, node_type &_h, bool force_update = true)
@@ -187,7 +196,15 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("updating all single particle operators in the sum of product operator environment.");
 #endif
-            CALL_AND_HANDLE(spo_core::evaluate(op, op.contraction_info()[_h.id()], _a1, _h, m_buf, false, force_update, m_operator_sum_nthreads, m_set_var_nthreads), "Failed to evaluate the single particle operator.");
+            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
+            {
+                const auto *selection = !op.is_time_dependent() && !_a1().empty() ? _a1()[0].active_selection() : nullptr;
+                CALL_AND_HANDLE(spo_core::evaluate(op, op.contraction_info()[_h.id()], _a1, _h, m_buf, false, force_update, m_opsum_nthreads, m_set_var_nthreads, selection), "Failed to evaluate the single particle operator.");
+            }
+            else
+            {
+                CALL_AND_HANDLE(spo_core::evaluate(op, op.contraction_info()[_h.id()], _a1, _h, m_buf, false, force_update, m_opsum_nthreads, m_set_var_nthreads), "Failed to evaluate the single particle operator.");
+            }
         }
 
         const buffer_type &buffer() const { return m_buf; }
@@ -223,7 +240,7 @@ namespace ttns
 #ifdef TRACE_LOG
         logging::trace("saving the sum of product operator environment.");
 #endif
-        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_operator_sum_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise opsum nthreads.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_opsum_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise opsum nthreads.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise set var nthreads.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("maxcapacity", m_maxcapacity)), "Failed to serialise sum of product operator env.  Failed to serialise max capacity.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("maxsize", m_maxsize)), "Failed to serialise sum of product operator env.  Failed to serialise max size.");
@@ -236,7 +253,7 @@ namespace ttns
 #ifdef TRACE_LOG
         logging::trace("loading the sum of product operator environment.");
 #endif
-        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_operator_sum_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise opsum nthreads.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_opsum_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise opsum nthreads.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise set var nthreads.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("maxcapacity", m_maxcapacity)), "Failed to serialise sum of product operator env.  Failed to serialise max capacity.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("maxsize", m_maxsize)), "Failed to serialise sum of product operator env.  Failed to serialise max size.");
@@ -244,11 +261,11 @@ namespace ttns
         // resize the working arrays.  We will resize these to the maximum possible array sizes
         try
         {
-            m_buf.reallocate(m_maxcapacity, m_operator_sum_nthreads*m_set_var_nthreads);
+            m_buf.reallocate(m_maxcapacity, m_opsum_nthreads*m_set_var_nthreads);
             m_buf.resize(1, m_maxsize);
-            fha = bond_action( m_operator_sum_nthreads, m_set_var_nthreads);
-            cel = site_action_leaf( m_operator_sum_nthreads, m_set_var_nthreads);
-            ceb = site_action_branch( m_operator_sum_nthreads, m_set_var_nthreads);
+            fha = bond_action( m_opsum_nthreads, m_set_var_nthreads);
+            cel = site_action_leaf( m_opsum_nthreads, m_set_var_nthreads);
+            ceb = site_action_branch( m_opsum_nthreads, m_set_var_nthreads);
         }
         catch (const std::exception &ex)
         {

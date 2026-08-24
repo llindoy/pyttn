@@ -42,7 +42,7 @@ namespace ttns
         ms_sop_env_node_data &operator=(ms_sop_env_node_data &&o) = default;
 
         template <typename hnode>
-        void initialise(const multiset_sttn_node_data<T> &h, const hnode &a)
+        void initialise(const multiset_sttn_node_data<T, backend_type> &h, const hnode &a)
         {
             m_data.clear();
             m_data.resize(h.size());
@@ -53,8 +53,8 @@ namespace ttns
                 {
                     size_t col = h[row][ci].col();
                     CALL_AND_RETHROW(m_data[row][ci].resize(h[row][ci].nterms()));
-                    CALL_AND_RETHROW(m_data[row][ci].reallocate_matrices(a(col).hrank(true) * a(col).hrank(true)));
-                    CALL_AND_RETHROW(m_data[row][ci].resize_matrices(a(col).hrank(), a(col).hrank()));
+                    CALL_AND_RETHROW(m_data[row][ci].reallocate_matrices(a(row).hrank(true) * a(col).hrank(true)));
+                    CALL_AND_RETHROW(m_data[row][ci].resize_matrices(a(row).hrank(), a(col).hrank()));
                     if (row != col)
                     {
                         m_data[row][ci].store_identity();
@@ -76,6 +76,12 @@ namespace ttns
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to copy assign operator term.");
             }
+        }
+
+        void resize_matrices(size_t row, size_t ci, size_type n, size_type m)
+        {
+            ASSERT(row < m_data.size() && ci < m_data[row].size(), "Index out of bounds.");
+            CALL_AND_RETHROW(m_data[row][ci].resize_matrices(n, m));
         }
 
         sop_env_node_data<T, B> &operator()(size_t i, size_t c)

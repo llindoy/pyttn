@@ -47,6 +47,7 @@ namespace python_bindings
         bind_all<bind_imul, NBO, sOP, sPOP, NBO, real_type>(cls);
         bind_add_sub_sop<real_type>(cls);
         bind_mul_div_sop<real_type>(cls);
+        bind_integer_pow(cls);
         bind_dtype<T>(cls);
         bind_utils(cls);
         bind_copyable(cls);
@@ -118,7 +119,7 @@ namespace python_bindings
             .def("__len__", &_SOP::nterms)
             .def("__iter__", [](_SOP &s){ return py::make_iterator(s.begin(), s.end()); }, py::keep_alive<0, 1>())
             .def("__setitem__", [](_SOP &self, size_t i, const sNBO<T> &v){ self[i] = v; })
-            .def("__getitem__", static_cast<sNBO<T> &(_SOP::*)(size_t)>(&_SOP::operator[]), py::return_value_policy::reference)
+            .def("__getitem__", static_cast<sNBO<T> &(_SOP::*)(size_t)>(&_SOP::operator[]), py::return_value_policy::reference, py::keep_alive<0, 1>())
             .def("__str__", [](const _SOP &o){std::ostringstream oss; oss << o; return oss.str(); });
                 
         BIND_RW_PROPERTY(cls, _SOP, std::string, label, nullptr);
@@ -135,6 +136,7 @@ namespace python_bindings
         bind_idiv<real_type>::apply(cls);
         bind_add_sub_sop<real_type>(cls);
         bind_mul_div_sop<real_type>(cls);
+        bind_integer_pow(cls);
         bind_dtype<T>(cls);
         bind_utils(cls);
         bind_copyable(cls);
@@ -165,13 +167,14 @@ void init_sSOP(py::module &m)
 
         python_bindings::bind_add_sub_sop<real_type>(cls);
         python_bindings::bind_mul_div_sop<real_type>(cls);
+        python_bindings::bind_integer_pow(cls);
         python_bindings::bind_todense<real_type>(cls);
         python_bindings::bind_utils(cls);
         python_bindings::bind_copyable(cls);
         python_bindings::bind_pickleable(cls);
 
         cls.doc() = R"mydelim(
-                    The single site operator used for the string operator handling functionality of pyTTN.  This class allows for definition of 
+                    The single site operator used for the string operator handling functionality of pyTTN.  This class allows for definition of
                     a string label for an operator and the mode that the operator acts upon. In addition to allowing for arbitrary string labels
                     with the combination of user defined operator dictionaries.  This code supports several automatic dictionaries depending on
                     the type of mode considered.  These are
@@ -279,6 +282,7 @@ void init_sSOP(py::module &m)
         python_bindings::bind_add_sub_sop<real_type>(cls);
         python_bindings::bind_mul_div_sop<real_type>(cls);
         python_bindings::bind_all<python_bindings::bind_imul, sPOP, sOP, sPOP>(cls);
+        python_bindings::bind_integer_pow(cls);
         python_bindings::bind_todense<real_type>(cls);
         python_bindings::bind_utils(cls);
         python_bindings::bind_copyable(cls);
@@ -377,13 +381,35 @@ void init_sSOP(py::module &m)
             .def("nset", &_msSOP::nset)
             .def("nterms", &_msSOP::nterms)
             .def("set", static_cast<void (_msSOP::*)(size_t, size_t, const sSOP<real_type> &)>(&_msSOP::set))
-            .def("__getitem__", [](_msSOP &i, std::pair<size_t, size_t> ind) -> sSOP<real_type> & { return i(std::get<0>(ind), std::get<1>(ind)); }, py::return_value_policy::reference)
+            .def("__getitem__", [](_msSOP &i, std::pair<size_t, size_t> ind) -> sSOP<real_type> & { return i(std::get<0>(ind), std::get<1>(ind)); }, py::return_value_policy::reference, py::keep_alive<0, 1>())
             .def("__setitem__", [](_msSOP &i, std::pair<size_t, size_t> ind, const sSOP<real_type> &o){ i(std::get<0>(ind), std::get<1>(ind)) = o; })
             .def_property("label", static_cast<const std::string &(_msSOP::*)() const>(&_msSOP::label), [](_msSOP &o, const std::string &i){ o.label() = i; })
-            .def("__str__", [](const _msSOP &o){std::ostringstream oss; oss << o; return oss.str(); });
+            .def("__str__", [](const _msSOP &o){std::ostringstream oss; oss << o; return oss.str(); })
+            .def("has_set_identity", &_msSOP::has_set_identity)
+            .def("__iadd__", [](_msSOP &o, const _msSOP &t) -> _msSOP & { o += t; return o; })
+            .def("compile", [](const _msSOP &self, py::object nmodes) -> multiset_SOP<real_type>
+                 {
+                     size_t n = nmodes.is_none() ? self.nmodes() : nmodes.cast<size_t>();
+                     multiset_SOP<real_type> result(self.nset(), n);
+                     for (const auto &kv : self)
+                     {
+                         SOP<real_type> s(n);
+                         s += kv.second;
+                         result.set(kv.first.first, kv.first.second, s);
+                     }
+                     // the set-identity component transfers through compilation
+                     if (self.has_set_identity())
+                     {
+                         result.set_identity_component() += self.set_identity_component();
+                     }
+                     return result;
+                 }, py::arg("nmodes") = py::none(),
+                 "Compile every populated block's sSOP into a SOP (raw indices, already physical "
+                 "- no site_map is needed since a multiset_sSOP has no label information of its "
+                 "own).");
 
         using namespace python_bindings;
-        bind_todense<real_type>(cls);
+        bind_multiset_todense<real_type>(cls);
         bind_dtype<real_type>(cls);
         bind_utils(cls);
         bind_copyable(cls);
@@ -403,13 +429,36 @@ void init_sSOP(py::module &m)
             .def("nset", &_msSOP::nset)
             .def("nterms", &_msSOP::nterms)
             .def("set", static_cast<void (_msSOP::*)(size_t, size_t, const sSOP<complex_type> &)>(&_msSOP::set))
-            .def("__getitem__", [](_msSOP &i, std::pair<size_t, size_t> ind) -> sSOP<complex_type> & { return i(std::get<0>(ind), std::get<1>(ind)); }, py::return_value_policy::reference)
+            .def("__getitem__", [](_msSOP &i, std::pair<size_t, size_t> ind) -> sSOP<complex_type> & { return i(std::get<0>(ind), std::get<1>(ind)); }, py::return_value_policy::reference, py::keep_alive<0, 1>())
             .def("__setitem__", [](_msSOP &i, std::pair<size_t, size_t> ind, const sSOP<complex_type> &o){ i(std::get<0>(ind), std::get<1>(ind)) = o; })
             .def_property("label", static_cast<const std::string &(_msSOP::*)() const>(&_msSOP::label), [](_msSOP &o, const std::string &i){ o.label() = i; })
-            .def("__str__", [](const _msSOP &o){std::ostringstream oss; oss << o; return oss.str(); });
+            .def("__str__", [](const _msSOP &o){std::ostringstream oss; oss << o; return oss.str(); })
+            .def("has_set_identity", &_msSOP::has_set_identity)
+            .def("__iadd__", [](_msSOP &o, const _msSOP &t) -> _msSOP & { o += t; return o; })
+            .def("__iadd__", [](_msSOP &o, const multiset_sSOP<real_type> &t) -> _msSOP & { o += t; return o; })
+            .def("compile", [](const _msSOP &self, py::object nmodes) -> multiset_SOP<complex_type>
+                 {
+                     size_t n = nmodes.is_none() ? self.nmodes() : nmodes.cast<size_t>();
+                     multiset_SOP<complex_type> result(self.nset(), n);
+                     for (const auto &kv : self)
+                     {
+                         SOP<complex_type> s(n);
+                         s += kv.second;
+                         result.set(kv.first.first, kv.first.second, s);
+                     }
+                     // the set-identity component transfers through compilation
+                     if (self.has_set_identity())
+                     {
+                         result.set_identity_component() += self.set_identity_component();
+                     }
+                     return result;
+                 }, py::arg("nmodes") = py::none(),
+                 "Compile every populated block's sSOP into a SOP (raw indices, already physical "
+                 "- no site_map is needed since a multiset_sSOP has no label information of its "
+                 "own).");
 
         using namespace python_bindings;
-        bind_todense<complex_type>(cls);
+        bind_multiset_todense<complex_type>(cls);
         bind_dtype<complex_type>(cls);
         bind_utils(cls);
         bind_copyable(cls);
@@ -419,5 +468,42 @@ void init_sSOP(py::module &m)
 
 void initialise_sSOP(py::module &m)
 {
+    {
+        using real_type = pyttn_real_type;
+        using complex_type = std::complex<real_type>;
+        using namespace ttns;
+        // symbolic set-identity: promotes single-set expressions to
+        // identity-only multiset objects (multiset_sSOP for string
+        // expressions, multiset_SOP for compiled SOP operands)
+        py::class_<set_identity>(m, "set_identity")
+            .def(py::init())
+            .def("__mul__", [](const set_identity &s, const sOP &o) { return s * o; })
+            .def("__rmul__", [](const set_identity &s, const sOP &o) { return o * s; })
+            .def("__mul__", [](const set_identity &s, const sPOP &o) { return s * o; })
+            .def("__rmul__", [](const set_identity &s, const sPOP &o) { return o * s; })
+            .def("__mul__", [](const set_identity &s, const sNBO<real_type> &o) { return s * o; })
+            .def("__rmul__", [](const set_identity &s, const sNBO<real_type> &o) { return o * s; })
+            .def("__mul__", [](const set_identity &s, const sNBO<complex_type> &o) { return s * o; })
+            .def("__rmul__", [](const set_identity &s, const sNBO<complex_type> &o) { return o * s; })
+            .def("__mul__", [](const set_identity &s, const sSOP<real_type> &o) { return s * o; })
+            .def("__rmul__", [](const set_identity &s, const sSOP<real_type> &o) { return o * s; })
+            .def("__mul__", [](const set_identity &s, const sSOP<complex_type> &o) { return s * o; })
+            .def("__rmul__", [](const set_identity &s, const sSOP<complex_type> &o) { return o * s; })
+            .def("__mul__", [](const set_identity &s, const SOP<real_type> &o) { return s * o; })
+            .def("__rmul__", [](const set_identity &s, const SOP<real_type> &o) { return o * s; })
+            .def("__mul__", [](const set_identity &s, const SOP<complex_type> &o) { return s * o; })
+            .def("__rmul__", [](const set_identity &s, const SOP<complex_type> &o) { return o * s; })
+            .def("__mul__", [](const set_identity &s, const real_type &o) { return s * o; })
+            .def("__rmul__", [](const set_identity &s, const real_type &o) { return o * s; })
+            .def("__mul__", [](const set_identity &s, const complex_type &o) { return s * o; })
+            .def("__rmul__", [](const set_identity &s, const complex_type &o) { return o * s; })
+            .doc() = "Symbolic identity on the set index.  Multiplying by a single-set string "
+                     "expression (sOP/sPOP/sNBO/sSOP, or a scalar) promotes it to an identity-only "
+                     "multiset_sSOP; multiplying by a compiled SOP promotes to an identity-only "
+                     "multiset_SOP.  Adding the result into a multiset operator places the terms in "
+                     "its set-identity component, which is compiled once with the compiled "
+                     "structure shared across all diagonal blocks.";
+    }
+
     init_sSOP<pyttn_real_type>(m);
 }

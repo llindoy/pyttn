@@ -84,12 +84,12 @@ void init_dmrg_onesite(py::module &m, const std::string &label)
     // const utils::eigenvalue_target& mode() const{return m_eigensolver.mode();}
 }
 
-template <typename T, template <typename, typename> class ttn_class, typename backend>
-void init_dmrg_adaptive(py::module &m, const std::string &label)
+template <typename T, template <typename, typename> class ttn_class, typename backend, template <typename, typename, template <typename, typename> class> class Alg_t>
+void init_dmrg_adaptive_generic(py::module &m, const std::string &label)
 {
     using namespace ttns;
 
-    using admrg = _adaptive_one_site_dmrg<T, backend, ttn_class>;
+    using admrg = Alg_t<T, backend, ttn_class>;
     using _ttn = ttn_class<T, backend>;
     using _sop = typename admrg::env_type;
 
@@ -118,12 +118,96 @@ void init_dmrg_adaptive(py::module &m, const std::string &label)
     BIND_RW_PROPERTY(cls, admrg, bool, eval_but_dont_apply, "A flag to set whether to evaluate the metric for subspace expansion but not to apply the results. This should only be used for timing executation of the subspace expansion scheme.");
     BIND_RW_PROPERTY(cls, admrg, size_type, minimum_unoccupied, "The minimum number of unoccupied variables required at each subspace expansion step.  If fewer are detected, additional vectors will be added to reach this limit.");
     BIND_RW_PROPERTY(cls, admrg, size_type, maximum_bond_dimension, "The maximum bond dimension we can expand to through a subspace expansion step.");
+    BIND_RW_PROPERTY(cls, admrg, orthogonality::truncation_mode, truncation_mode, "The convention used for the subspace-expansion spawning criteria: truncation_mode.singular_values_truncation (the default) compares c*sqrt(lambda_s) against spawning_threshold/unoccupied_threshold; truncation_mode.weight_truncation compares c^2*lambda_s directly.");
 
     bind_dtype<T>(cls);
     bind_copyable(cls);
     bind_pickleable(cls);
-    // orthogonality::truncation_mode& truncation_mode() {return m_ss_expand.truncation_mode();}
-    // const orthogonality::truncation_mode& truncation_mode() const {return m_ss_expand.truncation_mode();}
+}
+
+template <typename T, template <typename, typename> class ttn_class, typename backend>
+void init_dmrg_adaptive(py::module &m, const std::string &label)
+{
+    using namespace ttns;
+    init_dmrg_adaptive_generic<T, ttn_class, backend, _adaptive_one_site_dmrg>(m, label);
+}
+
+template <typename T, template <typename, typename> class ttn_class, typename backend>
+void init_dmrg_adaptive_diagonal(py::module &m, const std::string &label)
+{
+    using namespace ttns;
+    init_dmrg_adaptive_generic<T, ttn_class, backend, _adaptive_one_site_dmrg_diagonal>(m, label);
 }
 
 #endif
+
+template <typename T, template <typename, typename> class ttn_class, typename backend>
+void init_shift_invert_dmrg_onesite(py::module &m, const std::string &label)
+{
+    using namespace ttns;
+
+    using sidmrg = _one_site_shift_invert_dmrg<T, backend, ttn_class>;
+    using _ttn = ttn_class<T, backend>;
+    using _sop = typename sidmrg::env_type;
+
+    using size_type = typename sidmrg::size_type;
+    using real_type = typename linalg::get_real_type<T>::type;
+
+    auto cls = py::class_<sidmrg>(m, label.c_str());
+
+    using namespace python_bindings;
+    bind_dmrg_fixed_chi(cls, std::string("shift-invert DMRG"));
+    bind_sweeping_common<backend>(cls, std::string("shift-invert DMRG"));
+    cls.def("E", [](const sidmrg &o){ return T(o.E()); }, "Returns the eigenvalue estimate of the targeted interior eigenstate at the last sweep.");
+
+    BIND_RW_PROPERTY(cls, sidmrg, size_type, restarts, "The number of restarts to use in the krylov subspace eigensolver.");
+    BIND_RW_PROPERTY(cls, sidmrg, real_type, eigensolver_tol, "The absolute tolerance of the krylov subspace eigensolver.");
+    BIND_RW_PROPERTY(cls, sidmrg, real_type, eigensolver_reltol, "The relative tolerance of the krylov subspace eigensolver.");
+    BIND_RW_PROPERTY(cls, sidmrg, T, shift, "The spectral shift: each local solve targets the eigenvalue of the effective operator nearest to -shift.");
+    BIND_RW_PROPERTY(cls, sidmrg, real_type, linear_solver_tol, "The residual tolerance of the BiCGSTAB(l) linear solver used to apply the shifted inverse.");
+    BIND_RW_PROPERTY(cls, sidmrg, size_t, linear_solver_max_iter, "The maximum number of BiCGSTAB(l) iterations per shifted-inverse application.");
+    BIND_RW_PROPERTY(cls, sidmrg, bool, require_converged_solves, "Whether an unconverged linear solve raises an error (True) or its best iterate is used (False).");
+
+    bind_dtype<T>(cls);
+    bind_copyable(cls);
+    bind_pickleable(cls);
+}
+
+template <typename T, template <typename, typename> class ttn_class, typename backend>
+void init_shift_invert_dmrg_adaptive(py::module &m, const std::string &label)
+{
+    using namespace ttns;
+
+    using sidmrg = _adaptive_one_site_shift_invert_dmrg<T, backend, ttn_class>;
+    using _ttn = ttn_class<T, backend>;
+    using _sop = typename sidmrg::env_type;
+
+    using size_type = typename sidmrg::size_type;
+    using real_type = typename linalg::get_real_type<T>::type;
+
+    auto cls = py::class_<sidmrg>(m, label.c_str());
+
+    using namespace python_bindings;
+    bind_dmrg_adaptive_chi(cls, std::string("adaptive shift-invert DMRG"));
+    bind_sweeping_common<backend>(cls, std::string("adaptive shift-invert DMRG"));
+    cls.def("neigenvalues", &sidmrg::neigenvalues, "Returns the number of eigenvalues that will be evaluated through the subspace expansion step.");
+    cls.def("E", [](const sidmrg &o){ return T(o.E()); }, "Returns the eigenvalue estimate of the targeted interior eigenstate at the last sweep.");
+
+    BIND_RW_PROPERTY(cls, sidmrg, size_type, restarts, "The number of restarts to use in the krylov subspace eigensolver.");
+    BIND_RW_PROPERTY(cls, sidmrg, real_type, eigensolver_tol, "The absolute tolerance of the krylov subspace eigensolver.");
+    BIND_RW_PROPERTY(cls, sidmrg, real_type, eigensolver_reltol, "The relative tolerance of the krylov subspace eigensolver.");
+    BIND_RW_PROPERTY(cls, sidmrg, T, shift, "The spectral shift: each local solve targets the eigenvalue of the effective operator nearest to -shift.");
+    BIND_RW_PROPERTY(cls, sidmrg, real_type, linear_solver_tol, "The residual tolerance of the BiCGSTAB(l) linear solver used to apply the shifted inverse.");
+    BIND_RW_PROPERTY(cls, sidmrg, size_t, linear_solver_max_iter, "The maximum number of BiCGSTAB(l) iterations per shifted-inverse application.");
+    BIND_RW_PROPERTY(cls, sidmrg, bool, require_converged_solves, "Whether an unconverged linear solve raises an error (True) or its best iterate is used (False).");
+    BIND_RW_PROPERTY(cls, sidmrg, real_type, subspace_eigensolver_tol, "The absolute tolerance of the krylov subspace eigensolver used for subspace expansion.");
+    BIND_RW_PROPERTY(cls, sidmrg, real_type, subspace_eigensolver_reltol, "The relative tolerance of the krylov subspace eigensolver used for subspace expansion.");
+    BIND_RW_PROPERTY(cls, sidmrg, real_type, spawning_threshold, "The singular value threshold variable used to determine whether or not to spawn a new basis vector.");
+    BIND_RW_PROPERTY(cls, sidmrg, real_type, unoccupied_threshold, "The variable used to determine whether or not to spawn a new basis vector based on the variables being occupied.");
+    BIND_RW_PROPERTY(cls, sidmrg, real_type, subspace_weighting_factor, "A coefficient used to weight the importance of the second order contributions.");
+    BIND_RW_PROPERTY(cls, sidmrg, size_type, minimum_unoccupied, "The minimum number of unoccupied functions to be included following the subspace expansion.");
+
+    bind_dtype<T>(cls);
+    bind_copyable(cls);
+    bind_pickleable(cls);
+}

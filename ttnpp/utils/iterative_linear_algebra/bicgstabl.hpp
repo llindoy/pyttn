@@ -34,9 +34,7 @@
 namespace utils
 {
 
-    template <typename T,
-              template <typename, typename> class PCtype = preconditioner::identity,
-              typename backend = linalg::blas_backend>
+    template <typename T, template <typename, typename> class PCtype = preconditioner::identity, typename backend = linalg::blas_backend>
     class bicgstabl
     {
         using backend_type = backend;
@@ -44,9 +42,7 @@ namespace utils
         using real_type = typename linalg::get_real_type<T>::type;
 
     protected:
-        static_assert(std::is_base_of<preconditioner::preconditioner<T, backend>,
-                                      PCtype<T, backend>>::value,
-                      "Invalid preconditioner");
+        static_assert(std::is_base_of<preconditioner::preconditioner<T, backend>, PCtype<T, backend>>::value, "Invalid preconditioner");
         PCtype<T, backend> _pc;
 
         size_t _L;
@@ -72,11 +68,7 @@ namespace utils
         bicgstabl(size_t L, size_t N) { resize(L, N); }
 
         template <typename... Args>
-        bicgstabl(size_t L, size_t N, Args &&...args)
-            : _pc(std::forward<Args>(args)...)
-        {
-            resize(L, N);
-        }
+        bicgstabl(size_t L, size_t N, Args &&...args) : _pc(std::forward<Args>(args)...){resize(L, N);}
 
         bicgstabl(const bicgstabl &o) = default;
         bicgstabl(bicgstabl &&o) = default;
@@ -152,36 +144,24 @@ namespace utils
             try
             {
                 ASSERT(b.size() == x.size(), "Failed to allocate vector.");
-                if (_rtilde.size() != b.size())
-                {
-                    CALL_AND_HANDLE(this->resize(this->_L, x.size()),
-                                    "Failed to resize bicgstabl object.");
-                }
+                if (_rtilde.size() != b.size()){CALL_AND_HANDLE(this->resize(this->_L, x.size()),"Failed to resize bicgstabl object.");}
 
-                if (m_residues.size() != _max_iter)
-                {
-                    m_residues.resize(_max_iter);
-                }
+                if (m_residues.size() != _max_iter){ m_residues.resize(_max_iter);}
 
                 auto a2p = _r[0].reinterpret_shape(x.shape());
                 auto rrtilde = _rtilde.reinterpret_shape(x.shape());
-                CALL_AND_HANDLE(compute_action(x, a2p, std::forward<Args>(args)...),
-                                "Failed to compute the partial krylov subspace.  Failed "
-                                "to evaluate action on vector.");
-                // r[0] = a2;
+                CALL_AND_HANDLE(compute_action(x, a2p, std::forward<Args>(args)...), "Failed to compute the partial krylov subspace.  Failed " "to evaluate action on vector.");
 
                 CALL_AND_HANDLE(rrtilde = b - a2p, "Failed to compute rtilde");
                 CALL_AND_HANDLE(_pc.apply(_rtilde), "Failed to apply preconditioner.");
                 _r[0] = _rtilde;
 
-                real_type bnrm =
-                    std::sqrt(std::real(linalg::dot_product(linalg::conj(b), b)));
+                real_type bnrm = std::sqrt(std::real(linalg::dot_product(linalg::conj(b), b)));
                 if (bnrm == 0)
                     bnrm = 1.0;
 
                 // normalise rtilde
-                real_type normfac = 1.0 / sqrt(std::real(linalg::dot_product(
-                                              linalg::conj(_rtilde), _rtilde)));
+                real_type normfac = 1.0 / sqrt(std::real(linalg::dot_product(linalg::conj(_rtilde), _rtilde)));
                 _rtilde *= normfac;
 
                 // setup the initial values required before we start the iteration
@@ -196,19 +176,14 @@ namespace utils
 
                 // we keep iterating until the solution is converged, we have run into an
                 // error or we have reached the maximum number of iterations
-                while (std::sqrt(std::real(
-                           linalg::dot_product(linalg::conj(_r[0]), _r[0]))) > _tol &&
-                       iter < _max_iter && !broken_down)
+                while (std::sqrt(std::real(linalg::dot_product(linalg::conj(_r[0]), _r[0]))) > _tol && iter < _max_iter && !broken_down)
                 {
-                    m_residues[iter] = std::sqrt(
-                        std::real(linalg::dot_product(linalg::conj(_r[0]), _r[0])));
-                    rho = -omega * rho; // update the value of rho used to compute the BiCG
-                                        // coefficients
+                    m_residues[iter] = std::sqrt(std::real(linalg::dot_product(linalg::conj(_r[0]), _r[0])));
+                    rho = -omega * rho; 
 
                     // Perform the BiCG part of the iteration
                     for (size_t j = 0; j < L; ++j)
                     {
-
                         // update the BiCG coefficients
                         T rho1 = linalg::dot_product(linalg::conj(_rtilde), _r[j]);
                         T beta = alpha * rho1 / rho;
@@ -223,10 +198,7 @@ namespace utils
                         auto ruj = _u[j].reinterpret_shape(x.shape());
                         auto rujp = _u[j + 1].reinterpret_shape(x.shape());
 
-                        CALL_AND_HANDLE(
-                            compute_action(ruj, rujp, std::forward<Args>(args)...),
-                            "Failed to compute the partial krylov subspace.  Failed to "
-                            "evaluate action on vector.");
+                        CALL_AND_HANDLE(compute_action(ruj, rujp, std::forward<Args>(args)...),"Failed to compute the partial krylov subspace.  Failed to ""evaluate action on vector.");
                         CALL_AND_HANDLE(_pc.apply(rujp), "Failed to apply preconditioner.");
 
                         T temp = linalg::dot_product(linalg::conj(_rtilde), _u[j + 1]);
@@ -235,46 +207,35 @@ namespace utils
                         if (std::fabs(temp) <= bd_err_tol)
                         {
                             broken_down = true;
-                            std::cerr << "Warning: bicgstab(l) reached break down condition."
-                                      << std::endl;
+                            std::cerr << "Warning: bicgstab(l) reached break down condition." << std::endl;
                             return false;
                         }
 
                         alpha = rho / temp;
 
                         // update the residues
-                        for (size_t i = 0; i <= j; ++i)
-                        {
-                            _r[i] -= alpha * _u[i + 1];
-                        }
+                        for (size_t i = 0; i <= j; ++i){ _r[i] -= alpha * _u[i + 1]; }
 
                         auto rrj = _r[j].reinterpret_shape(x.shape());
                         auto rrjp = _r[j + 1].reinterpret_shape(x.shape());
 
-                        CALL_AND_HANDLE(
-                            compute_action(rrj, rrjp, std::forward<Args>(args)...),
-                            "Failed to compute the partial krylov subspace.  Failed to "
-                            "evaluate action on vector.");
+                        CALL_AND_HANDLE(compute_action(rrj, rrjp, std::forward<Args>(args)...),"Failed to compute the partial krylov subspace.  Failed to ""evaluate action on vector.");
                         CALL_AND_HANDLE(_pc.apply(rrjp), "Failed to apply preconditioner.");
 
                         x += alpha * _u[0];
                     }
 
-                    // Perform the MR part of the iteration.  Compute the minimum residue
-                    // polynomial. start by performing a modified gram-schmidt
-                    // orthogonalisation
+                    // Perform the MR part of the iteration.  Compute the minimum residue polynomial. start by performing a modified gram-schmidt orthogonalisation
                     for (size_t j = 1; j <= L; ++j)
                     {
                         for (size_t i = 1; i < j; ++i)
                         {
                             T tv = linalg::dot_product(linalg::conj(_r[i]), _r[j]) / _sigma[i];
-                            _tau(j - 1, i - 1) = tv; // form the transpose of the tau operator
-                                                     // here so that it is easier to use later
+                            _tau(j - 1, i - 1) = tv; 
                             _r[j] -= tv * _r[i];
                         }
                         _sigma[j] = linalg::dot_product(linalg::conj(_r[j]), _r[j]);
-                        _gammap[j] =
-                            linalg::dot_product(linalg::conj(_r[j]), _r[0]) / _sigma[j];
+                        _gammap[j] = linalg::dot_product(linalg::conj(_r[j]), _r[0]) / _sigma[j];
                     }
 
                     // compute _gamma = T^{-1}_gammap
@@ -314,47 +275,35 @@ namespace utils
                 }
 
                 m_residues.resize(iter);
-                // return whether or not this converged or reached the maximum iteration
-                // number
+                // return whether or not this converged or reached the maximum iteration number
                 return (iter < _max_iter && !broken_down);
             }
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to solve linear system of equations using "
-                                "bicgstab(l) algorithm.");
+                RAISE_EXCEPTION("Failed to solve linear system of equations using bicgstab(l) algorithm.");
             }
         }
 
     protected:
         // action of a matrix on a vector
         template <typename vec_type, typename mat_type, typename res_type>
-        typename std::enable_if<linalg::is_dense_tensor<vec_type>::value &&
-                                    linalg::is_linalg_object<mat_type>::value,
-                                void>::type
+        typename std::enable_if<linalg::is_dense_tensor<vec_type>::value && linalg::is_linalg_object<mat_type>::value, void>::type
         compute_action(const vec_type &vec, res_type &r, const mat_type &mat)
         {
             CALL_AND_RETHROW(r = mat * vec);
         }
 
-        template <typename vtype, typename vec_type, typename mat_type,
-                  typename res_type>
-        typename std::enable_if<linalg::is_number<vtype>::value &&
-                                    linalg::is_dense_tensor<vec_type>::value &&
-                                    linalg::is_linalg_object<mat_type>::value,
-                                void>::type
-        compute_action(const vec_type &vec, res_type &r, const vtype &v,
-                       const mat_type &mat)
+        template <typename vtype, typename vec_type, typename mat_type, typename res_type>
+        typename std::enable_if<linalg::is_number<vtype>::value && linalg::is_dense_tensor<vec_type>::value && linalg::is_linalg_object<mat_type>::value, void>::type
+        compute_action(const vec_type &vec, res_type &r, const vtype &v, const mat_type &mat)
         {
             CALL_AND_RETHROW(r = v * mat * vec);
         }
 
         // action of a function on a vector
-        template <typename vec_type, typename res_type, typename Func,
-                  typename... Args>
-        typename std::enable_if<linalg::is_dense_tensor<vec_type>::value &&
-                                    !linalg::is_linalg_object<Func>::value,
-                                void>::type
+        template <typename vec_type, typename res_type, typename Func, typename... Args>
+        typename std::enable_if<linalg::is_dense_tensor<vec_type>::value && !linalg::is_linalg_object<Func>::value, void>::type
         compute_action(const vec_type &vec, res_type &r, Func &&f, Args &&...args)
         {
             CALL_AND_RETHROW(f(vec, std::forward<Args>(args)..., r))

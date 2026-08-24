@@ -260,7 +260,7 @@ def p3ht_pcbm_single_set(topo, capacity, mode_dims, tmax=200, dt=0.25, adaptive=
 
     # perform the remaining dynamics steps
     for i in range(1, nsteps):
-        print(i, nsteps)
+        print(i, nsteps, A.maximum_bond_dimension())
         sys.stdout.flush()
         sweep.step(A, h)
 
@@ -277,9 +277,7 @@ def p3ht_pcbm_single_set(topo, capacity, mode_dims, tmax=200, dt=0.25, adaptive=
     output_results(ofname, timepoints, res, maxchi, (t2 - t1))
 
 
-def p3ht_pcbm_multiset(topo, mode_dims, tmax=200, dt=0.25, ofname="p3ht_pcbm.h5", output_skip=1):
-
-
+def p3ht_pcbm_multiset(topo, capacity, mode_dims, tmax=200, dt=0.25, ofname="p3ht_pcbm.h5", output_skip=1, adaptive=True, spawning_threshold=1e-6, unoccupied_threshold=1e-4, nunoccupied=0,):
     """Function for performing the dynamics of the multiset p3ht_pcbm model"""
     nsteps = int(tmax / (dt)) + 1
     Nmodes = len(mode_dims)
@@ -293,7 +291,7 @@ def p3ht_pcbm_multiset(topo, mode_dims, tmax=200, dt=0.25, ofname="p3ht_pcbm.h5"
     H = multiset_hamiltonian()
 
     # set up the wavefunction for simulating the dynamics
-    A = ms_ttn(26, topo, dtype=np.complex128)
+    A = ms_ttn(26, topo, capacity, dtype=np.complex128)
     state = [[0 for i in range(Nmodes)] for j in range(26)]
     coeff = np.zeros(26, dtype=np.float64)
     coeff[0] = 1
@@ -306,7 +304,21 @@ def p3ht_pcbm_multiset(topo, mode_dims, tmax=200, dt=0.25, ofname="p3ht_pcbm.h5"
     h = ms_sop_operator(H, A, sysinf)
 
     # setup the evolution object
-    sweep = tdvp(A, h, krylov_dim=12)
+    sweep = None
+    if adaptive:
+        sweep = tdvp(
+            A,
+            h,
+            krylov_dim=12,
+            expansion="subspace",
+            subspace_krylov_dim=12,
+            subspace_neigs=6,
+        )
+        sweep.spawning_threshold = spawning_threshold
+        sweep.unoccupied_threshold = unoccupied_threshold
+        sweep.minimum_unoccupied = nunoccupied
+    else:
+        sweep = tdvp(A, h, krylov_dim=12)
     sweep.expmv_tol = 1e-10
     sweep.dt = dt
     sweep.coefficient = -1.0j
@@ -334,7 +346,7 @@ def p3ht_pcbm_multiset(topo, mode_dims, tmax=200, dt=0.25, ofname="p3ht_pcbm.h5"
 
     # perform the remaining dynamics steps
     for i in range(1, nsteps):
-        print(i, nsteps)
+        print(i, nsteps, A.maximum_bond_dimension(), A.bond_dimensions())
         sys.stdout.flush()
         sweep.step(A, h)
 
@@ -405,23 +417,30 @@ def p3ht_pcbm_dynamics(
         local_dims_initial = local_dims_initial[1:]
 
         if ansatz == "mps":
-            chi0 = min(16, chi1)
+            chi0 = min(2, chi1)
 
             topo = ntreeBuilder.mps_tree(mode_dims, chi0, local_dims_initial)
+            capacity = ntreeBuilder.mps_tree(mode_dims, chi1, local_dims_initial)
 
         elif ansatz == "ttn":
-            chi0 = min(chi1, 16)
+            chi0 = min(chi1, 2)
             chi0 = min(chi0, chi2)
 
             topo = build_ttn_tree(
                 mode_dims, chi0, chi0, local_dims_initial, use_multiset=True
+            )
+            capacity = build_ttn_tree(
+                mode_dims, chi1, chi2, local_dims_initial, use_multiset=True
             )
         else:
             raise RuntimeError(
                 'Ansatz argument not recognized.  Valid options are "mps" or"ttn"'
             )
         p3ht_pcbm_multiset(
-            topo, mode_dims, tmax=tmax, dt=dt, ofname=ofname, output_skip=output_skip
+            topo, capacity, mode_dims, tmax=tmax, dt=dt, ofname=ofname, output_skip=output_skip, adaptive=adaptive,
+            spawning_threshold=spawning_threshold,
+            unoccupied_threshold=unoccupied_threshold,
+            nunoccupied=nunoccupied,
         )
 
 if __name__ == "__main__":
@@ -435,9 +454,9 @@ if __name__ == "__main__":
 
     # subspace expansion parameters
     parser.add_argument("--adaptive", action="store_true")
-    parser.add_argument("--nunoccupied", type=int, default=0)
-    parser.add_argument("--spawning_threshold", type=float, default=1e-6)
-    parser.add_argument("--unoccupied_threshold", type=float, default=1e-4)
+    parser.add_argument("--nunoccupied", type=int, default=1)
+    parser.add_argument("--spawning_threshold", type=float, default=1e-3)
+    parser.add_argument("--unoccupied_threshold", type=float, default=1e-3)
 
     parser.add_argument("--fname", type=str, default="p3ht_pcbm.h5")
 

@@ -342,6 +342,35 @@ namespace ttns
                 }
             }
 
+            // The isometry X minimising ||A - X||_F 
+            template <typename Atype, typename Xtype>
+            void nearest_isometry(const Atype &A, Xtype &X)
+            {
+#ifdef TRACE_LOG
+                logging::trace("computing nearest isometry to tensor.");
+#endif
+                try
+                {
+                    CALL_AND_HANDLE(m_s.resize(A.shape(1), A.shape(1)), "Failed to resize S matrix.");
+                    CALL_AND_HANDLE(m_temp2.resize(A.shape(0), A.shape(1)), "Failed to resize U matrix.");
+                    CALL_AND_HANDLE(m_temp.resize(A.shape(1), A.shape(1)), "Failed to resize temporary Vh matrix.");
+                    CALL_AND_HANDLE(m_svd(A, m_s, m_temp2, m_temp, A.shape(0) < A.shape(1)), "Failed when evaluating the decomposition.");
+
+                    CALL_AND_HANDLE(X.resize(A.shape(0), A.shape(1)), "Failed to resize output isometry matrix.");
+                    CALL_AND_HANDLE(X = m_temp2 * m_temp, "Failed to compute nearest isometry as U*Vh.");
+                }
+                catch (const common::invalid_value &ex)
+                {
+                    logging::error(ex.what());
+                    RAISE_NUMERIC("computing the nearest isometry.");
+                }
+                catch (const std::exception &ex)
+                {
+                    logging::error(ex.what());
+                    RAISE_EXCEPTION("Failed to compute the nearest isometry.");
+                }
+            }
+
         protected:
             template <typename Atype, typename Utype, typename Stype>
             void pad_buffer(const Atype &A, Utype &U, Stype &S, size_type bond_dimension)

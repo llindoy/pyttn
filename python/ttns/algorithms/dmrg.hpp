@@ -20,6 +20,7 @@
 #include <ttns_lib/ttn/ttn.hpp>
 #include <ttns_lib/ttn/ms_ttn.hpp>
 #include <ttns_lib/sweeping_algorithm/dmrg.hpp>
+#include <ttns_lib/sweeping_algorithm/shift_invert_dmrg.hpp>
 
 #include <pybind11/operators.h>
 #include <pybind11/stl.h>
@@ -32,15 +33,18 @@
 namespace py = pybind11;
 
 void initialise_dmrg_onesite_ttn(py::module &m);
+void initialise_shift_invert_dmrg_ttn(py::module &m);
 void initialise_dmrg_adaptive_ttn(py::module &m);
 
 void initialise_dmrg_onesite_msttn(py::module &m);
+void initialise_dmrg_adaptive_msttn(py::module &m);
 
 #ifdef PYTTN_BUILD_CUDA
 void initialise_dmrg_onesite_ttn_cuda(py::module &m);
 void initialise_dmrg_adaptive_ttn_cuda(py::module &m);
 
 void initialise_dmrg_onesite_msttn_cuda(py::module &m);
+void initialise_dmrg_adaptive_msttn_cuda(py::module &m);
 #endif
 
 

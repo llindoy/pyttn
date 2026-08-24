@@ -145,13 +145,13 @@ class lCSOP:
         new_sop = SOP(nmodes)
 
         opdict = self._expr.get_operator_dictionary()
-        for term, coeff in self._expr:
+        for term, _coeff in self._expr:
             # convert prodOP to sPOP (C++)
 
             pop = term.as_sPOP(opdict)
 
             new_nbo = sNBO()
-            new_nbo.coeff = coeff
+            new_nbo.coeff = _coeff
 
             for op in pop:
                 idx = op.mode

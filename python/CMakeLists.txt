@@ -1,10 +1,18 @@
 include(CheckIPOSupported)
 
-# Default CUDA architecture if not set
+# Default CUDA architecture if not set - see the top-level CMakeLists.txt's identical comment:
+# "native" (CMake >=3.24) auto-detects the locally present GPU rather than building device code
+# for a hardcoded multi-arch list (which takes nvcc roughly N times as long). Pass an explicit
+# -DCMAKE_CUDA_ARCHITECTURES=75;80;86 (or any subset) to build a portable wheel for multiple/absent
+# GPUs instead.
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
-    # Safe defaults for Turing/ Ampere GPUs
-    set(CMAKE_CUDA_ARCHITECTURES 75 80 86 CACHE STRING "CUDA architectures to build for" FORCE)
-    message(STATUS "CMAKE_CUDA_ARCHITECTURES was not set. Defaulting to: ${CMAKE_CUDA_ARCHITECTURES}")
+    if(CMAKE_VERSION VERSION_LESS 3.24)
+        set(CMAKE_CUDA_ARCHITECTURES 75 80 86 CACHE STRING "CUDA architectures to build for" FORCE)
+        message(STATUS "CMAKE_CUDA_ARCHITECTURES was not set and CMake <3.24 (no \"native\" support). Defaulting to: ${CMAKE_CUDA_ARCHITECTURES}")
+    else()
+        set(CMAKE_CUDA_ARCHITECTURES native CACHE STRING "CUDA architectures to build for" FORCE)
+        message(STATUS "CMAKE_CUDA_ARCHITECTURES was not set. Defaulting to: ${CMAKE_CUDA_ARCHITECTURES} (auto-detected from the local GPU)")
+    endif()
 endif()
 
 
@@ -17,11 +25,15 @@ if(NOT USE_CUDA)
         ttns/sop/operator_dictionary.cpp ttns/sop/liouville_space.cpp ttns/sop/symbolic_transpose.cpp
         #ttns/sop/state.cpp 
         ttns/sop/toDense.cpp
-        ttns/ttn/ntree.cpp ttns/ttn/ttn.cpp ttns/ttn/ms_ttn.cpp
+        ttns/ttn/ntree.cpp ttns/ttn/ttn.cpp ttns/ttn/ms_ttn.cpp ttns/ttn/ttnAlgebra/ttnExpression.cpp
         ttns/observables/matrix_element.cpp ttns/observables/rdm.cpp ttns/observables/ttndo_trace.cpp
         ttns/operators/siteOperators.cpp ttns/operators/product_operator.cpp ttns/operators/sop_operator.cpp ttns/operators/Op.cpp
-        ttns/algorithms/dmrg_onesite_ttn.cpp  ttns/algorithms/dmrg_adapt_ttn.cpp  ttns/algorithms/dmrg_onesite_msttn.cpp
-        ttns/algorithms/tdvp_onesite_ttn.cpp  ttns/algorithms/tdvp_adapt_ttn.cpp  ttns/algorithms/tdvp_onesite_msttn.cpp
+        ttns/operators/ttn_to_sop_ttn.cpp
+        ttns/algorithms/dmrg_onesite_ttn.cpp ttns/algorithms/dmrg_shift_invert_ttn.cpp  ttns/algorithms/dmrg_adapt_ttn.cpp  ttns/algorithms/dmrg_onesite_msttn.cpp  ttns/algorithms/dmrg_adapt_msttn.cpp
+        ttns/algorithms/tdvp_onesite_ttn.cpp  ttns/algorithms/tdvp_adapt_ttn.cpp  ttns/algorithms/tdvp_onesite_msttn.cpp  ttns/algorithms/tdvp_adapt_msttn.cpp
+        ttns/algorithms/als_onesite_ttn.cpp
+        ttns/algorithms/bond_capacity_probe_ttn.cpp  ttns/algorithms/bond_capacity_probe_msttn.cpp
+        ttns/algorithms/tci_ttn.cpp
     )
 else()
     add_compile_definitions(PYTTN_BUILD_CUDA)
@@ -43,11 +55,13 @@ else()
         cuda/ttns/sop/liouville_space.cu cuda/ttns/sop/symbolic_transpose.cu
         #ttns/sop/state.cpp 
         ttns/sop/toDense.cpp
-        ttns/ttn/ntree.cpp cuda/ttns/ttn/ttn.cu cuda/ttns/ttn/ms_ttn.cu
+        ttns/ttn/ntree.cpp cuda/ttns/ttn/ttn.cu cuda/ttns/ttn/ms_ttn.cu cuda/ttns/ttn/ttnAlgebra/ttnExpression.cu
         cuda/ttns/observables/matrix_element.cu cuda/ttns/observables/rdm.cu cuda/ttns/observables/ttndo_trace.cu
         cuda/ttns/operators/siteOperators.cu cuda/ttns/operators/product_operator.cu cuda/ttns/operators/sop_operator.cu cuda/ttns/operators/Op.cu
-        cuda/ttns/algorithms/dmrg_onesite_ttn.cu  cuda/ttns/algorithms/dmrg_adapt_ttn.cu  cuda/ttns/algorithms/dmrg_onesite_msttn.cu
-        cuda/ttns/algorithms/tdvp_onesite_ttn.cu  cuda/ttns/algorithms/tdvp_adapt_ttn.cu  cuda/ttns/algorithms/tdvp_onesite_msttn.cu
+        cuda/ttns/algorithms/dmrg_onesite_ttn.cu  cuda/ttns/algorithms/dmrg_adapt_ttn.cu  cuda/ttns/algorithms/dmrg_onesite_msttn.cu  cuda/ttns/algorithms/dmrg_adapt_msttn.cu
+        cuda/ttns/algorithms/tdvp_onesite_ttn.cu  cuda/ttns/algorithms/tdvp_adapt_ttn.cu  cuda/ttns/algorithms/tdvp_onesite_msttn.cu  cuda/ttns/algorithms/tdvp_adapt_msttn.cu
+        cuda/ttns/algorithms/als_onesite_ttn.cu
+        cuda/ttns/algorithms/bond_capacity_probe_ttn.cu  cuda/ttns/algorithms/bond_capacity_probe_msttn.cu
 
         ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu
 
@@ -79,7 +93,7 @@ target_include_directories(ttnpp PUBLIC ${SPDLOG_INCLUDE_DIRS})
 endif()
 
 # Include directories
-target_link_libraries(ttnpp PUBLIC pybind11::module ${LINALG_LIBS})
+target_link_libraries(ttnpp PUBLIC ttnpp_core pybind11::module ${LINALG_LIBS})
 
 if(USE_CUDA)
 # Include directories

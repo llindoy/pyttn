@@ -1,4 +1,16 @@
 cmake_minimum_required(VERSION 3.18)
+
+# Use ccache to speed up rebuilds if it's available on this machine - purely
+# a local build-speed optimisation, inert (and harmless) if ccache isn't
+# installed.  Must be set before project()/enable_language() so it applies
+# to CXX, C and CUDA compiles alike.
+find_program(CCACHE_PROGRAM ccache)
+if(CCACHE_PROGRAM)
+    set(CMAKE_C_COMPILER_LAUNCHER "${CCACHE_PROGRAM}" CACHE STRING "" FORCE)
+    set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_PROGRAM}" CACHE STRING "" FORCE)
+    set(CMAKE_CUDA_COMPILER_LAUNCHER "${CCACHE_PROGRAM}" CACHE STRING "" FORCE)
+endif()
+
 project(ttnpp_project LANGUAGES CXX)
 
 # -------------------- Install Location -----------
@@ -202,10 +214,20 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 # -------------------- CUDA --------------------
 if(USE_CUDA)
-    # Set default CUDA architectures if not defined
+    # Default to auto-detecting the locally present GPU's compute capability ("native", CMake
+    # >=3.24) rather than building device code for a hardcoded list of architectures - a full
+    # multi-arch build takes nvcc roughly N times as long as a single-arch one. This only changes
+    # the *default*; pass an explicit -DCMAKE_CUDA_ARCHITECTURES=75;80;86 (or any subset) to build
+    # a portable wheel for multiple/absent GPUs (e.g. CI runners with no GPU visible at configure
+    # time, where "native" cannot detect anything).
     if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
-        set(CMAKE_CUDA_ARCHITECTURES 75 80 86 CACHE STRING "CUDA architectures to build for" FORCE)
-        message(STATUS "CMAKE_CUDA_ARCHITECTURES not set. Defaulting to: ${CMAKE_CUDA_ARCHITECTURES}")
+        if(CMAKE_VERSION VERSION_LESS 3.24)
+            set(CMAKE_CUDA_ARCHITECTURES 75 80 86 CACHE STRING "CUDA architectures to build for" FORCE)
+            message(STATUS "CMAKE_CUDA_ARCHITECTURES not set and CMake <3.24 (no \"native\" support). Defaulting to: ${CMAKE_CUDA_ARCHITECTURES}")
+        else()
+            set(CMAKE_CUDA_ARCHITECTURES native CACHE STRING "CUDA architectures to build for" FORCE)
+            message(STATUS "CMAKE_CUDA_ARCHITECTURES not set. Defaulting to: ${CMAKE_CUDA_ARCHITECTURES} (auto-detected from the local GPU)")
+        endif()
     endif()
 
     # Enable CUDA language

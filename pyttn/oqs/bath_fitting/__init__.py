@@ -24,6 +24,7 @@ from .expfit import (
     SwExpFitDecomposition,
 )
 from .pole_decomposition import MatsubaraDecomposition
+from .pole_refinement import classical_pole_mask, refine_poles
 from .softmspace import softmspace
 
 __all__ = [
@@ -38,4 +39,6 @@ __all__ = [
     "PoleDecomposition",
     "softmspace",
     "MatsubaraDecomposition",
+    "refine_poles",
+    "classical_pole_mask",
 ]

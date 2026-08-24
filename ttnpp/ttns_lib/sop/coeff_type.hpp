@@ -319,8 +319,10 @@ namespace ttns
     }
 }
 
-// arithemetic operators for updating coefficients types.
-// addition, subtraction, multiplication and division of scalars
+namespace ttns
+{
+    namespace literal
+    {
 template <typename T, typename U, typename V = decltype(T() + U()), typename = typename std::enable_if<linalg::is_number<U>::value and linalg::is_number<T>::value, void>::type>
 ttns::literal::coeff<V> operator+(const ttns::literal::coeff<T> &o, const U &c)
 {
@@ -491,5 +493,8 @@ ttns::literal::coeff<V> operator*(const ttns::literal::coeff<T> &a, const ttns::
     }
     return ret;
 }
+
+    } // namespace literal
+} // namespace ttns
 
 #endif // PYTTN_TTNS_LIB_SOP_COEFF_TYPE_HPP_

@@ -180,7 +180,7 @@ namespace linalg
             auto &_ones = std::get<ones_indexer<T>::index()>(cuda_internals::cuda_ones::ones());
             if(std::get<0>(_ones) != nullptr)
             {  
-                CALL_AND_HANDLE(cuda_safe_call(cudaFree(&std::get<0>(_ones))), "Error when calling cudaMalloc.");
+                CALL_AND_HANDLE(cuda_safe_call(cudaFree(std::get<0>(_ones))), "Error when calling cudaFree.");
             }
             std::get<0>(_ones) = nullptr;
             std::get<1>(_ones) = 0;

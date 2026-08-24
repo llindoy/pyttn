@@ -25,15 +25,12 @@
 namespace ttns
 {
 
+
     template <typename T>
     class multiset_sSOP;
     template <typename T>
     std::ostream &operator<<(std::ostream &os, const multiset_sSOP<T> &op);
 
-    // symbolic (uncompiled) analogue of multiset_SOP<T> - a sparse nset x nset matrix of sSOP<T>
-    // blocks sharing a common "remaining modes" universe. Mirrors multiset_SOP<T>'s structure and
-    // API exactly (see multiset_SOP.hpp), but wraps the uncompiled sSOP<T> rather than the compact
-    // compiled SOP<T>.
     template <typename T>
     class multiset_sSOP
     {
@@ -45,6 +42,8 @@ namespace ttns
 
     protected:
         container_type m_terms;
+        sSOP<T> m_set_identity;
+        bool m_has_set_identity = false;
         size_t m_nset;
         size_t m_nmodes;
         std::string m_label;
@@ -67,6 +66,8 @@ namespace ttns
                 it.second.clear();
             }
             m_terms.clear();
+            m_set_identity.clear();
+            m_has_set_identity = false;
             m_nset = nset;
             m_nmodes = nmodes;
         }
@@ -88,6 +89,44 @@ namespace ttns
 
         const std::string &label() const { return m_label; }
         std::string &label() { return m_label; }
+
+        sSOP<T> &set_identity_component()
+        {
+            m_has_set_identity = true;
+            return m_set_identity;
+        }
+
+        const sSOP<T> &set_identity_component() const
+        {
+            ASSERT(m_has_set_identity, "Failed to access set-identity component.  No such component has been bound.");
+            return m_set_identity;
+        }
+
+        bool has_set_identity() const { return m_has_set_identity; }
+
+        // multiset merging: block-wise addition plus set-identity component
+        // accumulation.  Identity-only objects (as produced by
+        // set_identity() * <single-set expression>) carry no blocks and merge
+        // into a container of any nset.
+        template <typename U>
+        multiset_sSOP &operator+=(const multiset_sSOP<U> &o)
+        {
+            if (o.nterms() > 0)
+            {
+                ASSERT(o.nset() == m_nset, "Failed to add multiset sSOP objects.  nset mismatch.");
+                for (const auto &kv : o)
+                {
+                    CALL_AND_HANDLE((*this)(kv.first.first, kv.first.second) += kv.second,
+                                    "Failed to merge multiset sSOP block.");
+                }
+            }
+            if (o.has_set_identity())
+            {
+                CALL_AND_HANDLE(set_identity_component() += o.set_identity_component(),
+                                "Failed to merge multiset sSOP set-identity components.");
+            }
+            return *this;
+        }
 
         sSOP<T> &operator()(size_t i, size_t j)
         {
@@ -134,11 +173,70 @@ namespace ttns
         void serialize(archive &ar)
         {
             CALL_AND_HANDLE(ar(cereal::make_nvp("terms", m_terms)), "Failed to serialise multiset sSOP.  Failed to serialise terms.");
+            CALL_AND_HANDLE(ar(cereal::make_nvp("set_identity", m_set_identity)), "Failed to serialise multiset sSOP.  Failed to serialise the set-identity component.");
+            CALL_AND_HANDLE(ar(cereal::make_nvp("has_set_identity", m_has_set_identity)), "Failed to serialise multiset sSOP.  Failed to serialise the set-identity flag.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("nset", m_nset)), "Failed to serialise multiset sSOP.  Failed to serialise nset.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("nmodes", m_nmodes)), "Failed to serialise multiset sSOP.  Failed to serialise modes.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("label", m_label)), "Failed to serialise multiset sSOP.  Failed to serialise label.");
         }
 #endif
+    };
+
+    template <typename U>
+    class SOP;
+    template <typename U>
+    class multiset_SOP;
+
+    class set_identity
+    {
+    public:
+        set_identity() {}
+
+    private:
+        template <typename U, typename X>
+        static multiset_sSOP<U> promote(const X &x)
+        {
+            multiset_sSOP<U> r;
+            r.set_identity_component() += x;
+            return r;
+        }
+
+    public:
+        friend multiset_sSOP<double> operator*(const set_identity &, const sOP &o) { return promote<double>(o); }
+        friend multiset_sSOP<double> operator*(const sOP &o, const set_identity &) { return promote<double>(o); }
+        friend multiset_sSOP<double> operator*(const set_identity &, const sPOP &o) { return promote<double>(o); }
+        friend multiset_sSOP<double> operator*(const sPOP &o, const set_identity &) { return promote<double>(o); }
+        friend multiset_sSOP<double> operator*(const set_identity &, const double &o) { return promote<double>(o); }
+        friend multiset_sSOP<double> operator*(const double &o, const set_identity &) { return promote<double>(o); }
+        friend multiset_sSOP<std::complex<double>> operator*(const set_identity &, const std::complex<double> &o) { return promote<std::complex<double>>(o); }
+        friend multiset_sSOP<std::complex<double>> operator*(const std::complex<double> &o, const set_identity &) { return promote<std::complex<double>>(o); }
+        template <typename U>
+        friend multiset_sSOP<U> operator*(const set_identity &, const sNBO<U> &o) { return promote<U>(o); }
+        template <typename U>
+        friend multiset_sSOP<U> operator*(const sNBO<U> &o, const set_identity &) { return promote<U>(o); }
+        template <typename U>
+        friend multiset_sSOP<U> operator*(const set_identity &, const sSOP<U> &o) { return promote<U>(o); }
+        template <typename U>
+        friend multiset_sSOP<U> operator*(const sSOP<U> &o, const set_identity &) { return promote<U>(o); }
+        template <typename U>
+        friend multiset_sSOP<U> operator*(const set_identity &, const literal::coeff<U> &o) { return promote<U>(o); }
+        template <typename U>
+        friend multiset_sSOP<U> operator*(const literal::coeff<U> &o, const set_identity &) { return promote<U>(o); }
+
+        template <typename U>
+        friend multiset_SOP<U> operator*(const set_identity &, const SOP<U> &o)
+        {
+            multiset_SOP<U> r(1, o.nmodes());
+            r.set_identity_component() += o;
+            return r;
+        }
+        template <typename U>
+        friend multiset_SOP<U> operator*(const SOP<U> &o, const set_identity &)
+        {
+            multiset_SOP<U> r(1, o.nmodes());
+            r.set_identity_component() += o;
+            return r;
+        }
     };
 
     template <typename T>

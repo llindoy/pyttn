@@ -198,7 +198,10 @@ namespace ttns
                                     size_type Nm = m_operators[counter].second.size();
                                     matrices[i] = m_operators[counter].second[Nm-1]->todense();
                                     linalg::matrix<T> temp1, temp2;
-                                    for(size_type j = 0; j < Nm; ++j)
+                                    // accumulate op[0]*op[1]*...*op[Nm-1]; the accumulator is
+                                    // seeded with the final operator, so the loop starts from
+                                    // the second-to-last
+                                    for(size_type j = 1; j < Nm; ++j)
                                     {
                                         temp1 = m_operators[counter].second[Nm-(j+1)]->todense();
                                         temp2 = temp1*matrices[i];
@@ -250,6 +253,29 @@ namespace ttns
             void apply(const tensview &A, restensview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_3(A, HA)); }
 
         protected:
+            // The operator is square, so the output must take the INPUT's
+            // shape.  Callers in cross-tree/cross-set contexts (ALS/CBC fits,
+            // multiset coupling terms once per-set bond dimensions diverge)
+            // can hand us a temp buffer sized for a different bond dimension:
+            // conform resizable outputs to A's shape; views (which cannot be
+            // resized) must already match, as before.
+            template <typename TA, typename TH>
+            static auto conform_output(const TA &A, TH &HA, int)
+                -> decltype(HA.resize(A.shape(0), A.shape(1)), void())
+            {
+                if (HA.shape(0) != A.shape(0) || HA.shape(1) != A.shape(1))
+                {
+                    CALL_AND_RETHROW(HA.resize(A.shape(0), A.shape(1)));
+                }
+            }
+
+            template <typename TA, typename TH>
+            static void conform_output(const TA &A, TH &HA, long)
+            {
+                ASSERT(HA.size() == A.size(),
+                       "site_product_operator apply: output view size does not match the input tensor.");
+            }
+
             template <typename T1, typename T2>
             void apply_rank_1(const T1 &A, T2 &HA)
             {
@@ -268,6 +294,7 @@ namespace ttns
             {
                 CALL_AND_HANDLE(m_temp.resize(A.size()), "Failed to resize temporary array object.");
                 ASSERT(m_operators.size() > 0, "Invliad operator object.");
+                CALL_AND_HANDLE(conform_output(A, HA, 0), "Failed to conform output buffer to the input shape.");
 
                 bool HA_set = apply_internal(A, HA);
                 if (!HA_set)

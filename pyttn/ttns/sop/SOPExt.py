@@ -18,7 +18,7 @@ import numpy as np
 from pyttn.ttnpp import SOP_complex, multiset_SOP_complex, system_modes
 
 from .opdictExt import operator_dictionary
-from .sSOPExt import OPBase, sSOP, _attach_todense, attach_integer_power, _attach_multiset_todense
+from .sSOPExt import OPBase, sSOP
 
 try:
     from pyttn.ttnpp import SOP_real, multiset_SOP_real
@@ -165,7 +165,7 @@ class SOP(metaclass=ABCMeta):
 
         :param *args: Term specification. Valid options are:
 
-            - coeff (float or complex), pop (sPOP): insert coeff × pop
+            - coeff (float or complex), pop (sPOP): insert coeff * pop
             - term (sNBO): insert an existing n-body operator
         """
 
@@ -229,7 +229,7 @@ class SOP(metaclass=ABCMeta):
 
     @abstractmethod
     def __add__(
-        self, op: Union[float, complex, np.float64, np.complex128, OPBase, "coeff"]
+        self, op: Union[float, complex, np.float64, np.complex128, OPBase, "coeff"]  # noqa: F821
     ) -> "SOP":
         """Add a symbolic operator type to the current SOP to obtain a SOP
 
@@ -242,7 +242,7 @@ class SOP(metaclass=ABCMeta):
 
     @abstractmethod
     def __radd__(
-        self, op: Union[float, complex, np.float64, np.complex128, OPBase, "coeff"]
+        self, op: Union[float, complex, np.float64, np.complex128, OPBase, "coeff"]  # noqa: F821
     ) -> "SOP":
         """Add the SOP object from an operator or number
 
@@ -268,7 +268,7 @@ class SOP(metaclass=ABCMeta):
 
     @abstractmethod
     def __sub__(
-        self, op: Union[float, complex, np.float64, np.complex128, OPBase, "coeff"]
+        self, op: Union[float, complex, np.float64, np.complex128, OPBase, "coeff"]  # noqa: F821
     ) -> "SOP":
         """Subtract a symbolic operator type to the current SOP to obtain a SOP
 
@@ -281,7 +281,7 @@ class SOP(metaclass=ABCMeta):
 
     @abstractmethod
     def __rsub__(
-        self, op: Union[float, complex, np.float64, np.complex128, OPBase, "coeff"]
+        self, op: Union[float, complex, np.float64, np.complex128, OPBase, "coeff"]  # noqa: F821
     ) -> "SOP":
         """Subtract the SOP object from an operator or number
 
@@ -356,14 +356,13 @@ class SOP(metaclass=ABCMeta):
 
 
 SOP.register(SOP_complex)
-_attach_todense(SOP_complex)
-# no attach_integer_power here: SOP<T> (the compiled sum-of-products representation) has no
-# SOP*SOP multiplication, so repeated-multiplication power isn't available at this level -
-# build the power via sSOP/sOP/sPOP/sNBO (which do support it) and compile the result instead.
+# SOP<T> (the compiled sum-of-products representation) has no SOP*SOP multiplication, so
+# repeated-multiplication power isn't available at this level - build the power via
+# sSOP/sOP/sPOP/sNBO (which do support it, see sSOP.cpp's bind_integer_pow) and compile the
+# result instead.
 
 if _support_real_SOP:
     SOP.register(SOP_real)
-    _attach_todense(SOP_real)
 class multiset_SOP(metaclass=ABCMeta):
     """A class for storing a compact multiset sum-of-product operator object."""
 
@@ -567,12 +566,10 @@ class multiset_SOP(metaclass=ABCMeta):
 
 
 multiset_SOP.register(multiset_SOP_complex)
-_attach_multiset_todense(multiset_SOP_complex)
 if _support_real_SOP:
     # NOTE: this was previously `SOP.register(multiset_SOP_real)` - a copy/paste bug that left
     # `isinstance(some_real_multiset_SOP, multiset_SOP)` silently False for real dtype.
     multiset_SOP.register(multiset_SOP_real)
-    _attach_multiset_todense(multiset_SOP_real)
 
 ms_SOP = multiset_SOP
 ms_SOPBase = multiset_SOP

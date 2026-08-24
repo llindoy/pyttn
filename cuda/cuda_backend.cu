@@ -96,6 +96,11 @@ namespace linalg
         CALL_AND_HANDLE(cublas_safe_call(cublasSetStream(hCublas(), hCuda())), "Failed to set the current value of the cublas stream.");
     }
 
+    cuda_backend::size_type cuda_backend::nstreams() { return environment().nstreams(); }
+    cuda_backend::size_type cuda_backend::stream_id() { return environment().stream_id(); }
+    void cuda_backend::set_stream_id(cuda_backend::size_type id) { environment().set_stream_id(id); }
+    void cuda_backend::reset_stream_id() { environment().reset_stream_id(); }
+
     void cuda_backend::initialise_empty_ones_buffers()
     {
         clean_up_ones();

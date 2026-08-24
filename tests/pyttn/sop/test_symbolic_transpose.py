@@ -274,3 +274,42 @@ def test_mixed_operator():
     )
 
     assert_transpose_equal(op, sys)
+
+# 11. FERMIONIC PRODUCT REVERSAL
+def test_fermionic_product_transpose_reversal():
+    # The transpose of a product must reverse the operator order,
+    # (AB)^T = B^T A^T; for two odd fermionic operators on distinct modes this
+    # differs from the unreversed per-operator transpose by a sign.  Verify
+    # against the Jordan-Wigner dense matrices, where the sign is unambiguous.
+    from pyttn import SOP, fOP
+    from pyttn.ttnpp import convert_to_dense
+
+    sys = system_modes(3)
+    for i in range(3):
+        sys[i] = fermion_mode()
+
+    op = 1.0 * (fOP("cdag", 0) * fOP("c", 2))
+    opT, _ = symbolic_transpose(op, sys)
+
+    def dense(o):
+        H = SOP(3)
+        H += o
+        return np.asarray(convert_to_dense(H.jordan_wigner(sys), sys))
+
+    M = dense(op)
+    MT = dense(opT)
+    assert np.allclose(MT, M.T, atol=1e-12)
+
+    # three odd operators: reversal sign is (-1)^{3*2/2} = -1 as well
+    sys4 = system_modes(4)
+    for i in range(4):
+        sys4[i] = fermion_mode()
+    op3 = 1.0 * (fOP("cdag", 0) * fOP("c", 1) * fOP("cdag", 3))
+
+    def dense4(o):
+        H = SOP(4)
+        H += o
+        return np.asarray(convert_to_dense(H.jordan_wigner(sys4), sys4))
+
+    op3T, _ = symbolic_transpose(op3, sys4)
+    assert np.allclose(dense4(op3T), dense4(op3).T, atol=1e-12)

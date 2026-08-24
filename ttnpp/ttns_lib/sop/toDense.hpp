@@ -137,9 +137,6 @@ inline void convert_to_dense(const sSOP<T>& op, const system_modes& sysinf, cons
     }
 }
 
-// adds op's Eshift (the constant, mode-free contribution accumulated by scalar/coeff
-// addition - see SOP<T>::Eshift) to a dense matrix directly, as shift * identity. Eshift
-// is a side-channel, not a term, so the per-term loops above never touch it.
 template <typename T, typename U>
 inline void add_eshift_dense(const SOP<T>& op, linalg::matrix<U>& ret)
 {
@@ -200,12 +197,6 @@ inline void convert_to_dense(const SOP<T>& op, const system_modes& sysinf, const
     add_eshift_dense(op, ret);
 }
 
-// dense conversion for the multiset types (a sparse nset x nset matrix of blocks sharing a
-// common "remaining modes" system_modes): each populated (i,j) block is densified via the
-// existing per-block convert_to_dense overload above, then placed into the (i,j) sub-block of
-// a (nset*D, nset*D) matrix, D = dim(sysinf). This makes the set index the leading (outer,
-// more-significant) index of both the row and column - "set as leading mode" - with no
-// transpose required, since block (i,j) occupies rows [i*D,(i+1)*D) and cols [j*D,(j+1)*D).
 template <typename T, typename U>
 inline void convert_to_dense(const multiset_sSOP<T>& op, const system_modes& sysinf, linalg::matrix<U>& ret)
 {
@@ -229,6 +220,22 @@ inline void convert_to_dense(const multiset_sSOP<T>& op, const system_modes& sys
             for (size_t b = 0; b < D; ++b)
             {
                 ret(i*D+a, j*D+b) += block(a, b);
+            }
+        }
+    }
+
+    // set-identity component: identical contribution to every diagonal block
+    if (op.has_set_identity())
+    {
+        CALL_AND_HANDLE(convert_to_dense(op.set_identity_component(), sysinf, block), "Failed to convert multiset_sSOP set-identity component to dense matrix.");
+        for (size_t s = 0; s < nset; ++s)
+        {
+            for (size_t a = 0; a < D; ++a)
+            {
+                for (size_t b = 0; b < D; ++b)
+                {
+                    ret(s*D+a, s*D+b) += block(a, b);
+                }
             }
         }
     }
@@ -260,6 +267,22 @@ inline void convert_to_dense(const multiset_sSOP<T>& op, const system_modes& sys
             }
         }
     }
+
+    // set-identity component: identical contribution to every diagonal block
+    if (op.has_set_identity())
+    {
+        CALL_AND_HANDLE(convert_to_dense(op.set_identity_component(), sysinf, dict, block), "Failed to convert multiset_sSOP set-identity component to dense matrix.");
+        for (size_t s = 0; s < nset; ++s)
+        {
+            for (size_t a = 0; a < D; ++a)
+            {
+                for (size_t b = 0; b < D; ++b)
+                {
+                    ret(s*D+a, s*D+b) += block(a, b);
+                }
+            }
+        }
+    }
 }
 
 template <typename T, typename U>
@@ -288,6 +311,22 @@ inline void convert_to_dense(const multiset_SOP<T>& op, const system_modes& sysi
             }
         }
     }
+
+    // set-identity component: identical contribution to every diagonal block
+    if (op.has_set_identity())
+    {
+        CALL_AND_HANDLE(convert_to_dense(op.set_identity_component(), sysinf, block), "Failed to convert multiset_SOP set-identity component to dense matrix.");
+        for (size_t s = 0; s < nset; ++s)
+        {
+            for (size_t a = 0; a < D; ++a)
+            {
+                for (size_t b = 0; b < D; ++b)
+                {
+                    ret(s*D+a, s*D+b) += block(a, b);
+                }
+            }
+        }
+    }
 }
 
 template <typename T, typename U>
@@ -313,6 +352,22 @@ inline void convert_to_dense(const multiset_SOP<T>& op, const system_modes& sysi
             for (size_t b = 0; b < D; ++b)
             {
                 ret(i*D+a, j*D+b) += block(a, b);
+            }
+        }
+    }
+
+    // set-identity component: identical contribution to every diagonal block
+    if (op.has_set_identity())
+    {
+        CALL_AND_HANDLE(convert_to_dense(op.set_identity_component(), sysinf, dict, block), "Failed to convert multiset_SOP set-identity component to dense matrix.");
+        for (size_t s = 0; s < nset; ++s)
+        {
+            for (size_t a = 0; a < D; ++a)
+            {
+                for (size_t b = 0; b < D; ++b)
+                {
+                    ret(s*D+a, s*D+b) += block(a, b);
+                }
             }
         }
     }

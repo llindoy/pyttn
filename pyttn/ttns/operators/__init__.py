@@ -21,6 +21,19 @@ from .siteOperatorsExt import SiteOperator, site_operator
 from .sopOperatorExt import SOPOperator, sop_operator
 from .opExt import op, Op
 from .build import build_operator
+from .ttnToSopExt import (
+    combine,
+    materialise_to_dense,
+    materialise_to_sparse,
+    ms_combine,
+    ms_materialise_to_dense,
+    ms_materialise_to_sparse,
+    ms_ttn_to_sop,
+    ms_ttn_to_sop_report,
+    ttn_to_sop,
+    ttn_to_sop_options,
+    ttn_to_sop_report,
+)
 
 __all__: list[str] = [
     "Op",
@@ -36,6 +49,17 @@ __all__: list[str] = [
     "multiset_sop_operator",
     "ms_sop_operator",
     "build_operator",
+    "ttn_to_sop",
+    "ttn_to_sop_options",
+    "ttn_to_sop_report",
+    "combine",
+    "materialise_to_dense",
+    "materialise_to_sparse",
+    "ms_combine",
+    "ms_materialise_to_dense",
+    "ms_materialise_to_sparse",
+    "ms_ttn_to_sop",
+    "ms_ttn_to_sop_report",
 ]
 
 

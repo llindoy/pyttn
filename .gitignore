@@ -167,6 +167,7 @@
 !tests/CMakeLists.txt
 !tests/linalg/CMakeLists.txt
 !tests/pyttn/*/
+!tests/pyttn/*.py
 !tests/pyttn/algorithms/*.py
 !tests/pyttn/linalg/*.py
 !tests/pyttn/observables/*.py
@@ -177,6 +178,7 @@
 !tests/pyttn/linalg/*.py
 !tests/pyttn/topology/*.py
 !tests/pyttn/simulation/*.py
+!tests/pyttn/ttns/*.py
 !tests/ttns/*
 !tests/ttns/**
 !tests/utils/*

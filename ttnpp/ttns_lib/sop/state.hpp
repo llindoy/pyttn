@@ -266,6 +266,9 @@ namespace ttns
 
 } // namespace ttns
 
+namespace ttns
+{
+
 template <typename T>
 std::ostream &operator<<(std::ostream &os, const ttns::sepState<T> &op)
 {
@@ -324,6 +327,8 @@ ttns::sepState<T> operator/(const ttns::stateStr &o, const T &b)
 }
 
 #include <unordered_map>
+
+} // namespace ttns
 
 namespace ttns
 {
@@ -483,6 +488,9 @@ namespace ttns
     };
 
 } // namespace ttns
+
+namespace ttns
+{
 
     template <typename T>
     std::ostream &operator<<(std::ostream &os, const ttns::ket<T> &op)
@@ -670,5 +678,7 @@ ttns::ket<decltype(T() * U())> operator-(const ttns::ket<T> &a, const ttns::ket<
     }
     return ret;
 }
+
+} // namespace ttns
 
 #endif // PYTTN_TTNS_LIB_SOP_STATE_HPP_

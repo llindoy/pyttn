@@ -15,6 +15,9 @@
 #ifndef PYTTN_TTNS_LIB_CORE_MATRIX_ELEMENT_BUFFER_HPP_
 #define PYTTN_TTNS_LIB_CORE_MATRIX_ELEMENT_BUFFER_HPP_
 
+#include <array>
+#include <vector>
+
 #include <linalg/linalg.hpp>
 
 namespace ttns
@@ -76,6 +79,15 @@ namespace ttns
         mutable triad_type temp2;
         mutable triad_type res;
 
+        // Scratch space for dense subblocks
+        mutable triad_type dense_coeff;
+        mutable triad_type dense_accum;
+        mutable triad_type dense_weight;
+        mutable triad_type dense_work;
+
+        mutable std::vector<std::array<size_t, 2>> flat_groups;
+        mutable std::vector<std::array<size_t, 2>> flat_items;
+
         mutable size_t cap = 0;
         mutable size_t buf = 0;
 
@@ -87,6 +99,10 @@ namespace ttns
             CALL_AND_HANDLE(temp.resize(nbuffers), "Failed to resize the temporary matrix.");
             CALL_AND_HANDLE(temp2.resize(nbuffers), "Failed to resize the temporary matrix.");
             CALL_AND_HANDLE(res.resize(nbuffers), "Failed to resize the temporary matrix.");
+            CALL_AND_HANDLE(dense_coeff.resize(nbuffers), "Failed to resize the dense section scratch.");
+            CALL_AND_HANDLE(dense_accum.resize(nbuffers), "Failed to resize the dense section scratch.");
+            CALL_AND_HANDLE(dense_weight.resize(nbuffers), "Failed to resize the dense section scratch.");
+            CALL_AND_HANDLE(dense_work.resize(nbuffers), "Failed to resize the dense section scratch.");
 
             for (size_t i = 0; i < HA.size(); ++i)
             {
@@ -119,10 +135,6 @@ namespace ttns
             }
         }
 
-        // Resize the per-thread temp/temp2 working buffers used by the (indx-loop) evaluate_id/
-        // evaluate_olap helpers once per call, rather than once per loop iteration - v's shape is
-        // invariant across that whole loop, so re-resizing on every iteration is pure overhead
-        // (resize() recomputes stride/shape metadata even when the size is unchanged).
         void reset_temp_buffers(size_t tid, size_t nthread, size_t s1, size_t s2) const
         {
             ASSERT( (tid+1)*nthread <= temp.size() && (tid+1)*nthread <= temp2.size(), "Requested out of index reset buffer.");
@@ -133,8 +145,6 @@ namespace ttns
             }
         }
 
-        // As reset_temp_buffers, but also resizes HA - used by the branch-node evaluate helpers,
-        // which use HA as a third working buffer alongside temp/temp2.
         void reset_branch_buffers(size_t tid, size_t nthread, size_t s1, size_t s2) const
         {
             ASSERT( (tid+1)*nthread <= HA.size() && (tid+1)*nthread <= temp.size() && (tid+1)*nthread <= temp2.size(), "Requested out of index reset buffer.");
@@ -155,10 +165,26 @@ namespace ttns
                 CALL_AND_HANDLE(res[i].clear(), "Failed to clear a temporary working array tree.");
             }
 
+            for (size_t i = 0; i < dense_coeff.size(); ++i)
+            {
+                CALL_AND_HANDLE(dense_coeff[i].clear(), "Failed to clear a temporary working array tree.");
+                CALL_AND_HANDLE(dense_accum[i].clear(), "Failed to clear a temporary working array tree.");
+                CALL_AND_HANDLE(dense_weight[i].clear(), "Failed to clear a temporary working array tree.");
+                CALL_AND_HANDLE(dense_work[i].clear(), "Failed to clear a temporary working array tree.");
+            }
+            CALL_AND_HANDLE(dense_coeff.clear(), "Failed to clear a temporary working array tree.");
+            CALL_AND_HANDLE(dense_accum.clear(), "Failed to clear a temporary working array tree.");
+            CALL_AND_HANDLE(dense_weight.clear(), "Failed to clear a temporary working array tree.");
+            CALL_AND_HANDLE(dense_work.clear(), "Failed to clear a temporary working array tree.");
+
             CALL_AND_HANDLE(temp2.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(HA.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(temp.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(res.clear(), "Failed to clear a temporary working array tree.");
+            flat_groups.clear();
+            flat_groups.shrink_to_fit();
+            flat_items.clear();
+            flat_items.shrink_to_fit();
             cap = 0;
             buf = 0;
         }

@@ -2,6 +2,7 @@ import os
 import re
 import subprocess
 import sys
+import shutil
 from pathlib import Path
 
 from setuptools import Extension, setup, find_packages
@@ -57,6 +58,13 @@ class CMakeExtension(Extension):
             if use_cuda.lower() in ('true', '1', 't'):
                 self.cuda = True
 
+        # Overrides CMAKE_CUDA_ARCHITECTURES (e.g. "86" or "75;80;86") - if unset, CMakeLists.txt's
+        # own default applies ("native": auto-detect the local GPU on CMake >=3.24, otherwise a
+        # fixed multi-arch fallback list). Set this to a specific architecture (or list) to speed
+        # up local builds further, or to a semicolon-separated list to build a portable wheel for
+        # multiple/absent GPUs (e.g. CI runners with no GPU visible at configure time).
+        self.cuda_arch = os.environ.get('PYTTN_CUDA_ARCH')
+
 class CMakeBuild(build_ext):
     def build_extension(self, ext: CMakeExtension) -> None:
         # Must be in this form due to bug in .resolve() only fixed in Python 3.10+
@@ -97,6 +105,10 @@ class CMakeBuild(build_ext):
             print("building with OpenMP")
         else:
             cmake_args.append("-DUSE_CUDA=OFF")
+
+        if ext.cuda_arch is not None:
+            cmake_args.append(f"-DCMAKE_CUDA_ARCHITECTURES={ext.cuda_arch}")
+            print(f"building for CUDA architecture(s): {ext.cuda_arch}")
 
         if ext.cxx_compiler_path is not None:
             cmake_args.append(f"-DCMAKE_CXX_COMPILER={ext.cxx_compiler_path}")
@@ -167,9 +179,27 @@ class CMakeBuild(build_ext):
             subprocess.run(
                 ["cmake", "--build", ".", *build_args], cwd=build_temp, check=True
             )
+
             subprocess.run(
                 ["cmake", "--build", ".", "--target", "install"], cwd=build_temp, check=True
             )
+
+        # The project install rule intentionally keeps the historical
+        # in-tree ``pyttn/ttnpp.so`` name, while setuptools asks for the
+        # interpreter ABI-qualified extension path during wheel/editable
+        # builds.  Bridge the two locations *unconditionally* here (not only
+        # when ext_fullpath is missing): a previous ``if not
+        # ext_fullpath.exists()`` guard meant every build after the first
+        # one silently skipped this copy, leaving a stale ABI-tagged binary
+        # in place no matter how many times the native side was rebuilt.
+        # Always refreshing keeps the two locations in sync; imports and the
+        # CMake install layout remain unchanged.
+        built_module = extdir / "ttnpp.so"
+        in_tree_module = Path.cwd() / "pyttn" / "ttnpp.so"
+        source_module = built_module if built_module.exists() else in_tree_module
+        if source_module.exists():
+            ext_fullpath.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_module, ext_fullpath)
 
 # The information here can also be placed in setup.cfg - better separation of
 # logic and declaration, and simpler if you include description/version in a file.

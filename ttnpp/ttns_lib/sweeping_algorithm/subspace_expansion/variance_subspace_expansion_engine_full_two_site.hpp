@@ -114,6 +114,12 @@ namespace ttns
             }
         }
 
+        // See variance_subspace_expansion_engine.hpp - this was the same no-op.
+        void set_expansion_nthreads(size_type opsum_nthreads, size_type set_var_nthreads)
+        {
+            m_ss_expand.set_expansion_nthreads(opsum_nthreads, set_var_nthreads);
+        }
+
         bool &eval_but_dont_apply() { return m_ss_expand.eval_but_dont_apply(); }
         const bool &eval_but_dont_apply() const { return m_ss_expand.eval_but_dont_apply(); }
         bool &only_apply_when_no_unoccupied() { return m_ss_expand.only_apply_when_no_unoccupied(); }

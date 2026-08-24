@@ -124,5 +124,29 @@ namespace python_bindings
         c.def("__rmul__", [](const CLS &a, py::object b)
               { return a * linalg::extract_scalar<real_type, complex_type>(b); });
     }
+
+    // Raise an OPBase-family object to a positive integer power via repeated multiplication.
+    // Stays in py::object throughout (rather than CLS) because the C++ type of a*a is not
+    // always CLS itself - e.g. sOP*sOP is a sPOP, not a sOP - exactly mirroring how the
+    // equivalent (now-removed) Python monkey-patch's untyped `result = result * self` loop
+    // behaved. std::invalid_argument is translated to Python ValueError by pybind11.
+    template <typename CLS>
+    void bind_integer_pow(py::class_<CLS> &c)
+    {
+        c.def("__pow__", [](py::object self, long n) -> py::object
+              {
+                  if (n < 1)
+                  {
+                      throw std::invalid_argument("Integer power must be a positive integer, got " + std::to_string(n) + ".");
+                  }
+                  py::object result = self;
+                  for (long i = 1; i < n; ++i)
+                  {
+                      result = result * self;
+                  }
+                  return result;
+              }, py::arg("n"),
+              "Raise this operator to a positive integer power via repeated multiplication.");
+    }
 }
 #endif //PYTHON_BINDING_SOP_COMMON_BINDINGS_HPP

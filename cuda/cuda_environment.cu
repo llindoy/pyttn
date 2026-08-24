@@ -57,23 +57,46 @@ namespace linalg
 
     struct cuda_environment::impl
     {
+        // All resources that need to be distinct per CUDA stream so that
+        // concurrent work issued to different streams never contends on
+        // shared mutable library-handle state.  cutensor is the exception:
+        // its calls take the stream as an explicit argument rather than
+        // having it bound to the handle, so a single cutensor handle is
+        // shared across streams (matches existing cutensor_wrapper.cuh call
+        // sites, which already pass hCuda() explicitly).
+        struct stream_resources
+        {
+            cudaStream_t stream = 0;
+            cusparseHandle_t cusparse_handle;
+            cublasHandle_t cublas_handle;
+            cusolverDnHandle_t cusolver_dn_handle;
+        };
+
         // the cuda device properties
         int device_id = 0;
         bool initialised = false;
 
         cudaDeviceProp prop;
 
-        size_t nstreams;
-        size_t current_stream;
-        std::vector<cudaStream_t> streams;
-
-        cusparseHandle_t cusparse_handle;
-        cublasHandle_t cublas_handle;
-        cusolverDnHandle_t cusolver_dn_handle;
+        // Index 0 always uses the legacy default (null) stream, matching
+        // the pre-existing single-stream behaviour exactly; indices 1..N-1
+        // are explicitly created streams.  The currently selected index is
+        // tracked per host thread (see t_current_stream below) so that
+        // different threads can safely use different streams concurrently.
+        std::vector<stream_resources> streams;
         cutensorHandle_t cutensor_handle;
 
+        static thread_local size_t t_current_stream;
+
         impl() = default;
+
+        size_t nstreams() const { return streams.size(); }
+
+        stream_resources &current() { return streams[t_current_stream % streams.size()]; }
+        const stream_resources &current() const { return streams[t_current_stream % streams.size()]; }
     };
+
+    thread_local size_t cuda_environment::impl::t_current_stream = 0;
 
 /*
  *  Constructor implementaiton
@@ -134,18 +157,38 @@ void cuda_environment::init(int device_id, int nstreams)
     CALL_AND_HANDLE(cuda_safe_call(cudaSetDevice(device_id)), 
         "Failed to initialise the cuda_environment object.  Error when calling cudaSetDevice.");
 
-    // now set up the stream objects
+    // now set up the per-stream resources.  Index 0 always reuses the
+    // legacy default (null) stream so that nstreams == 1 (the default)
+    // behaves identically to the pre-existing single-stream implementation.
     if (nstreams < 1){nstreams = 1;}
-    m_impl->nstreams = nstreams;
-    m_impl->streams.resize(nstreams - 1);
-    m_impl->current_stream = 0;
+    m_impl->streams.assign(static_cast<size_t>(nstreams), impl::stream_resources());
+    impl::t_current_stream = 0;
 
-    for (size_t i = 0; i < nstreams - 1; ++i){cudaStreamCreate(&m_impl->streams[i]);}
+    for (size_t i = 0; i < m_impl->streams.size(); ++i)
+    {
+        auto &res = m_impl->streams[i];
+        if (i == 0)
+        {
+            res.stream = 0;
+        }
+        else
+        {
+            CALL_AND_HANDLE(cuda_safe_call(cudaStreamCreate(&res.stream)), "Failed to initialise cuda_environment object.  Error when creating a cuda stream.");
+        }
 
-    //create library handles
-    CALL_AND_HANDLE(cublas_safe_call(cublasCreate(&m_impl->cublas_handle)), "Failed to initialise cuda_environment object.  Error when setting up cublas_handle object.");
-    CALL_AND_HANDLE(cusparse_safe_call(cusparseCreate(&m_impl->cusparse_handle)), "Failed to initialise cuda_environment object.  Error when setting up the cusparse_handle object.");
-    CALL_AND_HANDLE(cusolver_safe_call(cusolverDnCreate(&m_impl->cusolver_dn_handle)), "Failed to initialise cuda_environment object.  Error when setting up cusolver_dn_handle object.");
+        CALL_AND_HANDLE(cublas_safe_call(cublasCreate(&res.cublas_handle)), "Failed to initialise cuda_environment object.  Error when setting up cublas_handle object.");
+        CALL_AND_HANDLE(cublas_safe_call(cublasSetStream(res.cublas_handle, res.stream)), "Failed to initialise cuda_environment object.  Error when binding cublas_handle to its stream.");
+
+        CALL_AND_HANDLE(cusparse_safe_call(cusparseCreate(&res.cusparse_handle)), "Failed to initialise cuda_environment object.  Error when setting up the cusparse_handle object.");
+        CALL_AND_HANDLE(cusparse_safe_call(cusparseSetStream(res.cusparse_handle, res.stream)), "Failed to initialise cuda_environment object.  Error when binding cusparse_handle to its stream.");
+
+        CALL_AND_HANDLE(cusolver_safe_call(cusolverDnCreate(&res.cusolver_dn_handle)), "Failed to initialise cuda_environment object.  Error when setting up cusolver_dn_handle object.");
+        CALL_AND_HANDLE(cusolver_safe_call(cusolverDnSetStream(res.cusolver_dn_handle, res.stream)), "Failed to initialise cuda_environment object.  Error when binding cusolver_dn_handle to its stream.");
+    }
+
+    // cutensor takes its stream as an explicit per-call argument rather
+    // than binding it to the handle, so a single handle is shared safely
+    // across all streams.
     CALL_AND_HANDLE(cutensor_safe_call(cutensorCreate(&m_impl->cutensor_handle)), "Failed to initialise cuda_environment object.  Error when setting up cutensor_handle object.");
     m_impl->initialised = true;
 }
@@ -154,13 +197,18 @@ void cuda_environment::destroy()
 {
     if (m_impl->initialised)
     {
-        for (size_t i = 0; i < m_impl->nstreams - 1; ++i)
+        for (size_t i = 0; i < m_impl->streams.size(); ++i)
         {
-            CALL_AND_HANDLE(cuda_safe_call(cudaStreamDestroy(m_impl->streams[i])), "Failed to destroy cuda_environment object.  Error when destroying stream objects.");
+            auto &res = m_impl->streams[i];
+            CALL_AND_HANDLE(cublas_safe_call(cublasDestroy(res.cublas_handle)), "Failed to destroy cuda_environment object.  Error when destroying cublas_handle object.");
+            CALL_AND_HANDLE(cusolver_safe_call(cusolverDnDestroy(res.cusolver_dn_handle)), "Failed to destroy cuda_environment object.  Error when destroying cusolver_dn_handle object.");
+            CALL_AND_HANDLE(cusparse_safe_call(cusparseDestroy(res.cusparse_handle)), "Failed to destroy cuda_environment object.  Error when destroying cusparse_handle object.");
+            if (i != 0)
+            {
+                CALL_AND_HANDLE(cuda_safe_call(cudaStreamDestroy(res.stream)), "Failed to destroy cuda_environment object.  Error when destroying stream objects.");
+            }
         }
-        CALL_AND_HANDLE(cublas_safe_call(cublasDestroy(m_impl->cublas_handle)), "Failed to destroy cuda_environment object.  Error when destroying cublas_handle object.");
-        CALL_AND_HANDLE(cusolver_safe_call(cusolverDnDestroy(m_impl->cusolver_dn_handle)), "Failed to destroy cuda_environment object.  Error when destroying cusolver_dn_handle object.");
-        CALL_AND_HANDLE(cusparse_safe_call(cusparseDestroy(m_impl->cusparse_handle)), "Failed to destroy cuda_environment object.  Error when destroying cusparse_handle object.");
+        m_impl->streams.clear();
         CALL_AND_HANDLE(cutensor_safe_call(cutensorDestroy(m_impl->cutensor_handle)), "Failed to initialise cuda_environment object.  Error when destroying cutensor_handle object.");
         m_impl->initialised = false;
     }
@@ -172,14 +220,26 @@ void cuda_environment::destroy()
 
 bool cuda_environment::is_initialised() const { return m_impl->initialised; }
 
-void* cuda_environment::current_stream() const { return m_impl->current_stream == 0 ? 0 : m_impl->streams[m_impl->current_stream - 1]; }
+void* cuda_environment::current_stream() const { return m_impl->current().stream; }
 void cuda_environment::increment_stream_id()
 {
-    ++m_impl->current_stream;
-    m_impl->current_stream = (m_impl->current_stream == m_impl->nstreams) ? 0 : m_impl->current_stream;
+    ASSERT(m_impl->initialised, "Failed to increment the cuda_environment's current stream.  The cuda_environment has not been initialised.");
+    size_t next = impl::t_current_stream + 1;
+    impl::t_current_stream = (next == m_impl->streams.size()) ? 0 : next;
 }
 
-void cuda_environment::reset_stream_id() { m_impl->current_stream = 0; }
+void cuda_environment::reset_stream_id() { impl::t_current_stream = 0; }
+
+void cuda_environment::set_stream_id(size_type id)
+{
+    ASSERT(m_impl->initialised, "Failed to set the cuda_environment's current stream.  The cuda_environment has not been initialised.");
+    ASSERT(id < m_impl->streams.size(), "Failed to set the cuda_environment's current stream.  The requested stream id is out of range.");
+    impl::t_current_stream = id;
+}
+
+cuda_environment::size_type cuda_environment::stream_id() const { return impl::t_current_stream % m_impl->streams.size(); }
+
+cuda_environment::size_type cuda_environment::nstreams() const { return m_impl->nstreams(); }
 
 // accessors device specific properties required for determining kernel execution parameters
 size_t cuda_environment::total_global_memory() const
@@ -211,19 +271,19 @@ std::array<int, 3> cuda_environment::maximum_dimensions_threads_per_block() cons
 const void* cuda_environment::cublas_handle() const
 {
     ASSERT(m_impl->initialised, "Failed to access the cuda_environment object's cublas handle.  The cuda_environment has not been initialised.");
-    return m_impl->cublas_handle;
+    return m_impl->current().cublas_handle;
 }
 
 const void* cuda_environment::cusolver_dn_handle() const
 {
     ASSERT(m_impl->initialised, "Failed to access the cuda_environment object's cusolver dense handle.  The cuda_environment has not been initialised.");
-    return m_impl->cusolver_dn_handle;
+    return m_impl->current().cusolver_dn_handle;
 }
 
 const void* cuda_environment::cusparse_handle() const
 {
     ASSERT(m_impl->initialised, "Failed to acces the cuda_environment object's cusparse handle.  The cuda_environment has not been initialised.");
-    return m_impl->cusparse_handle;
+    return m_impl->current().cusparse_handle;
 }
 
 const void* cuda_environment::cutensor_handle() const

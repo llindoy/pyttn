@@ -105,6 +105,10 @@ namespace ttns
         size_type m_orthogonality_centre = 0;
         bool m_has_orthogonality_centre = false;
 
+        size_type m_highest_active_node = 0;
+        size_type m_generation = 0;
+        bool m_track_generation = true;
+
         size_type m_nset = 1;
         size_type m_nset_lhd = 1;
 
@@ -118,8 +122,6 @@ namespace ttns
 
         bool m_purification = false;
 
-        // if true, this ttn's leaves are two mirrored subtrees (standard/tilde)
-        // joined at the root - see ttndo_tilde_index()
         bool m_ttndo = false;
 
     public:
@@ -234,6 +236,7 @@ namespace ttns
                 m_ttndo = other.is_ttndo();
                 m_orthogonality_centre = other.m_orthogonality_centre;
                 m_has_orthogonality_centre = other.m_has_orthogonality_centre;
+                m_highest_active_node = other.m_highest_active_node;
 
                 if (other.m_euler_tour_initialised)
                 {
@@ -261,10 +264,12 @@ namespace ttns
                 m_ttndo = other.is_ttndo();
                 m_orthogonality_centre = other.m_orthogonality_centre;
                 m_has_orthogonality_centre = other.m_has_orthogonality_centre;
+                m_highest_active_node = other.m_highest_active_node;
 
                 m_euler_tour = other.m_euler_tour;
                 m_euler_tour_initialised = other.m_euler_tour_initialised;
             }
+            mark_modified();
         }
 
     public:
@@ -274,7 +279,23 @@ namespace ttns
         {
             m_orthogonality_centre = 0;
             m_has_orthogonality_centre = false;
+            m_highest_active_node = 0;
         }
+
+    public:
+        size_type generation() const noexcept { return m_generation; }
+        void mark_modified()
+        {
+            if (m_track_generation)
+            {
+                ++m_generation;
+            }
+        }
+
+        void force_mark_modified() { ++m_generation; }
+
+        void pause_generation_tracking() { m_track_generation = false; }
+        void resume_generation_tracking() { m_track_generation = true; }
 
     public:
         ttn_base &operator=(const ttn_base &other)
@@ -360,6 +381,7 @@ namespace ttns
                 }
                 m_orthogonality_centre = 0;
                 m_has_orthogonality_centre = true;
+                mark_modified();
                 normalise();
             }
             catch (const std::exception &ex)
@@ -379,6 +401,7 @@ namespace ttns
                 ch.zero();
             }
             m_has_orthogonality_centre = false;
+            mark_modified();
         }
 
     protected:
@@ -555,11 +578,13 @@ namespace ttns
                 m_orthog.clear();
                 m_orthogonality_centre = 0;
                 m_has_orthogonality_centre = false;
+                m_highest_active_node = 0;
                 m_nset = 0;
                 m_purification = false;
 
                 m_euler_tour.clear();
                 m_euler_tour_initialised = false;
+                mark_modified();
             }
             catch (const std::exception &ex)
             {
@@ -608,12 +633,10 @@ namespace ttns
 
         bool is_orthogonalised() const
         {
-            if (m_has_orthogonality_centre)
-            {
-                return m_orthogonality_centre == 0;
-            }
-            return false;
+            return m_has_orthogonality_centre;
         }
+
+        bool is_orthogonalised_at_root() const { return m_has_orthogonality_centre && m_orthogonality_centre == 0; }
 
         bool has_orthogonality_centre() const { return m_has_orthogonality_centre; }
 
@@ -647,9 +670,42 @@ namespace ttns
             }
         }
 
-        /*
-         *  Functions for adjusting the orthogonality condition of the TTNS
-         */
+        // depth-first search for the first unfrozen node reachable from (including) `id`
+        bool find_unfrozen_node(size_type id, size_type &result) const
+        {
+            if (!m_nodes[id].is_frozen())
+            {
+                result = id;
+                return true;
+            }
+            for (size_type i = 0; i < m_nodes[id].size(); ++i)
+            {
+                if (find_unfrozen_node(m_nodes[id][i].id(), result))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+    public:
+        // recompute the highest-unfrozen-node id from scratch via a DFS 
+        size_type compute_highest_unfrozen_node_id() const
+        {
+            size_type result = 0;
+            if (!find_unfrozen_node(0, result))
+            {
+                return 0;
+            }
+            return result;
+        }
+
+        // the node where the orthogonality centre must live
+        size_type highest_unfrozen_node_id() const { return m_highest_active_node; }
+
+        // called exactly when a node transitions from active to frozen
+        void set_highest_active_node(size_type id) { m_highest_active_node = id; }
+
     public:
         void force_set_orthogonality_centre(size_t index)
         {
@@ -672,8 +728,6 @@ namespace ttns
             m_has_orthogonality_centre = true;
         }
 
-        // function for shifting the orthogonality centre along a given bond of the current orthogonality centre.  Potentially with truncation if either the tol variable or the nchi variables are set
-        // and are less than the current dimension of this bond
         void shift_orthogonality_centre(size_t bond_index, real_type tol = real_type(0), size_type nchi = 0)
         {
 
@@ -716,6 +770,7 @@ namespace ttns
                     CALL_AND_HANDLE(m_nodes[m_orthogonality_centre].shift_orthogonality_down(m_orthog, bond_index, tol, nchi), "Failed to shift orthogonality down.");
                     m_orthogonality_centre = m_nodes[m_orthogonality_centre].child_pointer(bond_index)->id();
                 }
+                mark_modified();
             }
             catch (const std::exception &ex)
             {
@@ -776,7 +831,9 @@ namespace ttns
 
                 if (this->has_orthogonality_centre() && !force)
                 {
-                    CALL_AND_HANDLE(this->_set_orthogonality_centre(0), "Failed to handle TTN with orthogonality centre.  Failed to shift node to root.");
+                    // the valid resting place is the frozen boundary (root, while nothing has
+                    // frozen yet) - never a frozen node itself, even if that happens to be root.
+                    CALL_AND_HANDLE(this->_set_orthogonality_centre(this->highest_unfrozen_node_id()), "Failed to handle TTN with orthogonality centre.  Failed to shift node to the frozen boundary.");
                 }
                 else
                 {
@@ -791,62 +848,47 @@ namespace ttns
             }
         }
 
-        real_type truncate(real_type tol = real_type(0), size_type nchi = 0)
+        real_type truncate(real_type tol = real_type(0), size_type nchi = 0, bool include_frozen = false)
         {
 #ifdef TRACE_LOG
             logging::trace("truncating ttn.");
 #endif
-            // RAISE_EXCEPTION("Truncate currently doesn't work.");
             try
             {
                 if (!m_orthog.is_initialised())
                 {
                     m_orthog.init(*this);
                 }
-                // first we ensure that the ttn is orthogonalised to the root node
-                CALL_AND_HANDLE(this->orthogonalise(), "Failed to orthogonalise ttn object.");
-
-                // now we perform an euler tour of the tree structure and truncate each bond on our first pass through ultimately shifting the orthogonality centre to the root of the tree.
                 if (!m_euler_tour_initialised)
                 {
                     sweeping::traversal_path::initialise_euler_tour(*this, m_euler_tour);
                 }
 
-                m_maximum_bond_entropy = 0.0;
+                m_maximum_bond_entropy = 0.0;  
 
                 m_euler_tour.reset_visits();
-                // now perform the euler tour
                 for (size_type id : m_euler_tour)
                 {
-                    size_type times_visited = m_euler_tour.times_visited(id);
                     m_euler_tour.visit(id);
-
-                    const auto &A = m_nodes[id];
-                    // now provided this isn't the first time we've traversed the node we will need to apply a root to leaf node decomposition to
-                    // it so that we can propagate factors down the tree structure to its children.
-                    if (!m_euler_tour.last_visit(id))
+                    // skip frozen nodes unless explicitly asked to include them
+                    if (!include_frozen && m_nodes[id].is_frozen())
                     {
-                        // get the index of the child we will be performing the decomposition for
-                        size_type mode = times_visited;
-
-                        // if we aren't at the leaf node we shift the orthogonality centre down the correct node
-                        if (!A.is_leaf())
-                        {
-                            ASSERT(id == m_orthogonality_centre, "Something went wrong when performing euler tour.");
-                            this->shift_orthogonality_centre(mode + (id == 0 ? 0 : 1), tol, nchi);
-                        }
+                        continue;
                     }
-                    // if it is our final time accessing the node we shift the orthogonality centre back up the tree
-                    else
-                    {
-                        if (!A.is_root())
-                        {
-                            ASSERT(id == m_orthogonality_centre, "Something went wrong when performing euler tour final truncate.");
-                            this->shift_orthogonality_centre(0, tol, nchi);
-                        }
-                    }
+                    CALL_AND_HANDLE(this->set_orthogonality_centre(id, tol, nchi), "Failed to shift orthogonality centre while truncating.");
                 }
                 m_euler_tour.reset_visits();
+
+                if (include_frozen)
+                {
+                    // if a frozen node has been truncated we need to unfreeze it
+                    refresh_frozen_state();
+                    m_highest_active_node = compute_highest_unfrozen_node_id();
+                }
+
+                // make sure the node is not on the frozen nodes
+                CALL_AND_HANDLE(this->orthogonalise(), "Failed to re-orthogonalise ttn object after truncation.");
+
                 return m_maximum_bond_entropy;
             }
             catch (const std::exception &ex)
@@ -876,6 +918,7 @@ namespace ttns
 
                 m_nodes[m_orthogonality_centre] /= norm;
                 this->force_set_orthogonality_centre(m_orthogonality_centre);
+                mark_modified();
 
                 return norm;
             }
@@ -897,6 +940,7 @@ namespace ttns
                 {
                     CALL_AND_RETHROW(a.conj());
                 }
+                mark_modified();
             }
             catch (const std::exception &ex)
             {
@@ -946,6 +990,7 @@ namespace ttns
             {
                 m_nodes[0] *= u;
             }
+            mark_modified();
             return *this;
         }
 
@@ -963,6 +1008,7 @@ namespace ttns
             {
                 m_nodes[0]().as_matrix() /= u;
             }
+            mark_modified();
             return *this;
         }
 
@@ -975,12 +1021,7 @@ namespace ttns
 
         const std::vector<size_type> &leaf_indices() const { return m_leaf_indices; }
 
-        // for a ttndo (two mirrored subtrees - standard/tilde - joined at the
-        // root, see ttn's ttndo constructor argument), maps a standard-branch
-        // leaf index (0 <= i < nleaves()/2) to its tilde-branch counterpart -
-        // valid because construction is a single DFS pass, so the tilde
-        // branch's leaves immediately follow the standard branch's in leaf
-        // index order (both logical indices, as used by e.g. get_leaf_index).
+        // mapping to tilde index if this is a ttndo
         size_type ttndo_tilde_index(size_type standard_leaf_index) const
         {
             ASSERT(m_ttndo, "Cannot map standard leaf index to tilde leaf index.  This ttn is not a ttndo.");
@@ -1003,6 +1044,7 @@ namespace ttns
             {
                 m_has_orthogonality_centre = false;
             }
+            mark_modified();
             return m_nodes[index]();
         }
 
@@ -1012,6 +1054,7 @@ namespace ttns
             {
                 m_has_orthogonality_centre = (i == m_orthogonality_centre);
             }
+            mark_modified();
             return m_nodes[i];
         }
 
@@ -1037,7 +1080,29 @@ namespace ttns
             {
                 m_has_orthogonality_centre = (i == m_orthogonality_centre);
             }
+            mark_modified();
             return m_nodes[i](set);
+        }
+
+
+        using base_type::at;
+
+        node_reference at(size_type i)
+        {
+            mark_modified();
+            return base_type::at(i);
+        }
+
+        node_reference at(const std::vector<size_type> &inds)
+        {
+            mark_modified();
+            return base_type::at(inds);
+        }
+
+        node_reference at(const std::list<size_type> &tree_index)
+        {
+            mark_modified();
+            return base_type::at(tree_index);
         }
 
         // gets the path connecting two leaf nodes and additionally returns the node associated with the root of the subtree that contains these two leaves
@@ -1177,12 +1242,15 @@ namespace ttns
                 {
                     m_orthog.resize_data(a);
 
-                    if (!a.is_root())
+                    // never decompose a frozen node 
+                    if (!a.is_root() && !a.is_frozen() && !a.parent().is_frozen())
                     {
                         CALL_AND_HANDLE(a.shift_orthogonality_up(m_orthog), "Failed to shift orthogonality up.");
                     }
                 }
-                this->force_set_orthogonality_centre(0);
+                // the true centre after this leaf-to-root pass is wherever the highest unfrozen node is, so we set the orthogonality centre to that node
+                this->force_set_orthogonality_centre(this->highest_unfrozen_node_id());
+                mark_modified();
             }
             catch (const common::invalid_value &ex)
             {
@@ -1262,6 +1330,8 @@ namespace ttns
             CALL_AND_HANDLE(ar(cereal::make_nvp("purification", m_purification)), "Failed to seriesalise ttn object. Failed to serialise orthogonality centre.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("ttndo", m_ttndo)), "Failed to seriesalise ttn object. Failed to serialise orthogonality centre.");
             initialise_euler_tour();
+            refresh_true_dims_and_frozen_state();
+            mark_modified();
         }
 #endif
 
@@ -1442,6 +1512,38 @@ namespace ttns
             // always initialise the euler tour
             sweeping::traversal_path::initialise_euler_tour(*this, m_euler_tour);
             m_euler_tour_initialised = true;
+
+            refresh_true_dims_and_frozen_state();
+        }
+
+    public:
+        // recompute the subtree Hilbert-space dimensions 
+        void refresh_true_dims_and_frozen_state()
+        {
+            for (auto &n : reverse(m_nodes))
+            {
+                n.compute_true_dim();
+            }
+            for (auto &n : m_nodes)
+            {
+                n.compute_complement_true_dim();
+            }
+            refresh_frozen_state();
+
+            m_highest_active_node = compute_highest_unfrozen_node_id();
+        }
+
+        // set a node to be frozen
+        void refresh_frozen_state()
+        {
+            for (auto &n : reverse(m_nodes))
+            {
+                n.update_frozen_state();
+            }
+            for (auto &n : m_nodes)
+            {
+                n.update_frozen_state();
+            }
         }
     };
 

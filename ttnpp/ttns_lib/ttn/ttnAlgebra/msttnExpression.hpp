@@ -1,0 +1,488 @@
+/**
+ * This files is part of the pyTTN package.
+ * (C) Copyright 2026 NPL Management Limited
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License
+ */
+
+#ifndef PYTTN_TTNS_LIB_TTN_TTNALGEBRA_MS_TTN_EXPRESSION_HPP_
+#define PYTTN_TTNS_LIB_TTN_TTNALGEBRA_MS_TTN_EXPRESSION_HPP_
+
+#include <common/zip.hpp>
+#include <list>
+#include <memory>
+
+#include "ttnExpression.hpp"
+#include "../ms_ttn.hpp"
+#include "../multiset_ttn_slice.hpp"
+#include "../../operators/multiset_sop_operator.hpp"
+#include "../../operators/sop_operator.hpp"
+
+namespace ttns
+{
+    // The multiset analogue of ttnExpression
+    template <typename T, typename backend>
+    class msttnExpressionTermBase
+    {
+    public:
+        using size_type = typename linalg::traits<backend>::size_type;
+
+        msttnExpressionTermBase(const T &coeff) : m_coeff(coeff) {}
+        virtual ~msttnExpressionTermBase() = default;
+
+        // the number of sets 
+        virtual size_type nset() const = 0;
+
+        virtual bool valid_topology(const ms_ttn<T, backend> &o) const = 0;
+        virtual bool valid_topology_and_dimensions(const ms_ttn<T, backend> &o) const = 0;
+        virtual void setup_output_network_topology(ms_ttn<T, backend> &o) const = 0;
+        virtual void contribute_row(size_type row, ttnExpression<T, backend> &expr) = 0;
+
+        const T &coeff() const { return m_coeff; }
+        void operator*=(T c) { m_coeff *= c; }
+        void operator/=(T c) { m_coeff /= c; }
+
+        virtual std::unique_ptr<msttnExpressionTermBase<T, backend>> clone() const = 0;
+
+    protected:
+        T m_coeff;
+    };
+
+    // coeff * A for a ms_ttn
+    template <typename T, typename backend>
+    class ms_ttn_scal_op : public msttnExpressionTermBase<T, backend>
+    {
+    public:
+        using base_type = msttnExpressionTermBase<T, backend>;
+        using size_type = typename base_type::size_type;
+        using ket_slice_type = multiset_ttn_slice<T, backend, true>;
+
+        ms_ttn_scal_op(const ms_ttn<T, backend> &A, T coeff = T(1.0)) : base_type(coeff), m_ttn_ref(A) {}
+
+        size_type nset() const override { return m_ttn_ref.nset(); }
+
+        bool valid_topology(const ms_ttn<T, backend> &o) const override
+        {
+            return o.nset() == m_ttn_ref.nset() && has_same_structure(o, m_ttn_ref);
+        }
+        bool valid_topology_and_dimensions(const ms_ttn<T, backend> &o) const override
+        {
+            return valid_topology(o) && o.mode_dimensions() == m_ttn_ref.mode_dimensions();
+        }
+        void setup_output_network_topology(ms_ttn<T, backend> &o) const override
+        {
+            if (!valid_topology(o))
+            {
+                o = m_ttn_ref;
+            }
+        }
+
+        void contribute_row(size_type row, ttnExpression<T, backend> &expr) override
+        {
+            expr += ttn_scal_op<ket_slice_type>(m_ttn_ref.slice(row), this->m_coeff);
+        }
+
+        std::unique_ptr<msttnExpressionTermBase<T, backend>> clone() const override
+        {
+            return std::make_unique<ms_ttn_scal_op<T, backend>>(*this);
+        }
+
+    protected:
+        const ms_ttn<T, backend> &m_ttn_ref;
+    };
+
+    template <typename T, typename backend>
+    class ms_sop_ttn_contraction_term : public msttnExpressionTermBase<T, backend>
+    {
+    public:
+        using base_type = msttnExpressionTermBase<T, backend>;
+        using size_type = typename base_type::size_type;
+        using ket_slice_type = multiset_ttn_slice<T, backend, true>;
+
+        ms_sop_ttn_contraction_term(const multiset_sop_operator<T, backend> &op, const ms_ttn<T, backend> &A, T coeff = T(1.0))
+            : base_type(coeff), m_operator(op), m_ttn_ref(A)
+        {
+        }
+
+        size_type nset() const override { return m_operator.nset(); }
+
+        bool valid_topology(const ms_ttn<T, backend> &o) const override
+        {
+            return o.nset() == m_ttn_ref.nset() && has_same_structure(o, m_ttn_ref);
+        }
+        bool valid_topology_and_dimensions(const ms_ttn<T, backend> &o) const override
+        {
+            return valid_topology(o) && o.mode_dimensions() == m_ttn_ref.mode_dimensions();
+        }
+        void setup_output_network_topology(ms_ttn<T, backend> &o) const override
+        {
+            if (!valid_topology(o))
+            {
+                o = m_ttn_ref;
+            }
+        }
+
+        void contribute_row(size_type row, ttnExpression<T, backend> &expr) override
+        {
+            size_type nci = m_operator.nrow(row);
+            m_scratch_ops.resize(nci);
+            m_scratch_ket_slices.clear();
+            m_scratch_ket_slices.reserve(nci);
+
+            for (size_type ci = 0; ci < nci; ++ci)
+            {
+                size_type col = m_operator.column_index(row, ci);
+
+                typename sop_operator<T, backend>::tree_type cinf_copy;
+                CALL_AND_HANDLE(cinf_copy.construct_topology(m_operator.contraction_info()), "Failed to construct topology while materialising a single-set sop_operator from a multiset_sop_operator block.");
+                for (auto z : common::zip(cinf_copy, m_operator.contraction_info()))
+                {
+                    std::get<0>(z)() = std::get<1>(z)()[row][ci];
+                }
+
+                m_scratch_ops[ci] = sop_operator<T, backend>(std::move(cinf_copy), m_operator.mode_operators(row, ci), m_operator.Eshift_val(row, ci));
+
+                m_scratch_ket_slices.push_back(m_ttn_ref.slice(col));
+                expr += sop_ttn_contraction<ket_slice_type>(m_scratch_ops[ci], m_scratch_ket_slices.back(), this->m_coeff);
+            }
+        }
+
+        std::unique_ptr<msttnExpressionTermBase<T, backend>> clone() const override
+        {
+            return std::make_unique<ms_sop_ttn_contraction_term<T, backend>>(m_operator, m_ttn_ref, this->m_coeff);
+        }
+
+    protected:
+        const multiset_sop_operator<T, backend> &m_operator;
+        const ms_ttn<T, backend> &m_ttn_ref;
+        std::vector<sop_operator<T, backend>> m_scratch_ops;
+        std::vector<ket_slice_type> m_scratch_ket_slices;
+    };
+
+    template <typename T, typename backend>
+    class msttnExpression
+    {
+    public:
+        using term_type = std::unique_ptr<msttnExpressionTermBase<T, backend>>;
+        using size_type = typename linalg::traits<backend>::size_type;
+        using real_type = typename linalg::get_real_type<T>::type;
+
+        msttnExpression() : m_size(0), m_eval(eval_mode::exact), m_nsweeps(1), m_tol(0), m_nbond(0), m_als_guess(eval_mode::none), m_full_contraction(false), m_nthreads(1) {}
+
+        msttnExpression(const msttnExpression &other)
+            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads)
+        {
+            for (auto &&term : other.m_terms)
+            {
+                m_terms.push_back(term->clone());
+            }
+        }
+        msttnExpression(msttnExpression &&other) = default;
+
+        msttnExpression &operator=(const msttnExpression &other)
+        {
+            if (this != &other)
+            {
+                m_terms.clear();
+                m_size = other.m_size;
+                m_eval = other.m_eval;
+                m_nsweeps = other.m_nsweeps;
+                m_tol = other.m_tol;
+                m_nbond = other.m_nbond;
+                m_als_guess = other.m_als_guess;
+                m_full_contraction = other.m_full_contraction;
+                m_nthreads = other.m_nthreads;
+                for (auto &&term : other.m_terms)
+                {
+                    m_terms.push_back(term->clone());
+                }
+            }
+            return *this;
+        }
+        msttnExpression &operator=(msttnExpression &&other) = default;
+
+        template <typename TermType>
+        typename std::enable_if<std::is_base_of<msttnExpressionTermBase<T, backend>, TermType>::value, msttnExpression &>::type operator+=(const TermType &term)
+        {
+            if (m_size == 0)
+            {
+                m_size = term.nset();
+            }
+            else
+            {
+                ASSERT(term.nset() == m_size, "Cannot add term to msttnExpression.  The expression and term do not have the same nset.");
+            }
+            m_terms.push_back(std::make_unique<TermType>(term));
+            return *this;
+        }
+
+        template <typename TermType>
+        typename std::enable_if<std::is_base_of<msttnExpressionTermBase<T, backend>, TermType>::value, msttnExpression &>::type operator-=(const TermType &term)
+        {
+            if (m_size == 0)
+            {
+                m_size = term.nset();
+            }
+            else
+            {
+                ASSERT(term.nset() == m_size, "Cannot add term to msttnExpression.  The expression and term do not have the same nset.");
+            }
+            term_type _term = std::make_unique<TermType>(term);
+            _term->operator*=(T(-1.0));
+            m_terms.push_back(std::move(_term));
+            return *this;
+        }
+
+        msttnExpression &operator+=(const msttnExpression &other)
+        {
+            if (m_size == 0)
+            {
+                m_size = other.m_size;
+            }
+            else
+            {
+                ASSERT(other.m_size == 0 || other.m_size == m_size, "Cannot add msttnExpression to msttnExpression.  The two expressions do not have the same nset.");
+            }
+            for (auto &&term : other.m_terms)
+            {
+                m_terms.push_back(term->clone());
+            }
+            return *this;
+        }
+
+        msttnExpression &operator-=(const msttnExpression &other)
+        {
+            if (m_size == 0)
+            {
+                m_size = other.m_size;
+            }
+            else
+            {
+                ASSERT(other.m_size == 0 || other.m_size == m_size, "Cannot subtract msttnExpression from msttnExpression.  The two expressions do not have the same nset.");
+            }
+            for (auto &&term : other.m_terms)
+            {
+                term_type _term = term->clone();
+                _term->operator*=(T(-1.0));
+                m_terms.push_back(std::move(_term));
+            }
+            return *this;
+        }
+
+        msttnExpression &operator*=(T coeff)
+        {
+            for (auto &&term : m_terms)
+            {
+                term->operator*=(coeff);
+            }
+            return *this;
+        }
+
+        msttnExpression &operator/=(T coeff)
+        {
+            for (auto &&term : m_terms)
+            {
+                term->operator/=(coeff);
+            }
+            return *this;
+        }
+        void evaluate(ms_ttn<T, backend> &r) const
+        {
+            ASSERT(m_terms.size() > 0, "Cannot evaluate an empty msttnExpression.");
+
+            bool preserve_caller_value = (m_eval == eval_mode::als && m_als_guess == eval_mode::none);
+            if (preserve_caller_value)
+            {
+                for (auto &&term : m_terms)
+                {
+                    ASSERT(term->valid_topology_and_dimensions(r), "Cannot fit msttnExpression to the provided ms_ttn trial for eval_mode::als (als_guess is eval_mode::none, so the trial's own topology, nset and physical dimensions must already match every term).");
+                }
+            }
+            else
+            {
+                size_type index = 0;
+                for (auto &&term : m_terms)
+                {
+                    if (index == 0)
+                    {
+                        term->setup_output_network_topology(r);
+                    }
+                    else
+                    {
+                        ASSERT(term->valid_topology(r), "The terms do not all generate a ms_ttn with the same topology/nset.");
+                    }
+                    ++index;
+                }
+            }
+
+            ASSERT(r.nset() == m_size, "Failed to evaluate msttnExpression.  Output ms_ttn does not have a compatible number of sets.");
+
+            for (size_type row = 0; row < m_size; ++row)
+            {
+                ttnExpression<T, backend> expr;
+                for (auto &&term : m_terms)
+                {
+                    term->contribute_row(row, expr);
+                }
+
+                expr.mode() = m_eval;
+                expr.full_contraction() = m_full_contraction;
+                expr.nthreads() = m_nthreads;
+                if (m_eval == eval_mode::zipup || m_eval == eval_mode::cbc)
+                {
+                    expr.nbond() = m_nbond;
+                    expr.tol() = m_tol;
+                }
+
+                if (m_eval == eval_mode::als)
+                {
+                    expr.nsweeps() = m_nsweeps;
+                    expr.als_guess() = m_als_guess;
+                    expr.tol() = m_tol;
+                    expr.nbond() = m_nbond;
+
+                    ttn<T, backend> trial;
+                    if (m_als_guess == eval_mode::none)
+                    {
+                        trial = r.slice(row);
+                    }
+                    CALL_AND_HANDLE(expr.evaluate(trial), "Failed to evaluate msttnExpression (ALS mode) for one row.");
+                    auto out_slice = r.slice(row);
+                    out_slice = trial;
+                }
+                else
+                {
+                    auto out_slice = r.slice(row);
+                    CALL_AND_HANDLE(expr.evaluate(out_slice), "Failed to evaluate msttnExpression into output ms_ttn.");
+                }
+            }
+        }
+
+        const eval_mode &mode() const { return m_eval; }
+        eval_mode &mode() { return m_eval; }
+
+        const size_type &nsweeps() const { return m_nsweeps; }
+        size_type &nsweeps() { return m_nsweeps; }
+
+        const real_type &tol() const { return m_tol; }
+        real_type &tol() { return m_tol; }
+
+        const size_type &nbond() const { return m_nbond; }
+        size_type &nbond() { return m_nbond; }
+
+        const eval_mode &als_guess() const { return m_als_guess; }
+        eval_mode &als_guess() { return m_als_guess; }
+
+        bool &full_contraction() { return m_full_contraction; }
+        const bool &full_contraction() const { return m_full_contraction; }
+
+        size_type &nthreads() { return m_nthreads; }
+        const size_type &nthreads() const { return m_nthreads; }
+
+    protected:
+        std::list<term_type> m_terms;
+        size_type m_size;
+        eval_mode m_eval;
+        size_type m_nsweeps;
+        real_type m_tol;
+        size_type m_nbond;
+        eval_mode m_als_guess;
+        bool m_full_contraction;
+        size_type m_nthreads;
+    };
+
+    template <typename T, typename backend>
+    ms_ttn<T, backend> &ms_ttn<T, backend>::operator=(const msttnExpression<T, backend> &expr)
+    {
+        msttnExpression<T, backend> tmp(expr);
+        CALL_AND_RETHROW(tmp.evaluate(*this));
+        return *this;
+    }
+
+} // namespace ttns
+
+namespace ttns
+{
+
+template <typename T, typename backend>
+ttns::msttnExpression<T, backend> operator+(const ttns::msttnExpression<T, backend> &lhs, const ttns::msttnExpression<T, backend> &rhs)
+{
+    ttns::msttnExpression<T, backend> result;
+    result += lhs;
+    result += rhs;
+    return result;
+}
+
+template <typename T, typename backend>
+ttns::msttnExpression<T, backend> operator+(const ttns::msttnExpression<T, backend> &lhs, const ttns::ms_ttn<T, backend> &rhs)
+{
+    ttns::msttnExpression<T, backend> result;
+    result += lhs;
+    result += ttns::ms_ttn_scal_op<T, backend>(rhs);
+    return result;
+}
+
+template <typename T, typename backend>
+ttns::msttnExpression<T, backend> operator+(const ttns::ms_ttn<T, backend> &lhs, const ttns::msttnExpression<T, backend> &rhs)
+{
+    ttns::msttnExpression<T, backend> result;
+    result += ttns::ms_ttn_scal_op<T, backend>(lhs);
+    result += rhs;
+    return result;
+}
+
+template <typename T, typename backend>
+ttns::msttnExpression<T, backend> operator+(const ttns::ms_ttn<T, backend> &lhs, const ttns::ms_ttn<T, backend> &rhs)
+{
+    ttns::msttnExpression<T, backend> result;
+    result += ttns::ms_ttn_scal_op<T, backend>(lhs);
+    result += ttns::ms_ttn_scal_op<T, backend>(rhs);
+    return result;
+}
+
+template <typename T, typename backend>
+ttns::msttnExpression<T, backend> operator-(const ttns::msttnExpression<T, backend> &lhs, const ttns::msttnExpression<T, backend> &rhs)
+{
+    ttns::msttnExpression<T, backend> result;
+    result += lhs;
+    result -= rhs;
+    return result;
+}
+
+template <typename T, typename backend>
+ttns::msttnExpression<T, backend> operator-(const ttns::msttnExpression<T, backend> &lhs, const ttns::ms_ttn<T, backend> &rhs)
+{
+    ttns::msttnExpression<T, backend> result;
+    result += lhs;
+    result -= ttns::ms_ttn_scal_op<T, backend>(rhs);
+    return result;
+}
+
+template <typename T, typename backend>
+ttns::msttnExpression<T, backend> operator-(const ttns::ms_ttn<T, backend> &lhs, const ttns::msttnExpression<T, backend> &rhs)
+{
+    ttns::msttnExpression<T, backend> result;
+    result += ttns::ms_ttn_scal_op<T, backend>(lhs);
+    result -= rhs;
+    return result;
+}
+
+template <typename T, typename backend>
+ttns::msttnExpression<T, backend> operator-(const ttns::ms_ttn<T, backend> &lhs, const ttns::ms_ttn<T, backend> &rhs)
+{
+    ttns::msttnExpression<T, backend> result;
+    result += ttns::ms_ttn_scal_op<T, backend>(lhs);
+    result -= ttns::ms_ttn_scal_op<T, backend>(rhs);
+    return result;
+}
+
+} // namespace ttns
+
+#endif // PYTTN_TTNS_LIB_TTN_TTNALGEBRA_MS_TTN_EXPRESSION_HPP_

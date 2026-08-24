@@ -585,16 +585,291 @@ def _expfit_fermionic_model(K=1, W=10.0, eps=-0.1):
     return model, coupling
 
 
-def test_fermionic_heom_not_implemented():
-    model, _ = _expfit_fermionic_model()
-    with pytest.raises(NotImplementedError):
-        MethodBuilder(model, "heom").build(jordan_wigner_ordering="tree")
+# ---------------------------------------------------------------------------
+# Dense component-form fermionic HEOM reference (exact for a fitted bath).
+#
+# Each channel-sigma pole (eta, nu) of C^sigma(t) = sum_k eta_k e^{-nu_k t}
+# spawns two hierarchy indices (conjugate-pole doubling): (nu, sigma, alpha=eta,
+# beta=0) for left insertions and (conj nu, sigma-bar, alpha=0, beta=conj eta)
+# for right insertions.  The fermionic hierarchy is finite (occupation 0/1 per
+# index), so this reference is exact given the fit; the pseudomode master
+# equation for the same fit is exactly equivalent, so one reference serves both
+# methods.
+# ---------------------------------------------------------------------------
+
+_c2 = np.array([[0.0, 1.0], [0.0, 0.0]], dtype=np.complex128)
+_cd2 = _c2.T.copy()
+_n2 = _cd2 @ _c2
 
 
-def test_fermionic_pseudomode_not_implemented():
-    model, _ = _expfit_fermionic_model()
-    with pytest.raises(NotImplementedError):
-        MethodBuilder(model, "pseudomode").build(jordan_wigner_ordering="tree")
+def _heom_reference_indices(dkp, zkp, dkm, zkm):
+    idx = []
+    for d, z in zip(dkp, zkp):
+        idx.append((z, "+", d, 0.0))
+        idx.append((np.conj(z), "-", 0.0, np.conj(d)))
+    for d, z in zip(dkm, zkm):
+        idx.append((z, "-", d, 0.0))
+        idx.append((np.conj(z), "+", 0.0, np.conj(d)))
+    return idx
+
+
+def _heom_reference_dynamics(ed, indices, tlist, nd0=0):
+    """Exact nd(t), trace(t) for the single-mode impurity + fitted bath."""
+    from scipy.linalg import expm
+
+    NJ = len(indices)
+    dim = 4 * (2 ** NJ)
+    L = np.zeros((dim, dim), dtype=np.complex128)
+    I2 = np.eye(2, dtype=np.complex128)
+
+    def LK(A):
+        return np.kron(A, I2)
+
+    def RK(A):
+        return np.kron(I2, A.T)
+
+    def dop(sigma):
+        return _cd2 if sigma == "+" else _c2
+
+    Lsys = -1.0j * (LK(ed * _n2) - RK(ed * _n2))
+    for s in range(2 ** NJ):
+        members = [j for j in range(NJ) if (s >> j) & 1]
+        n = len(members)
+        M = Lsys.copy()
+        for j in members:
+            M = M - indices[j][0] * np.eye(4)
+        L[4 * s:4 * s + 4, 4 * s:4 * s + 4] += M
+        for j in range(NJ):
+            if (s >> j) & 1:
+                continue
+            _, sig, _, _ = indices[j]
+            sgn = (-1) ** sum(1 for jp in members if jp > j)
+            dbar = dop("-" if sig == "+" else "+")
+            m = n + 1
+            A = -1.0j * sgn * (LK(dbar) + ((-1) ** m) * RK(dbar))
+            sp = s | (1 << j)
+            L[4 * s:4 * s + 4, 4 * sp:4 * sp + 4] += A
+        for j in members:
+            _, sig, alpha, beta = indices[j]
+            others = [jp for jp in members if jp != j]
+            sgn = (-1) ** sum(1 for jp in others if jp > j)
+            dj = dop(sig)
+            m = n - 1
+            C = -1.0j * sgn * (alpha * LK(dj) - ((-1) ** m) * beta * RK(dj))
+            sm = s & ~(1 << j)
+            L[4 * s:4 * s + 4, 4 * sm:4 * sm + 4] += C
+
+    v = np.zeros(dim, dtype=np.complex128)
+    rho0 = np.zeros((2, 2), dtype=np.complex128)
+    rho0[nd0, nd0] = 1.0
+    v[0:4] = rho0.flatten()
+    P = expm(L * (tlist[1] - tlist[0]))
+    nd = np.zeros(len(tlist))
+    tr = np.zeros(len(tlist), dtype=np.complex128)
+    for it in range(len(tlist)):
+        if it > 0:
+            v = P @ v
+        r0 = v[0:4].reshape(2, 2)
+        nd[it] = np.real(np.trace(_n2 @ r0))
+        tr[it] = np.trace(r0)
+    return nd, tr
+
+
+def _dense_liouville_dynamics(result, tlist, nfilled):
+    """Propagate a built Liouville-space generator densely; return nd(t), tr(t)."""
+    from scipy.linalg import expm
+
+    from pyttn.ttnpp import convert_to_dense
+
+    method = result.method.value if hasattr(result, "method") else None
+    G = -1.0j * np.asarray(convert_to_dense(result.generator, result.system_modes))
+    site_map = result.site_map
+    nmode = len(site_map)
+    dim = 2 ** nmode
+    idx_c = site_map["c"]
+    assert site_map["c~"] == idx_c + 1
+
+    pairI = np.array([1, 0, 0, -1.0j])
+    pair0 = np.array([1, 0, 0, 0.0])
+    pairF = np.array([0, 0, 0, -1.0j])
+    vac4 = np.array([1, 0, 0, 0.0])
+
+    leaf_order = result.topology.leaf_order()
+    tvec = np.array([1.0], dtype=np.complex128)
+    ivec = np.array([1.0], dtype=np.complex128)
+    bidx = 0
+    pseudomode = method == "pseudomode" if method is not None else None
+    for lab in leaf_order:
+        if lab == "c":
+            tvec, ivec = np.kron(tvec, pairI), np.kron(ivec, pair0)
+        else:
+            if pseudomode:
+                tvec = np.kron(tvec, pairI)
+                ivec = np.kron(ivec, pairF if bidx < nfilled else pair0)
+            else:
+                tvec = np.kron(tvec, vac4)
+                ivec = np.kron(ivec, vac4)
+            bidx += 1
+
+    ndiag = np.zeros(dim)
+    for x in range(dim):
+        ndiag[x] = (x >> (nmode - 1 - idx_c)) & 1
+
+    P = expm(G * (tlist[1] - tlist[0]))
+    v = ivec.astype(np.complex128)
+    nd = np.zeros(len(tlist))
+    tr = np.zeros(len(tlist), dtype=np.complex128)
+    for it in range(len(tlist)):
+        if it > 0:
+            v = P @ v
+        nd[it] = np.real(tvec.conj() @ (ndiag * v))
+        tr[it] = tvec.conj() @ v
+    return nd, tr
+
+
+@pytest.mark.parametrize("method", ["heom", "pseudomode"])
+def test_fermionic_liouville_generator_matches_dense_reference(method):
+    # Machine-precision check of the full builder pipeline (SuperOp promotion,
+    # split bath, fermionic generator, Jordan-Wigner) against the exact dense
+    # component-form hierarchy dynamics for the same correlation-function fit.
+    K, eps = 1, -0.5
+    model, _ = _expfit_fermionic_model(K=K, eps=eps)
+    result = MethodBuilder(model, method).build(jordan_wigner_ordering="tree")
+
+    bath = FermionicBath(_flat_band, beta=None)
+    nstep = 200
+    dkp, zkp = bath.expfit(ESPRITDecomposition(K=K, tmax=nstep * 0.025, Nt=nstep), Ef=0.0, sigma="+")
+    dkm, zkm = bath.expfit(ESPRITDecomposition(K=K, tmax=nstep * 0.025, Nt=nstep), Ef=0.0, sigma="-")
+
+    tlist = np.arange(0.0, 2.05, 0.1)
+    nd_ref, tr_ref = _heom_reference_dynamics(eps, _heom_reference_indices(dkp, zkp, dkm, zkm), tlist)
+
+    class _R:
+        pass
+
+    shim = _R()
+    shim.generator = result.generator
+    shim.system_modes = result.system_modes
+    shim.site_map = result.site_map
+    shim.topology = result.topology
+    from pyttn.oqs.method_builder.base import Method as _Method
+
+    shim.method = _Method.HEOM if method == "heom" else _Method.PSEUDOMODE
+    nd, tr = _dense_liouville_dynamics(shim, tlist, nfilled=K)
+
+    assert np.max(np.abs(tr - 1.0)) < 1e-10
+    assert np.max(np.abs(tr_ref - 1.0)) < 1e-10
+    assert np.max(np.abs(nd - nd_ref)) < 1e-10
+
+
+def test_fermionic_liouville_unitary_matches_unitary():
+    # The same discretised split fermionic bath propagated in Hilbert space and
+    # in the doubled (Liouville) space must give identical occupations.  The
+    # Liouville path exercises SuperOp.right on fermionic hopping terms, whose
+    # transpose requires the product-reversal sign.
+    Nb = 3
+    eps = -0.5
+    dt = 0.05
+
+    model, coupling = _split_fermionic_model(Nb=Nb, eps=eps)
+    result = MethodBuilder(model, "unitary").build(min_chi=4, max_chi=16, jordan_wigner_ordering="tree")
+    A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
+    state = [0] * result.system_modes.nmodes()
+    for i, lab in enumerate(result.topology.leaf_order()):
+        if lab.startswith("lead_") and int(lab.split("_")[1]) < Nb:
+            state[i] = 1
+    A.set_state(state)
+    h = pyttn.sop_operator(result.generator, A, result.system_modes)
+    n_op = result.jordan_wigner(coupling.wrap(coupling.fop("n", "c")))
+    n_comp = pyttn.sop_operator(n_op.compile(result.site_map, len(result.site_map)), A, result.system_modes)
+    mel = pyttn.matrix_element(A)
+    sweep = pyttn.tdvp(A, h, krylov_dim=12)
+    sweep.dt, sweep.coefficient = dt, -1.0j
+    n_hilbert = [np.real(mel(n_comp, A))]
+    for _ in range(3):
+        sweep.step(A, h)
+        n_hilbert.append(np.real(mel(n_comp, A)))
+
+    model2, _ = _split_fermionic_model(Nb=Nb, eps=eps)
+    result2 = MethodBuilder(model2, "liouville_unitary").build(representation="paired", min_chi=4, max_chi=16, jordan_wigner_ordering="tree")
+    A2 = pyttn.ttn(result2.topology.tree, result2.capacity.tree, dtype=np.complex128)
+    prod = []
+    for lab in result2.topology.leaf_order():
+        occ = 1 if (lab.startswith("lead_") and int(lab.split("_")[1]) < Nb) else 0
+        v = np.zeros((2, 2), dtype=np.complex128)
+        v[occ, occ] = 1.0
+        prod.append(v.flatten())
+    A2.set_product(prod)
+    h2 = pyttn.sop_operator(result2.generator, A2, result2.system_modes)
+    op2 = pyttn.site_operator(pyttn.sOP("n", result2.site_map["c"]), result2.system_modes)
+    mel2 = pyttn.matrix_element(A2)
+    ref2 = result2.trace_state
+    sweep2 = pyttn.tdvp(A2, h2, krylov_dim=12)
+    sweep2.dt, sweep2.coefficient = dt, -1.0j
+    n_liouville = [np.real(mel2(op2, A2, ref2))]
+    for _ in range(3):
+        sweep2.step(A2, h2)
+        n_liouville.append(np.real(mel2(op2, A2, ref2)))
+
+    # the two representations truncate differently at finite bond dimension, so
+    # agreement is to projection error, not machine precision; a transpose sign
+    # error would show up at O(1)
+    assert np.max(np.abs(np.array(n_hilbert) - np.array(n_liouville))) < 1e-4
+
+
+def test_fermionic_methods_track_unitary_at_short_time():
+    # Unitary (discretised split bath, Fermi-sea initial state), HEOM and
+    # pseudomode traces of the impurity occupation should agree at short times.
+    eps = -0.5
+    traces = {}
+
+    for method in ("unitary", "heom", "pseudomode"):
+        if method == "unitary":
+            Nb = 4
+            model, coupling = _split_fermionic_model(Nb=Nb, eps=eps)
+            result = MethodBuilder(model, "unitary").build(min_chi=4, max_chi=12, jordan_wigner_ordering="tree")
+            A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
+            state = [0] * result.system_modes.nmodes()
+            for i, lab in enumerate(result.topology.leaf_order()):
+                if lab.startswith("lead_") and int(lab.split("_")[1]) < Nb:
+                    state[i] = 1
+            A.set_state(state)
+            h = pyttn.sop_operator(result.generator, A, result.system_modes)
+            n_op = result.jordan_wigner(coupling.wrap(coupling.fop("n", "c")))
+            n_comp = pyttn.sop_operator(n_op.compile(result.site_map, len(result.site_map)), A, result.system_modes)
+            mel = pyttn.matrix_element(A)
+
+            def measure():
+                return np.real(mel(n_comp, A))
+        else:
+            model, _ = _expfit_fermionic_model(K=2, eps=eps)
+            result = MethodBuilder(model, method).build(min_chi=4, max_chi=12, jordan_wigner_ordering="tree")
+            A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
+            raw_bath = result.baths["lead"]
+            product = [np.array([1, 0, 0, 0], dtype=np.complex128)] + raw_bath.initial_product_state(method=method)
+            A.set_product(product)
+            h = pyttn.sop_operator(result.generator, A, result.system_modes)
+            op = pyttn.site_operator(pyttn.sOP("n", result.site_map["c"]), result.system_modes)
+            mel = pyttn.matrix_element(A)
+            ref = result.trace_state
+
+            def measure():
+                return np.real(mel(op, A, ref))
+
+        sweep = pyttn.tdvp(A, h, krylov_dim=12, expansion="subspace", subspace_neigs=2, subspace_krylov_dim=8)
+        sweep.dt = 0.05
+        sweep.coefficient = -1.0j
+
+        nvals = np.zeros(4)
+        nvals[0] = measure()
+        for i in range(3):
+            sweep.step(A, h)
+            nvals[i + 1] = measure()
+        traces[method] = nvals
+
+    assert traces["unitary"][0] == pytest.approx(0.0, abs=1e-10)
+    assert np.max(np.abs(traces["heom"] - traces["pseudomode"])) < 1e-2
+    assert np.max(np.abs(traces["heom"] - traces["unitary"])) < 1e-2
 
 
 def _spin_boson_model_with_delta(delta):
@@ -633,6 +908,88 @@ def _run_sz_trajectory(result, nstep=8, dt=0.05):
         sweep.step(A, h)
         vals.append(np.real(mel(op, A, A)))
     return np.array(vals)
+
+
+def _rlm_hybridisation(w, W=4.0, Gamma=1.0):
+    return np.where(np.abs(w / W) < 1, Gamma * np.sqrt(np.maximum(W**2 - w**2, 0.0)) / W, 0.0)
+
+
+def _rlm_model(K, eps, beta, W=4.0, tmax=1.5, nstep=30):
+    """The resonant level model: a single spinless fermionic level coupled to one
+    continuous lead, declared through the labelled OQS interface."""
+    sysinfo = SystemInfo()
+    sysinfo["c"] = pyttn.fermion_mode()
+    b = OperatorBuilder()
+    model = OQSModel(system_info=sysinfo, system_generator=b.wrap(eps * b.fop("n", "c")))
+
+    bath = FermionicBath(lambda w: _rlm_hybridisation(w, W=W), beta=beta)
+    coupling = OperatorBuilder()
+    params = {"decomposition": ESPRITDecomposition(K=K, tmax=tmax, Nt=nstep), "Ef": 0.0, "attachment": "branch", "chi0": 8, "chi": 16}
+    model.add_bath(bath, BathCoupling(coupling.wrap(coupling.fop("cdag", "c")), coupling.wrap(coupling.fop("c", "c"))), tag="lead", params=params)
+    return model
+
+
+def _rlm_exact_occupation(times, eps, beta, Ef=0.0, W=4.0, N=1500):
+    """Exact impurity occupation of the resonant level model, from the single-particle
+    Hamiltonian of a finely discretised lead.  The model is quadratic, so this is exact
+    up to the discretisation.  FermionicBath defines
+    C^sigma(t) = (1/pi) int dw J(w) f_F(sigma beta (w - Ef)) e^{sigma i w t},
+    which the discretised lead reproduces with g_k^2 = J(w_k) dw / pi - so both
+    calculations describe the same physical model."""
+    edges = np.linspace(-W, W, N + 1)
+    w = 0.5 * (edges[1:] + edges[:-1])
+    g = np.sqrt(_rlm_hybridisation(w, W=W) * np.diff(edges) / np.pi)
+
+    h = np.diag(np.concatenate(([eps], w)))
+    h[0, 1:], h[1:, 0] = g, g
+    evals, U = np.linalg.eigh(h)
+
+    # C(t) = e^{iht} C(0) e^{-iht} with C_ij = <c_i^dag c_j>; in the eigenbasis this is
+    # a sum of oscillations at the eigenvalue differences, weighted by A.
+    C0 = np.concatenate(([0.0], 0.5 * (1.0 - np.tanh(0.5 * beta * (w - Ef)))))
+    A = np.outer(U[0, :], U[0, :]) * ((U.T * C0) @ U)
+    dE = evals[:, None] - evals[None, :]
+    return np.array([np.real(np.sum(A * np.exp(1j * dE * t))) for t in times])
+
+
+@pytest.mark.parametrize("method", ["heom", "pseudomode"])
+def test_resonant_level_model_matches_exact_dynamics(method):
+    # End-to-end physics check: the resonant level model is exactly solvable, so the
+    # occupation the fermionic HEOM/pseudomode generators produce can be compared
+    # against the free-fermion result rather than against each other.  The residual is
+    # dominated by the K-term fit of the lead correlation function, so the tolerance is
+    # loose - what this test guards is that the generator, the superfermion initial
+    # state and the trace state together reproduce the right dynamics at all.
+    K, eps, beta, W, dt, nstep = 3, 0.3, 2.0, 4.0, 0.05, 30
+    result = MethodBuilder(_rlm_model(K, eps, beta, W=W, tmax=dt * nstep, nstep=nstep), method).build(min_chi=8, max_chi=16, jordan_wigner_ordering="tree")
+
+    A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
+    bath_vecs = iter(result.baths["lead"].initial_product_state(method=method))
+    empty = np.array([1, 0, 0, 0], dtype=np.complex128)
+    A.set_product([empty if label == "c" else next(bath_vecs) for label in result.topology.leaf_order()])
+
+    h = pyttn.sop_operator(result.generator, A, result.system_modes)
+    n_op = pyttn.site_operator(pyttn.sOP("n", result.site_map["c"]), result.system_modes)
+    mel = pyttn.matrix_element(A)
+    ref = result.trace_state
+
+    sweep = pyttn.tdvp(A, h, krylov_dim=12, expansion="subspace", subspace_neigs=2, subspace_krylov_dim=8)
+    sweep.dt, sweep.coefficient = dt, -1.0j
+    sweep.spawning_threshold, sweep.unoccupied_threshold, sweep.minimum_unoccupied = 1e-6, 1e-4, 0
+
+    nd = np.zeros(nstep + 1)
+    trace = np.zeros(nstep + 1)
+    nd[0], trace[0] = np.real(mel(n_op, A, ref)), np.real(mel(ref, A))
+    for i in range(nstep):
+        sweep.step(A, h)
+        nd[i + 1], trace[i + 1] = np.real(mel(n_op, A, ref)), np.real(mel(ref, A))
+
+    exact = _rlm_exact_occupation(np.arange(nstep + 1) * dt, eps, beta, W=W)
+
+    assert nd[0] == pytest.approx(0.0, abs=1e-12)
+    assert np.max(np.abs(nd - exact)) < 2.5e-2
+    # the trace is conserved identically by HEOM; pseudomode's mode mixing loses a little
+    assert np.max(np.abs(trace - 1.0)) < (1e-4 if method == "heom" else 1e-2)
 
 
 def test_build_generator_reuses_topology_and_site_map():

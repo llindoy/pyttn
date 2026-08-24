@@ -52,10 +52,18 @@ except ImportError:
     _cuda_import = False
 
 
-def _multiset_sop_operator_blas(h, A, sysinf, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True,):
+def _construct(cls, h, A, sysinf, *args, compress, identity_opt, use_sparse, nthreads, common_diagonal):
+    if common_diagonal is None:
+        return cls(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads)
+    op = cls()
+    op.initialise(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads, common_diagonal=common_diagonal)
+    return op
+
+
+def _multiset_sop_operator_blas(h, A, sysinf, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True, nthreads: int = 1, common_diagonal=None):
     if not _real_ttn_import:
         if isinstance(A, ms_ttn_complex) and isinstance(h, multiset_SOP_complex):
-            return multiset_sop_operator_complex(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
+            return _construct(multiset_sop_operator_complex, h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads, common_diagonal=common_diagonal)
         else:
             raise RuntimeError(
                 "Invalid argument for the creation of a MultisetSOPOperator."
@@ -66,19 +74,19 @@ def _multiset_sop_operator_blas(h, A, sysinf, *args, compress: bool = True, iden
             and isinstance(h, multiset_SOP_real)
             and multiset_SOP_real is not None
         ):
-            return multiset_sop_operator_real(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
+            return _construct(multiset_sop_operator_real, h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads, common_diagonal=common_diagonal)
         elif isinstance(A, ms_ttn_complex) and isinstance(h, multiset_SOP_complex):
-            return multiset_sop_operator_complex(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
+            return _construct(multiset_sop_operator_complex, h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads, common_diagonal=common_diagonal)
         else:
             raise RuntimeError(
                 "Invalid argument for the creation of a MultisetSOPOperator."
             )
 
 
-def _multiset_sop_operator_cuda(h, A, sysinf, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True,):
+def _multiset_sop_operator_cuda(h, A, sysinf, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True, nthreads: int = 1, common_diagonal=None):
     if not _real_ttn_import:
         if isinstance(A, ms_ttn_complex_cuda) and isinstance(h, multiset_SOP_complex):
-            return multiset_sop_operator_complex_cuda(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
+            return _construct(multiset_sop_operator_complex_cuda, h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads, common_diagonal=common_diagonal)
         else:
             raise RuntimeError(
                 "Invalid argument for the creation of a MultisetSOPOperator."
@@ -89,9 +97,9 @@ def _multiset_sop_operator_cuda(h, A, sysinf, *args, compress: bool = True, iden
             and isinstance(h, multiset_SOP_real)
             and multiset_SOP_real is not None
         ):
-            return multiset_sop_operator_real_cuda(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
+            return _construct(multiset_sop_operator_real_cuda, h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads, common_diagonal=common_diagonal)
         elif isinstance(A, ms_ttn_complex_cuda) and isinstance(h, multiset_SOP_complex):
-            return multiset_sop_operator_complex_cuda(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
+            return _construct(multiset_sop_operator_complex_cuda, h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads, common_diagonal=common_diagonal)
         else:
             raise RuntimeError(
                 "Invalid argument for the creation of a MultisetSOPOperator."
@@ -100,7 +108,7 @@ def _multiset_sop_operator_cuda(h, A, sysinf, *args, compress: bool = True, iden
 
 class MultisetSOPOperator(metaclass=ABCMeta):
     def __new__(cls, 
-        h: multiset_SOP, A: multiset_ttn, sysinf: system_modes, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True,
+        h: multiset_SOP, A: multiset_ttn, sysinf: system_modes, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True, nthreads: int = 1, common_diagonal=None,
     ) -> "MultisetSOPOperator":
         """Function for constructing the multiset hierarchical sum of product operator of a string operator
 
@@ -121,6 +129,8 @@ class MultisetSOPOperator(metaclass=ABCMeta):
         :type identity_opt: bool, optional
         :param use_sparse: Whether or not to use sparse matrix representations of operators, defaults to True
         :type use_sparse: bool, optional
+        :param common_diagonal: A single-set SOP added to every diagonal block, compiled once and structurally shared across blocks.  Equivalent to tagging terms with set_identity() on h, defaults to None
+        :type common_diagonal: SOP, optional
         :returns: The multiset sop operator
         :rtype: MultisetSOPOperator
         """
@@ -131,9 +141,9 @@ class MultisetSOPOperator(metaclass=ABCMeta):
                 )
 
         if A.backend() == "blas":
-            return _multiset_sop_operator_blas(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
+            return _multiset_sop_operator_blas(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads, common_diagonal=common_diagonal)
         elif _cuda_import and A.backend() == "cuda":
-            return _multiset_sop_operator_cuda(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
+            return _multiset_sop_operator_cuda(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads, common_diagonal=common_diagonal)
         else:
             raise RuntimeError("Invalid backend type for MultisetSOPOperator")
         

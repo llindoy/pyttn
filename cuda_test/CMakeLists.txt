@@ -3,6 +3,8 @@ project(operator_test)
 
 include(CheckIPOSupported)
 
+find_package(Threads REQUIRED)
+
 get_property(dirs DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY INCLUDE_DIRECTORIES)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
@@ -36,6 +38,26 @@ add_executable(operator_test.x  operator_test.cu
 
 )
 
+add_executable(adaptive_test.x  adaptive_test.cu
+    ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu
+
+)
+
+add_executable(ttn_algebra_test.x  ttn_algebra_test.cu
+    ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu
+
+)
+
+add_executable(cuda_stream_test.x  cuda_stream_test.cu
+    ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu
+
+)
+
+add_executable(holstein_stream_benchmark.x  holstein_stream_benchmark.cu
+    ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu
+
+)
+
 add_definitions(-DPYTTN_BUILD_CUDA)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
@@ -60,8 +82,8 @@ target_include_directories(operator_test.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp   ${
         $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
 set_target_properties(operator_test.x PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
 target_include_directories(operator_test.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
-#target_link_libraries(cudalib ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor cUDA::cudart) 
-target_link_libraries(operator_test.x PUBLIC ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart ) 
+#target_link_libraries(cudalib ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor cUDA::cudart)
+target_link_libraries(operator_test.x PUBLIC ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart )
 
 check_ipo_supported(RESULT ipo)
 if(ipo)
@@ -69,4 +91,56 @@ set_property(TARGET operator_test.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
 endif()
 
 install(TARGETS operator_test.x
+        DESTINATION ${CMAKE_SOURCE_DIR}/bin)
+
+target_include_directories(adaptive_test.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp   ${CEREAL_INCLUDE_DIRS}
+        $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
+set_target_properties(adaptive_test.x PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
+target_include_directories(adaptive_test.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
+target_link_libraries(adaptive_test.x PUBLIC ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart )
+
+if(ipo)
+set_property(TARGET adaptive_test.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
+endif()
+
+install(TARGETS adaptive_test.x
+        DESTINATION ${CMAKE_SOURCE_DIR}/bin)
+
+target_include_directories(ttn_algebra_test.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp   ${CEREAL_INCLUDE_DIRS}
+        $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
+set_target_properties(ttn_algebra_test.x PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
+target_include_directories(ttn_algebra_test.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
+target_link_libraries(ttn_algebra_test.x PUBLIC ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart )
+
+if(ipo)
+set_property(TARGET ttn_algebra_test.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
+endif()
+
+install(TARGETS ttn_algebra_test.x
+        DESTINATION ${CMAKE_SOURCE_DIR}/bin)
+
+target_include_directories(cuda_stream_test.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp   ${CEREAL_INCLUDE_DIRS}
+        $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
+set_target_properties(cuda_stream_test.x PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
+target_include_directories(cuda_stream_test.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
+target_link_libraries(cuda_stream_test.x PUBLIC ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} Threads::Threads CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart )
+
+if(ipo)
+set_property(TARGET cuda_stream_test.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
+endif()
+
+install(TARGETS cuda_stream_test.x
+        DESTINATION ${CMAKE_SOURCE_DIR}/bin)
+
+target_include_directories(holstein_stream_benchmark.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp   ${CEREAL_INCLUDE_DIRS}
+        $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
+set_target_properties(holstein_stream_benchmark.x PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
+target_include_directories(holstein_stream_benchmark.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
+target_link_libraries(holstein_stream_benchmark.x PUBLIC ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart )
+
+if(ipo)
+set_property(TARGET holstein_stream_benchmark.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
+endif()
+
+install(TARGETS holstein_stream_benchmark.x
         DESTINATION ${CMAKE_SOURCE_DIR}/bin)

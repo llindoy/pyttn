@@ -24,24 +24,7 @@
 
 namespace ttns
 {
-    // Evaluates Tr[rho] (and Tr[O rho], for an operator O acting on one
-    // standard-branch leaf) for a ttn constructed with ttndo=True - i.e. a
-    // root with two mirrored subtrees ("standard"/ket and "tilde"/bra,
-    // per pyttn.oqs's Liouville-space vectorisation convention where the
-    // tilde copy carries an operator's *plain* transpose, not its adjoint -
-    // see SuperOp.right in pyttn/ttns/sop/super_operator.py). There is no
-    // separate rank-1 trace_state as for the "paired" representation - the
-    // contraction between corresponding standard/tilde nodes directly
-    // computes the trace, by construction.
-    //
-    // Reuses matrix_element_core.hpp's two-tree branch machinery
-    // (kronecker_product_operator_mel, unmodified - it only combines
-    // children's already-computed observable matrices with the parent
-    // node's own tensor via a *separate* final contraction line, which is
-    // where the only real difference from matrix_element lives: that final
-    // contraction uses linalg::trans (plain transpose) instead of
-    // linalg::adjoint (conjugate transpose), matching the plain-transpose
-    // vectorisation convention above rather than an inner product.
+    // Evaluates Tr[rho] (and Tr[O rho], for an operator O acting on one standard-branch leaf) for a ttn constructed with ttndo=True 
     template <typename T, typename backend = linalg::blas_backend>
     class ttndo_trace
     {
@@ -161,10 +144,6 @@ namespace ttns
     protected:
         T gather_result(const matrix_type &o) { return o(0, 0); }
 
-        // walks the standard branch bottom-up, contracting each node against its
-        // tilde mirror (see ttn::ttndo_tilde_index/the class-level note on
-        // conventions above), then combines the two branches' final results
-        // through the shared root's own tensor.
         T trace_internal(const state_type &A, size_type mode, std::shared_ptr<op_base> op)
         {
             logging::debug("ttndo_trace: computing trace.");
@@ -197,10 +176,6 @@ namespace ttns
                     }
                 }
 
-                // combine the two branches through the shared root's own tensor -
-                // the standard branch's own result (at node 1) is already indexed
-                // by (bond-to-root-of-standard, bond-to-root-of-tilde), which is
-                // exactly root's own (reshaped) physical index.
                 {
                     const auto &root = A[0](0);
                     size_type d1 = A[1](0).hrank();

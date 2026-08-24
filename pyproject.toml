@@ -70,7 +70,7 @@ lint = [
 
 [tool.ruff]
 line-length = 88
-exclude = ["tutorials", "tests", "*.ipynb", ".vscode", "build", "cmake", "docs", ".venv"]
+exclude = ["examples", "tutorials", "tests", "*.ipynb", ".vscode", "build", "cmake", "docs", ".venv"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "C"]

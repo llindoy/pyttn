@@ -1,0 +1,502 @@
+/**
+ * This files is part of the pyTTN package.
+ * (C) Copyright 2026 NPL Management Limited
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License
+ */
+
+#ifndef PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SUBSPACE_EXPANSION_MULTISET_TWO_SITE_ENERGY_VARIATIONS_HPP_
+#define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SUBSPACE_EXPANSION_MULTISET_TWO_SITE_ENERGY_VARIATIONS_HPP_
+
+#include "two_site_energy_variations.hpp"
+#include "../../ttn/multiset_action_selection.hpp"
+#include <common/work_dispatcher.hpp>
+
+namespace ttns
+{
+
+    // Generalisation of two_site_variations to the multiset case.
+    template <typename T, typename backend = linalg::blas_backend>
+    class ms_two_site_variations
+    {
+    public:
+        using value_type = T;
+        using real_type = typename linalg::get_real_type<T>::type;
+        using size_type = typename linalg::traits<backend>::size_type;
+
+        using single_set = two_site_variations<T, backend>;
+
+        using ms_environment_type = sop_environment<T, backend, ms_ttn>;
+        using spo_core = typename ms_environment_type::spo_core;
+        using mfo_core = typename ms_environment_type::mfo_core;
+        using kpo = kronecker_product_operator_mel<T, backend>;
+
+        using ms_env_container_type = typename ms_environment_type::container_type;
+        using ms_env_node_type = typename ms_env_container_type::node_type;
+        using ms_env_type = typename ms_environment_type::environment_type;
+        using ms_sop_node_type = typename ms_environment_type::sop_node_type;
+
+        using hnode = ms_ttn_node<value_type, backend>;
+        using vec = linalg::vector<value_type, backend>;
+        using mat = linalg::matrix<value_type, backend>;
+        using triad = std::vector<mat>;
+        using rank_4 = std::vector<linalg::tensor<value_type, 3, backend>>;
+
+    public:
+        // Total number of two-site-variance terms contributing to set index `row`
+        static inline size_type get_nterms(const multiset_sttn_node_data<T, backend> &h, size_type row, bool include_cross_set, const ms_env_type &hprim, const multiset_action_selection *selection = nullptr)
+        {
+            size_type nterms = 0;
+            for (size_type ci = 0; ci < h[row].size(); ++ci)
+            {
+                size_type col = h[row][ci].col();
+                if (col == row)
+                {
+                    nterms += single_set::get_nterms(h[row][ci]);
+                }
+                else if (include_cross_set)
+                {
+                    if (selection != nullptr && !selection->input_active(col)) continue;
+                    nterms += h[row][ci].nterms();
+                    if (hprim.Eshift(row, ci) != T(0))
+                    {
+                        ++nterms;
+                    }
+                }
+            }
+            return nterms;
+        }
+
+        static inline void set_indices(const multiset_sttn_node_data<T, backend> &h, size_type row, bool include_cross_set, linalg::vector<size_type> &hinds, linalg::vector<size_type> &cis, linalg::vector<T> &coeffs, const ms_env_type &hprim, const multiset_action_selection *selection = nullptr)
+        {
+            size_type off = 0;
+            for (size_type ci = 0; ci < h[row].size(); ++ci)
+            {
+                const auto &hb = h[row][ci];
+                size_type col = hb.col();
+                if (col == row)
+                {
+                    for (size_type ind = 0; ind < hb.nterms(); ++ind)
+                    {
+                        if (!hb.is_identity_mf_at(ind) && !hb.is_identity_spf_at(ind))
+                        {
+                            hinds[off] = ind;
+                            cis[off] = ci;
+                            coeffs[off] = hb.coeff_at(ind);
+                            ++off;
+                        }
+                    }
+                }
+                else if (include_cross_set)
+                {
+                    if (selection != nullptr && !selection->input_active(col)) continue;
+                    for (size_type ind = 0; ind < hb.nterms(); ++ind)
+                    {
+                        hinds[off] = ind;
+                        cis[off] = ci;
+                        coeffs[off] = hb.coeff_at(ind);
+                        ++off;
+                    }
+                    T eshift = hprim.Eshift(row, ci);
+                    if (eshift != T(0))
+                    {
+                        hinds[off] = hb.nterms();
+                        cis[off] = ci;
+                        coeffs[off] = eshift;
+                        ++off;
+                    }
+                }
+            }
+        }
+
+        static inline void construct_two_site_energy_terms_lower(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, const ms_env_type &hprim, triad &res, triad &HA, triad &temp, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, size_type nworkers, bool apply_projector = true, const multiset_action_selection */*selection*/ = nullptr)
+        {
+#ifdef TRACE_LOG
+            logging::trace("constructing the multiset terms required to evaluate the two site energy terms on the node further from the root of the ttn.");
+#endif
+            try
+            {
+                const auto &a = A(row).as_matrix();
+                ASSERT(nworkers <= HA.size() && nworkers <= temp.size(), "Failed to construct the multiset two site energy terms.  More workers were requested than there are scratch buffer slots.");
+                dispatch_work_items<backend>(hinds.size(), nworkers, 0, [&](size_type r, size_type ti)
+                {
+                    size_type ind = hinds[r];
+                    size_type ci = cis[r];
+                    const auto &hcinf = hinf()[row][ci];
+                    size_type col = hcinf.col();
+                    bool diagonal = (col == row);
+                    bool is_eshift_term = (ind == hcinf.nterms());
+
+                    size_type rawdim1 = diagonal ? A(row).size(1) : A(col).size(1);
+                    CALL_AND_HANDLE(HA[ti].resize(A(row).size(0), rawdim1), "Failed to resize temporary array.");
+                    CALL_AND_HANDLE(temp[ti].resize(A(row).size(0), rawdim1), "Failed to resize temporary array.");
+                    CALL_AND_HANDLE(res[r].resize(A(row).size(0), rawdim1), "Failed to resize array.");
+                    CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
+
+                    if (A.is_leaf())
+                    {
+                        const auto &hprimblock = hprim.mode_operators(row, ci);
+                        if (is_eshift_term)
+                        {
+                            CALL_AND_HANDLE(res[r] += A(col).as_matrix(), "Failed to apply Eshift identity contribution.");
+                        }
+                        else if (hcinf[ind].is_identity_spf())
+                        {
+
+                            T coeff(0);
+                            for (size_type i = 0; i < hcinf[ind].spf_coeff().size(); ++i)
+                            {
+                                coeff += hcinf[ind].spf_coeff(i);
+                            }
+                            CALL_AND_HANDLE(res[r] += coeff * A(col).as_matrix(), "Failed to apply identity contribution.");
+                        }
+                        else
+                        {
+                            for (size_type i = 0; i < hcinf[ind].nspf_terms(); ++i)
+                            {
+                                auto &indices = hcinf[ind].spf_indexing()[i][0];
+                                CALL_AND_HANDLE(hprimblock[indices[0]][indices[1]].apply(A(col).as_matrix(), HA[ti]), "Failed to apply leaf operator.");
+                                CALL_AND_HANDLE(res[r] += hcinf[ind].spf_coeff(i) * HA[ti], "Failed to apply matrix product to obtain result.");
+                            }
+                        }
+                    }
+                    else if (ind < hcinf.dense_width())
+                    {
+                        if constexpr (std::is_same<backend, linalg::blas_backend>::value)
+                        {
+                            ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                            const auto &nd = hcinf.dense_tensor();
+                            const auto &dims = hcinf.dense_child_dims();
+                            const size_type dw = hcinf.dense_width();
+                            const size_type nrows = nd.shape(0);
+                            std::vector<std::array<size_type, 2>> spinds;
+                            for (size_type flat = 0; flat < nrows; ++flat)
+                            {
+                                const T wv = nd.buffer()[flat * dw + ind];
+                                if (wv == T(0))
+                                {
+                                    continue;
+                                }
+                                CALL_AND_HANDLE(spo_core::dense_row_factors(flat, dims, spinds), "Failed to decode the dense section's child multi-index.");
+                                if (diagonal)
+                                {
+                                    CALL_AND_HANDLE(kpo::kron_prod([&hslice](size_t nu, size_t cri)
+                                                                   { return hslice[nu]().spf(cri); },
+                                                                   spinds, A(row), temp[ti], HA[ti]),
+                                                    "Failed to apply kronecker product operator for a dense section entry.");
+                                }
+                                else
+                                {
+                                    CALL_AND_HANDLE(kpo::kron_prod([&hslice](size_t nu, size_t cri)
+                                                                   { return hslice[nu]().spf(cri); },
+                                                                   [&hslice](size_t nu)
+                                                                   { return hslice[nu]().spf_id(); },
+                                                                   spinds, A(row), A(col), temp[ti], HA[ti]),
+                                                    "Failed to apply kronecker product operator for a dense section entry.");
+                                }
+                                CALL_AND_HANDLE(res[r] += wv * HA[ti], "Failed to accumulate the dense section contribution.");
+                            }
+                        }
+                        else
+                        {
+                            RAISE_EXCEPTION("Failed to construct the multiset two site energy terms.  The cuda backend does not support operators carrying a dense section.");
+                        }
+                    }
+                    else
+                    {
+                        ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                        if (is_eshift_term)
+                        {
+                            CALL_AND_HANDLE(kpo::kpo_id(hslice, A(col), temp[ti], HA[ti]), "Failed to apply kronecker product operator.");
+                            CALL_AND_HANDLE(res[r] += HA[ti], "Failed to apply Eshift identity contribution.");
+                        }
+                        else if (hcinf[ind].is_identity_spf())
+                        {
+                            T coeff = hcinf[ind].spf_coeff(0);
+                            CALL_AND_HANDLE(kpo::kpo_id(hslice, A(col), temp[ti], HA[ti]), "Failed to apply kronecker product operator.");
+                            CALL_AND_HANDLE(res[r] += coeff * HA[ti], "Failed to apply matrix product to obtain result.");
+                        }
+                        else
+                        {
+                            for (size_type i = 0; i < hcinf[ind].nspf_terms(); ++i)
+                            {
+                                if (diagonal)
+                                {
+                                    CALL_AND_HANDLE(spo_core::kron_prod(hslice, hcinf, ind, i, A(row), temp[ti], HA[ti]), "Failed to apply kronecker product operator.");
+                                }
+                                else
+                                {
+                                    CALL_AND_HANDLE(spo_core::kron_prod(hslice, hcinf, ind, i, A(row), A(col), temp[ti], HA[ti]), "Failed to apply kronecker product operator.");
+                                }
+                                CALL_AND_HANDLE(res[r] += hcinf[ind].spf_coeff(i) * HA[ti], "Failed to apply matrix product to obtain result.");
+                            }
+                        }
+                    }
+
+                    if (!diagonal)
+                    {
+                        bool use_mf_id = is_eshift_term || hcinf.is_identity_mf_at(ind);
+                        const auto &proj = use_mf_id ? h()(row, ci).mf_id() : h()(row, ci).mf(ind);
+                        CALL_AND_HANDLE(temp[ti] = res[r] * trans(proj), "Failed to project the driving term onto row's own hrank.");
+                        CALL_AND_HANDLE(res[r] = temp[ti], "Failed to project the driving term onto row's own hrank.");
+                    }
+
+                    if (apply_projector)
+                    {
+                        CALL_AND_HANDLE(temp[ti].resize(A(row).size(1), A(row).size(1)), "Failed to resize temporary array.");
+                        CALL_AND_HANDLE(temp[ti] = adjoint(a) * res[r], "Failed to compute matrix element.");
+                        CALL_AND_HANDLE(res[r] -= a * temp[ti], "Failed to subtract off the projected contribution to the Hamiltonian.");
+                        CALL_AND_HANDLE(temp[ti].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
+                    }
+                });
+            }
+            catch (const std::exception &ex)
+            {
+                logging::error(ex.what());
+                RAISE_EXCEPTION("Failed to compute the multiset one site objects used in the construction of the two site Hamiltonian.");
+            }
+        }
+
+        static inline void construct_two_site_energy_terms_upper(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, rank_4 &res, triad &HA, triad &temp, triad &temp2, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, size_type nworkers, bool apply_projector = true)
+        {
+#ifdef TRACE_LOG
+            logging::trace("constructing the multiset terms required to evaluate the two site energy terms on the node closer to the root of the ttn.");
+#endif
+            try
+            {
+                size_type mode = h.child_id();
+                const auto &hinf_p = hinf.parent();
+
+                auto complete_skip_mode_projection = [&A, row, mode](size_type col, ms_sop_env_slice<T, backend> &hslice, mat &HAt, mat &tempt)
+                {
+                    auto _row3 = A(row).as_rank_3(mode);
+                    auto _col3 = A(col).as_rank_3(mode);
+                    auto _temp3 = tempt.reinterpret_shape(_row3.shape(0), _col3.shape(1), _row3.shape(2));
+                    CALL_AND_HANDLE(HAt.resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
+                    auto _HA3 = HAt.reinterpret_shape(_row3.shape(0), _row3.shape(1), _row3.shape(2));
+                    CALL_AND_HANDLE(_HA3 = contract(hslice().spf_id(), 1, _temp3, 1), "Failed to complete the skip-slot projection.");
+                    CALL_AND_HANDLE(tempt = HAt, "Failed to copy the skip-slot-projected result back into the working buffer.");
+                };
+
+                ASSERT(nworkers <= HA.size() && nworkers <= temp.size() && nworkers <= temp2.size(), "Failed to construct the multiset two site energy terms.  More workers were requested than there are scratch buffer slots.");
+                dispatch_work_items<backend>(hinds.size(), nworkers, 0, [&](size_type r, size_type ti)
+                {
+                    size_type ind = hinds[r];
+                    size_type ci = cis[r];
+                    const auto &hcinf = hinf()[row][ci];
+                    const auto &hcinf_p = hinf_p()[row][ci];
+                    size_type col = hcinf.col();
+                    bool diagonal = (col == row);
+
+                    CALL_AND_HANDLE(HA[ti].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
+                    CALL_AND_HANDLE(temp[ti].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
+                    CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
+
+                    auto rmat = res[r].reinterpret_shape(A(row).shape(0), A(row).shape(1));
+
+                    ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                    auto h_p = hslice.parent();
+                    if (ind == hcinf.nterms())
+                    {
+                        CALL_AND_HANDLE(kpo::kpo_id(h_p, A(col), mode, HA[ti], temp[ti]), "Failed to apply kronecker product operator.");
+                        CALL_AND_HANDLE(HA[ti] = temp[ti] * trans(h_p().mf_id()), "Failed to apply action of parent mean field operator.");
+                        CALL_AND_HANDLE(temp[ti] = HA[ti], "Failed to copy the parent-mf-projected result back into the working buffer.");
+                        CALL_AND_HANDLE(complete_skip_mode_projection(col, hslice, HA[ti], temp[ti]), "Failed to complete the skip-slot projection.");
+                        CALL_AND_HANDLE(rmat += temp[ti], "Failed to accumulate the projected mean field contribution.");
+                    }
+                    else if (ind < hcinf.dense_mf_width())
+                    {
+                        if constexpr (std::is_same<backend, linalg::blas_backend>::value)
+                        {
+                            const auto &nd_p = hcinf_p.dense_tensor();
+                            const auto &dims_p = hcinf_p.dense_child_dims();
+                            const size_type dwp = hcinf_p.dense_width();
+                            const size_type nmodes_p = dims_p.size();
+                            const size_type dmw = hcinf.dense_mf_width();
+
+                            ASSERT(dwp > 0 && mode < nmodes_p && dims_p[mode] == dmw,
+                                   "Failed to construct the multiset two site energy terms.  The parent's dense block does not match this node's dense mean field width.");
+
+                            size_type stride = 1;
+                            for (size_type nu = mode + 1; nu < nmodes_p; ++nu)
+                            {
+                                stride *= dims_p[nu];
+                            }
+                            size_type npre = 1;
+                            for (size_type nu = 0; nu < mode; ++nu)
+                            {
+                                npre *= dims_p[nu];
+                            }
+
+                            std::vector<std::array<size_type, 2>> sib;
+                            std::vector<size_type> pc(nmodes_p, 0);
+                            mat base;
+                            mat Sq;
+                            for (size_type pre = 0; pre < npre; ++pre)
+                            {
+                                for (size_type post = 0; post < stride; ++post)
+                                {
+                                    sib.clear();
+                                    size_type rem = pre;
+                                    for (size_type nu = mode; nu-- > 0;)
+                                    {
+                                        pc[nu] = rem % dims_p[nu];
+                                        rem /= dims_p[nu];
+                                    }
+                                    rem = post;
+                                    for (size_type nu = nmodes_p; nu-- > mode + 1;)
+                                    {
+                                        pc[nu] = rem % dims_p[nu];
+                                        rem /= dims_p[nu];
+                                    }
+                                    for (size_type nu = 0; nu < nmodes_p; ++nu)
+                                    {
+                                        if (nu != mode)
+                                        {
+                                            sib.push_back({{nu, pc[nu]}});
+                                        }
+                                    }
+
+                                    if (diagonal)
+                                    {
+                                        CALL_AND_HANDLE(kpo::kron_prod([&h_p](size_t nu, size_t cri)
+                                                                       { return h_p[nu]().spf(cri); },
+                                                                       sib, A(row), HA[ti], temp[ti]),
+                                                        "Failed to evaluate action of kronecker product operator.");
+                                    }
+                                    else
+                                    {
+                                        CALL_AND_HANDLE(kpo::kron_prod([&h_p](size_t nu, size_t cri)
+                                                                       { return h_p[nu]().spf(cri); },
+                                                                       [&h_p](size_t nu)
+                                                                       { return h_p[nu]().spf_id(); },
+                                                                       sib, A(row), A(col), mode, HA[ti], temp[ti]),
+                                                        "Failed to evaluate action of kronecker product operator.");
+                                    }
+                                    CALL_AND_HANDLE(base = temp[ti], "Failed to store the sibling contraction.");
+
+                                    for (size_type q = 0; q < dwp; ++q)
+                                    {
+                                        const size_type flat_p = (pre * dmw + ind) * stride + post;
+                                        const T wv = nd_p.buffer()[flat_p * dwp + q];
+                                        if (wv == T(0))
+                                        {
+                                            continue;
+                                        }
+                                        if (!hcinf_p.is_identity_mf_at(q))
+                                        {
+                                            CALL_AND_HANDLE(Sq = base * trans(h_p().mf(q)), "Failed to apply action of parent mean field operator.");
+                                        }
+                                        else if (!diagonal)
+                                        {
+                                            CALL_AND_HANDLE(Sq = base * trans(h_p().mf_id()), "Failed to apply action of parent mean field operator.");
+                                        }
+                                        else
+                                        {
+                                            CALL_AND_HANDLE(Sq = base, "Failed to apply action of parent mean field operator.");
+                                        }
+
+                                        if (!diagonal)
+                                        {
+                                            CALL_AND_HANDLE(temp[ti] = Sq, "Failed to copy the parent-mf-projected result back into the working buffer.");
+                                            CALL_AND_HANDLE(complete_skip_mode_projection(col, hslice, HA[ti], temp[ti]), "Failed to complete the skip-slot projection.");
+                                            CALL_AND_HANDLE(Sq = temp[ti], "Failed to copy the skip-slot-projected result back.");
+                                        }
+                                        CALL_AND_HANDLE(rmat += wv * Sq, "Failed to accumulate the dense mean field contribution.");
+                                    }
+                                }
+                            }
+                        }
+                        else
+                        {
+                            RAISE_EXCEPTION("Failed to construct the multiset two site energy terms.  The cuda backend does not support operators carrying a dense section.");
+                        }
+                    }
+                    else
+                    {
+                        for (size_type it = 0; it < hcinf[ind].nmf_terms(); ++it)
+                        {
+                            size_type pi = hcinf[ind].mf_indexing()[it].parent_index();
+                            bool no_sibling = hcinf[ind].mf_indexing()[it].sibling_indices().size() == 0;
+
+                            if (diagonal)
+                            {
+                                CALL_AND_HANDLE(mfo_core::kron_prod(hslice, hcinf, ind, it, A(row), HA[ti], temp[ti]), "Failed to evaluate action of kronecker product operator.");
+                                if (!hcinf_p.is_identity_mf_at(pi))
+                                {
+                                    CALL_AND_HANDLE(rmat += hcinf[ind].mf_coeff(it) * temp[ti] * trans(h_p().mf(pi)), "Failed to apply action of parent mean field operator.");
+                                }
+                                else
+                                {
+                                    rmat += hcinf[ind].mf_coeff(it) * temp[ti];
+                                }
+                            }
+                            else
+                            {
+                                if (no_sibling)
+                                {
+                                    CALL_AND_HANDLE(kpo::kpo_id(h_p, A(col), mode, HA[ti], temp[ti]), "Failed to apply kronecker product operator.");
+                                }
+                                else
+                                {
+                                    CALL_AND_HANDLE(mfo_core::kron_prod(hslice, hcinf, ind, it, A(row), A(col), mode, HA[ti], temp[ti]), "Failed to evaluate action of kronecker product operator.");
+                                }
+                                if (!hcinf_p.is_identity_mf_at(pi))
+                                {
+                                    CALL_AND_HANDLE(HA[ti] = temp[ti] * trans(h_p().mf(pi)), "Failed to apply action of parent mean field operator.");
+                                }
+                                else
+                                {
+                                    CALL_AND_HANDLE(HA[ti] = temp[ti] * trans(h_p().mf_id()), "Failed to apply action of parent mean field operator.");
+                                }
+                                CALL_AND_HANDLE(temp[ti] = HA[ti], "Failed to copy the parent-mf-projected result back into the working buffer.");
+                                CALL_AND_HANDLE(complete_skip_mode_projection(col, hslice, HA[ti], temp[ti]), "Failed to complete the skip-slot projection.");
+                                CALL_AND_HANDLE(rmat += hcinf[ind].mf_coeff(it) * temp[ti], "Failed to accumulate the projected mean field contribution.");
+                            }
+                        }
+                    }
+
+                    if (apply_projector)
+                    {
+                        CALL_AND_HANDLE(temp[ti] = conj(A(row).as_matrix()), "Failed to compute conjugate of the A matrix.");
+                        try
+                        {
+                            auto _A = A(row).as_rank_3(mode);
+                            auto _temp = temp[ti].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
+
+                            CALL_AND_HANDLE(HA[ti].resize(_A.shape(1), _A.shape(1)), "Failed to resize temporary array.");
+                            auto contract_val = contract(res[r], 0, 2, _temp, 0, 2);
+                            if (contract_val.requires_workspace())
+                            {
+                                CALL_AND_HANDLE(temp2[ti].resize(1, contract_val.working_size()), "Failed to resize working buffer.");
+                            }
+                            CALL_AND_HANDLE(HA[ti] = contract_val.bind_workspace(temp2[ti]), "Failed when evaluating the final contraction.");
+                            CALL_AND_HANDLE(res[r] -= contract(HA[ti], 1, _A, 1), "Failed to contract the final res array with matrix.");
+                            CALL_AND_HANDLE(HA[ti].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
+                        }
+                        catch (const std::exception &ex)
+                        {
+                            logging::error(ex.what());
+                            RAISE_EXCEPTION("Failed to form temporary reinterpreted tensors and perform contraction over the outer indices to form the mean field Hamiltonian.");
+                        }
+                    }
+                });
+            }
+            catch (const std::exception &ex)
+            {
+                logging::error(ex.what());
+                RAISE_EXCEPTION("Failed to compute the multiset one site objects used in the construction of the two site Hamiltonian.");
+            }
+        }
+    };
+
+} // namespace ttns
+
+#endif // PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SUBSPACE_EXPANSION_MULTISET_TWO_SITE_ENERGY_VARIATIONS_HPP_

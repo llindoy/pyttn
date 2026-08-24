@@ -6,6 +6,7 @@
 
 #include <ttns_lib/ttn/tree/ntree_builder.hpp>
 #include <ttns_lib/ttn/ttn.hpp>
+#include <ttns_lib/ttn/multiset_action_selection.hpp>
 
 ttns::ntree<size_t> generate_topology(size_t nsys, const std::vector<size_t>& nmodes, size_t nspf, size_t nspfl, size_t nbranch)
 {
@@ -122,4 +123,54 @@ TEST_CASE("ttn", "[ttn]")
 TEST_CASE("ttn", "[ttn]")
 {
 
+}
+
+TEST_CASE("multiset action selections retain stable masked rows", "[multiset][selection]")
+{
+    ttns::multiset_flat_layout layout;
+    layout.blocks.resize(4);
+    for (std::size_t id = 0; id < layout.blocks.size(); ++id)
+    {
+        layout.blocks[id].global_set_id = id;
+        layout.blocks[id].offset = id * 2;
+        layout.blocks[id].size = 2;
+        layout.blocks[id].shape = {2, 1};
+    }
+    layout.total_size = 8;
+    layout.validate();
+
+    ttns::multiset_action_selection selection;
+    selection.bind_active_subset(layout, {1, 3});
+
+    REQUIRE(!selection.all_active());
+    REQUIRE(selection.active_output_count() == 2);
+    REQUIRE(selection.active_output_rows()[0] == 1);
+    REQUIRE(selection.active_output_rows()[1] == 3);
+    REQUIRE(!selection.input_active(0));
+    REQUIRE(selection.input_active(1));
+    REQUIRE(!selection.input_active(2));
+    REQUIRE(selection.input_active(3));
+    REQUIRE(!selection.output_active(0));
+    REQUIRE(selection.output_active(1));
+    REQUIRE(!selection.output_active(2));
+    REQUIRE(selection.output_active(3));
+
+    ttns::multiset_action_selection owned_selection;
+    ttns::multiset_action_selection::mask_type input = {1, 0, 1, 0};
+    ttns::multiset_action_selection::mask_type output = {1, 0, 1, 0};
+    owned_selection.bind(layout, input, output);
+    input[0] = 0;
+    output[2] = 0;
+    REQUIRE(owned_selection.input_active(0));
+    REQUIRE(owned_selection.output_active(2));
+
+    ttns::multiset_step_selection step_selection;
+    step_selection.bind(layout, selection, 7, 7, 42);
+    step_selection.validate_before_step(7);
+    step_selection.validate_after_step(7);
+    REQUIRE(step_selection.selection_id() == 42);
+    step_selection.set_estimator_diagnostics(3, 2, true, false);
+    REQUIRE(step_selection.should_run_estimator_actions());
+    REQUIRE(step_selection.estimator_actions_executed() == 2);
+    REQUIRE(!step_selection.conservative_no_freeze_for_zero_actions());
 }

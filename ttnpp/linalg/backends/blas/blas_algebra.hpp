@@ -185,19 +185,19 @@ namespace linalg
             // representation we need to specify that the matrices are in column major order
             mkl_extensions::batched_strided_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount);
 #else
+#ifdef PARALLELISE_EXTENDED_BLAS
             if (static_cast<int_type>(batchCount) >= K)
             {
-#ifdef USE_OPENMP
-#ifdef PARALLELISE_EXTENDED_BLAS
-#pragma omp parallel for schedule(static)
-#endif
-#endif
-                for (size_t i = 0; i < batchCount; ++i)
+                // Internal utility dispatch width, deliberately NOT the vendor
+                // BLAS thread count (which this loop's scoped_single_thread
+                // guard collapses to 1 anyway while these threads run).
+                linalg::blas_backend::parallel_for(batchCount, linalg::blas_backend::get_internal_dispatch_num_threads(), size_t(0), [&](size_t i, size_t)
                 {
                     gemm(TRANSA, TRANSB, M, N, K, ALPHA, A + i * strideA, LDA, B + i * strideB, LDB, BETA, C + i * strideC, LDC);
-                }
+                });
             }
             else
+#endif
             {
                 for (size_t i = 0; i < batchCount; ++i)
                 {
@@ -475,6 +475,67 @@ namespace linalg
                 dest_stride[kd] = dest_stride[kd+1]*dest_dims[kd+1];
             }
 
+
+            //now iterate over the source dims array
+            for(size_type ind = 0; ind < n_to_add; ++ind)
+            {
+                size_type dest_index = 0;
+                for(size_type k = 0; k < D; ++k)
+                {
+                    size_type kd = D-(k+1);
+                    dest_index += (index[kd]+skip[kd])*dest_stride[kd];
+                }
+
+                dest[dest_index] = src[ind];
+
+                //now advance the current index in the tensor
+                if(ind+1 != n_to_add)
+                {
+                    bool update_index = true;
+                    for(size_type k = 0; k < D && update_index; ++k)
+                    {
+                        size_type kd = D-(k+1);
+                        index[kd] += 1;
+                        if (index[kd] < src_dims[kd])
+                        {
+                            update_index = false;
+                        }
+                        else
+                        {
+                            index[kd] = 0;
+                            update_index = true;
+                        }
+                    }
+                }
+            }
+            for(size_t i = 0; i < D; ++i)
+            {
+                ASSERT(index[i]+1 == src_dims[i], "Something when wrong when setting tensor block.");
+            }
+        }
+
+        //arbitrary-rank fallback for D beyond whatever compile-time dispatch the caller maintains -
+        //src_dims/dest_dims/skip are ordinary host arrays of runtime length D.  Used when D exceeds
+        //the range a caller is willing to instantiate the templated, compile-time-D overload above for.
+        template <typename T>
+        static inline void set_tensor_block(const T* src, const size_type* src_dims, T* dest, const size_type* dest_dims, const size_type* skip, size_type D)
+        {
+            size_type n_to_add = 1;
+            for(size_type i = 0; i < D; ++i)
+            {
+                ASSERT(src_dims[i] + skip[i] <= dest_dims[i], "fill tensor block call failed.  The sublock cannot fit in the location specified");
+                n_to_add *= src_dims[i];
+            }
+
+            //set up an array of the indices
+            std::vector<size_type> index(D, 0);
+
+            std::vector<size_type> dest_stride(D, 1);
+            for(size_type k = 1; k < D; ++k)
+            {
+                size_type kd = D-(k+1);
+                dest_stride[kd] = dest_stride[kd+1]*dest_dims[kd+1];
+            }
 
             //now iterate over the source dims array
             for(size_type ind = 0; ind < n_to_add; ++ind)

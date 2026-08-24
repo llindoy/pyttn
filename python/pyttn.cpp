@@ -40,6 +40,7 @@
 #include <pybind11/stl_bind.h>
 
 #include "pyttn_typedef.hpp"
+#include "lazy_context.hpp"
 
 #include "linalg/backend.hpp"
 #include "linalg/orthogonal_vector_gen.hpp"
@@ -73,10 +74,15 @@
 #include "ttns/operators/product_operator.hpp"
 #include "ttns/operators/siteOperators.hpp"
 #include "ttns/operators/sop_operator.hpp"
+#include "ttns/operators/ttn_to_sop.hpp"
+#include "ttns/ttn/ttnAlgebra/ttnExpression.hpp"
 #include "ttns/operators/Op.hpp"
 
 #include "ttns/algorithms/dmrg.hpp"
 #include "ttns/algorithms/tdvp.hpp"
+#include "ttns/algorithms/als.hpp"
+#include "ttns/algorithms/bond_capacity_probe.hpp"
+#include "ttns/algorithms/tci.hpp"
 
 #ifdef SPDLOG_LIBRARY_FOUND
     #include <spdlog/spdlog.h>
@@ -108,6 +114,8 @@ PYBIND11_MODULE(ttnpp, m)
     auto m_ops = m.def_submodule("ops", R"mydelimiter(
         Operator submodule for TTNS library.
         )mydelimiter");
+
+    python_bindings::bind_lazy_context(m);
 
 #ifdef PYTTN_BUILD_CUDA
     auto m_cuda = m.def_submodule("cuda", R"mydelimiter(
@@ -161,6 +169,10 @@ PYBIND11_MODULE(ttnpp, m)
     //
     // initialise the blas backend objects
     initialise_blas_backend(m_linalg);
+
+    // Bound on the top level module, and pushes the default BLAS thread count
+    // (1) down to the linked BLAS at import time.
+    initialise_blas_thread_control(m);
 
     // The CPU implementations
     initialise_tensors(m_linalg);
@@ -234,6 +246,7 @@ PYBIND11_MODULE(ttnpp, m)
     initialise_product_operator(m);
     initialise_sop_operator(m);
     initialise_Op(m);
+    initialise_ttn_expression(m);
 
 #ifdef PYTTN_BUILD_CUDA
 
@@ -241,6 +254,7 @@ PYBIND11_MODULE(ttnpp, m)
     initialise_product_operator_cuda(m_cuda);
     initialise_sop_operator_cuda(m_cuda);
     initialise_Op_cuda(m_cuda);
+    initialise_ttn_expression_cuda(m_cuda);
 
 #endif
 
@@ -248,21 +262,42 @@ PYBIND11_MODULE(ttnpp, m)
     // Wrap the core algorithms for operating on ttns
     //
     initialise_dmrg_onesite_ttn(m);
+    initialise_shift_invert_dmrg_ttn(m);
     initialise_dmrg_adaptive_ttn(m);
     initialise_dmrg_onesite_msttn(m);
+    initialise_dmrg_adaptive_msttn(m);
 
     initialise_tdvp_onesite_ttn(m);
     initialise_tdvp_adaptive_ttn(m);
     initialise_tdvp_onesite_msttn(m);
+    initialise_tdvp_adaptive_msttn(m);
+
+    initialise_als_ttn(m);
+
+    initialise_bond_capacity_probe_ttn(m);
+    initialise_bond_capacity_probe_msttn(m);
+
+    initialise_tci_ttn(m);
+
+    // ttn_to_sop's ms_ttn_to_sop binding takes ms_ttn_matrix (registered by
+    // initialise_tci_ttn above) as a parameter type, so this must run after it.
+    initialise_ttn_to_sop_ttn(m);
 #ifdef PYTTN_BUILD_CUDA
 
     initialise_dmrg_onesite_ttn_cuda(m_cuda);
-    //initialise_dmrg_adaptive_ttn_cuda(m_cuda);
+    initialise_dmrg_adaptive_ttn_cuda(m_cuda);
     initialise_dmrg_onesite_msttn_cuda(m_cuda);
+    initialise_dmrg_adaptive_msttn_cuda(m_cuda);
 
     initialise_tdvp_onesite_ttn_cuda(m_cuda);
-    //initialise_tdvp_adaptive_ttn_cuda(m_cuda);
+    initialise_tdvp_adaptive_ttn_cuda(m_cuda);
     initialise_tdvp_onesite_msttn_cuda(m_cuda);
+    initialise_tdvp_adaptive_msttn_cuda(m_cuda);
+
+    initialise_als_ttn_cuda(m_cuda);
+
+    initialise_bond_capacity_probe_ttn_cuda(m_cuda);
+    initialise_bond_capacity_probe_msttn_cuda(m_cuda);
 
 #endif
 

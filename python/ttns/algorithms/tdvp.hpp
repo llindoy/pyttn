@@ -35,12 +35,14 @@ void initialise_tdvp_onesite_ttn(py::module &m);
 void initialise_tdvp_adaptive_ttn(py::module &m);
 
 void initialise_tdvp_onesite_msttn(py::module &m);
+void initialise_tdvp_adaptive_msttn(py::module &m);
 
 #ifdef PYTTN_BUILD_CUDA
 void initialise_tdvp_onesite_ttn_cuda(py::module &m);
 void initialise_tdvp_adaptive_ttn_cuda(py::module &m);
 
 void initialise_tdvp_onesite_msttn_cuda(py::module &m);
+void initialise_tdvp_adaptive_msttn_cuda(py::module &m);
 #endif
 
 #endif

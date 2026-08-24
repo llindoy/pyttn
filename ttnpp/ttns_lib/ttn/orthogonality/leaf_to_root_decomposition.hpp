@@ -91,6 +91,8 @@ namespace ttns
                 ASSERT(mode < pa.nmodes(), "The hierarchical tucker tensor is ill-formed.");
 
                 auto pa_3 = pa.as_rank_3(mode);
+                ASSERT(R.shape(0) == R.shape(1) && R.shape(0) == pa_3.shape(1),
+                       "The child's R matrix is not the correct size to contract into the parent at this mode.");
                 auto pt_3 = pt.reinterpret_shape(pa_3.shape());
                 CALL_AND_HANDLE(pt_3 = contract(R, 1, pa_3, 1), "Failed to compute the requested contraction between the R matrix and the parent A tensor.");
 

@@ -136,10 +136,18 @@ namespace ttns
             }
         }
 
+        void set_expansion_nthreads(size_type opsum_nthreads, size_type set_var_nthreads)
+        {
+            m_ss_expand.set_expansion_nthreads(opsum_nthreads, set_var_nthreads);
+        }
+
         bool &eval_but_dont_apply() { return m_ss_expand.eval_but_dont_apply(); }
         const bool &eval_but_dont_apply() const { return m_ss_expand.eval_but_dont_apply(); }
         bool &only_apply_when_no_unoccupied() { return m_ss_expand.only_apply_when_no_unoccupied(); }
         const bool &only_apply_when_no_unoccupied() const { return m_ss_expand.only_apply_when_no_unoccupied(); }
+
+        bool &energy_variance_expansion_enabled() { return m_ss_expand.energy_variance_expansion_enabled(); }
+        const bool &energy_variance_expansion_enabled() const { return m_ss_expand.energy_variance_expansion_enabled(); }
 
         real_type &spawning_threshold() { return m_ss_expand.spawning_threshold(); }
         const real_type &spawning_threshold() const { return m_ss_expand.spawning_threshold(); }

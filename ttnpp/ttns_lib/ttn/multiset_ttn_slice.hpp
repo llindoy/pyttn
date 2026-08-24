@@ -18,6 +18,8 @@
 #include <common/tmp_funcs.hpp>
 #include <common/exception_handling.hpp>
 
+#include "ttnTraits.hpp"
+
 namespace ttns
 {
 
@@ -111,6 +113,20 @@ namespace ttns
         size_type maxhrank(bool use_capacity = false) const { return base_type::m_obj.maxhrank(use_capacity); }
         size_type maxsize() const { return base_type::m_obj.maxsize(); }
         size_type nmodes() const { return base_type::m_obj.nmodes(); }
+
+        // tree-navigation  
+        bool is_root() const { return base_type::m_obj.is_root(); }
+        size_type size() const { return base_type::m_obj.size(); }
+        size_type id() const { return base_type::m_obj.id(); }
+        size_type child_id() const { return base_type::m_obj.child_id(); }
+
+        node_type parent() const { return node_type(base_type::m_obj.parent(), m_slice_index); }
+
+        template <typename U>
+        inline node_type operator[](U &&ind) { return node_type(base_type::m_obj[ind], m_slice_index); }
+
+        template <typename U>
+        inline const multiset_ttn_node_slice<T, backend, true> operator[](U &&ind) const { return multiset_ttn_node_slice<T, backend, true>(base_type::m_obj[ind], m_slice_index); }
 
         const_node_data dataview(size_type) const { return base_type::get_node_data_slice(m_slice_index); }
         node_data dataview(size_type) { return base_type::get_node_data_slice(m_slice_index); }
@@ -247,6 +263,18 @@ namespace ttns
         size_type size() const { return base_type::m_obj.size(); }
         size_type nmodes() const { return base_type::m_obj.nmodes(); }
 
+        // a slice is a non-owning view into an already-allocated ms_ttn, so - unlike a plain ttn's
+        // own clear() (which deallocates the whole tree) - the only sensible equivalent here is to
+        // zero this slice's own data in place (used by ttnExpression::evaluate's empty-terms case).
+        template <bool enabled = CONST, typename = typename std::enable_if<!enabled>::type>
+        void clear()
+        {
+            for (size_type i = 0; i < size(); ++i)
+            {
+                (*this)[i].dataview(0).fill_zeros();
+            }
+        }
+
         size_type &slice_index() { return m_slice_index; }
         const size_type &slice_index() const { return m_slice_index; }
 
@@ -257,6 +285,7 @@ namespace ttns
         inline const_slice_ref operator[](U &&ind) const { return const_slice_ref(base_type::m_obj[ind], m_slice_index); }
 
         bool is_orthogonalised() const { return base_type::m_obj.is_orthogonalised(); }
+        bool is_orthogonalised_at_root() const { return base_type::m_obj.is_orthogonalised_at_root(); }
         bool has_orthogonality_centre() const { return base_type::m_obj.has_orthogonality_centre(); }
         size_type orthogonality_centre() const { return base_type::m_obj.orthogonality_centre(); }
 
@@ -296,6 +325,17 @@ namespace ttns
     {
         return has_same_structure(t.obj(), u.obj());
     }
+
+    template <typename T, typename backend, bool CONST>
+    class ttn_traits<multiset_ttn_slice<T, backend, CONST>>
+    {
+    public:
+        using value_type = T;
+        using backend_type = backend;
+        using ref = multiset_ttn_slice<T, backend, CONST>;
+        using const_ref = multiset_ttn_slice<T, backend, true>;
+        static constexpr bool is_resizeable() { return !CONST; }
+    };
 } // namespace ttns
 
 #endif // PYTTN_TTNS_LIB_TTN_MULTISET_TTN_SLICE_HPP_
