@@ -72,9 +72,9 @@ namespace ttns
         return multiset_sop_operator<T, backend>(nset, blocks);
     }
 
-    // Multiset counterparts of ttn_to_sop.hpp's materialise_to_sparse() / materialise_to_dense().  
+    // Multiset counterparts of ttn_to_sop.hpp's to_sparse_ttno() / to_dense_ttno().  
     template <typename T, typename backend>
-    multiset_sop_operator<T, backend> ms_materialise_to_sparse(const multiset_sop_operator<T, backend> &A)
+    multiset_sop_operator<T, backend> to_sparse_msttno(const multiset_sop_operator<T, backend> &A)
     {
         using size_type = std::size_t;
         multiset_sop_operator<T, backend> res(A);
@@ -82,7 +82,7 @@ namespace ttns
         {
             for (size_type ci = 0; ci < A.nrow(i); ++ci)
             {
-                CALL_AND_HANDLE(res.set_block(i, ci, materialise_to_sparse(A.block(i, ci))),
+                CALL_AND_HANDLE(res.set_block(i, ci, to_sparse_ttno(A.block(i, ci))),
                                 "Failed to materialise a multiset sop_operator block to sparse form.");
             }
         }
@@ -90,7 +90,7 @@ namespace ttns
     }
 
     template <typename T, typename backend>
-    multiset_sop_operator<T, backend> ms_materialise_to_dense(const multiset_sop_operator<T, backend> &A)
+    multiset_sop_operator<T, backend> to_dense_msttno(const multiset_sop_operator<T, backend> &A)
     {
         using size_type = std::size_t;
         multiset_sop_operator<T, backend> res(A);
@@ -98,7 +98,7 @@ namespace ttns
         {
             for (size_type ci = 0; ci < A.nrow(i); ++ci)
             {
-                CALL_AND_HANDLE(res.set_block(i, ci, materialise_to_dense(A.block(i, ci))),
+                CALL_AND_HANDLE(res.set_block(i, ci, to_dense_ttno(A.block(i, ci))),
                                 "Failed to convert a multiset sop_operator block to dense form.");
             }
         }

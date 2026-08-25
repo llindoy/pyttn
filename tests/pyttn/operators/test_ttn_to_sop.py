@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from pyttn import SOP, boson_mode, dmrg, matrix_element, sOP, sop_operator, system_modes, ttn
-from pyttn.ttnpp import combine, materialise_to_dense, materialise_to_sparse, ttn_to_sop, ttn_to_sop_report
+from pyttn.ttnpp import combine, to_dense_ttno, to_sparse_ttno, ttn_to_sop, ttn_to_sop_report
 from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 
 # Python port of src/ttn_to_sop_test.cpp - the TTN->SOP promotion facility
@@ -238,14 +238,14 @@ def test_ttn_to_sop_combine_dmrg_matches_dense_diagonalisation():
 # ---------------------------------------------------------------------------
 # Hybrid sparse/dense sop_operator work (Phase 6 of
 # /home/lachlan/.claude/plans/quiet-sprouting-eclipse.md): ttn_to_sop_options.dense,
-# materialise_to_sparse(), and combine()'s support for fusing one dense-mode
+# to_sparse_ttno(), and combine()'s support for fusing one dense-mode
 # operand with a fully sparse one.
 # ---------------------------------------------------------------------------
 
 
 def test_ttn_to_sop_dense_materialise_matches_sparse():
     """dense=True writes internal nodes straight into a dense storage block
-    instead of enumerating sparse terms - materialise_to_sparse() must
+    instead of enumerating sparse terms - to_sparse_ttno() must
     reproduce plain (dense=False) ttn_to_sop() exactly, term-for-term."""
     V = _make_real_ttn()
 
@@ -259,7 +259,7 @@ def test_ttn_to_sop_dense_materialise_matches_sparse():
 
     assert rep_dense.total_terms == rep_sparse.total_terms
 
-    op_round = materialise_to_sparse(op_dense)
+    op_round = to_sparse_ttno(op_dense)
 
     dims = _leaf_dims(V)
     dense_V = np.asarray(V.todense()).flatten()
@@ -277,13 +277,13 @@ def test_ttn_to_sop_dense_materialise_matches_sparse():
 def test_ttn_to_sop_dense_usable_directly_in_matrix_element():
     """The environment builders (single_particle_operator/mean_field_operator)
     now have a real bulk fast path for the dense section, so a dense=True result
-    is directly usable - no materialise_to_sparse() round trip - and must give
+    is directly usable - no to_sparse_ttno() round trip - and must give
     exactly the same expectation value."""
     V = _make_real_ttn()
     opt_dense = ttn_to_sop_options()
     opt_dense.dense = True
     op_dense = ttn_to_sop(V, opt_dense)
-    op_sparse = materialise_to_sparse(op_dense)
+    op_sparse = to_sparse_ttno(op_dense)
 
     psi = ttn(VTOPO, dtype=complex)
     psi.set_seed(1)
@@ -328,8 +328,8 @@ def test_combine_dense_and_sparse_matches_reference_either_order():
     op_T = _make_hopping_sop_operator(dims, ref)
 
     H_ref = combine(op_T, op_V_sparse)
-    H_TV = materialise_to_sparse(combine(op_T, op_V_dense))  # sparse first, dense second
-    H_VT = materialise_to_sparse(combine(op_V_dense, op_T))  # dense first, sparse second
+    H_TV = to_sparse_ttno(combine(op_T, op_V_dense))  # sparse first, dense second
+    H_VT = to_sparse_ttno(combine(op_V_dense, op_T))  # dense first, sparse second
 
     basis = _product_basis(VTOPO, dims)
     dense_ref = _densify(H_ref, basis)
@@ -355,7 +355,7 @@ def test_dmrg_on_combined_dense_and_sparse_operator():
     (single_particle_operator/mean_field_operator's *_dense helpers and
     sop_environment_traits' dense branch site action): run DMRG DIRECTLY on a
     combine()'d dense-potential + sparse-kinetic Hamiltonian - no
-    materialise_to_sparse() first - and require the converged energy to match
+    to_sparse_ttno() first - and require the converged energy to match
     both a materialised-sparse DMRG run and exact diagonalisation."""
     V = _make_real_ttn()
     dims = _leaf_dims(V)
@@ -372,8 +372,8 @@ def test_dmrg_on_combined_dense_and_sparse_operator():
     H_dense = combine(op_T, op_V_dense)  # keeps its dense section
     # Reference: the SAME Hamiltonian built entirely from sparse operands.
     H_ref = combine(ttn_to_sop(V), op_T)
-    # And via materialise_to_sparse(H_dense) - this used to differ from H_ref: an
-    # earlier version of materialise_to_sparse() rebuilt mf assuming every parent
+    # And via to_sparse_ttno(H_dense) - this used to differ from H_ref: an
+    # earlier version of to_sparse_ttno() rebuilt mf assuming every parent
     # product term has a factor on every child (true for ttn_to_sop's own output,
     # false for autoSOP-built terms like op_T's), silently damaging op_T's already-
     # correct mf.  It densified identically (densification only exercises spf) but
@@ -381,7 +381,7 @@ def test_dmrg_on_combined_dense_and_sparse_operator():
     # preserving pre-existing sparse terms' mf verbatim (term positions never
     # shift under materialisation) and only ever APPENDING new mf entries derived
     # from a parent's newly materialised terms, rather than rebuilding everything.
-    H_materialised = materialise_to_sparse(H_dense)
+    H_materialised = to_sparse_ttno(H_dense)
 
     basis = _product_basis(VTOPO, dims)
     dense_H = _densify(H_dense, basis)
@@ -410,7 +410,7 @@ def test_dmrg_on_combined_dense_and_sparse_operator():
 
     assert abs(E_dense - E0) < 1e-6, f"dense-path DMRG energy {E_dense} != exact {E0}"
     assert abs(E_dense - E_sparse) < 1e-8, f"dense-path DMRG energy {E_dense} != sparse-reference DMRG {E_sparse}"
-    assert abs(E_dense - E_mat) < 1e-8, f"dense-path DMRG energy {E_dense} != materialise_to_sparse() DMRG {E_mat}"
+    assert abs(E_dense - E_mat) < 1e-8, f"dense-path DMRG energy {E_dense} != to_sparse_ttno() DMRG {E_mat}"
 
 
 # ---------------------------------------------------------------------------
@@ -450,12 +450,12 @@ def _max_node_diff(a, b):
 def test_sop_ttn_contraction_dense_matches_sparse_oracle():
     """op @ psi must give bit-identical results whether op carries its
     internal nodes as a dense block or as the equivalent enumerated sparse
-    terms (materialise_to_sparse of the same operator)."""
+    terms (to_sparse_ttno of the same operator)."""
     V = _make_real_ttn()
     opt_dense = ttn_to_sop_options()
     opt_dense.dense = True
     op_dense = ttn_to_sop(V, opt_dense)
-    op_sparse = materialise_to_sparse(op_dense)
+    op_sparse = to_sparse_ttno(op_dense)
 
     psi = ttn(VTOPO, dtype=complex)
     psi.set_seed(31)
@@ -488,7 +488,7 @@ def test_sop_ttn_contraction_combined_dense_and_sparse_matches_oracle():
     op_T = _make_hopping_sop_operator(dims, ref)
 
     H_dense = combine(op_T, op_dense)
-    H_mat = materialise_to_sparse(H_dense)
+    H_mat = to_sparse_ttno(H_dense)
 
     psi = ttn(VTOPO, dtype=complex)
     psi.set_seed(31)
@@ -508,7 +508,7 @@ def test_sop_ttn_contraction_dense_in_multiterm_expression():
     opt_dense = ttn_to_sop_options()
     opt_dense.dense = True
     op_dense = ttn_to_sop(V, opt_dense)
-    op_sparse = materialise_to_sparse(op_dense)
+    op_sparse = to_sparse_ttno(op_dense)
 
     psi = ttn(VTOPO, dtype=complex)
     psi.set_seed(77)
@@ -531,18 +531,18 @@ def test_sop_ttn_contraction_dense_in_multiterm_expression():
     assert float(np.max(np.abs(v_dense - ref))) < 1e-12
 
 
-def test_materialise_to_dense_round_trips_with_materialise_to_sparse():
-    """materialise_to_dense() is the reverse of materialise_to_sparse(): a
+def test_to_dense_ttno_round_trips_with_to_sparse_ttno():
+    """to_dense_ttno() is the reverse of to_sparse_ttno(): a
     purely sparse ttn_to_sop(V) result, converted to dense and back, must
     reproduce the exact original densification (ttn_to_sop's own sparse output
-    is always the "one product, one factor per child" shape materialise_to_dense
+    is always the "one product, one factor per child" shape to_dense_ttno
     targets, so this round trip is exact, not approximate)."""
     V = _make_real_ttn()
     dims = _leaf_dims(V)
 
     op_sparse = ttn_to_sop(V)
-    op_dense = materialise_to_dense(op_sparse)
-    op_round = materialise_to_sparse(op_dense)
+    op_dense = to_dense_ttno(op_sparse)
+    op_round = to_sparse_ttno(op_dense)
 
     basis = _product_basis(VTOPO, dims)
     dense_sparse = _densify(op_sparse, basis)
@@ -558,7 +558,7 @@ def test_materialise_to_dense_round_trips_with_materialise_to_sparse():
     assert abs(e_sparse - e_dense) < 1e-10
 
 
-def test_materialise_to_dense_handles_genuine_sum_of_products():
+def test_to_dense_ttno_handles_genuine_sum_of_products():
     """A hand-written (autoSOP-built) operator with real sum-of-products
     structure IS representable as a dense tensor, including the implicit-identity
     factors autoSOP drops from its products (the dropped factor always refers to
@@ -568,8 +568,8 @@ def test_materialise_to_dense_handles_genuine_sum_of_products():
     dims = _leaf_dims(V)
     op_T = _make_hopping_sop_operator(dims, V)
 
-    op_dense = materialise_to_dense(op_T)
-    op_round = materialise_to_sparse(op_dense)
+    op_dense = to_dense_ttno(op_T)
+    op_round = to_sparse_ttno(op_dense)
 
     basis = _product_basis(VTOPO, dims)
     ref = _densify(op_T, basis)

@@ -11,6 +11,8 @@
 # limitations under the License
 
 from . import opsExt as ops
+from .labelled_Op import lOp
+from .opLayerExt import op_layer, OpLayer, op_application, OpApplication
 from .mssopOperatorExt import (
     ms_sop_operator,
     multiset_sop_operator,
@@ -23,11 +25,11 @@ from .opExt import op, Op
 from .build import build_operator
 from .ttnToSopExt import (
     combine,
-    materialise_to_dense,
-    materialise_to_sparse,
+    to_dense_ttno,
+    to_sparse_ttno,
     ms_combine,
-    ms_materialise_to_dense,
-    ms_materialise_to_sparse,
+    to_dense_msttno,
+    to_sparse_msttno,
     ms_ttn_to_sop,
     ms_ttn_to_sop_report,
     ttn_to_sop,
@@ -38,6 +40,11 @@ from .ttnToSopExt import (
 __all__: list[str] = [
     "Op",
     "op",
+    "lOp",
+    "op_layer",
+    "OpLayer",
+    "op_application",
+    "OpApplication",
     "ops",
     "SiteOperator",
     "site_operator",
@@ -53,11 +60,11 @@ __all__: list[str] = [
     "ttn_to_sop_options",
     "ttn_to_sop_report",
     "combine",
-    "materialise_to_dense",
-    "materialise_to_sparse",
+    "to_dense_ttno",
+    "to_sparse_ttno",
     "ms_combine",
-    "ms_materialise_to_dense",
-    "ms_materialise_to_sparse",
+    "to_dense_msttno",
+    "to_sparse_msttno",
     "ms_ttn_to_sop",
     "ms_ttn_to_sop_report",
 ]

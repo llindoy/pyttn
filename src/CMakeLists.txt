@@ -88,6 +88,36 @@ endif()
 install(TARGETS operator_test.x
         DESTINATION ${CMAKE_SOURCE_DIR}/bin)
 
+# Correctness tests for op_to_ttno (ttnpp/ttns_lib/operators/op_to_ttno.hpp) - decomposing a
+# dense N-body Op into a TTNO over the state's own tree.
+add_executable(op_to_ttno_test.x op_to_ttno_test.cpp)
+
+target_include_directories(op_to_ttno_test.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp   ${CEREAL_INCLUDE_DIRS}  $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
+target_include_directories(op_to_ttno_test.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
+target_link_libraries(op_to_ttno_test.x PRIVATE ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS})
+
+if(ipo)
+set_property(TARGET op_to_ttno_test.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
+endif()
+
+install(TARGETS op_to_ttno_test.x
+        DESTINATION ${CMAKE_SOURCE_DIR}/bin)
+
+# Correctness tests for op_layer (ttnpp/ttns_lib/operators/op_to_ttno.hpp) - an ordered product
+# of operators applied as one ttno.
+add_executable(op_layer_test.x op_layer_test.cpp)
+
+target_include_directories(op_layer_test.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp   ${CEREAL_INCLUDE_DIRS}  $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
+target_include_directories(op_layer_test.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
+target_link_libraries(op_layer_test.x PRIVATE ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS})
+
+if(ipo)
+set_property(TARGET op_layer_test.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
+endif()
+
+install(TARGETS op_layer_test.x
+        DESTINATION ${CMAKE_SOURCE_DIR}/bin)
+
 # Regression test for the ttnAlgebra lazy-evaluation framework (ttnpp/ttns_lib/ttn/ttnAlgebra) -
 # a separate executable, not a replacement for operator_test.x.
 add_executable(ttn_algebra_test.x ttn_algebra_test.cpp)

@@ -973,6 +973,45 @@ public:
             cuda_safe_call(cudaFree(d_dest_stride));
         }
 
+        // GPU port of sop_ttn_contraction.hpp's add_dense_block - see that function and
+        // cuda_kernels::scatter_accumulate_dense_block for the index algebra.  `w` is the node's
+        // dense coefficient block (device-resident, nrows x dw) and base0 is the term's own
+        // placement offset, precomputed on the host exactly as the blas path does.  The whole
+        // dense section goes in one launch: issuing one scatter_accumulate_block per (row, column)
+        // pair instead would cost nrows*dw launches.
+        template <typename T>
+        static inline void scatter_accumulate_dense_block(const T &rcoeff, size_type base0, const T *Ai, size_type Ai_rows, size_type Ai_cols, const T *w, size_type nrows, size_type dw, T *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &dense_dims, const std::vector<size_type> &dest_stride)
+        {
+            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend scatter_accumulate_dense_block operation failed.  The cuda environment has not yet been initialised.");
+            size_type N = Adims.size() - 1;
+            ASSERT(N <= 32, "cuda backend scatter_accumulate_dense_block call failed.  N exceeds the maximum rank supported by the kernel.");
+            ASSERT(dense_dims.size() == N, "cuda backend scatter_accumulate_dense_block call failed.  The dense block's child dimensions do not match the node's number of children.");
+
+            size_t nelem = nrows * dw * Ai_rows * Ai_cols;
+            if (nelem == 0)
+            {
+                return;
+            }
+            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
+            dim3 dg((nelem + nthreads - 1) / nthreads);
+            dim3 db(nthreads);
+
+            size_type *d_Adims, *d_dense_dims, *d_dest_stride;
+            cuda_safe_call(cudaMalloc(&d_Adims, N * sizeof(size_type)));
+            cuda_safe_call(cudaMalloc(&d_dense_dims, N * sizeof(size_type)));
+            cuda_safe_call(cudaMalloc(&d_dest_stride, (N + 1) * sizeof(size_type)));
+
+            cuda_safe_call(cudaMemcpy(d_Adims, Adims.data(), N * sizeof(size_type), cudaMemcpyHostToDevice));
+            cuda_safe_call(cudaMemcpy(d_dense_dims, dense_dims.data(), N * sizeof(size_type), cudaMemcpyHostToDevice));
+            cuda_safe_call(cudaMemcpy(d_dest_stride, dest_stride.data(), (N + 1) * sizeof(size_type), cudaMemcpyHostToDevice));
+
+            cuda_kernels::scatter_accumulate_dense_block<<<dg, db, 0, hCuda()>>>(Ai, Ai_rows, Ai_cols, w, nrows, dw, d_Adims, d_dense_dims, d_dest_stride, N, rcoeff, base0, Bv);
+
+            cuda_safe_call(cudaFree(d_Adims));
+            cuda_safe_call(cudaFree(d_dense_dims));
+            cuda_safe_call(cudaFree(d_dest_stride));
+        }
+
         template <typename T, typename U>
         static inline void transfer_coo_tuple_to_csr(const std::vector<std::tuple<index_type, index_type, T>> &coo, U *vals, index_type *colinds)
         {

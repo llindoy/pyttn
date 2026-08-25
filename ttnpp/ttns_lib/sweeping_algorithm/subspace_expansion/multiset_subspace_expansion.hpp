@@ -109,7 +109,24 @@ namespace ttns
             size_type unoccupied_add = 0;
         };
         std::vector<set_expansion_plan> m_expansion_plans;
-        std::vector<linalg::random_engine<backend>> m_worker_rngs;
+        std::vector<linalg::random_engine<backend>> m_set_rngs;
+        std::uint64_t m_stream_counter = 0;
+
+        // Give every set index its own random stream, derived from the sweep engine's state
+        // and a counter advancing once per node visit.  What a set draws then depends only
+        // on (engine state, visit, set index) - never on how the sets were partitioned
+        // across workers, which differs between the multi-threaded cpu path and the
+        // always-serial cuda path.  The same stream serves both the decide and the apply
+        // phase for that set.
+        void refresh_set_streams(const linalg::random_engine<backend> &rng, size_type nset)
+        {
+            m_set_rngs.resize(nset);
+            for (size_type alpha = 0; alpha < nset; ++alpha)
+            {
+                m_set_rngs[alpha] = rng.derive(static_cast<unsigned long long>(m_stream_counter) * nset + alpha);
+            }
+            ++m_stream_counter;
+        }
     public:
         ms_subspace_expansion() : m_twosite() {}
         ms_subspace_expansion(const ms_ttn<T, backend> &A, const env_type &ham, size_type neigs) : m_twosite()
@@ -216,7 +233,8 @@ namespace ttns
                 m_worker_buffers.clear();
                 m_worker_expansions.clear();
                 m_expanded_sets.clear();
-                m_worker_rngs.clear();
+                m_set_rngs.clear();
+                m_stream_counter = 0;
                 m_expansion_plans.clear();
             }
             catch (const std::exception &ex)
@@ -233,13 +251,28 @@ namespace ttns
             m_set_var_nthreads = set_var_nthreads < 1 ? 1 : set_var_nthreads;
             m_twosite.set_nthreads(static_cast<size_type>(ttns::total_worker_count(0, m_opsum_nthreads, m_set_var_nthreads)));
             const size_type nworkers = m_set_var_nthreads;
+
+            // The per-worker state exists only to run the set axis in parallel - each worker
+            // expansion is a deep copy of *this - so allocating any of it when that axis is
+            // serial is pure waste.  The cuda backend always runs it serially (see down()/up()).
+            bool set_axis_serial = (nworkers <= 1);
+#ifdef PYTTN_BUILD_CUDA
+            if constexpr (std::is_same<backend, linalg::cuda_backend>::value) set_axis_serial = true;
+#endif
+            if (set_axis_serial)
+            {
+                m_worker_eigensolvers.clear();
+                m_worker_buffers.clear();
+                m_worker_expansions.clear();
+                return;
+            }
+
             m_worker_eigensolvers.resize(nworkers);
             m_worker_buffers.resize(nworkers);
             for (auto &buffer : m_worker_buffers)
             {
                 buffer.reallocate(m_maxcapacity, 1);
             }
-            m_worker_rngs.resize(nworkers);
 
             m_worker_expansions.clear();
             m_worker_expansions.resize(nworkers);
@@ -254,7 +287,6 @@ namespace ttns
                 worker.m_worker_buffers.clear();
                 worker.m_worker_expansions.clear();
                 worker.m_expanded_sets.clear();
-                worker.m_worker_rngs.clear();
                 worker.m_onesite_expansions = 0;
                 worker.m_twosite_expansions = 0;
             }
@@ -303,8 +335,11 @@ namespace ttns
                 const size_type nactive = selection ? selection->active_output_count() : A1.nset();
                 size_type nworkers = std::min(m_set_var_nthreads, nactive);
 #ifdef PYTTN_BUILD_CUDA
+                // Each worker owns its own arnoldi solver and device buffers, which cannot
+                // safely share a device - the set axis is therefore always serial on cuda.
                 if constexpr (std::is_same<backend, linalg::cuda_backend>::value) nworkers = 1;
 #endif
+                refresh_set_streams(rng, A1.nset());
                 if (nworkers > 1)
                 {
                     ASSERT(m_worker_expansions.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
@@ -315,8 +350,6 @@ namespace ttns
                         m_worker_expansions[i]->m_twosite_expansions = 0;
                     }
                     ASSERT(m_worker_eigensolvers.size() >= nworkers && m_worker_buffers.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
-                    ASSERT(m_worker_rngs.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
-                    for (size_type i = 0; i < nworkers; ++i) { m_worker_rngs[i] = rng; }
                     m_expanded_sets.assign(A1.nset(), 0);
                     m_expansion_plans.assign(A1.nset(), set_expansion_plan{});
 
@@ -324,7 +357,7 @@ namespace ttns
                     dispatch_work_items<backend>(nactive, nworkers, 0, [&](size_type active_index, size_type tid)
                     {
                         const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        m_expansion_plans[alpha] = m_worker_expansions[tid]->decide_down_one_set(alpha, A1, A2, mode, pops[alpha], h, hinf_node, op, m_worker_rngs[tid], m_worker_eigensolvers[tid], m_worker_buffers[tid], svd_scale, total_norm);
+                        m_expansion_plans[alpha] = m_worker_expansions[tid]->decide_down_one_set(alpha, A1, A2, mode, pops[alpha], h, hinf_node, op, m_set_rngs[alpha], m_worker_eigensolvers[tid], m_worker_buffers[tid], svd_scale, total_norm);
                     });
                     for (size_type i = 0; i < nworkers; ++i)
                     {
@@ -335,7 +368,7 @@ namespace ttns
                     {
                         const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
                         bool expanded = false;
-                        CALL_AND_HANDLE(expanded = apply_down_one_set(alpha, A1, A2, mode, r[alpha], h, hinf_node, rng, buf, m_expansion_plans[alpha]),
+                        CALL_AND_HANDLE(expanded = apply_down_one_set(alpha, A1, A2, mode, r[alpha], h, hinf_node, m_set_rngs[alpha], buf, m_expansion_plans[alpha]),
                                         "Failed to apply subspace expansion for one set index.");
                         m_expanded_sets[alpha] = expanded ? 1 : 0;
                         subspace_expanded = expanded || subspace_expanded;
@@ -346,7 +379,7 @@ namespace ttns
                     for (size_type active_index = 0; active_index < nactive; ++active_index)
                     {
                         const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        CALL_AND_HANDLE(subspace_expanded = down_one_set(alpha, A1, A2, mode, r[alpha], pops[alpha], h, hinf_node, op, rng, eigensolver, buf, svd_scale, total_norm) || subspace_expanded,
+                        CALL_AND_HANDLE(subspace_expanded = down_one_set(alpha, A1, A2, mode, r[alpha], pops[alpha], h, hinf_node, op, m_set_rngs[alpha], eigensolver, buf, svd_scale, total_norm) || subspace_expanded,
                                         "Failed to perform subspace expansion for one set index.");
                     }
                 }
@@ -377,8 +410,11 @@ namespace ttns
                 const size_type nactive = selection ? selection->active_output_count() : A1.nset();
                 size_type nworkers = std::min(m_set_var_nthreads, nactive);
 #ifdef PYTTN_BUILD_CUDA
+                // Each worker owns its own arnoldi solver and device buffers, which cannot
+                // safely share a device - the set axis is therefore always serial on cuda.
                 if constexpr (std::is_same<backend, linalg::cuda_backend>::value) nworkers = 1;
 #endif
+                refresh_set_streams(rng, A1.nset());
                 if (nworkers > 1)
                 {
                     ASSERT(m_worker_expansions.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
@@ -389,15 +425,13 @@ namespace ttns
                         m_worker_expansions[i]->m_twosite_expansions = 0;
                     }
                     ASSERT(m_worker_eigensolvers.size() >= nworkers && m_worker_buffers.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
-                    ASSERT(m_worker_rngs.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
-                    for (size_type i = 0; i < nworkers; ++i) { m_worker_rngs[i] = rng; }
                     m_expanded_sets.assign(A1.nset(), 0);
                     m_expansion_plans.assign(A1.nset(), set_expansion_plan{});
                     // Decide if expanding
                     dispatch_work_items<backend>(nactive, nworkers, 0, [&](size_type active_index, size_type tid)
                     {
                         const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        m_expansion_plans[alpha] = m_worker_expansions[tid]->decide_up_one_set(alpha, A1, A2, mode, pops[alpha], h, hinf_node, op, m_worker_rngs[tid], m_worker_eigensolvers[tid], m_worker_buffers[tid], svd_scale, total_norm);
+                        m_expansion_plans[alpha] = m_worker_expansions[tid]->decide_up_one_set(alpha, A1, A2, mode, pops[alpha], h, hinf_node, op, m_set_rngs[alpha], m_worker_eigensolvers[tid], m_worker_buffers[tid], svd_scale, total_norm);
                     });
                     for (size_type i = 0; i < nworkers; ++i)
                     {
@@ -409,7 +443,7 @@ namespace ttns
                     {
                         const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
                         bool expanded = false;
-                        CALL_AND_HANDLE(expanded = apply_up_one_set(alpha, A1, A2, mode, r[alpha], h, hinf_node, rng, buf, m_expansion_plans[alpha]),
+                        CALL_AND_HANDLE(expanded = apply_up_one_set(alpha, A1, A2, mode, r[alpha], h, hinf_node, m_set_rngs[alpha], buf, m_expansion_plans[alpha]),
                                         "Failed to apply subspace expansion for one set index.");
                         m_expanded_sets[alpha] = expanded ? 1 : 0;
                         subspace_expanded = expanded || subspace_expanded;
@@ -420,7 +454,7 @@ namespace ttns
                     for (size_type active_index = 0; active_index < nactive; ++active_index)
                     {
                         const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        CALL_AND_HANDLE(subspace_expanded = up_one_set(alpha, A1, A2, mode, r[alpha], pops[alpha], h, hinf_node, op, rng, eigensolver, buf, svd_scale, total_norm) || subspace_expanded,
+                        CALL_AND_HANDLE(subspace_expanded = up_one_set(alpha, A1, A2, mode, r[alpha], pops[alpha], h, hinf_node, op, m_set_rngs[alpha], eigensolver, buf, svd_scale, total_norm) || subspace_expanded,
                                         "Failed to perform subspace expansion for one set index.");
                     }
                 }

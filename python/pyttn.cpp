@@ -77,6 +77,7 @@
 #include "ttns/operators/ttn_to_sop.hpp"
 #include "ttns/ttn/ttnAlgebra/ttnExpression.hpp"
 #include "ttns/operators/Op.hpp"
+#include "ttns/operators/applyOp.hpp"
 
 #include "ttns/algorithms/dmrg.hpp"
 #include "ttns/algorithms/tdvp.hpp"
@@ -224,6 +225,9 @@ PYBIND11_MODULE(ttnpp, m)
     // Wrap core ttns functionality
     //
     initialise_ntree(m);
+    // must precede initialise_ttn: ttn::apply_operator has eval_mode default arguments
+    initialise_eval_mode_enum(m);
+
     initialise_ttn(m);
     initialise_msttn(m);
 
@@ -246,6 +250,7 @@ PYBIND11_MODULE(ttnpp, m)
     initialise_product_operator(m);
     initialise_sop_operator(m);
     initialise_Op(m);
+    initialise_apply_op(m);
     initialise_ttn_expression(m);
 
 #ifdef PYTTN_BUILD_CUDA
@@ -254,6 +259,7 @@ PYBIND11_MODULE(ttnpp, m)
     initialise_product_operator_cuda(m_cuda);
     initialise_sop_operator_cuda(m_cuda);
     initialise_Op_cuda(m_cuda);
+    initialise_apply_op_cuda(m_cuda);
     initialise_ttn_expression_cuda(m_cuda);
 
 #endif
@@ -298,6 +304,12 @@ PYBIND11_MODULE(ttnpp, m)
 
     initialise_bond_capacity_probe_ttn_cuda(m_cuda);
     initialise_bond_capacity_probe_msttn_cuda(m_cuda);
+
+    initialise_shift_invert_dmrg_ttn_cuda(m_cuda);
+
+    // Registers only the backend-generic materialisation surface - see the comment in
+    // cuda/ttns/operators/ttn_to_sop_ttn.cu for why ttn_to_sop itself stays blas-only.
+    initialise_ttn_to_sop_ttn_cuda(m_cuda);
 
 #endif
 

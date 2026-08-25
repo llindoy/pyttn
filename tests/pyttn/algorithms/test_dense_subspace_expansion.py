@@ -5,11 +5,11 @@ os.environ["OMP_NUM_THREADS"] = "1"
 import numpy as np
 
 from pyttn import SOP, boson_mode, dmrg, matrix_element, sOP, sop_operator, system_modes, tdvp, ttn
-from pyttn.ttnpp import combine, materialise_to_sparse, ttn_to_sop
+from pyttn.ttnpp import combine, to_sparse_ttno, ttn_to_sop
 from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 
 # Subspace expansion (two_site_energy_variations.hpp) driven DIRECTLY by a
-# sop_operator carrying a dense section - no materialise_to_sparse() round trip.
+# sop_operator carrying a dense section - no to_sparse_ttno() round trip.
 #
 # The two-site variance is the bilinear form M = sum_r hcoeff[r] L_r (x) U_r and
 # what expansion consumes is M^dagger M, so dense x sparse CROSS pairs are
@@ -18,7 +18,7 @@ from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 # block) and U_r (mean-field action, implied by the PARENT's dense block).  These
 # tests check exactly that:
 #
-#   * the dense-driven run reproduces the materialise_to_sparse() oracle - which
+#   * the dense-driven run reproduces the to_sparse_ttno() oracle - which
 #     goes entirely through the long-standing, independently verified sparse path
 #     - in both converged energy AND the bond dimensions expansion grows to;
 #   * expansion genuinely depends on the dense contributions, by using a sparse
@@ -127,7 +127,7 @@ def test_subspace_expansion_on_purely_dense_operator():
     isolates the dense spf/mf variance formulas from any sparse contribution."""
     V = _make_dense_potential()
     H_dense = _dense_potential_operator(V)
-    H_sparse = materialise_to_sparse(H_dense)
+    H_sparse = to_sparse_ttno(H_dense)
 
     E_dense, b_dense = _run_adaptive(H_dense)
     E_sparse, b_sparse = _run_adaptive(H_sparse)
@@ -153,7 +153,7 @@ def test_subspace_expansion_on_combined_dense_and_sparse_operator():
     op_T = _local_sparse_operator(dims, ref)
 
     H_dense = combine(op_T, _dense_potential_operator(V))
-    H_sparse = materialise_to_sparse(H_dense)
+    H_sparse = to_sparse_ttno(H_dense)
 
     E_dense, b_dense = _run_adaptive(H_dense)
     E_sparse, b_sparse = _run_adaptive(H_sparse)
@@ -202,7 +202,7 @@ def test_subspace_expansion_dense_matches_sparse_with_fully_connected_operand():
     opt = ttn_to_sop_options()
     opt.dense = True
     H_dense = combine(op_T, ttn_to_sop(V, opt))
-    H_sparse = materialise_to_sparse(H_dense)
+    H_sparse = to_sparse_ttno(H_dense)
 
     # exact diagonalisation reference, via the product basis
     total = int(np.prod(dims))
@@ -263,7 +263,7 @@ def test_subspace_expansion_dense_matches_sparse_with_fully_connected_operand():
 def test_tdvp_subspace_expansion_on_purely_dense_operator():
     V = _make_dense_potential()
     H_dense = _dense_potential_operator(V)
-    H_sparse = materialise_to_sparse(H_dense)
+    H_sparse = to_sparse_ttno(H_dense)
 
     A_dense, E_dense, b_dense = _run_adaptive_tdvp(H_dense)
     A_sparse, E_sparse, b_sparse = _run_adaptive_tdvp(H_sparse)
@@ -290,7 +290,7 @@ def test_tdvp_subspace_expansion_on_combined_dense_and_sparse_operator():
     op_T = _local_sparse_operator(dims, ref)
 
     H_dense = combine(op_T, _dense_potential_operator(V))
-    H_sparse = materialise_to_sparse(H_dense)
+    H_sparse = to_sparse_ttno(H_dense)
 
     A_dense, E_dense, b_dense = _run_adaptive_tdvp(H_dense)
     A_sparse, E_sparse, b_sparse = _run_adaptive_tdvp(H_sparse)

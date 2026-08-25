@@ -169,17 +169,21 @@ namespace ttns
                     }
                     else if (ind < hcinf.dense_width())
                     {
-                        if constexpr (std::is_same<backend, linalg::blas_backend>::value)
                         {
                             ms_sop_env_slice<T, backend> hslice(h, row, ci);
                             const auto &nd = hcinf.dense_tensor();
                             const auto &dims = hcinf.dense_child_dims();
-                            const size_type dw = hcinf.dense_width();
                             const size_type nrows = nd.shape(0);
+                            // The coefficients are used as scalars weighting a backend-resident
+                            // accumulation, so one explicit host sync of the small dense block
+                            // serves both backends.  from_host() must be called rather than
+                            // relying on the lazy sync inside operator(), which fires only once
+                            // per object lifetime and would otherwise return stale values.
+                            nd.from_host();
                             std::vector<std::array<size_type, 2>> spinds;
                             for (size_type flat = 0; flat < nrows; ++flat)
                             {
-                                const T wv = nd.buffer()[flat * dw + ind];
+                                const T wv = nd(flat, ind);
                                 if (wv == T(0))
                                 {
                                     continue;
@@ -203,10 +207,6 @@ namespace ttns
                                 }
                                 CALL_AND_HANDLE(res[r] += wv * HA[ti], "Failed to accumulate the dense section contribution.");
                             }
-                        }
-                        else
-                        {
-                            RAISE_EXCEPTION("Failed to construct the multiset two site energy terms.  The cuda backend does not support operators carrying a dense section.");
                         }
                     }
                     else
@@ -313,7 +313,6 @@ namespace ttns
                     }
                     else if (ind < hcinf.dense_mf_width())
                     {
-                        if constexpr (std::is_same<backend, linalg::blas_backend>::value)
                         {
                             const auto &nd_p = hcinf_p.dense_tensor();
                             const auto &dims_p = hcinf_p.dense_child_dims();
@@ -323,6 +322,10 @@ namespace ttns
 
                             ASSERT(dwp > 0 && mode < nmodes_p && dims_p[mode] == dmw,
                                    "Failed to construct the multiset two site energy terms.  The parent's dense block does not match this node's dense mean field width.");
+
+                            // See the matching comment in the spf pass - scalar reads, so one
+                            // explicit host sync serves both backends.
+                            nd_p.from_host();
 
                             size_type stride = 1;
                             for (size_type nu = mode + 1; nu < nmodes_p; ++nu)
@@ -385,7 +388,7 @@ namespace ttns
                                     for (size_type q = 0; q < dwp; ++q)
                                     {
                                         const size_type flat_p = (pre * dmw + ind) * stride + post;
-                                        const T wv = nd_p.buffer()[flat_p * dwp + q];
+                                        const T wv = nd_p(flat_p, q);
                                         if (wv == T(0))
                                         {
                                             continue;
@@ -413,10 +416,6 @@ namespace ttns
                                     }
                                 }
                             }
-                        }
-                        else
-                        {
-                            RAISE_EXCEPTION("Failed to construct the multiset two site energy terms.  The cuda backend does not support operators carrying a dense section.");
                         }
                     }
                     else

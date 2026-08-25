@@ -33,7 +33,7 @@ def compile_operator(op, result: BuildResult, A=None, multiset: bool = False, op
         ``ms_sop_operator``
     :param result: The system construction to build against
     :type result: BuildResult
-    :param A: The corresponding state to build a (ms_)sop_operator onto, if op requires one
+    :param A: The corresponding state to build a ``sop_operator``/``ms_sop_operator`` onto, if op requires one
     :type A: ttn or ms_ttn, optional
     :param multiset: Promote and build op in multiset form against a multiset BuildResult
         (``result.nset`` must not be ``None``) instead of the plain single-set path. (Default: False)

@@ -18,9 +18,13 @@
 #include "../../../../ttns/ttn/ttnAlgebra/ttnExpression.tpp"
 #include "../../../../pyttn_typedef.hpp"
 
-void initialise_ttn_expression(py::module &m)
+void initialise_eval_mode_enum(py::module &m)
 {
     initialise_ttn_expression_enum(m);
+}
+
+void initialise_ttn_expression(py::module &m)
+{
     initialise_ttn_expression_types<pyttn_real_type, linalg::blas_backend>(m);
 }
 

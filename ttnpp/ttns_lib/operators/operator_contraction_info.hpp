@@ -143,7 +143,7 @@ namespace ttns
         // Raw (possibly time-dependent) coefficient expressions - the actual
         // literal::coeff<T> objects behind coeff()/spf_coeff()/mf_coeff()'s
         // evaluated values.  Needed by anything that reconstructs a term (e.g.
-        // combine(), materialise_to_sparse(), materialise_to_dense() in
+        // combine(), to_sparse_ttno(), to_dense_ttno() in
         // ttn_to_sop.hpp) and wants to preserve genuine time-dependence rather
         // than freezing it at whatever value happened to be cached when the
         // reconstruction ran.

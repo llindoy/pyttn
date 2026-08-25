@@ -137,45 +137,45 @@ namespace ttns
                 const size_type dw = hinf().dense_width();
                 const size_type ndense = leading_below(hinds, dw);
 
-                if constexpr (std::is_same<backend, linalg::blas_backend>::value)
+                if (ndense > 0)
                 {
-                    if (ndense > 0)
-                    {
-                        ASSERT(!A.is_leaf(), "Failed to construct the two site energy terms.  A leaf node cannot carry a dense section.");
-                        const auto &nd = hinf().dense_tensor();
-                        const auto &dims = hinf().dense_child_dims();
-                        const size_type nrows = nd.shape(0);
+                    ASSERT(!A.is_leaf(), "Failed to construct the two site energy terms.  A leaf node cannot carry a dense section.");
+                    const auto &nd = hinf().dense_tensor();
+                    const auto &dims = hinf().dense_child_dims();
+                    const size_type nrows = nd.shape(0);
 
-                        CALL_AND_HANDLE(HA[0].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                        CALL_AND_HANDLE(temp[0].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
+                    // The dense coefficients enter only as scalars multiplying a
+                    // backend-resident accumulation, so one host copy of the (small) block
+                    // serves both backends.  from_host() is called explicitly rather than
+                    // relying on the lazy sync inside operator(): that sync fires only once
+                    // per object lifetime, so it would hand back stale values here whenever
+                    // the coefficients have been updated on the device since.
+                    nd.from_host();
+
+                    CALL_AND_HANDLE(HA[0].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
+                    CALL_AND_HANDLE(temp[0].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
+                    for (size_type r = 0; r < ndense; ++r)
+                    {
+                        CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
+                    }
+
+                    std::vector<std::array<size_type, 2>> spinds;
+                    for (size_type flat = 0; flat < nrows; ++flat)
+                    {
+                        CALL_AND_HANDLE(spo_core::dense_row_factors(flat, dims, spinds), "Failed to decode the dense section's child multi-index.");
+                        CALL_AND_HANDLE(kpo::kron_prod([&h](size_t nu, size_t cri)
+                                                       { return h[nu]().spf(cri); },
+                                                       spinds, A(), temp[0], HA[0]),
+                                        "Failed to apply kronecker product operator for a dense section entry.");
                         for (size_type r = 0; r < ndense; ++r)
                         {
-                            CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
-                        }
-
-                        std::vector<std::array<size_type, 2>> spinds;
-                        for (size_type flat = 0; flat < nrows; ++flat)
-                        {
-                            CALL_AND_HANDLE(spo_core::dense_row_factors(flat, dims, spinds), "Failed to decode the dense section's child multi-index.");
-                            CALL_AND_HANDLE(kpo::kron_prod([&h](size_t nu, size_t cri)
-                                                           { return h[nu]().spf(cri); },
-                                                           spinds, A(), temp[0], HA[0]),
-                                            "Failed to apply kronecker product operator for a dense section entry.");
-                            const T *w = nd.buffer() + flat * dw;
-                            for (size_type r = 0; r < ndense; ++r)
+                            const T wv = nd(flat, hinds[r]);
+                            if (wv != T(0))
                             {
-                                const T wv = w[hinds[r]];
-                                if (wv != T(0))
-                                {
-                                    CALL_AND_HANDLE(res[r] += wv * HA[0], "Failed to accumulate the dense section contribution.");
-                                }
+                                CALL_AND_HANDLE(res[r] += wv * HA[0], "Failed to accumulate the dense section contribution.");
                             }
                         }
                     }
-                }
-                else
-                {
-                    ASSERT(ndense == 0, "Failed to construct the two site energy terms.  The cuda backend does not support operators carrying a dense section.");
                 }
 
                 ASSERT(nworkers <= HA.size() && nworkers <= temp.size(), "Failed to construct the two site energy terms.  More workers were requested than there are scratch buffer slots.");
@@ -247,8 +247,6 @@ namespace ttns
                 const size_type dmw = hinf().dense_mf_width();
                 const size_type ndense = leading_below(hinds, dmw);
 
-                if constexpr (std::is_same<backend, linalg::blas_backend>::value)
-                {
                 if (ndense > 0)
                 {
                     const auto &nd_p = hinf_p().dense_tensor();
@@ -258,6 +256,10 @@ namespace ttns
 
                     ASSERT(dwp > 0 && mode < nmodes_p && dims_p[mode] == dmw,
                            "Failed to construct the two site energy terms.  The parent's dense block does not match this node's dense mean field width.");
+
+                    // See the matching comment in the spf pass: the coefficients are read as
+                    // scalars, so a single explicit host sync serves both backends.
+                    nd_p.from_host();
 
                     size_type stride = 1;
                     for (size_type nu = mode + 1; nu < nmodes_p; ++nu)
@@ -325,7 +327,7 @@ namespace ttns
                                 {
                                     // flat_p = (pre * dims_p[mode] + ind) * stride + post
                                     const size_type flat_p = (pre * dmw + hinds[r]) * stride + post;
-                                    const T wv = nd_p.buffer()[flat_p * dwp + q];
+                                    const T wv = nd_p(flat_p, q);
                                     if (wv != T(0))
                                     {
                                         auto rm = res[r].reinterpret_shape(A().shape(0), A().shape(1));
@@ -335,11 +337,6 @@ namespace ttns
                             }
                         }
                     }
-                }
-                }
-                else
-                {
-                    ASSERT(ndense == 0, "Failed to construct the two site energy terms.  The cuda backend does not support operators carrying a dense section.");
                 }
 
                 ASSERT(nworkers <= HA.size() && nworkers <= temp.size() && nworkers <= temp2.size(), "Failed to construct the two site energy terms.  More workers were requested than there are scratch buffer slots.");

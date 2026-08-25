@@ -41,6 +41,7 @@ void initialise_dmrg_adaptive_msttn(py::module &m);
 
 #ifdef PYTTN_BUILD_CUDA
 void initialise_dmrg_onesite_ttn_cuda(py::module &m);
+void initialise_shift_invert_dmrg_ttn_cuda(py::module &m);
 void initialise_dmrg_adaptive_ttn_cuda(py::module &m);
 
 void initialise_dmrg_onesite_msttn_cuda(py::module &m);

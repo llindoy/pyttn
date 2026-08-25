@@ -22,7 +22,7 @@ from ...ttns.topology import propose_and_apply_bond_dimensions
 from ...ttns.ttns.topology_tree import TopoTree
 from ..baths.bath import BathSpec
 from ..topology import attach_bath_placeholders, build_joint_interaction_graph, propose_joint_topology, propose_system_topology
-from .base import BuildResult, Method, MethodBuilder, _is_fermionic, _normalise_method, _resolve_params
+from .base import BuildResult, Method, MethodBuilder, _is_fermionic, _normalise_method, _resolve_params, _model_is_fermionic
 
 
 def _validate_channels(spec: BathSpec, channels, fermionic: bool) -> None:
@@ -178,7 +178,7 @@ class BathPhaseSpaceMethodBuilder(MethodBuilder, metaclass=abc.ABCMeta):
 
         H = self._compile_generator_with_baths(effective_generator, site_map, nmodes, model, raw_baths, bath_leaf_labels, opdict, effective_system_info, promoted)
 
-        has_fermionic = any(_is_fermionic(spec.bath) for spec in model.baths)
+        has_fermionic = _model_is_fermionic(model)
         return topo_min, topo_max, H, merged_sysinfo, site_map, nmodes, raw["system_modes"], raw_baths, bath_leaf_labels, has_fermionic, pinned_min, pinned_max
 
     def _finalise_build(self, topo_min: TopoTree, topo_max: TopoTree, H, merged_sysinfo: SystemInfo, site_map: Dict[str, int], nmodes: int, system_modes_raw, min_chi: int, max_chi: int, raw_baths: Dict[str, object], bath_leaf_labels: Dict[str, List[str]], has_fermionic: bool, jordan_wigner_ordering, jordan_wigner_tol: float, pinned_min: Optional[set] = None, pinned_max: Optional[set] = None, hilbert_sysinfo: Optional[SystemInfo] = None, backend: str = "blas") -> BuildResult:

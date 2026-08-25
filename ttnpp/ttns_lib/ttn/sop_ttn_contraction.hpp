@@ -835,15 +835,19 @@ namespace ttns
             bv = linalg::transpose(HA, {1, 0, 2});
         }
         template <typename Optype, typename Atype, typename Btype>
-        static inline void sop_ttn_contraction_branch(const Optype &cinf, const Atype &a, Btype &b, bool include_constant_contribution, const T &Eshift, T coeff = T(1.0), const std::vector<size_type> &dest_dims_in = {}, const std::vector<size_type> &offset_in = {})
+        static inline void sop_ttn_contraction_branch(const Optype &cinf, const Atype &a, Btype &b, bool include_constant_contribution, const T &Eshift, T coeff = T(1.0), const std::vector<size_type> &dest_dims_in = {}, const std::vector<size_type> &offset_in = {}, size_type dense_chunk = 0)
         {
             size_type N = cinf.size();
             const auto &op = cinf();
 
+            // dense_chunk is a host cache-blocking hint for the blas path; the whole dense
+            // section goes in one kernel launch here, so it is accepted for signature parity
+            // and otherwise unused.
+            (void)dense_chunk;
+
             std::vector<size_type> opdims(N + 1);
             std::vector<size_type> Adims(N + 1);
             std::vector<size_type> idind(N);
-            ASSERT(op.dense_width() == 0, "Failed to perform branch contraction.  The cuda backend does not support operators carrying a dense section.");
 
             bool identity_added = false;
             size_type ophrank = op.nterms();
@@ -920,7 +924,15 @@ namespace ttns
             const auto &Ai = a.as_matrix();
             auto *Bv = b.buffer();
 
-            for (size_type ind = 0; ind < op.nterms(); ++ind)
+            const size_type dw = op.dense_width();
+            if (dw > 0)
+            {
+                T rcoeff = cinf.is_root() ? coeff : T(1.0);
+                CALL_AND_HANDLE(add_dense_block<backend>(op, rcoeff, Ai, Bv, Adims, offset, dest_stride),
+                                "Failed to scatter the dense section of the operator node.");
+            }
+
+            for (size_type ind = dw; ind < op.nterms(); ++ind)
             {
                 opind[N] = ind;
 
@@ -977,6 +989,33 @@ namespace ttns
                 size_type coeff_index = expand_coeff_index(opind, Adims, offset, dest_stride);
                 add_block<backend>(rcoeff, coeff_index, Ai, Bv, Adims, dest_stride);
             }
+        }
+
+        // Bulk scatter of a node's dense section - the cuda counterpart of the blas
+        // specialisation's add_dense_block.  The index algebra (base0, and the per-row/per-A-row
+        // offsets) matches that function exactly; here everything but base0 is computed inside
+        // the kernel, so a single launch covers the whole section.
+        template <typename BackendT, typename Optype, typename A1type, typename BvPtrType>
+        static inline void add_dense_block(const Optype &op, const T &rcoeff, const A1type &Ai, BvPtrType *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &offset, const std::vector<size_type> &dest_stride)
+        {
+            const size_type N = Adims.size() - 1;
+            const auto &nd = op.dense_tensor();
+            const auto &dims = op.dense_child_dims();
+
+            ASSERT(dims.size() == N, "Failed to scatter the dense section.  The dense block's child dimensions do not match the node's number of children.");
+
+            // constant part of the destination index - this term's own placement offset
+            size_type base0 = offset[N];
+            for (size_type i = 0; i < N; ++i)
+            {
+                base0 += offset[i] * dest_stride[i];
+            }
+
+            using device_T = typename linalg::device_type<T, BackendT>::type;
+            device_T drcoeff(rcoeff);
+            CALL_AND_HANDLE(
+                (linalg::backend_algebra<BackendT>::scatter_accumulate_dense_block(drcoeff, base0, Ai.buffer(), Ai.shape(0), Ai.shape(1), nd.buffer(), nd.shape(0), op.dense_width(), Bv, Adims, dims, dest_stride)),
+                "Failed to scatter-accumulate the dense section on cuda backend.");
         }
 
         template <typename BackendT, typename A1type, typename BvPtrType>

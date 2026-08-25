@@ -54,7 +54,7 @@ from pyttn import (
     tls_mode,
 )
 from pyttn.ttnpp import (
-    ms_materialise_to_sparse,
+    to_sparse_msttno,
     ms_ttn_matrix_complex,
     ms_ttn_to_sop,
 )
@@ -485,7 +485,7 @@ def _dense_state(seed=97):
 @pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
 def test_dense_section_evolution_matches_sparse_oracle(num_threads, set_var_num_threads):
     H_dense = _dense_potential_operator()
-    H_sparse = ms_materialise_to_sparse(H_dense)
+    H_sparse = to_sparse_msttno(H_dense)
 
     A = _dense_state()
     _evolve(A, H_dense, num_threads, set_var_num_threads, DT, NSTEPS)

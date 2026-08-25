@@ -11,13 +11,16 @@
 # limitations under the License
 
 from .alsExt import als, ALS
-from .dmrgExt import dmrg, DMRG, OneSiteDMRG, SubspaceExpansionDMRG
+from .dmrgExt import dmrg, DMRG, OneSiteDMRG, SubspaceExpansionDMRG, shift_invert_dmrg, ShiftInvertDMRG, SubspaceExpansionShiftInvertDMRG
 from .tciExt import ms_tci, ms_ttn_matrix, MSTCI, pivot_strategy, tci, TCI
 from .tdvpExt import OneSiteTDVP, SubspaceExpansionTDVP, tdvp, TDVP
 
 __all__: list[str] = [
     "OneSiteDMRG",
     "SubspaceExpansionDMRG",
+    "ShiftInvertDMRG",
+    "SubspaceExpansionShiftInvertDMRG",
+    "shift_invert_dmrg",
     "dmrg",
     "DMRG",
     "OneSiteTDVP",

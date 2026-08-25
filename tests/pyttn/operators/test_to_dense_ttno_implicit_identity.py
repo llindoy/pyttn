@@ -18,9 +18,9 @@ from pyttn import (
     system_modes,
     ttn,
 )
-from pyttn.ttnpp import materialise_to_dense, materialise_to_sparse, ms_materialise_to_dense, ms_materialise_to_sparse
+from pyttn.ttnpp import to_dense_ttno, to_sparse_ttno, to_dense_msttno, to_sparse_msttno
 
-# materialise_to_dense() / ms_materialise_to_dense() on ORDINARY autoSOP-built
+# to_dense_ttno() / to_dense_msttno() on ORDINARY autoSOP-built
 # sparse Hamiltonians - i.e. ones whose products routinely omit children via
 # implicit identity (a term like w0*n(j) acts on one child of its node and is
 # the identity on all the others).  That is the overwhelmingly common shape for
@@ -32,7 +32,7 @@ from pyttn.ttnpp import materialise_to_dense, materialise_to_sparse, ms_material
 # fills those factors back in.  Building the SAME Hamiltonian with
 # identity_opt=False (which never drops factors, so it was always
 # convertible) is therefore the natural structural oracle, and
-# materialise_to_sparse()/matrix_element/dmrg the numerical ones.
+# to_sparse_ttno()/matrix_element/dmrg the numerical ones.
 
 
 def _chain_hamiltonian(n, nbose):
@@ -94,8 +94,8 @@ def test_single_set_implicit_identity_converts_and_round_trips():
     A = _chain_state(n, nbose, 6)
 
     H = sop_operator(sop, A, sysinf)
-    H_dense = materialise_to_dense(H)
-    H_round = materialise_to_sparse(H_dense)
+    H_dense = to_dense_ttno(H)
+    H_round = to_sparse_ttno(H_dense)
 
     mel = matrix_element(A, nbuffers=1)
     e_sparse = mel(H, A)
@@ -121,7 +121,7 @@ def test_single_set_implicit_identity_matches_explicit_identity_build():
     mel = matrix_element(A, nbuffers=1)
     np.testing.assert_allclose(mel(H_ref, A), mel(H, A), atol=1e-12, rtol=1e-12)
     np.testing.assert_allclose(
-        mel(materialise_to_dense(H), A), mel(materialise_to_dense(H_ref), A), atol=1e-12, rtol=1e-12
+        mel(to_dense_ttno(H), A), mel(to_dense_ttno(H_ref), A), atol=1e-12, rtol=1e-12
     )
 
 
@@ -132,7 +132,7 @@ def test_single_set_dmrg_on_converted_dense_operator():
     sop, sysinf = _chain_hamiltonian(n, nbose)
 
     energies = []
-    for build in (lambda H: H, materialise_to_dense, lambda H: materialise_to_sparse(materialise_to_dense(H))):
+    for build in (lambda H: H, to_dense_ttno, lambda H: to_sparse_ttno(to_dense_ttno(H))):
         A = _chain_state(n, nbose, 8, seed=7)
         H = build(sop_operator(sop, A, sysinf))
         sweep = dmrg(A, H, krylov_dim=12)
@@ -151,7 +151,7 @@ def test_single_set_dmrg_matches_exact_diagonalisation():
     sop, sysinf = _chain_hamiltonian(n, nbose)
 
     A = _chain_state(n, nbose, nbose**n, seed=3)
-    H = materialise_to_dense(sop_operator(sop, A, sysinf))
+    H = to_dense_ttno(sop_operator(sop, A, sysinf))
     sweep = dmrg(A, H, krylov_dim=12)
     for _ in range(8):
         sweep.step(A, H)
@@ -162,14 +162,14 @@ def test_single_set_dmrg_matches_exact_diagonalisation():
     np.testing.assert_allclose(e, exact, atol=1e-8)
 
 
-def test_multiset_holstein_materialise_to_dense():
+def test_multiset_holstein_to_dense_ttno():
     """The motivating case: the multiset Holstein Hamiltonian of
     test_multiset_holstein_freezing.py, whose w0*n(j) terms are implicit
     identities on every other child of their node."""
     state, operator = _holstein_problem()
 
-    H_dense = ms_materialise_to_dense(operator)
-    H_round = ms_materialise_to_sparse(H_dense)
+    H_dense = to_dense_msttno(operator)
+    H_round = to_sparse_msttno(H_dense)
 
     mel = matrix_element(state, nbuffers=1)
     e_sparse = mel(operator, state)
@@ -181,8 +181,8 @@ def test_multiset_holstein_dense_matches_across_random_states():
     """A product state only probes a few matrix elements; sweep a set of random
     states so the comparison covers the whole operator, not one entry of it."""
     state, operator = _holstein_problem()
-    H_dense = ms_materialise_to_dense(operator)
-    H_round = ms_materialise_to_sparse(H_dense)
+    H_dense = to_dense_msttno(operator)
+    H_round = to_sparse_msttno(H_dense)
 
     for seed in (1, 2, 3):
         psi = ms_ttn(state)

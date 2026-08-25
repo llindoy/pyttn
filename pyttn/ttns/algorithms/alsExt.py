@@ -30,6 +30,16 @@ try:
 except ImportError:
     _cuda_import = False
 
+# pyttn.ttns.operators must be imported before pyttn.ttns.ttns here (not just
+# before this line - before pyttn.ttns.ttns is touched AT ALL) - entering
+# pyttn.ttns.ttns directly (e.g. straight to ttnExt) makes ttns/ttns/__init__.py
+# import msttnExt first, which imports ttnExt, which imports
+# pyttn.ttns.operators.opExt, which pulls in the whole operators package
+# including mssopOperatorExt - which itself needs pyttn.ttns.ttns.msttnExt,
+# still mid-import at that point, causing a circular ImportError. Bootstrapping
+# via pyttn.ttns.operators first (as dmrgExt.py does) avoids this: it completes
+# pyttn.ttns.ttns cleanly from within its own import chain before this module
+# ever touches it directly.
 from pyttn.ttns.operators.sopOperatorExt import sop_operator  # noqa: F401
 from pyttn.ttns.ttns.ttnExt import ttn
 from pyttn.ttns.ttns.ttnExpressionExt import ttnExpression
@@ -63,7 +73,22 @@ def _als(A, target, **kwargs):
 class ALS(metaclass=ABCMeta):
     """A class implementing the ALS (alternating least squares) algorithm for fitting a
     fixed-bond-dimension :class:`~pyttn.ttn` to a :class:`~pyttn.ttnExpression`, using the
-    one-site sweepr.
+    same one-site sweep skeleton as :class:`~pyttn.dmrg`/:class:`~pyttn.tdvp`.
+
+    Unlike DMRG/TDVP, ALS performs no subspace expansion - the trial ttn's bond dimension is
+    fixed by the caller before construction (e.g. via :meth:`~pyttn.ttn.random`/
+    :meth:`~pyttn.ttn.resize` on a topology with the desired bond dimension already set).
+
+    :Example:
+
+    >>> A = pyttn.ttn(topology, dtype=complex)
+    >>> A.random()
+    >>> target = pyttn.ttnExpression(dtype=complex)
+    >>> target += pyttn.ttnpp.sop_ttn_contraction_complex(op, B)
+    >>> sweep = pyttn.ALS(A, target)
+    >>> sweep.prepare_environment(A, target)
+    >>> for i in range(nsweeps):
+    ...     sweep(A, target)
     """
 
     def __new__(

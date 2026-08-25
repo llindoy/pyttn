@@ -32,6 +32,10 @@
 #include <pybind11/functional.h>
 #include <pybind11/numpy.h>
 
+// The eval_mode enum is registered on its own, and before the ttn bindings: ttn's
+// apply_operator takes an eval_mode default argument, and pybind11 cannot convert a default
+// argument whose type is not yet registered.
+void initialise_eval_mode_enum(py::module &m);
 void initialise_ttn_expression(py::module &m);
 
 #ifdef PYTTN_BUILD_CUDA

@@ -25,6 +25,25 @@ States
    :undoc-members:
    :show-inheritance:
 
+Reading Entries
+---------------
+
+A single entry of the tensor a network represents is the overlap with a product basis state, which
+:class:`~pyttn.ttns.matrix_element` will compute.  When many entries are wanted - plotting an
+interpolant from :class:`~pyttn.ttns.algorithms.TCI`, or checking one against a reference -
+:class:`~pyttn.ttns.TTNSampler` is substantially faster: it caches the node tensors once and
+contracts a whole batch of multi-indices in a single vectorised sweep, rather than rebuilding a
+basis state and running a fresh contraction per point.
+
+.. autoclass:: pyttn.ttns.TTNSampler
+   :members:
+   :special-members: __new__,__init__,__call__
+   :exclude-members: __module__,__annotations__
+   :undoc-members:
+   :show-inheritance:
+
+.. autofunction:: pyttn.ttns.ttn_values
+
 Nodes
 -----
 

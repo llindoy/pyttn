@@ -762,6 +762,119 @@ def test_fermionic_liouville_generator_matches_dense_reference(method):
     assert np.max(np.abs(nd - nd_ref)) < 1e-10
 
 
+@pytest.mark.parametrize("method", ["unitary", "liouville_unitary"])
+def test_split_discrete_fermionic_bath_initial_product_state(method):
+    # The split discretised bath hands back its own Fermi-sea vectors, so a caller does not
+    # have to know that a Liouville leaf pairs a mode with its tilde partner (dimension 4,
+    # occupied index 3) while a Hilbert-space leaf does not (dimension 2, occupied index 1).
+    # Check those vectors build exactly the state the explicit construction does.
+    Nb, eps = 3, -0.5
+    model, _ = _split_fermionic_model(Nb=Nb, eps=eps)
+    kwargs = {"representation": "paired"} if method == "liouville_unitary" else {}
+    result = MethodBuilder(model, method).build(min_chi=4, max_chi=16, jordan_wigner_ordering="tree", **kwargs)
+    leaves = result.topology.leaf_order()
+
+    def occupied(label):
+        return label.startswith("lead_") and int(label.split("_")[1]) < Nb
+
+    occ_index = 3 if method == "liouville_unitary" else 1
+    explicit = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
+    explicit.set_state([occ_index if occupied(label) else 0 for label in leaves])
+
+    d = 4 if method == "liouville_unitary" else 2
+    vacuum = np.zeros(d, dtype=np.complex128)
+    vacuum[0] = 1.0
+    vecs = iter(result.baths["lead"].initial_product_state(method=method))
+    from_bath = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
+    from_bath.set_product([vacuum.copy() if label == "c" else next(vecs) for label in leaves])
+
+    mel = pyttn.matrix_element(explicit)
+    assert np.abs(mel(explicit, from_bath)) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_split_discrete_fermionic_bath_initial_product_state_methods():
+    # tedopa shares the Hilbert-space branch with unitary (a completely filled or completely
+    # empty channel is invariant under the star-to-chain rotation), and an unrecognised method
+    # must not silently fall through to one of the conventions.
+    model, _ = _split_fermionic_model(Nb=3)
+    result = MethodBuilder(model, "unitary").build(min_chi=4, max_chi=16, jordan_wigner_ordering="tree")
+    bath = result.baths["lead"]
+
+    for a, b in zip(bath.initial_product_state(method="unitary"), bath.initial_product_state(method="tedopa")):
+        assert np.array_equal(a, b)
+
+    # the discretised Liouville bath uses the plain vectorisation, not the phased superfermion
+    # one the exponential-fit baths use, so its occupied vector is (0,0,0,1) rather than (0,0,0,-i)
+    liouville = bath.initial_product_state(method="liouville_unitary")
+    assert np.array_equal(liouville[0], np.array([0, 0, 0, 1], dtype=np.complex128))
+    assert np.array_equal(liouville[-1], np.array([1, 0, 0, 0], dtype=np.complex128))
+
+    with pytest.raises(RuntimeError, match="Unknown method argument"):
+        bath.initial_product_state(method="pseudomode")
+
+
+def _hopping_chain_model(nsite=3, hopping=0.3, bath=None):
+    """A fermionic chain with hopping - the terms that need Jordan-Wigner strings."""
+    sysinfo = SystemInfo({f"c_{i}": pyttn.fermion_mode() for i in range(nsite)})
+    b = OperatorBuilder()
+    expr = -0.5 * b.fop("n", "c_0")
+    for i in range(1, nsite):
+        expr = expr + -0.5 * b.fop("n", f"c_{i}")
+    for i in range(nsite - 1):
+        expr = expr + hopping * b.fop("cdag", f"c_{i}") * b.fop("c", f"c_{i+1}")
+        expr = expr + hopping * b.fop("cdag", f"c_{i+1}") * b.fop("c", f"c_{i}")
+    return OQSModel(system_info=sysinfo, system_generator=b.wrap(expr).to_lCSOP())
+
+
+@pytest.mark.parametrize("nsite", [2, 3])
+def test_closed_liouville_conserves_trace_with_fermionic_hopping(nsite):
+    # A fermionic system with no bath at all still needs the Jordan-Wigner transformation.
+    # Deciding that from the baths alone leaves the generator untransformed, which costs
+    # nothing for parity-even terms (n_i, n_i n_j) but gets fermionic hopping wrong - the
+    # trace then runs away, by ~80% within t=2 for this model.
+    result = MethodBuilder(_hopping_chain_model(nsite), "liouville_unitary").build(
+        representation="paired", min_chi=8, max_chi=32, jordan_wigner_ordering="tree")
+    assert result.jordan_wigner_ordering is not None
+
+    A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
+    state = [0] * result.system_modes.nmodes()
+    state[0] = 3                                   # one orbital occupied
+    A.set_state(state)
+
+    L = pyttn.sop_operator(result.generator, A, result.system_modes)
+    ref = result.trace_state
+    mel = pyttn.matrix_element(A)
+    sweep = pyttn.tdvp(A, L, krylov_dim=16)
+    sweep.dt, sweep.coefficient = 0.02, -1.0j
+
+    traces = [np.real(mel(ref, A))]
+    for _ in range(50):
+        sweep.step(A, L)
+        traces.append(np.real(mel(ref, A)))
+    # closed-system Liouville dynamics conserves the trace identically
+    assert np.max(np.abs(np.array(traces) - 1.0)) < 1e-10
+
+
+def test_fermionic_system_with_bosonic_bath_is_jordan_wigner_transformed():
+    # The Jordan-Wigner decision must consider the system, not only the baths: a fermionic
+    # impurity coupled to a phonon bath has no fermionic bath but still needs the strings.
+    sysinfo = SystemInfo({f"c_{i}": pyttn.fermion_mode() for i in range(2)})
+    b = OperatorBuilder()
+    expr = (-0.5 * b.fop("n", "c_0") - 0.5 * b.fop("n", "c_1")
+            + 0.3 * b.fop("cdag", "c_0") * b.fop("c", "c_1")
+            + 0.3 * b.fop("cdag", "c_1") * b.fop("c", "c_0"))
+    model = OQSModel(system_info=sysinfo, system_generator=b.wrap(expr).to_lCSOP())
+
+    coupling = OperatorBuilder()
+    model.add_bath(BosonicBath(_spectral_density, beta=None),
+                   coupling.wrap(coupling.fop("n", "c_0")).to_lCSOP(), tag="ph",
+                   params={"decomposition": ESPRITDecomposition(K=2, tmax=2.0, Nt=33),
+                           "degree": 2, "chi0": 8, "chi": 16})
+
+    result = MethodBuilder(model, "heom").build(min_chi=8, max_chi=16, jordan_wigner_ordering="tree")
+    assert result.jordan_wigner_ordering is not None
+
+
 def test_fermionic_liouville_unitary_matches_unitary():
     # The same discretised split fermionic bath propagated in Hilbert space and
     # in the doubled (Liouville) space must give identical occupations.  The

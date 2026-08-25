@@ -69,6 +69,12 @@ namespace linalg
             return *this;
         }
 
+        // Host-mirror sync.  A no-op here - the data already lives on the host - so that
+        // backend-generic code can call it unconditionally before reading elements, exactly
+        // as it already does for diagonal_matrix.
+        void from_host() const {}
+        void clear_host() const {}
+
         // accessor operator[] for returning slices
         inline slice_type operator[](size_type i) { return slice_traits::make(this, i); }
         inline const_slice_type operator[](size_type i) const { return const_slice_traits::make(this, i); }
@@ -165,6 +171,9 @@ namespace linalg
             CALL_AND_RETHROW(base_type::operator=(std::forward<Args>(args)...));
             return *this;
         }
+
+        void from_host() const {}
+        void clear_host() const {}
 
         inline reference operator[](size_type i) { return m_buffer[i]; }
         inline reference operator()(size_type i) { return m_buffer[i]; }

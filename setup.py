@@ -14,7 +14,7 @@ try:
 except ImportError:
     _ninja_import = False
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"
 
 
 # A CMakeExtension needs a sourcedir instead of a file list.

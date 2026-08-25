@@ -27,7 +27,7 @@ if(NOT USE_CUDA)
         ttns/sop/toDense.cpp
         ttns/ttn/ntree.cpp ttns/ttn/ttn.cpp ttns/ttn/ms_ttn.cpp ttns/ttn/ttnAlgebra/ttnExpression.cpp
         ttns/observables/matrix_element.cpp ttns/observables/rdm.cpp ttns/observables/ttndo_trace.cpp
-        ttns/operators/siteOperators.cpp ttns/operators/product_operator.cpp ttns/operators/sop_operator.cpp ttns/operators/Op.cpp
+        ttns/operators/siteOperators.cpp ttns/operators/product_operator.cpp ttns/operators/sop_operator.cpp ttns/operators/Op.cpp ttns/operators/applyOp.cpp
         ttns/operators/ttn_to_sop_ttn.cpp
         ttns/algorithms/dmrg_onesite_ttn.cpp ttns/algorithms/dmrg_shift_invert_ttn.cpp  ttns/algorithms/dmrg_adapt_ttn.cpp  ttns/algorithms/dmrg_onesite_msttn.cpp  ttns/algorithms/dmrg_adapt_msttn.cpp
         ttns/algorithms/tdvp_onesite_ttn.cpp  ttns/algorithms/tdvp_adapt_ttn.cpp  ttns/algorithms/tdvp_onesite_msttn.cpp  ttns/algorithms/tdvp_adapt_msttn.cpp
@@ -57,11 +57,17 @@ else()
         ttns/sop/toDense.cpp
         ttns/ttn/ntree.cpp cuda/ttns/ttn/ttn.cu cuda/ttns/ttn/ms_ttn.cu cuda/ttns/ttn/ttnAlgebra/ttnExpression.cu
         cuda/ttns/observables/matrix_element.cu cuda/ttns/observables/rdm.cu cuda/ttns/observables/ttndo_trace.cu
-        cuda/ttns/operators/siteOperators.cu cuda/ttns/operators/product_operator.cu cuda/ttns/operators/sop_operator.cu cuda/ttns/operators/Op.cu
+        cuda/ttns/operators/siteOperators.cu cuda/ttns/operators/product_operator.cu cuda/ttns/operators/sop_operator.cu cuda/ttns/operators/Op.cu cuda/ttns/operators/applyOp.cu
+        ttns/operators/ttn_to_sop_ttn.cpp cuda/ttns/operators/ttn_to_sop_ttn.cu
         cuda/ttns/algorithms/dmrg_onesite_ttn.cu  cuda/ttns/algorithms/dmrg_adapt_ttn.cu  cuda/ttns/algorithms/dmrg_onesite_msttn.cu  cuda/ttns/algorithms/dmrg_adapt_msttn.cu
+        cuda/ttns/algorithms/dmrg_shift_invert_ttn.cu
         cuda/ttns/algorithms/tdvp_onesite_ttn.cu  cuda/ttns/algorithms/tdvp_adapt_ttn.cu  cuda/ttns/algorithms/tdvp_onesite_msttn.cu  cuda/ttns/algorithms/tdvp_adapt_msttn.cu
         cuda/ttns/algorithms/als_onesite_ttn.cu
         cuda/ttns/algorithms/bond_capacity_probe_ttn.cu  cuda/ttns/algorithms/bond_capacity_probe_msttn.cu
+        # tci is blas-only (its maxvol/prrlu path needs non-const host element access, which
+        # cuda tensors do not provide) - the host-compiled translation unit keeps it available
+        # as a cpu feature inside a cuda build.
+        ttns/algorithms/tci_ttn.cpp
 
         ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu
 

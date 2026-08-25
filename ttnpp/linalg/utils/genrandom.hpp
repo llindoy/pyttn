@@ -44,6 +44,8 @@ namespace linalg
         template <typename I>
         void set_seed(I seed);
 
+        random_engine derive(unsigned long long index) const;
+
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, backend>::value, void>::type>
         void fill_normal(ArrType &array);
 
@@ -107,6 +109,22 @@ namespace linalg
 
         template <typename sseq>
         void set_seed(sseq &seed) { m_rng.seed(seed); }
+
+        // An independent engine determined entirely by this engine's current state and
+        // index.  Used to give each parallel work item its own stream without the stream
+        // depending on how the work happened to be partitioned.  Does not advance *this.
+        random_engine derive(unsigned long long index) const
+        {
+            std::mt19937 probe = m_rng;
+            probe.discard(static_cast<unsigned long long>(index % 1024u) + 1u);
+            std::seed_seq sq{static_cast<std::uint32_t>(probe()),
+                             static_cast<std::uint32_t>(probe()),
+                             static_cast<std::uint32_t>(index & 0xFFFFFFFFull),
+                             static_cast<std::uint32_t>(index >> 32)};
+            random_engine child;
+            child.m_rng.seed(sq);
+            return child;
+        }
 
         template <typename T>
         T generate_normal()

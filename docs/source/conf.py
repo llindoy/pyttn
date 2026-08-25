@@ -6,13 +6,19 @@
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
-import os
-import sys
-sys.path.insert(0, os.path.abspath('../..'))
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
 
 project = 'pyTTN'
 copyright = '2025, Lachlan Lindoy'
 author = 'Lachlan Lindoy'
+
+# pyttn must be installed for autodoc to import it; take the version from that
+# same installation rather than repeating it here.
+try:
+    release = _pkg_version("pyttn")
+except PackageNotFoundError:
+    release = "0.1.0"
+version = ".".join(release.split(".")[:2])
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
@@ -26,6 +32,7 @@ extensions = [
     'nbsphinx',
     'nbsphinx_link',
     "sphinx_autodoc_typehints",
+    "sphinx_design",
     ]
 
 autosummary_generate=True
@@ -33,14 +40,36 @@ autosummary_generate=True
 templates_path = ['_templates']
 exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store', '**.ipynb_checkpoints']
 
-python_apigen_modules = {"pyttn.ttnpp": "api"}
 add_module_names = False
+
+# Tutorial notebooks are committed with their outputs, and several of them run
+# real dynamics that take minutes.  Render what is stored rather than executing.
+nbsphinx_execute = "never"
 
 # -- Options for HTML output -------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
 
 html_theme = 'pydata_sphinx_theme'
+html_static_path = ['_static']
 html_context = {
    # ...
    "default_mode": "auto"
+}
+
+html_theme_options = {
+    "github_url": "https://github.com/pyttn/pyTTN",
+    "icon_links": [
+        {
+            "name": "GitLab",
+            "url": "https://gitlab.npl.co.uk/qsm/pyttn",
+            "icon": "fa-brands fa-gitlab",
+        },
+        {
+            "name": "Paper",
+            "url": "https://doi.org/10.1063/5.0301775",
+            "icon": "fa-solid fa-book",
+        },
+    ],
+    "navbar_end": ["theme-switcher", "navbar-icon-links"],
+    "show_version_warning_banner": True,
 }

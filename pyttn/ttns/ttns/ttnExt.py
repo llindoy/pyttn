@@ -1265,13 +1265,81 @@ class ttn(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def apply_operator(self, op, shift_orthogonality: bool=True) -> None:
-        """Apply a product of one-body operator to the ttn updating its value
+    def apply_operator(self, op, *args, **kwargs) -> None:
+        """Apply an operator to the ttn updating its value.
 
-        :param op: The product operator to apply to the system
-        :type op: site_operator or product_operator
-        :param shift_orthogonality: Whether or not to shift the orthogonality centre of the ttn to the leaf node that will be updated by this one-body operator.  (Default: True)
+        For a :class:`site_operator` or :class:`product_operator` this applies a product of
+        one-body operators, and takes a single ``shift_orthogonality`` argument.
+
+        For an :class:`Op` - a dense matrix acting on any number of modes - the operator is
+        decomposed into a tree tensor network operator laid out over the subtree spanning the
+        modes it acts on, and contracted onto the state.  One- and two-body operators use
+        specialised in-place paths unless ``force_ttno`` asks otherwise.
+
+        :param op: The operator to apply to the system
+        :type op: site_operator or product_operator or Op
+        :param shift_orthogonality: (site/product operators only) Whether to shift the
+            orthogonality centre to the leaf node being updated.  (Default: True)
         :type shift_orthogonality: bool, optional
+        :param mode: (Op only) How the contraction is evaluated - one of ``eval_mode.exact``,
+            ``eval_mode.zipup``, ``eval_mode.cbc`` or ``eval_mode.als``.  (Default: exact)
+        :type mode: eval_mode, optional
+        :param nbond: (Op only) Maximum bond dimension of the resulting state.  0 leaves it
+            uncapped.  (Default: 0)
+        :type nbond: int, optional
+        :param tol: (Op only) Singular value tolerance applied to the resulting state.  0
+            disables it.  (Default: 0)
+        :type tol: float, optional
+        :param nsweeps: (Op only) Number of sweeps used by ``eval_mode.als``.  (Default: 1)
+        :type nsweeps: int, optional
+        :param als_guess: (Op only) How the ``eval_mode.als`` trial is initialised.  (Default: none)
+        :type als_guess: eval_mode, optional
+        :param force_ttno: (Op only) Route one- and two-body operators through the tree tensor
+            network operator path as well, rather than the specialised in-place paths.  Used to
+            cross-validate the two against each other.  (Default: False)
+        :type force_ttno: bool, optional
+        :param tol_op: (Op only) Relative tolerance for truncating the *operator's* own bond
+            dimensions.  Distinct from ``tol``, which approximates the result: truncating a
+            unitary gate destroys its unitarity, so this defaults to exact.  (Default: 0)
+        :type tol_op: float, optional
+        :param nbond_op: (Op only) Hard cap on the operator's bond dimension.  0 means uncapped.
+            (Default: 0)
+        :type nbond_op: int, optional
+        """
+        pass
+
+    @abstractmethod
+    def apply_operators(self, ops, **kwargs) -> None:
+        """Apply an ordered product of operators as a single tree tensor network operator, in one sweep.
+
+        ``ops[0]`` acts first.  Operators acting on disjoint modes commute, so combining them
+        costs nothing beyond the bond dimension they genuinely need - and nothing at all where
+        their paths through the tree do not overlap.  Operators sharing a mode are fused densely
+        over the union of their supports, which is where the ordering is honoured.
+
+        This is the eager form of a gate layer; see :class:`op_layer` to build the operator
+        without applying it, and :class:`op_application` for the deferred form produced inside a
+        :class:`pyttn.lazy` scope.
+
+        :param ops: The operators to apply, in the order they act
+        :type ops: list[Op]
+        :param mode: How the contraction is evaluated.  (Default: eval_mode.exact)
+        :type mode: eval_mode, optional
+        :param nbond: Maximum bond dimension of the resulting state.  0 leaves it uncapped.  (Default: 0)
+        :type nbond: int, optional
+        :param tol: Singular value tolerance applied to the resulting state.  (Default: 0)
+        :type tol: float, optional
+        :param nsweeps: Number of sweeps used by ``eval_mode.als``.  (Default: 1)
+        :type nsweeps: int, optional
+        :param als_guess: How the ``eval_mode.als`` trial is initialised.  (Default: none)
+        :type als_guess: eval_mode, optional
+        :param tol_op: Relative tolerance for truncating the operator's own bond dimensions.  (Default: 0)
+        :type tol_op: float, optional
+        :param nbond_op: Hard cap on the operator's bond dimension.  0 means uncapped.  (Default: 0)
+        :type nbond_op: int, optional
+        :param max_cluster_dim: Guard on densely fusing a group of operators whose supports
+            overlap.  Exceeding it raises rather than quietly allocating.  (Default: 4096)
+        :type max_cluster_dim: int, optional
         """
         pass
 

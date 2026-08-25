@@ -24,9 +24,6 @@
 !patches
 !patches/*
 
-!build_artifacts/
-!build_artifacts/pyttn
-!build_artifacts/pyttn/*
 
 #add cuda source files and example build
 !cuda
@@ -57,6 +54,9 @@
 !docs/source
 !docs/source/*
 !docs/source/**
+# sphinx imports conf.py on every build, and the allow rules above would
+# otherwise pull the resulting bytecode cache into the repo
+docs/source/__pycache__/
 
 #now we include the examples folder
 !examples
@@ -197,3 +197,9 @@
 !tutorials/multiset_ansatz/*.ipynb
 !tutorials/open_quantum_systems/
 !tutorials/open_quantum_systems/*.ipynb
+
+#now we add the github actions workflows.  Without these the .github directory is
+#swallowed by the deny-everything rule at the top of this file.
+!.github
+!.github/workflows
+!.github/workflows/*

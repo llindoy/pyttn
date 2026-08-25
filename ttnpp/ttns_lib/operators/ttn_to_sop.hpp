@@ -44,8 +44,91 @@ namespace ttns
         std::size_t total_terms_dropped = 0;
     };
 
+    // Fills in every node's mean-field indexing from its parent's spf indexing.
+    //
+    // Each node term r records which of the parent's terms q reference it, together with the
+    // sibling factors of that product, so the mean-field environment can be assembled.  A node
+    // whose mf list comes out empty is flagged is_identity_mf.  This must be run on any
+    // sop_operator built term-by-term rather than by autoSOP: an empty mf list is not an error,
+    // it produces a silently zero mean-field environment, so eval_mode::als would return zeros.
+    //
+    // Operates purely on the contraction-info tree, so it serves any builder, not just
+    // ttn_to_sop.
+    template <typename T, typename tree_type>
+    void rebuild_mf_indexing(tree_type &cinf)
+    {
+        using cinf_type = operator_contraction_info<T>;
+        using mf_index_type = typename cinf_type::mf_index_type;
+        using size_type = std::size_t;
+
+        for (size_type id = 0; id < cinf.size(); ++id)
+        {
+            auto &node = cinf.at(id);
+            if (node.is_root())
+            {
+                continue;
+            }
+
+            auto &pcnode = cinf.at(node.parent().id());
+            size_type l = node.child_id();
+
+            size_type own_nterms = node().nterms();
+            std::vector<mf_index_type> mf_by_r(own_nterms);
+            std::vector<typename cinf_type::accum_coeff_int_type> mfcoeff_by_r(own_nterms);
+
+            for (size_type q = 0; q < pcnode().nterms(); ++q)
+            {
+                const auto &pt = pcnode().term(q);
+                const auto &spidx = pt.spf_indexing();
+                for (size_type j = 0; j < spidx.size(); ++j)
+                {
+                    const auto &prod = spidx[j];
+                    bool found = false;
+                    size_type r = 0;
+                    std::vector<std::array<size_type, 2>> sib;
+                    for (const auto &factor : prod)
+                    {
+                        if (factor[0] == l)
+                        {
+                            found = true;
+                            r = factor[1];
+                        }
+                    }
+                    if (!found)
+                    {
+                        continue;
+                    }
+                    for (const auto &factor : prod)
+                    {
+                        if (factor[0] != l)
+                        {
+                            sib.push_back(factor);
+                        }
+                    }
+                    ASSERT(r < own_nterms, "Failed to rebuild mean field indexing.  A parent term references a child term index that does not exist.");
+                    mf_by_r[r].push_back(mf_index<size_type>(q, sib));
+                    mfcoeff_by_r[r].push_back(literal::coeff<T>(pt.spf_coeff(j)));
+                }
+            }
+
+            std::vector<cinf_type> newterms(own_nterms);
+            for (size_type r = 0; r < own_nterms; ++r)
+            {
+                const auto &old = node().term(r);
+                typename cinf_type::accum_coeff_int_type spf_c;
+                spf_c.reserve(old.spf_coeff().size());
+                for (const auto &v : old.spf_coeff())
+                {
+                    spf_c.push_back(literal::coeff<T>(v));
+                }
+                newterms[r] = cinf_type(old.spf_indexing(), mf_by_r[r], literal::coeff<T>(old.coeff()), spf_c, mfcoeff_by_r[r], old.is_identity_spf(), mf_by_r[r].empty());
+            }
+            node().set_contraction_info(newterms);
+        }
+    }
+
     // Promotes a ttn<T,backend> into a sop_operator<T,backend>, for use as a Hamiltonian term in TDVP/DMRG -
-    // Each leaf's physical/mode index is promoted into a diagonal operator 
+    // Each leaf's physical/mode index is promoted into a diagonal operator
     template <typename T, typename backend>
     sop_operator<T, backend> ttn_to_sop(const ttn<T, backend> &A, const ttn_to_sop_options<T> &opt = ttn_to_sop_options<T>(), ttn_to_sop_report *report = nullptr)
     {
@@ -210,73 +293,9 @@ namespace ttns
                 }
             }
         }
-        for (size_type id : postorder)
+        if (!opt.dense)
         {
-            if (opt.dense)
-            {
-                break;
-            }
-            auto &node = A.at(id);
-            if (node.is_root())
-            {
-                continue;
-            }
-
-            auto &cnode = cinf.at(id);
-            auto &pcnode = cinf.at(node.parent().id());
-            size_type l = node.child_id();
-
-            size_type own_nterms = cnode().nterms();
-            std::vector<mf_index_type> mf_by_r(own_nterms);
-            std::vector<typename cinf_type::accum_coeff_int_type> mfcoeff_by_r(own_nterms);
-
-            for (size_type q = 0; q < pcnode().nterms(); ++q)
-            {
-                const auto &pt = pcnode().term(q);
-                const auto &spidx = pt.spf_indexing();
-                for (size_type j = 0; j < spidx.size(); ++j)
-                {
-                    const auto &prod = spidx[j];
-                    bool found = false;
-                    size_type r = 0;
-                    std::vector<std::array<size_type, 2>> sib;
-                    for (const auto &factor : prod)
-                    {
-                        if (factor[0] == l)
-                        {
-                            found = true;
-                            r = factor[1];
-                        }
-                    }
-                    if (!found)
-                    {
-                        continue;
-                    }
-                    for (const auto &factor : prod)
-                    {
-                        if (factor[0] != l)
-                        {
-                            sib.push_back(factor);
-                        }
-                    }
-                    mf_by_r[r].push_back(mf_index<size_type>(q, sib));
-                    mfcoeff_by_r[r].push_back(literal::coeff<T>(pt.spf_coeff(j)));
-                }
-            }
-
-            std::vector<cinf_type> newterms(own_nterms);
-            for (size_type r = 0; r < own_nterms; ++r)
-            {
-                const auto &old = cnode().term(r);
-                typename cinf_type::accum_coeff_int_type spf_c;
-                spf_c.reserve(old.spf_coeff().size());
-                for (const auto &v : old.spf_coeff())
-                {
-                    spf_c.push_back(literal::coeff<T>(v));
-                }
-                newterms[r] = cinf_type(old.spf_indexing(), mf_by_r[r], literal::coeff<T>(old.coeff()), spf_c, mfcoeff_by_r[r], old.is_identity_spf(), mf_by_r[r].empty());
-            }
-            cnode().set_contraction_info(newterms);
+            CALL_AND_HANDLE(rebuild_mf_indexing<T>(cinf), "Failed to build the mean field indexing.");
         }
 
         if (report != nullptr)
@@ -290,7 +309,7 @@ namespace ttns
     }
 
     template <typename T, typename backend>
-    sop_operator<T, backend> materialise_to_sparse(const sop_operator<T, backend> &A)
+    sop_operator<T, backend> to_sparse_ttno(const sop_operator<T, backend> &A)
     {
         using op_type = sop_operator<T, backend>;
         using tree_type = typename op_type::tree_type;
@@ -455,7 +474,7 @@ namespace ttns
 
     // converts a purely sparse sop_operator into an equivalent purely dense one 
     template <typename T, typename backend>
-    sop_operator<T, backend> materialise_to_dense(const sop_operator<T, backend> &A)
+    sop_operator<T, backend> to_dense_ttno(const sop_operator<T, backend> &A)
     {
         using op_type = sop_operator<T, backend>;
         using tree_type = typename op_type::tree_type;
@@ -629,6 +648,16 @@ namespace ttns
             // Accumulate (possibly time-dependent) coefficient expressions,
             std::vector<literal::coeff<T>> raw(nrows * r);
 
+            // A term's own coefficient belongs to the term as a whole, not to each node
+            // it passes through: the sparse contraction applies op[ind].coeff() only at
+            // the root (sop_ttn_contraction.hpp's "if (cinf.is_root()) rcoeff *= coeff *
+            // op[ind].coeff()"), and reads a non-root node's coeff() nowhere.  Folding it
+            // into every node's dense block would therefore apply it once per level -
+            // squaring it on a two-level tree, cubing it on three.  The dense consumer
+            // applies no per-term coefficient of its own (only the global scaling, at the
+            // root), so the root's block is where it has to be baked in.
+            const bool fold_term_coeff = node.is_root();
+
             for (size_type k = 0; k < r; ++k)
             {
                 const auto &term = nd.term(k);
@@ -653,7 +682,7 @@ namespace ttns
                         }
                     }
 
-                    raw[flat_from(counters) * r + k] += term.raw_coeff() * c;
+                    raw[flat_from(counters) * r + k] += fold_term_coeff ? term.raw_coeff() * c : c;
                     continue;
                 }
 
@@ -682,7 +711,7 @@ namespace ttns
                         }
                     }
 
-                    raw[flat_from(counters) * r + k] += term.raw_coeff() * term.raw_spf_coeff()[j];
+                    raw[flat_from(counters) * r + k] += fold_term_coeff ? term.raw_coeff() * term.raw_spf_coeff()[j] : term.raw_spf_coeff()[j];
                 }
             }
 

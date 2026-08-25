@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from pyttn import boson_mode, dmrg, matrix_element, ms_sop_operator, ms_ttn, multiset_SOP, sOP, system_modes, tdvp
-from pyttn.ttnpp import ms_combine, ms_materialise_to_dense, ms_materialise_to_sparse, ms_ttn_matrix_complex, ms_ttn_to_sop
+from pyttn.ttnpp import ms_combine, to_dense_msttno, to_sparse_msttno, ms_ttn_matrix_complex, ms_ttn_to_sop
 from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 
 # Multiset counterpart of tests/pyttn/algorithms/test_dense_subspace_expansion.py.
@@ -19,7 +19,7 @@ from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 # consumers and (via the same functions) the bra != ket dense generalisation ALS
 # depends on.
 #
-# Everything is oracle-compared against ms_materialise_to_sparse(), which goes
+# Everything is oracle-compared against to_sparse_msttno(), which goes
 # entirely through the long-standing sparse path, and - for the promotion itself
 # - against an independently built plain (dense=False) ms_ttn_to_sop().
 #
@@ -154,13 +154,13 @@ def _run_adaptive_tdvp(H, nsteps=12, dt=0.02, seed=97):
     return A, energies, _max_bond(A)
 
 
-def test_ms_materialise_to_sparse_matches_plain_promotion():
+def test_to_sparse_msttno_matches_plain_promotion():
     """A dense-mode promotion, materialised back to sparse, must reproduce the
     matrix elements of an independently built plain (sparse) promotion of the
     same potential matrix - the multiset oracle's own correctness check."""
     V = _make_dense_potential_matrix()
     H_dense = _dense_potential_operator(V)
-    H_sparse = ms_materialise_to_sparse(H_dense)
+    H_sparse = to_sparse_msttno(H_dense)
     H_plain = ms_ttn_to_sop(V)
 
     psi = _random_state(TOPO, 7)
@@ -173,12 +173,12 @@ def test_ms_materialise_to_sparse_matches_plain_promotion():
     assert abs(e_sparse - e_plain) < 1e-12, f"materialised promotion {e_sparse} != plain promotion {e_plain}"
 
 
-def test_ms_materialise_to_dense_round_trip():
+def test_to_dense_msttno_round_trip():
     """The reverse direction: densifying a plain sparse multiset promotion and
     materialising it back must be an identity on the operator's action."""
     V = _make_dense_potential_matrix()
     H_plain = ms_ttn_to_sop(V)
-    H_round = ms_materialise_to_sparse(ms_materialise_to_dense(H_plain))
+    H_round = to_sparse_msttno(to_dense_msttno(H_plain))
 
     psi = _random_state(TOPO, 7)
     mel = matrix_element(psi, nbuffers=1)
@@ -190,7 +190,7 @@ def test_fixed_bond_multiset_dmrg_on_dense_operator():
     col) mean-field and site-action dense paths - the bra != ket overloads."""
     V = _make_dense_potential_matrix()
     H_dense = _dense_potential_operator(V)
-    H_sparse = ms_materialise_to_sparse(H_dense)
+    H_sparse = to_sparse_msttno(H_dense)
 
     e_dense, _ = _run_fixed(H_dense)
     e_sparse, _ = _run_fixed(H_sparse)
@@ -203,7 +203,7 @@ def test_multiset_subspace_expansion_on_purely_dense_operator():
     evidence that the dense variance is nonzero."""
     V = _make_dense_potential_matrix()
     H_dense = _dense_potential_operator(V)
-    H_sparse = ms_materialise_to_sparse(H_dense)
+    H_sparse = to_sparse_msttno(H_dense)
 
     e_dense, b_dense = _run_adaptive(H_dense)
     e_sparse, b_sparse = _run_adaptive(H_sparse)
@@ -235,7 +235,7 @@ def test_multiset_subspace_expansion_on_ms_combined_operator():
     op_T = _local_sparse_operator(dims, ref)
 
     H_dense = ms_combine(op_T, _dense_potential_operator(V))
-    H_sparse = ms_materialise_to_sparse(H_dense)
+    H_sparse = to_sparse_msttno(H_dense)
 
     e_dense, b_dense = _run_adaptive(H_dense)
     e_sparse, b_sparse = _run_adaptive(H_sparse)
@@ -306,7 +306,7 @@ def _one_expansion_sweep(H, threshold, seed):
 #
 # The rate was measured directly rather than guessed.  Running this scan with
 # the sparse oracle against an ULP-perturbed copy of ITSELF (the same operator
-# round-tripped through ms_materialise_to_dense/_to_sparse, <H> agreeing to
+# round-tripped through to_dense_msttno/_to_sparse, <H> agreeing to
 # 4e-16, so the dense consumer path is not involved at all) mismatches at 3 of
 # the 110 points - i.e. 3/110 is this scan's intrinsic rounding-noise floor,
 # independent of the dense implementation.  The dense-vs-sparse comparison sits
@@ -347,7 +347,7 @@ def _threshold_scan(H_dense, H_sparse):
 def test_multiset_dense_first_sweep_bond_profile_threshold_scan():
     V = _scan_potential_matrix()
     H_dense = _dense_potential_operator(V)
-    _threshold_scan(H_dense, ms_materialise_to_sparse(H_dense))
+    _threshold_scan(H_dense, to_sparse_msttno(H_dense))
 
 
 @pytest.mark.slow
@@ -361,7 +361,7 @@ def test_multiset_ms_combined_first_sweep_bond_profile_threshold_scan():
     op_T = _local_sparse_operator(dims, ref)
 
     H_dense = ms_combine(op_T, _dense_potential_operator(V))
-    _threshold_scan(H_dense, ms_materialise_to_sparse(H_dense))
+    _threshold_scan(H_dense, to_sparse_msttno(H_dense))
 
 
 def test_multiset_tdvp_subspace_expansion_on_dense_operator():
@@ -369,7 +369,7 @@ def test_multiset_tdvp_subspace_expansion_on_dense_operator():
     with per-step expansion decisions rather than a ground-state search."""
     V = _make_dense_potential_matrix()
     H_dense = _dense_potential_operator(V)
-    H_sparse = ms_materialise_to_sparse(H_dense)
+    H_sparse = to_sparse_msttno(H_dense)
 
     A_dense, e_dense, b_dense = _run_adaptive_tdvp(H_dense)
     A_sparse, e_sparse, b_sparse = _run_adaptive_tdvp(H_sparse)

@@ -49,7 +49,63 @@ __all__ = ["lazy"]
 # pyttn.lazy: eager-by-default operator algebra for ttn/ms_ttn (`+`, `-`, `*`, `@`), with this
 # decorator/context-manager as the explicit opt-in for lazy ttnExpression/msttnExpression
 # composition.
+#
+# Python has no equivalent of C++'s operator= (which C++ uses as its own natural "materialise
+# now" point for expression-template-style laziness) - `A = expr` in Python only rebinds a name,
+# it can never dispatch to a method. Mirroring C++'s "operators are always lazy" design would
+# therefore leave `C = A + B` silently holding an unevaluated object, which is a real footgun for
+# anyone coming from numpy/torch-style semantics. So in Python, `+`/`-`/`*`/`@` are eager by
+# default (immediately evaluate and return a concrete ttn/ms_ttn), with pyttn.lazy as the
+# explicit, opt-in mechanism for composing several terms before choosing eval_mode/nbond/etc -
+# usable either as a decorator (auto-evaluates the decorated function's own returned expression
+# using this object's own settings, so the function's own contract - "returns a concrete
+# ttn/ms_ttn" - is unaffected) or as a context manager (toggles operators to lazy for a block;
+# there's no single return value to auto-materialise there, so the caller still calls
+# .evaluate() explicitly on whichever expression they care about). Mirrors torch.no_grad()'s own
+# dual usage.
+#
+# The eager/lazy operators themselves (`__add__`/`__radd__`/`__sub__`/`__rsub__`/`__mul__`/
+# `__rmul__`/`__matmul__`/`__rmatmul__`) are bound directly in the pybind11 layer (ttn.tpp/
+# ms_ttn.tpp), branching on `pyttn.ttnpp._lazy_active()` - a thread_local depth counter exposed
+# via `_lazy_enter`/`_lazy_leave` (see python/lazy_context.hpp). This class's only job is to
+# toggle that counter for its scope; unlike the previous implementation (a Python-side
+# contextvars.ContextVar with the operators themselves monkey-patched on after module load), the
+# eager/lazy *decision* is no longer made here at all. One real, narrow behavioural difference
+# from before: a thread_local does not follow asyncio task/coroutine boundaries within a single
+# OS thread the way contextvars.ContextVar did.
 # ---------------------------------------------------------------------------------------------
+
+try:
+    from pyttn.ttnpp import op_application_complex
+except ImportError:  # pragma: no cover - the binding is always present in a full build
+    op_application_complex = None
+try:
+    from pyttn.ttnpp import op_application_real
+except ImportError:
+    op_application_real = None
+try:
+    from pyttn.ttnpp.cuda import op_application_complex as op_application_complex_cuda
+except ImportError:
+    op_application_complex_cuda = None
+try:
+    from pyttn.ttnpp.cuda import op_application_real as op_application_real_cuda
+except ImportError:
+    op_application_real_cuda = None
+
+#: The deferred gate-layer types.  These accumulate a *product* of operators (op @ psi and
+#: further op @ ... onto it), where a ttnExpression accumulates a *sum* of terms.  Both are
+#: driven by the same settings and both are finished off by evaluate(), so `lazy` treats them
+#: alike.
+_op_application_types = tuple(
+    t
+    for t in (
+        op_application_complex,
+        op_application_real,
+        op_application_complex_cuda,
+        op_application_real_cuda,
+    )
+    if t is not None
+)
 
 _ttn_expression_types = tuple(
     t
@@ -114,13 +170,24 @@ class lazy:
     ...     C = e.evaluate()
     """
 
-    def __init__(self, mode=None, nbond=None, tol=None, nsweeps=None, als_guess=None):
+    def __init__(
+        self,
+        mode=None,
+        nbond=None,
+        tol=None,
+        nsweeps=None,
+        als_guess=None,
+        full_contraction=None,
+        nthreads=None,
+    ):
         self._settings = {
             "mode": mode,
             "nbond": nbond,
             "tol": tol,
             "nsweeps": nsweeps,
             "als_guess": als_guess,
+            "full_contraction": full_contraction,
+            "nthreads": nthreads,
         }
 
     def __enter__(self):
@@ -136,17 +203,17 @@ class lazy:
         def wrapper(*args, **kwargs):
             with self:
                 result = func(*args, **kwargs)
-            if isinstance(result, _ttn_expression_types):
-                if self._settings["mode"] is not None:
-                    result.mode = self._settings["mode"]
-                if self._settings["nbond"] is not None:
-                    result.nbond = self._settings["nbond"]
-                if self._settings["tol"] is not None:
-                    result.tol = self._settings["tol"]
-                if self._settings["nsweeps"] is not None:
-                    result.nsweeps = self._settings["nsweeps"]
-                if self._settings["als_guess"] is not None:
-                    result.als_guess = self._settings["als_guess"]
+            # A deferred gate layer carries the same settings and the same evaluate(), so it
+            # is finished off exactly like an expression.
+            if isinstance(result, _ttn_expression_types + _op_application_types):
+                for name, value in self._settings.items():
+                    if value is None:
+                        continue
+                    if not hasattr(result, name):
+                        raise RuntimeError(
+                            f"pyttn.lazy was given '{name}', which {type(result).__name__} does not support."
+                        )
+                    setattr(result, name, value)
                 return result.evaluate()
             return result
 

@@ -15,10 +15,13 @@ from typing import Union
 
 from pyttn.ttnpp import (
     adaptive_one_site_dmrg_complex,
+    adaptive_one_site_shift_invert_dmrg_complex,
     multiset_adaptive_diagonal_one_site_dmrg_complex,
     multiset_adaptive_one_site_dmrg_complex,
     multiset_one_site_dmrg_complex,
+    multiset_one_site_shift_invert_dmrg_complex,
     one_site_dmrg_complex,
+    one_site_shift_invert_dmrg_complex,
 )
 from pyttn.ttns.operators.mssopOperatorExt import ms_sop_operator
 from pyttn.ttns.operators.sopOperatorExt import sop_operator
@@ -35,6 +38,13 @@ try:
     )
     from pyttn.ttnpp.cuda import (
         multiset_adaptive_diagonal_one_site_dmrg_complex as multiset_adaptive_diagonal_one_site_dmrg_complex_cuda,
+    )
+    from pyttn.ttnpp.cuda import one_site_shift_invert_dmrg_complex as one_site_shift_invert_dmrg_complex_cuda
+    from pyttn.ttnpp.cuda import (
+        adaptive_one_site_shift_invert_dmrg_complex as adaptive_one_site_shift_invert_dmrg_complex_cuda,
+    )
+    from pyttn.ttnpp.cuda import (
+        multiset_one_site_shift_invert_dmrg_complex as multiset_one_site_shift_invert_dmrg_complex_cuda,
     )
 
     _cuda_import = True
@@ -101,6 +111,60 @@ def _subspace_dmrg(A, H, cross_set_coupling: bool = True, **kwargs):
         return _subspace_dmrg_cuda(A, H, cross_set_coupling=cross_set_coupling, **kwargs)
     else:
         raise RuntimeError("Backend not recognised.")
+
+
+def _shift_invert_dmrg_blas(A, H, **kwargs):
+    if isinstance(A, ttn) and isinstance(H, sop_operator):
+        return one_site_shift_invert_dmrg_complex(A, H, **kwargs)
+    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
+        return multiset_one_site_shift_invert_dmrg_complex(A, H, **kwargs)
+    else:
+        raise RuntimeError("Invalid inputs for one site shift invert dmrg")
+
+
+def _shift_invert_dmrg_cuda(A, H, **kwargs):
+    if isinstance(A, ttn) and isinstance(H, sop_operator):
+        return one_site_shift_invert_dmrg_complex_cuda(A, H, **kwargs)
+    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
+        return multiset_one_site_shift_invert_dmrg_complex_cuda(A, H, **kwargs)
+    else:
+        raise RuntimeError("Invalid inputs for one site shift invert dmrg")
+
+
+def _shift_invert_dmrg(A, H, **kwargs):
+    if A.backend() == "blas" and H.backend() == "blas":
+        return _shift_invert_dmrg_blas(A, H, **kwargs)
+    elif _cuda_import and A.backend() == "cuda" and H.backend() == "cuda":
+        return _shift_invert_dmrg_cuda(A, H, **kwargs)
+    else:
+        raise RuntimeError("Invalid backend arguments.")
+
+
+def _subspace_shift_invert_dmrg_blas(A, H, **kwargs):
+    if isinstance(A, ttn) and isinstance(H, sop_operator):
+        return adaptive_one_site_shift_invert_dmrg_complex(A, H, **kwargs)
+    else:
+        raise RuntimeError(
+            "Invalid inputs for subspace expansion shift invert dmrg.  Only single set ttns are supported."
+        )
+
+
+def _subspace_shift_invert_dmrg_cuda(A, H, **kwargs):
+    if isinstance(A, ttn) and isinstance(H, sop_operator):
+        return adaptive_one_site_shift_invert_dmrg_complex_cuda(A, H, **kwargs)
+    else:
+        raise RuntimeError(
+            "Invalid inputs for subspace expansion shift invert dmrg.  Only single set ttns are supported."
+        )
+
+
+def _subspace_shift_invert_dmrg(A, H, **kwargs):
+    if A.backend() == "blas" and H.backend() == "blas":
+        return _subspace_shift_invert_dmrg_blas(A, H, **kwargs)
+    elif _cuda_import and A.backend() == "cuda" and H.backend() == "cuda":
+        return _subspace_shift_invert_dmrg_cuda(A, H, **kwargs)
+    else:
+        raise RuntimeError("Invalid backend arguments.")
 
 
 class DMRG(metaclass=ABCMeta):
@@ -462,4 +526,112 @@ if _cuda_import:
     SubspaceExpansionDMRG.register(multiset_adaptive_one_site_dmrg_complex_cuda)
     SubspaceExpansionDMRG.register(multiset_adaptive_diagonal_one_site_dmrg_complex_cuda)
 
+
+class ShiftInvertDMRG(DMRG):
+    """The base class for shift-invert DMRG implementations.  Where the standard DMRG classes
+    converge to the extremal eigenvalue, each local update here applies the shifted inverse
+    :math:`(H_{\\mathrm{eff}} + \\sigma)^{-1}` through a BiCGSTAB(l) solve, so the sweep converges to
+    the eigenvalue nearest :math:`-\\sigma` instead.  This targets interior eigenvalues that the
+    extremal solvers cannot reach - for example the steady state of a Liouvillian generator,
+    which is an interior eigenvalue lying among slowly decaying coherences.
+
+    The shift and solver controls are exposed as properties on the returned object: ``shift``,
+    ``linear_solver_tol``, ``linear_solver_max_iter`` and ``require_converged_solves``.
+    """
+
+    def __new__(
+        cls,
+        A: Union[ttn, ms_ttn],
+        H: Union[sop_operator, ms_sop_operator],
+        krylov_dim: int = 16,
+        num_threads: int = 1,
+        set_var_num_threads: int = 1,
+    ) -> "ShiftInvertDMRG":
+        """A factory method for constructing an object used for performing fixed bond dimension shift-invert DMRG calculations
+
+        :param A: Tree Tensor Network that the DMRG algorithm will act on
+        :type A: Union[ttn, ms_ttn]
+        :param H: The Hamiltonian sop operator object
+        :type H: Union[sop_operator, ms_sop_operator]
+        :param krylov_dim: The krylov subspace dimension used for the eigensolver steps. (Default: 16)
+        :type krylov_dim: int, optional
+        :param num_threads: The number of openmp threads to be used by the solver for parallelising over the Hamiltonian sum. (Default: 1)
+        :type num_threads: int, optional
+        :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable. (Default: 1)
+        :type set_var_num_threads: int, optional
+        :returns: The shift-invert DMRG evaluation object
+        :rtype: ShiftInvertDMRG
+        """
+        if A.backend() != H.backend():
+            raise RuntimeError(
+                "Hamiltonian and operator do not have compatible backends."
+            )
+
+        return _shift_invert_dmrg(A, H, krylov_dim=krylov_dim, num_threads=num_threads, set_var_num_threads=set_var_num_threads)
+
+
+ShiftInvertDMRG.register(one_site_shift_invert_dmrg_complex)
+ShiftInvertDMRG.register(multiset_one_site_shift_invert_dmrg_complex)
+if _cuda_import:
+    ShiftInvertDMRG.register(one_site_shift_invert_dmrg_complex_cuda)
+    ShiftInvertDMRG.register(multiset_one_site_shift_invert_dmrg_complex_cuda)
+
+
+class SubspaceExpansionShiftInvertDMRG(DMRG):
+    """Shift-invert DMRG with subspace-expansion based bond dimension adaptation.  This combines
+    the interior-eigenvalue targeting of :class:`ShiftInvertDMRG` with the same two-site energy
+    variance expansion criteria used by :class:`SubspaceExpansionDMRG`.  Only single set ttns are
+    supported.
+    """
+
+    def __new__(
+        cls,
+        A: ttn,
+        H: sop_operator,
+        krylov_dim: int = 16,
+        subspace_krylov_dim: int = 6,
+        subspace_neigs: int = 2,
+        num_threads: int = 1,
+        set_var_num_threads: int = 1,
+    ) -> "SubspaceExpansionShiftInvertDMRG":
+        """A factory method for constructing an object used for performing adaptive bond dimension shift-invert DMRG calculations
+
+        :param A: Tree Tensor Network that the DMRG algorithm will act on
+        :type A: ttn
+        :param H: The Hamiltonian sop operator object
+        :type H: sop_operator
+        :param krylov_dim: The krylov subspace dimension used for the eigensolver steps. (Default: 16)
+        :type krylov_dim: int, optional
+        :param subspace_krylov_dim: The krylov subspace dimension used for the subspace expansion steps. (Default: 6)
+        :type subspace_krylov_dim: int, optional
+        :param subspace_neigs: The number of eigenvalues evaluated through the subspace expansion step. (Default: 2)
+        :type subspace_neigs: int, optional
+        :param num_threads: The number of openmp threads to be used by the solver for parallelising over the Hamiltonian sum. (Default: 1)
+        :type num_threads: int, optional
+        :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable. (Default: 1)
+        :type set_var_num_threads: int, optional
+        :returns: The adaptive shift-invert DMRG evaluation object
+        :rtype: SubspaceExpansionShiftInvertDMRG
+        """
+        if A.backend() != H.backend():
+            raise RuntimeError(
+                "Hamiltonian and operator do not have compatible backends."
+            )
+
+        return _subspace_shift_invert_dmrg(
+            A,
+            H,
+            krylov_dim=krylov_dim,
+            subspace_krylov_dim=subspace_krylov_dim,
+            subspace_neigs=subspace_neigs,
+            num_threads=num_threads,
+            set_var_num_threads=set_var_num_threads,
+        )
+
+
+SubspaceExpansionShiftInvertDMRG.register(adaptive_one_site_shift_invert_dmrg_complex)
+if _cuda_import:
+    SubspaceExpansionShiftInvertDMRG.register(adaptive_one_site_shift_invert_dmrg_complex_cuda)
+
 dmrg = DMRG
+shift_invert_dmrg = ShiftInvertDMRG

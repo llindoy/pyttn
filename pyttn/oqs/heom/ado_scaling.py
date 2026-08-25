@@ -11,6 +11,31 @@
 # limitations under the License
 
 """Scaling of the auxiliary density operator (ADO) basis in the HEOM generator.
+
+The HEOM generator is strongly NON-NORMAL: the tier-lowering and tier-raising
+couplings enter with coefficients of very different magnitude whenever the
+correlation-function expansion has large weights :math:`|d_k|`.  A non-normal
+generator can drive transient growth of :math:`\\|\\Psi\\|` even when every
+eigenvalue has non-positive real part, and in a tensor-network representation
+that growth is unbounded in practice: observables are ratios in which it
+cancels until it exhausts double precision, at which point the dynamics are
+destroyed with no prior warning in any recorded quantity.
+
+The remedy is a rescaling of the ADO basis,
+
+.. math::
+    \\tilde\\rho_{\\mathbf n} = \\rho_{\\mathbf n} \\prod_k \\lambda_k^{-n_k},
+
+which is a similarity (gauge) transformation of the equations of motion: it
+leaves the spectrum of the generator unchanged, but redistributes weight
+between the raising and lowering couplings so that the generator becomes
+closer to normal.  In the second-quantised form used here it acts as
+
+.. math::
+    a_k \\to \\lambda_k a_k, \\qquad a_k^\\dagger \\to \\lambda_k^{-1} a_k^\\dagger,
+
+which preserves :math:`[a_k, a_k^\\dagger] = 1`.
+
 Strategies
 ----------
 ``"shi"``
@@ -38,9 +63,26 @@ Strategies
     rescaling by that factor flattens the stationary tier profile, which is
     what makes the pseudomode form numerically stable where HEOM is not.
 
+    Unlike the Bogoliubov transformation actually relating the two
+    representations, this stays DIAGONAL in the mode index, so
+    :math:`\\lambda_k^{n_k}` acts trivially on :math:`n_k = 0` and the physical
+    density matrix -- hence :math:`\\mathrm{Tr}[\\rho]` -- is preserved
+    identically.  Pseudomode's mode mixing is precisely what costs it trace
+    conservation (measured: 31% loss by :math:`t = 40` where HEOM holds the
+    trace to :math:`10^{-5}`), so the scale is borrowed without the mixing.
+
+    Measured across the s-scan, :math:`\\max_k |d_k/\\mathrm{Re}\\,z_k|` separates
+    every unstable case (:math:`\\gtrsim 10^2`) from every stable one
+    (:math:`\\lesssim 2`), while :math:`\\max_k |d_k|` does not discriminate at
+    all -- so it also serves as a cheap pre-flight diagnostic.
+
 ``"none"``
     No rescaling; the original equations of motion.
+
+Only the magnitude is used: a phase in :math:`\\lambda_k` would rotate the
+couplings without changing their relative size, and gains nothing.
 """
+
 
 import numpy as np
 
@@ -97,6 +139,11 @@ def ado_scaling_factors(
             if strategy == "none":
                 row.append(1.0)
                 continue
+            # The threshold applies to the RATIO THE STRATEGY USES, not to
+            # |d_k| in every case.  The mode that destabilises the small-s
+            # finite-T fits has |d_k| ~ 0.8 (below any sensible |d| threshold)
+            # but |z_k| ~ 7e-4, hence |d/z| ~ 1e3: keying the test on |d_k|
+            # alone leaves precisely the offending mode unscaled.
             if strategy == "shi":
                 ratio = ad
             elif strategy == "damping":

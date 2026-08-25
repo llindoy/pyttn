@@ -94,15 +94,15 @@ class CachedESPRIT(oqs.ESPRITDecomposition.__mro__[1]):
         return dk, zk, fitfn
 
 
-def chi_nn_dynamics(Nimp, ng0, T, J0, K, chi, dt, W=20.0, ws=1.0, chi0=16, tmax=100.0, ss_shift=1e-3, ss_max_sweeps=200, ss_tol=1e-8, ss_warm_t=10.0, ls_tol=1e-10, ls_max_iter=500, bath_cache=None, fit_only=False, init="filled", spawning_threshold=1e-6, unoccupied_threshold=1e-4, ofname="chi_nn.h5", probe=False, verbose=True):
+def chi_nn_dynamics(Nimp, ng0, T, J0, K, chi, dt, W=20.0, ws=1.0, chi0=16, tmax=100.0, t_relax=100.0, relax_dt=None, relax_stride=20, relax_tol=1e-8, max_children=2, bath_cache=None, fit_only=False, init="filled", spawning_threshold=1e-6, unoccupied_threshold=1e-4, ofname="chi_nn.h5", probe=False, verbose=True):
     """The thermal island charge susceptibility of the Sisyphus (Coulomb-blockade) model,
 
     .. math::
         \\chi_{nn}(t) = \\frac{i}{\\hbar}\\theta(t)\\langle[\\hat N(t), \\hat N(0)]\\rangle,
 
     for an island of Nimp orbitals with charging energy :math:`E_c = 1` at gate charge
-    ng0, tunnel-coupled to a wide flat lead, computed nonperturbatively with the
-    fermionic HEOM in three stages: the thermal stationary state by shift-invert DMRG,
+    ng0, each orbital tunnel-coupled to its own wide flat lead, computed nonperturbatively
+    with the fermionic HEOM in three stages: relaxation to the thermal stationary state,
     application of the total charge :math:`\\hat N` from the left and from the right of
     the density operator (the right application acts on the tilde modes: :math:`\\hat N`
     is parity-even and diagonal, so :math:`\\rho\\hat N` vectorises to the tilde-copy
@@ -111,6 +111,10 @@ def chi_nn_dynamics(Nimp, ng0, T, J0, K, chi, dt, W=20.0, ws=1.0, chi0=16, tmax=
     equilibrium :math:`C_- = C_+^*`, which is recorded as a consistency check; the
     frequency-dependent susceptibility follows by exponential-pole fitting of
     :math:`\\chi_{nn}(t)` in post-processing.
+
+    The stationary state is reached by evolving the physical initial state under the
+    (dissipative) HEOM generator until the island charge settles, rather than by solving
+    for the stationary eigenvector.
 
     In units :math:`E_c = \\hbar = k_B = 1`.  The measured resonator quantities follow
     as :math:`\\delta\\omega = \\tfrac{1}{2}(2 E_c \\delta n_g)^2\\,\\mathrm{Re}\\,
@@ -125,7 +129,7 @@ def chi_nn_dynamics(Nimp, ng0, T, J0, K, chi, dt, W=20.0, ws=1.0, chi0=16, tmax=
     :type T: float
     :param J0: The hybridisation strength in units of the charging energy
     :type J0: float
-    :param K: The number of exponentials per lead channel in the bath fit
+    :param K: The number of exponentials per channel of each orbital's lead
     :type K: int
     :param chi: The maximum bond dimension
     :type chi: int
@@ -139,12 +143,16 @@ def chi_nn_dynamics(Nimp, ng0, T, J0, K, chi, dt, W=20.0, ws=1.0, chi0=16, tmax=
     :type chi0: int, optional
     :param tmax: The correlation evolution window, defaults to 100
     :type tmax: float, optional
-    :param ss_shift: The shift-invert spectral shift, defaults to 1e-3
-    :type ss_shift: float, optional
-    :param ss_max_sweeps: The maximum number of steady-state DMRG sweeps, defaults to 200
-    :type ss_max_sweeps: int, optional
-    :param ss_tol: The steady-state convergence tolerance on the monitored observables, defaults to 1e-8
-    :type ss_tol: float, optional
+    :param t_relax: The maximum time to relax for before giving up on the stationary state, defaults to 100
+    :type t_relax: float, optional
+    :param relax_dt: The relaxation timestep; ``None`` uses ``5 * dt``, defaults to None
+    :type relax_dt: float, optional
+    :param relax_stride: The number of relaxation steps between convergence checks, defaults to 20
+    :type relax_stride: int, optional
+    :param relax_tol: The convergence tolerance on the island charge between checks, defaults to 1e-8
+    :type relax_tol: float, optional
+    :param max_children: The cap on the number of children of any node of the system topology; the island's interaction graph is complete, so without it the topology is a star and converges poorly, defaults to 2
+    :type max_children: int, optional
     :param spawning_threshold: The subspace expansion spawning threshold, defaults to 1e-6
     :type spawning_threshold: float, optional
     :param unoccupied_threshold: The subspace expansion unoccupied threshold, defaults to 1e-4
@@ -197,9 +205,28 @@ def chi_nn_dynamics(Nimp, ng0, T, J0, K, chi, dt, W=20.0, ws=1.0, chi0=16, tmax=
         decomp = CachedESPRIT(K, tmax, max(nstep, 500), bath_cache)
     else:
         decomp = oqs.ESPRITDecomposition(K=K, tmax=tmax, Nt=max(nstep, 500))
-    model.add_bath(bath, oqs.BathCoupling(cdag(), c()), tag="env", params={"decomposition": decomp, "Ef": 0.0, "attachment": "branch", "degree": 1, "chi0": chi0, "chi": chi})
 
-    result = oqs.MethodBuilder(model, "heom").build(min_chi=chi0, max_chi=chi, jordan_wigner_ordering="tree")
+    # One independent lead per island orbital, coupling only to that orbital.  The
+    # hybridisation is unchanged per orbital; what changes is that the orbitals are no
+    # longer coupled to one another through a shared bath.  K counts exponentials per
+    # channel per bath, so the auxiliary-mode count scales with Nimp.
+    for i in range(Nimp):
+        @pyttn.operator
+        def cdag_i(i=i):
+            return pyttn.fop("cdag", f"c_{i}")
+
+        @pyttn.operator
+        def c_i(i=i):
+            return pyttn.fop("c", f"c_{i}")
+
+        model.add_bath(bath, oqs.BathCoupling(cdag_i(), c_i()), tag=f"env_{i}", params={"decomposition": decomp, "Ef": 0.0, "attachment": "branch", "degree": 2, "chi0": chi0, "chi": chi})
+
+    # The charging term couples every pair of orbitals, so the interaction graph is complete
+    # and the proposed topology would be a star: every orbital, and the bath hanging off it,
+    # a direct child of the root, with all inter-orbital correlation forced through the one
+    # root tensor.  Capping the node degree makes the generator insert logical nodes instead,
+    # grouping the orbitals hierarchically by interaction weight.
+    result = oqs.MethodBuilder(model, "heom").build(min_chi=chi0, max_chi=chi, max_children=max_children, jordan_wigner_ordering="tree")
     timings["build"] = time.perf_counter() - t_start
     if fit_only:
         if verbose:
@@ -207,7 +234,15 @@ def chi_nn_dynamics(Nimp, ng0, T, J0, K, chi, dt, W=20.0, ws=1.0, chi0=16, tmax=
         return None, None, None
 
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
+    # one vector iterator per bath: leaf "env_3_17" belongs to bath "env_3"
+    bath_vecs = {tag: iter(b.initial_product_state(method="heom")) for tag, b in result.baths.items()}
     if init == "filled":
+        # occupy round(ng0) orbitals: a pure product state (the same proven-stable
+        # class as the empty init) whose relaxation distance is at most half an
+        # electron everywhere - and small deep in the charge plateaus, exactly where
+        # tunnelling rates are thermally suppressed.  Preferred over the thermal
+        # mixture: mixed-state relaxation needs appreciably more bond dimension and
+        # leaks trace when chi saturates (measured 2026-08-24).
         n0 = int(round(ng0))
         occupied = np.array([0, 0, 0, -1.0j], dtype=np.complex128)
         empty_v = np.array([1, 0, 0, 0], dtype=np.complex128)
@@ -217,9 +252,15 @@ def chi_nn_dynamics(Nimp, ng0, T, J0, K, chi, dt, W=20.0, ws=1.0, chi0=16, tmax=
             if lab.startswith("c_"):
                 island_vecs[lab] = occupied if filled_count < n0 else empty_v
                 filled_count += 1
-        bath_vecs = iter(result.baths["env"].initial_product_state(method="heom"))
-        A.set_product([island_vecs[lab] if lab.startswith("c_") else next(bath_vecs) for lab in result.topology.leaf_order()])
+        A.set_product([island_vecs[lab] if lab.startswith("c_") else next(bath_vecs[lab.rsplit("_", 1)[0]]) for lab in result.topology.leaf_order()])
     elif init == "thermal":
+        # classical Gibbs state of the isolated island: P(N) ~ C(Nimp,N) exp(-(N-ng0)^2/T)
+        # over the charge sectors, spread uniformly over the degenerate orbitals.  The
+        # per-orbital mixed state vec(diag(1-p, p)) = (1-p, 0, 0, -i p) in the
+        # superfermion convention is Hermitian and parity-even, and leaves the
+        # relaxation only the O(J0) hybridisation dressing to build - in particular
+        # the relaxation distance is small deep in the charge plateaus, exactly where
+        # tunnelling rates are thermally suppressed.
         from math import comb
 
         Ns = np.arange(Nimp + 1)
@@ -230,12 +271,8 @@ def chi_nn_dynamics(Nimp, ng0, T, J0, K, chi, dt, W=20.0, ws=1.0, chi0=16, tmax=
     else:
         impurity = np.array([1, 0, 0, 0], dtype=np.complex128)
     if init != "filled":
-        bath_vecs = iter(result.baths["env"].initial_product_state(method="heom"))
-        A.set_product([impurity if lab.startswith("c_") else next(bath_vecs) for lab in result.topology.leaf_order()])
+        A.set_product([impurity if lab.startswith("c_") else next(bath_vecs[lab.rsplit("_", 1)[0]]) for lab in result.topology.leaf_order()])
 
-    Gs = type(result.generator)(result.generator)
-    Gs *= 1.0j
-    h_ss = pyttn.sop_operator(Gs, A, result.system_modes)
     h = pyttn.sop_operator(result.generator, A, result.system_modes)
     ref = result.trace_state
 
@@ -252,49 +289,39 @@ def chi_nn_dynamics(Nimp, ng0, T, J0, K, chi, dt, W=20.0, ws=1.0, chi0=16, tmax=
     mel = pyttn.matrix_element(A)
 
     def expval(op, state, m):
-        # conjugate-consistent <<I|op|state>>/<<I|state>> (phase-safe for
-        # eigensolver states carrying an arbitrary global phase)
+        # conjugate-consistent <<I|op|state>>/<<I|state>>
         return np.conj(complex(m(op, state, ref))) / complex(m(ref, state))
 
-    # --- stage 1: thermal stationary state ---
+    # --- stage 1: thermal stationary state by relaxation ---
+    # The HEOM generator is dissipative, so simply evolving a physical initial state
+    # relaxes it to the stationary state; no eigensolver is involved.  Relax in blocks of
+    # `relax_stride` steps and stop once the island charge has settled.
     t0 = time.perf_counter()
-    from pyttn.ttnpp import adaptive_one_site_shift_invert_dmrg_complex
+    relax_dt = relax_dt if relax_dt is not None else 5 * dt
+    sweep = pyttn.tdvp(A, h, krylov_dim=12, expansion="subspace", subspace_neigs=2, subspace_krylov_dim=10)
+    sweep.spawning_threshold, sweep.unoccupied_threshold, sweep.minimum_unoccupied = spawning_threshold, unoccupied_threshold, 0
+    sweep.dt, sweep.coefficient = relax_dt, -1.0j
 
-    if ss_warm_t > 0:
-        # relaxation warm start: real-time evolution from the (Hermitian) physical
-        # initial state biases the subsequent eigensolver into the physical sector
-        # of the near-degenerate slow subspace at charge degeneracy
-        wsweep = pyttn.tdvp(A, h, krylov_dim=12, expansion="subspace", subspace_neigs=2, subspace_krylov_dim=10)
-        wsweep.spawning_threshold, wsweep.unoccupied_threshold, wsweep.minimum_unoccupied = spawning_threshold, unoccupied_threshold, 0
-        wsweep.dt, wsweep.coefficient = 5 * dt, -1.0j
-        for _ in range(int(round(ss_warm_t / (5 * dt)))):
-            wsweep.step(A, h)
-        if verbose:
-            print(f"  warm relax to t={ss_warm_t}: N={expval(n_left, A, mel).real:+.8f}", flush=True)
-    timings["warm_start"] = time.perf_counter() - t0
-
-    d = adaptive_one_site_shift_invert_dmrg_complex(A, h_ss, 16, 10, 2, 1, 1)
-    d.shift = ss_shift
-    d.linear_solver_max_iter = ls_max_iter
-    d.linear_solver_tol = ls_tol
-    d.spawning_threshold, d.unoccupied_threshold, d.minimum_unoccupied = spawning_threshold, unoccupied_threshold, 0
-
+    nblocks = max(1, int(round(t_relax / (relax_dt * relax_stride))))
     prev = None
-    sweeps = 0
-    sweep_times = []
-    for sweeps in range(1, ss_max_sweeps + 1):
+    blocks = 0
+    block_times = []
+    for blocks in range(1, nblocks + 1):
         ts = time.perf_counter()
-        d.step(A, h_ss)
-        sweep_times.append(time.perf_counter() - ts)
+        for _ in range(relax_stride):
+            sweep.step(A, h)
+        block_times.append(time.perf_counter() - ts)
         cur = expval(n_left, A, mel)
         if verbose:
-            print(f"  ss sweep {sweeps:3d}  E={complex(d.E()):.2e}  N={cur.real:+.8f}  maxchi={A.maximum_bond_dimension()}  [{sweep_times[-1]:.1f}s]", flush=True)
-        if prev is not None and abs(cur - prev) < ss_tol:
+            print(f"  relax t={blocks * relax_stride * relax_dt:8.2f}  N={cur.real:+.8f}  Tr={complex(mel(ref, A)).real:.8f}  maxchi={A.maximum_bond_dimension()}  [{block_times[-1]:.1f}s]", flush=True)
+        if prev is not None and abs(cur - prev) < relax_tol:
             break
         prev = cur
     timings["steady_state"] = time.perf_counter() - t0
-    timings["ss_sweeps"] = sweeps
-    timings["ss_sweep_time"] = float(np.median(sweep_times))
+    timings["relax_blocks"] = blocks
+    timings["relax_t"] = blocks * relax_stride * relax_dt
+    timings["relax_block_time"] = float(np.median(block_times))
+    timings["relax_converged"] = bool(prev is not None and blocks < nblocks)
 
     Z = complex(mel(ref, A))
     N_ss = expval(n_left, A, mel)
@@ -343,7 +370,7 @@ def chi_nn_dynamics(Nimp, ng0, T, J0, K, chi, dt, W=20.0, ws=1.0, chi0=16, tmax=
             f["runtime"] = np.full(nstep + 1, timings["total"])
             for k, v in timings.items():
                 f.attrs[k] = v
-            for k, v in {"Nimp": Nimp, "ng0": ng0, "T": T, "J0": J0, "K": K, "chi": chi, "dt": dt, "W": W, "ws": ws, "tmax": tmax}.items():
+            for k, v in dict(Nimp=Nimp, ng0=ng0, T=T, J0=J0, K=K, chi=chi, dt=dt, W=W, ws=ws, tmax=tmax).items():
                 f.attrs[f"param_{k}"] = v
     if probe or verbose:
         print("PROBE " + json.dumps({k: (round(v, 3) if isinstance(v, float) else v) for k, v in timings.items()}), flush=True)
@@ -371,24 +398,23 @@ if __name__ == "__main__":
     parser.add_argument("--ng0", type=float, default=0.5)
     parser.add_argument("--T", type=float, default=0.05)
     parser.add_argument("--J0", type=float, default=0.1, help="hybridisation strength Gamma_0 / E_c")
-    parser.add_argument("--K", type=int, default=4, help="exponentials per lead channel")
+    parser.add_argument("--K", type=int, default=4, help="exponentials per channel of each orbital's lead")
     parser.add_argument("--chi", type=int, default=64)
     parser.add_argument("--chi0", type=int, default=16)
     parser.add_argument("--W", type=float, default=20.0)
     parser.add_argument("--ws", type=float, default=1.0)
     parser.add_argument("--dt", type=float, default=0.025)
     parser.add_argument("--tmax", type=float, default=100.0)
-    parser.add_argument("--ss_shift", type=float, default=1e-3)
-    parser.add_argument("--ss_tol", type=float, default=1e-8)
-    parser.add_argument("--ss_max_sweeps", type=int, default=200)
-    parser.add_argument("--ss_warm_t", type=float, default=10.0)
+    parser.add_argument("--t_relax", type=float, default=100.0, help="maximum stationary-state relaxation time")
+    parser.add_argument("--relax_dt", type=float, default=None, help="relaxation timestep (default 5*dt)")
+    parser.add_argument("--relax_stride", type=int, default=20, help="relaxation steps between convergence checks")
+    parser.add_argument("--relax_tol", type=float, default=1e-8, help="convergence tolerance on the island charge")
+    parser.add_argument("--max_children", type=int, default=2, help="cap on the number of children of any node of the system topology")
     parser.add_argument("--init", type=str, default="filled", choices=["filled", "thermal", "empty"], help="island initialisation: classical Gibbs occupations (thermal) or all-empty (empty)")
     parser.add_argument("--bath_cache", type=str, default=None, help="directory of cached bath fits; the fit is computed and stored on a miss")
     parser.add_argument("--fit_only", action="store_true", help="compute/cache the bath fit and build, then exit (head-node cache priming)")
-    parser.add_argument("--ls_tol", type=float, default=1e-10)
-    parser.add_argument("--ls_max_iter", type=int, default=500)
     parser.add_argument("--fname", type=str, default="chi_nn.h5")
     parser.add_argument("--probe", action="store_true")
 
     args = parser.parse_args()
-    chi_nn_dynamics(args.Nimp, args.ng0, args.T, args.J0, args.K, args.chi, args.dt, W=args.W, ws=args.ws, chi0=args.chi0, tmax=args.tmax, ss_shift=args.ss_shift, ss_max_sweeps=args.ss_max_sweeps, ss_tol=args.ss_tol, ss_warm_t=args.ss_warm_t, init=args.init, bath_cache=args.bath_cache, fit_only=args.fit_only, ls_tol=args.ls_tol, ls_max_iter=args.ls_max_iter, ofname=args.fname, probe=args.probe)
+    chi_nn_dynamics(args.Nimp, args.ng0, args.T, args.J0, args.K, args.chi, args.dt, W=args.W, ws=args.ws, chi0=args.chi0, tmax=args.tmax, t_relax=args.t_relax, relax_dt=args.relax_dt, relax_stride=args.relax_stride, relax_tol=args.relax_tol, max_children=args.max_children, init=args.init, bath_cache=args.bath_cache, fit_only=args.fit_only, ofname=args.fname, probe=args.probe)

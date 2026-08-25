@@ -71,7 +71,9 @@ class TCI(metaclass=ABCMeta):
 
     Given a black-box function f(i_1,...,i_d) -> value (one integer index per
     leaf of a TTN topology), adaptively constructs a ttn approximating the
-    corresponding tensor.
+    corresponding tensor, using the tree generalisation of maxvol-based
+    tensor cross interpolation, with pivots selected by rank-revealing LU
+    (prrLU) subject to a tolerance and/or a maximum bond dimension.
     """
 
     def __new__(
@@ -118,7 +120,17 @@ class TCI(metaclass=ABCMeta):
         if not isinstance(prototype, ttn):
             raise RuntimeError("prototype must be a ttn object.")
 
-        kwargs: Dict = {"tol": tol, "nbond": nbond, "max_sweeps": max_sweeps, "n_random_pivots": n_random_pivots, "nesting_sweeps": nesting_sweeps, "search": search, "max_superblock_size": max_superblock_size, "cache": cache, "seed": seed}
+        kwargs: Dict = dict(  # noqa: C408
+            tol=tol,
+            nbond=nbond,
+            max_sweeps=max_sweeps,
+            n_random_pivots=n_random_pivots,
+            nesting_sweeps=nesting_sweeps,
+            search=search,
+            max_superblock_size=max_superblock_size,
+            cache=cache,
+            seed=seed,
+        )
 
         if prototype.backend() == "blas":
             return _tci_blas(prototype, f, **kwargs)
@@ -228,6 +240,8 @@ def _ms_tci_dtype(f) -> "type":
     try:
         nparams = len(inspect.signature(f).parameters)
     except (TypeError, ValueError):
+        # builtins / some callables (e.g. functools.partial in older Pythons)
+        # don't support introspection - fall through to the ambiguous-arity error.
         nparams = -1
     if nparams == 2:
         return "vector"
@@ -243,7 +257,14 @@ def _ms_tci_dtype(f) -> "type":
 
 class MSTCI(metaclass=ABCMeta):
     """Multiset tree cross interpolation: applies :class:`TCI` independently per set index
-    (VECTOR mode) or per set pair (MATRIX mode).
+    (VECTOR mode) or per set pair (MATRIX mode) - every set/set-pair gets its own fully
+    independent :class:`TCI` sweep, reused entirely, not reimplemented.
+
+    The mode is auto-detected from ``f``'s own signature (2 parameters -> VECTOR mode
+    ``f(i, multi_index)``, one independent fit per set index, assembled into an
+    :class:`~pyttn.ms_ttn`; 3 parameters -> MATRIX mode ``f(i, j, multi_index)``, one
+    independent fit per set PAIR - e.g. a diabatic coupling matrix V_ij(x) - assembled into
+    an :class:`ms_ttn_matrix`), unless overridden via ``mode``.
     """
 
     def __new__(

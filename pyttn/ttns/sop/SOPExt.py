@@ -165,7 +165,7 @@ class SOP(metaclass=ABCMeta):
 
         :param *args: Term specification. Valid options are:
 
-            - coeff (float or complex), pop (sPOP): insert coeff * pop
+            - coeff (float or complex), pop (sPOP): insert coeff × pop
             - term (sNBO): insert an existing n-body operator
         """
 

@@ -246,10 +246,11 @@ namespace ttns
             {
                 return;
             }
+            size_t nrows = p.dense.shape(0);
+            size_t ncols = p.dense.shape(1);
+
             if constexpr (std::is_same<backend, linalg::blas_backend>::value)
             {
-                size_t nrows = p.dense.shape(0);
-                size_t ncols = p.dense.shape(1);
                 for (size_t row = 0; row < nrows; ++row)
                 {
                     for (size_t col = 0; col < ncols; ++col)
@@ -264,7 +265,21 @@ namespace ttns
             }
             else
             {
-                RAISE_EXCEPTION("Failed to update dense coefficients.  Raw (time-dependent) dense coefficients are only supported for the blas backend.");
+                // The coefficients are host objects and the target is device-resident, and a
+                // device tensor exposes no non-const element accessor - so evaluate the whole
+                // block on the host and cross-assign it in one transfer.  A partial update is
+                // not expressible here, so every entry is evaluated regardless of
+                // force_update; the block is small (dense_width columns) and this only runs
+                // when the node actually carries time-dependent coefficients.
+                linalg::matrix<T, linalg::blas_backend> staging(nrows, ncols);
+                for (size_t row = 0; row < nrows; ++row)
+                {
+                    for (size_t col = 0; col < ncols; ++col)
+                    {
+                        staging(row, col) = p.dense_raw[row * ncols + col](t);
+                    }
+                }
+                p.dense = staging;
             }
         }
 

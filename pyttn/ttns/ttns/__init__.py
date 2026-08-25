@@ -17,6 +17,7 @@ from .msttnExt import is_ms_ttn, msttn, ms_ttn, multiset_ttn, msttnNode, ms_ttn_
 from .ttnExt import available_backends, is_ttn, ttn, ttnNode, ttnNodeData, ttn_node_data, ttn_node
 from .msttnSliceExt import is_ms_ttn_slice, ms_ttn_slice, multiset_ttn_slice, msttnSlice
 from .view import TTNView, TTNDOView
+from .ttnSampler import TTNSampler, ttn_values
 from .ttnExpressionExt import (
     eval_mode,
     ms_sop_ttn_contraction_term,
@@ -51,6 +52,8 @@ __all__: list[str] = [
         "is_ms_ttn_slice",
         "available_backends",
         "TTNView",
+    "TTNSampler",
+    "ttn_values",
         "TTNDOView",
         "eval_mode",
         "ttnExpression",

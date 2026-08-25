@@ -6,7 +6,7 @@ import numpy as np
 
 import pyttn.ttnpp as tp
 from pyttn import SOP, boson_mode, sOP, sop_operator, system_modes, ttn
-from pyttn.ttnpp import combine, materialise_to_sparse, ttn_to_sop
+from pyttn.ttnpp import combine, to_sparse_ttno, ttn_to_sop
 from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 
 # ALS (alternating least squares) driven by a sop_operator carrying a dense
@@ -19,7 +19,7 @@ from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 # functions, which no other single-set algorithm reaches (DMRG/TDVP only ever
 # use the bra == ket overloads).
 #
-# Oracle: the same fit driven by materialise_to_sparse() of the same operator,
+# Oracle: the same fit driven by to_sparse_ttno() of the same operator,
 # which goes entirely through the long-standing sparse path.
 #
 # The truncated variants are the load-bearing ones: with a trial big enough to
@@ -118,7 +118,7 @@ def test_als_on_dense_operator_matches_exact_contraction():
 def test_als_on_dense_operator_matches_sparse_oracle():
     V = _dense_potential()
     H_dense = _dense_operator(V)
-    H_sparse = materialise_to_sparse(H_dense)
+    H_sparse = to_sparse_ttno(H_dense)
     psi = _psi()
 
     v_dense = _als_truncated(H_dense, psi)
@@ -138,7 +138,7 @@ def test_als_on_combined_dense_and_sparse_operator_matches_sparse_oracle():
     op_T = _local_sparse_operator(dims, ref)
 
     H_dense = combine(op_T, _dense_operator(V))
-    H_sparse = materialise_to_sparse(H_dense)
+    H_sparse = to_sparse_ttno(H_dense)
     psi = _psi()
 
     v_dense = _als_truncated(H_dense, psi)

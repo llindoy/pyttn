@@ -26,6 +26,7 @@ from .discretised_bath import (
     DiscreteBosonicBath,
     DiscreteFermionicBath,
     DiscreteOQSBath,
+    SplitDiscreteFermionicBath,
 )
 from .discretised_correlated_bath import (
     DiscreteCorrelatedBosonicBath,
@@ -57,6 +58,7 @@ __all__ = [
     "DiscreteBath",
     "DiscreteBosonicBath",
     "DiscreteFermionicBath",
+    "SplitDiscreteFermionicBath",
     "DiscreteOQSBath",
     "DiscreteCorrelatedBosonicBath",
     "DiscreteCorrelatedOQSBath",

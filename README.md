@@ -5,7 +5,7 @@
 <!-- Populate Badges when complete -->
 
 
-[![ArXiv](https://img.shields.io/badge/arXiv-2503.15460-red)](https://arxiv.org/abs/2503.15460)<!-- [![DOI](https://www.zenodo.org/badge/xxxxxx.svg)](https://www.zenodo.org/badge/latestdoi/xxxxx) -->
+[![DOI](https://img.shields.io/badge/DOI-10.1063%2F5.0301775-blue)](https://doi.org/10.1063/5.0301775) [![ArXiv](https://img.shields.io/badge/arXiv-2503.15460-red)](https://arxiv.org/abs/2503.15460)<!-- [![DOI](https://www.zenodo.org/badge/xxxxxx.svg)](https://www.zenodo.org/badge/latestdoi/xxxxx) -->
 [![Testsstatus](https://gitlab.npl.co.uk/qsm/pyttn/badges/main/pipeline.svg)](https://gitlab.npl.co.uk/qsm/pyttn/-/commits/main) 
 ![Python](https://img.shields.io/badge/python-3.9%20|%203.10%20|%203.11%20|%203.12%20|%203.13-blue.svg)
 [![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-v2.0%20adopted-ff69b4.svg)](CODE_OF_CONDUCT.md)
@@ -22,7 +22,8 @@
 <!-- Add links when complete -->
 ## Links
 * Documentation [WIP]: <https://qsm.gitlab-docs.npl.co.uk/pyttn>
-* arXiv: <https://arxiv.org/abs/2503.15460>
+* Paper: <https://doi.org/10.1063/5.0301775>
+* arXiv (preprint): <https://arxiv.org/abs/2503.15460>
 * Gitlab:         <https://gitlab.npl.co.uk/quantum-software/pyttn>
 * National Physical Laboratory: <https://www.npl.co.uk/>
 
@@ -191,19 +192,22 @@ Contributions of all kinds are welcome.  Please get in touch if you have any sug
 # Citing pyTTN
 If you publish working using pyTTN, please cite the paper
 
- - **[pyTTN]** L.P. Lindoy, D. Rodrigo-Albert, Y. Rath, I. Rungger *pyTTN: An Open Source Toolbox for Open and Closed System Quantum Dynamics Simulations Using Tree Tensor Networks*, [arXiv:2503.15460](https://arxiv.org/abs/2503.15460).
+ - **[pyTTN]** L.P. Lindoy, D. Rodrigo-Albert, Y. Rath, I. Rungger *pyTTN: An open-source toolbox for open and closed system quantum dynamics simulations using tree tensor networks*, [J. Chem. Phys. 163, 202501 (2025)](https://pubs.aip.org/aip/jcp/article/163/20/202501/3373189/pyTTN-An-open-source-toolbox-for-open-and-closed), [doi:10.1063/5.0301775](https://doi.org/10.1063/5.0301775).
 
 ## BibTeX:
 
 ```
-@misc{Lindoy2025,
-  title = {pyTTN: An Open Source Toolbox for Open and Closed System Quantum Dynamics Simulations Using Tree Tensor Network},
-  author = {Lindoy, Lachlan P. and Rodrigo-Albert, Daniel. and Rath, Yannic and Rungger, Ivan},
+@article{11.1063/5.0301775,
+  author = {Lindoy, Lachlan P. and Rodrigo-Albert, Daniel and Rath, Yannic and Rungger, Ivan},
+  title = {pyTTN: An open-source toolbox for open and closed system quantum dynamics simulations using tree tensor networks},
+  journal = {The Journal of Chemical Physics},
+  volume = {163},
+  number = {20},
+  pages = {202501},
   year = {2025},
-  eprint = {2503.15460}, 
-  primaryClass={quant-ph},
-  archivePrefix={arXiv}, 
-  url={https://arxiv.org/abs/2503.15460}
+  month = {11},
+  issn = {0021-9606},
+  doi = {10.1063/5.0301775},
 }
 ```
 

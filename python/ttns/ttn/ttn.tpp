@@ -17,6 +17,7 @@
 
 #include "ttn.hpp"
 #include "../../lazy_context.hpp"
+#include <ttns_lib/operators/apply_op.hpp>
 
 
 
@@ -464,8 +465,44 @@ void init_ttn(py::module &m, const std::string &label)
               { CALL_AND_RETHROW(return o.apply_product_operator(op, shift_orthogonality)); }, py::arg(), py::arg("shift_orthogonality") = true, "For details see :meth:`pyttn.ttn_dtype.apply_product_operator`")
          .def("apply_op", [](_ttn &o, Optype &op, real_type tol, size_t nchi, bool zipup)
               {CALL_AND_RETHROW(return o.apply_operator(op, tol, nchi,zipup));}, py::arg(), py::arg("tol")=-1.0, py::arg("nchi")=0, py::arg("zipup")=false)
-         .def("apply_operator", [](_ttn &o, Optype &op, real_type tol, size_t nchi, bool zipup)
-              {CALL_AND_RETHROW(return o.apply_operator(op, tol, nchi,zipup));}, py::arg(), py::arg("tol")=-1.0, py::arg("nchi")=0, py::arg("zipup")=false)
+         .def("apply_operator", [](_ttn &o, Optype &op, ttns::eval_mode mode, size_t nbond, real_type tol,
+                                   size_t nsweeps, ttns::eval_mode als_guess, bool full_contraction,
+                                   size_t nthreads, bool force_ttno, real_type tol_op, size_t nbond_op)
+              {
+                    ttns::apply_options<T> a;
+                    a.mode = mode; a.nbond = nbond; a.tol = tol; a.nsweeps = nsweeps;
+                    a.als_guess = als_guess; a.full_contraction = full_contraction;
+                    a.nthreads = nthreads; a.force_ttno = force_ttno;
+                    a.op_opts.tol_op = tol_op; a.op_opts.nbond_op = nbond_op;
+                    CALL_AND_RETHROW(return ttns::apply_operator(o, op, a)); },
+              py::arg("op"), py::arg("mode") = ttns::eval_mode::exact, py::arg("nbond") = 0,
+              py::arg("tol") = 0.0, py::arg("nsweeps") = 1, py::arg("als_guess") = ttns::eval_mode::none,
+              py::arg("full_contraction") = false, py::arg("nthreads") = 1, py::arg("force_ttno") = false,
+              py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0,
+              "Apply a dense operator acting on any number of modes.  One- and two-body operators use "
+              "the specialised in-place paths unless force_ttno is set; larger ones are decomposed into "
+              "a ttno over the subtree spanning the modes they act on.  mode/nbond/tol control the "
+              "approximation of the *result*; tol_op/nbond_op that of the *operator* itself (which for a "
+              "unitary gate also breaks its unitarity, so both default to exact).")
+         .def("apply_operators", [](_ttn &o, const std::vector<Optype> &ops, ttns::eval_mode mode, size_t nbond,
+                                    real_type tol, size_t nsweeps, ttns::eval_mode als_guess, bool full_contraction,
+                                    size_t nthreads, real_type tol_op, size_t nbond_op, size_t max_cluster_dim)
+              {
+                    ttns::apply_options<T> a;
+                    a.mode = mode; a.nbond = nbond; a.tol = tol; a.nsweeps = nsweeps;
+                    a.als_guess = als_guess; a.full_contraction = full_contraction;
+                    a.nthreads = nthreads;
+                    a.op_opts.tol_op = tol_op; a.op_opts.nbond_op = nbond_op;
+                    a.op_opts.max_cluster_dim = max_cluster_dim;
+                    CALL_AND_RETHROW(return ttns::apply_operators(o, ops, a)); },
+              py::arg("ops"), py::arg("mode") = ttns::eval_mode::exact, py::arg("nbond") = 0,
+              py::arg("tol") = 0.0, py::arg("nsweeps") = 1, py::arg("als_guess") = ttns::eval_mode::none,
+              py::arg("full_contraction") = false, py::arg("nthreads") = 1,
+              py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("max_cluster_dim") = 4096,
+              "Apply an ordered product of operators as a single ttno, in one sweep.  ops[0] acts first.  "
+              "Operators acting on disjoint modes commute and cost nothing extra to combine, even when "
+              "their paths through the tree overlap; operators sharing a mode are fused densely over the "
+              "union of their supports, where the order matters.")
          .def("apply_operator", [](_ttn &o, siteop &op, bool shift_orthogonality)
               { CALL_AND_RETHROW(return o.apply_operator(op, shift_orthogonality)); }, py::arg(), py::arg("shift_orthogonality") = true)
          .def("apply_operator", [](_ttn &o, prodop &op, bool shift_orthogonality)
@@ -474,7 +511,7 @@ void init_ttn(py::module &m, const std::string &label)
          .def("__imatmul__", [](_ttn &o, siteop &op)
               { CALL_AND_RETHROW(return o.apply_one_body_operator(op)); })
          .def("__imatmul__", [](_ttn &o, Optype &op)
-              { CALL_AND_RETHROW(return o.apply_operator(op)); })
+              { CALL_AND_RETHROW(return ttns::apply_operator(o, op)); })
          .def("__imatmul__", [](_ttn &o, prodop &op)
               { CALL_AND_RETHROW(return o.apply_operator(op)); })
          .def("__imatmul__", [](_ttn &o, sop &op)
@@ -488,10 +525,19 @@ void init_ttn(py::module &m, const std::string &label)
               {
                     _ttn i(o);
                     CALL_AND_RETHROW(return i.apply_one_body_operator(op)); })
-         .def("__rmatmul__", [](const _ttn &o, Optype &op)
+         .def("__rmatmul__", [](const _ttn &o, Optype &op) -> py::object
               {
+                    // Inside a lazy scope, op @ psi accumulates into a deferred application
+                    // rather than contracting straight away, so a whole layer of gates can go
+                    // on in one sweep.  Outside one it applies immediately, matching the
+                    // eager-by-default behaviour of every other operator here.
+                    if (python_bindings::is_lazy_active())
+                    {
+                         return py::cast(ttns::op_application<T, backend>(o, op));
+                    }
                     _ttn i(o);
-                    CALL_AND_RETHROW(return i.apply_operator(op)); })
+                    CALL_AND_RETHROW(ttns::apply_operator(i, op));
+                    return py::cast(i); })
          .def("__rmatmul__", [](const _ttn &o, prodop &op)
               {
                     _ttn i(o);

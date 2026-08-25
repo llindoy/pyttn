@@ -24,7 +24,7 @@ from ...ttns.ttns.topology_tree import TopoTree
 from ..baths.bath import BathSpec
 from ..baths.exponential_fit_bath import ExpFitBosonicBath, SplitExpFitFermionicBath
 from ..topology import propose_system_topology
-from .base import BuildResult, Method, _is_fermionic, _normalise_method, _resolve_params
+from .base import BuildResult, Method, _is_fermionic, _normalise_method, _resolve_params, _model_is_fermionic
 from .phase_space import BathPhaseSpaceMethodBuilder, _validate_channels
 
 
@@ -98,7 +98,7 @@ class LiouvillePhaseSpaceMethodBuilder(BathPhaseSpaceMethodBuilder, metaclass=ab
 
         H = H_labelled.compile(site_map, nmodes)
 
-        has_fermionic = any(_is_fermionic(spec.bath) for spec in model.baths)
+        has_fermionic = _model_is_fermionic(model)
         return self._finalise_build(topo_min, topo_max, H, merged_sysinfo, site_map, nmodes, raw["system_modes"], min_chi, max_chi, raw_baths, bath_leaf_labels, has_fermionic, jordan_wigner_ordering, jordan_wigner_tol, backend=backend)
 
     def _effective_model(self):

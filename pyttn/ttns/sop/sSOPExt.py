@@ -11,8 +11,10 @@
 # limitations under the License
 
 from abc import ABCMeta, abstractmethod
-from typing import Union
+from typing import Union, TYPE_CHECKING
 
+if TYPE_CHECKING:
+    pass
 
 import numpy as np
 
@@ -28,6 +30,7 @@ from pyttn.ttnpp import (
 )
 from pyttn.ttnpp import sOP as _sOP
 from pyttn.ttnpp import sPOP as _sPOP
+
 
 
 class OPBase(metaclass=ABCMeta):

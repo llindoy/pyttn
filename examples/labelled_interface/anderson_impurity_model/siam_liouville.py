@@ -64,7 +64,7 @@ def siam_liouville_dynamics(Nk, Gamma, W, epsd, U, chi, dt, method="heom", chi0=
 
     result = oqs.MethodBuilder(model, method).build(min_chi=chi0, max_chi=chi, jordan_wigner_ordering="tree")
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
-    print(result.topology.tree)
+
     # initial state: impurity empty, filled-channel bath modes occupied (with their
     # superfermion phases), empty-channel and hierarchy modes in their vacuum
     product = []
@@ -78,7 +78,7 @@ def siam_liouville_dynamics(Nk, Gamma, W, epsd, U, chi, dt, method="heom", chi0=
     A.set_product(product)
 
     h = pyttn.sop_operator(result.generator, A, result.system_modes)
-    print(result.generator)
+
     observables = [Observable(label, op=compile_operator(op, result, A=A)) for label, op in (("n_d", n("d")), ("n_u", n("u")), ("docc", docc()))]
     observables += [Observable("norm")]  # "norm" = Tr[rho](t)
 
@@ -94,14 +94,14 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Dynamics of the single impurity Anderson model with the fermionic HEOM or pseudomode method")
     parser.add_argument("--method", type=str, default="heom", choices=["heom", "pseudomode"])
-    parser.add_argument("--Nk", type=int, default=4, help="number of exponentials per bath channel")
+    parser.add_argument("--Nk", type=int, default=5, help="number of exponentials per bath channel")
     parser.add_argument("--Gamma", type=float, default=1)
     parser.add_argument("--W", type=float, default=10)
     parser.add_argument("--epsd", type=float, default=-1.25 * np.pi)
     parser.add_argument("--U", type=float, default=2.5 * np.pi)
     parser.add_argument("--beta", type=float, default=2.0)
-    parser.add_argument("--chi", type=int, default=32)
-    parser.add_argument("--chi0", type=int, default=8)
+    parser.add_argument("--chi", type=int, default=64)
+    parser.add_argument("--chi0", type=int, default=16)
     parser.add_argument("--degree", type=int, default=1)
     parser.add_argument("--dt", type=float, default=0.01)
     parser.add_argument("--tmax", type=float, default=10.0)

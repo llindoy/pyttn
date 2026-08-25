@@ -65,7 +65,7 @@ def siam_dynamics(Nb, Gamma, W, epsd, U, chi, dt, chi0=8, beta=None, nstep=1, ge
 
     result = oqs.MethodBuilder(model, "unitary").build(min_chi=chi0, max_chi=chi, jordan_wigner_ordering=jw_ordering)
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
-    print(result.topology.tree)
+
     # initial state: Fermi sea in both leads (occupied/"filled" orbitals populated, empty orbitals not)
     state = [0 for _ in range(len(result.site_map))]
     for tag in ("lead_d", "lead_u"):
@@ -97,7 +97,7 @@ if __name__ == "__main__":
     parser.add_argument("--N", type=int, default=48)
     parser.add_argument("--geom", type=str, default="chain")
     parser.add_argument("--beta", type=float, default=2.0)
-    parser.add_argument("--chi", type=int, default=32)
+    parser.add_argument("--chi", type=int, default=128)
     parser.add_argument("--chi0", type=int, default=16)
     parser.add_argument("--degree", type=int, default=1)
     parser.add_argument("--dt", type=float, default=0.01)

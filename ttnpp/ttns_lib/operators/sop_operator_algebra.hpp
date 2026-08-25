@@ -50,7 +50,7 @@ namespace ttns
 
         bool A_dense = has_dense_section(A);
         bool B_dense = has_dense_section(B);
-        ASSERT(!(A_dense && B_dense), "Failed to combine sop_operator objects.  combine() cannot yet fuse two operators that both carry a dense section - call materialise_to_sparse() on at least one operand first.");
+        ASSERT(!(A_dense && B_dense), "Failed to combine sop_operator objects.  combine() cannot yet fuse two operators that both carry a dense section - call to_sparse_ttno() on at least one operand first.");
 
         const sop_operator<T, backend> &P = B_dense ? B : A;
         const sop_operator<T, backend> &Q = B_dense ? A : B;

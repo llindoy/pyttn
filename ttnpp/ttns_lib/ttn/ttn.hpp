@@ -833,9 +833,11 @@ namespace ttns
                 ASSERT(op.dims()[i] == m_dim_sizes[op.indices()[i]], "Failed to apply operator to ttn. Incompatible dimensions.");
             }
 
-            // currently we only support the application of one and two body operator.  3 body and above operators
-            // will require decomposition of a general operator into a TTNO with the structure of the subtree
-            // containing the nodes it acts on and the entire path up to their lowest common ancestor
+            // This member handles the one- and two-body cases in place.  Operators acting on more
+            // modes are decomposed into a ttno over the subtree spanning the leaves they act on -
+            // see ttns::apply_operator in operators/apply_op.hpp, which is what the python
+            // apply_operator binds to.  It lives outside this class because building the ttno
+            // needs sop_operator and ttnExpression, both of which depend on ttn.
             if (op.ndim() == 1)
             {
                 CALL_AND_RETHROW(_apply_one_body_operator(op(), m_leaf_indices[op.indices()[0]], true));
@@ -847,7 +849,7 @@ namespace ttns
             }
             else
             {
-                RAISE_EXCEPTION("N>2 body operator applications are currently not supported.");
+                RAISE_EXCEPTION("This overload applies one- and two-body operators in place.  Use ttns::apply_operator (operators/apply_op.hpp) for operators acting on more modes.");
             }
             return *this;
         }

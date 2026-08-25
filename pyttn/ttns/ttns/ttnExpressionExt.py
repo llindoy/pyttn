@@ -76,6 +76,18 @@ __all__ = [
     "ms_sop_ttn_contraction_term",
 ]
 
+# ---------------------------------------------------------------------------------------------
+# Pure-Python documentation/dispatch wrappers for ttnExpression_*/ttn_scal_op_*/
+# sop_ttn_contraction_* (the ttnAlgebra lazy-evaluation types), following exactly the same
+# pattern already used for ttn/msttn (see ttnExt.py): each class here is a `metaclass=ABCMeta`
+# factory whose `__new__` dispatches to the real, per-dtype/backend pybind11 class and is never
+# itself instantiated - it exists purely so Sphinx autodoc and IDE static analysis see real,
+# fully-documented signatures instead of pybind11's own generic ones, and so isinstance()/type
+# hints have a single stable name to refer to across dtype/backend. eval_mode is a plain,
+# non-backend-templated enum (registered once) and is simply re-exported as-is.
+# ---------------------------------------------------------------------------------------------
+
+
 def _dispatch(cls_complex, cls_real, *args, dtype=np.complex128, **kwargs):
     if dtype == np.complex128 or dtype is complex or cls_real is None:
         return cls_complex(*args, **kwargs)

@@ -147,6 +147,21 @@ namespace linalg
             atomicAdd(real_ptr + 1, val.imag());
         }
 
+        // Exact zero test, mirroring the host-side `wv == T(0)` skips in
+        // sop_ttn_contraction.hpp - cuda::std::complex has no operator== against a scalar
+        // literal usable in device code here, so test the components.
+        template <typename T>
+        __device__ inline bool is_zero_helper(const T& val)
+        {
+            return val == T(0);
+        }
+
+        template <typename T>
+        __device__ inline bool is_zero_helper(const cuda::std::complex<T>& val)
+        {
+            return val.real() == T(0) && val.imag() == T(0);
+        }
+
         // GPU port of sop_ttn_contraction.hpp's add_block: scatter-accumulates lcoeff*Ai(ad,ah) into
         // dest[coeff_index + matrix_index] for every (ad, ah) in Ai (shape Ai_rows x Ai_cols), where
         // matrix_index is computed from Ai's row index `ad` unravelled into Aind[0..N-1] (odometer
@@ -184,6 +199,58 @@ namespace linalg
             }
 
             atomic_add_helper(dest + (coeff_index + matrix_index), lcoeff * Ai[ad * Ai_cols + ah]);
+        }
+
+        // GPU port of sop_ttn_contraction.hpp's add_dense_block.  Where scatter_accumulate_block
+        // above places one sparse term, this places a node's whole dense section in a single
+        // launch: the destination index for (flat, o, ad, ah) is
+        //     base0 + cbase(flat) + adoff(ad) + o*Ai_cols + ah
+        // with cbase unravelling `flat` over the dense child dims and adoff unravelling `ad` over
+        // Adims, both last-axis-fastest exactly as scatter_accumulate_block does, and the value
+        // added is rcoeff * w[flat*dw + o] * Ai(ad, ah).  Distinct (flat, o) pairs can land on the
+        // same destination, so this accumulates atomically for the same reason add_block does.
+        template <typename T, size_t MAX_D = 32>
+        __global__ void scatter_accumulate_dense_block(const T* __restrict__ Ai, size_t Ai_rows, size_t Ai_cols,
+            const T* __restrict__ w, size_t nrows, size_t dw,
+            const size_t* __restrict__ Adims, const size_t* __restrict__ dense_dims,
+            const size_t* __restrict__ dest_stride, size_t N,
+            T rcoeff, size_t base0, T* __restrict__ dest)
+        {
+            size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+            size_t nelem = nrows * dw * Ai_rows * Ai_cols;
+            if (idx >= nelem) { return; }
+
+            size_t ah = idx % Ai_cols;
+            size_t rest = idx / Ai_cols;
+            size_t ad = rest % Ai_rows;
+            rest /= Ai_rows;
+            size_t o = rest % dw;
+            size_t flat = rest / dw;
+
+            T wv = rcoeff * w[flat * dw + o];
+            if (is_zero_helper(wv)) { return; }
+
+            size_t cbase = 0;
+            size_t tmp = flat;
+            for (size_t id = 0; id < N; ++id)
+            {
+                size_t d = N - 1 - id;
+                size_t ci = tmp % dense_dims[d];
+                tmp /= dense_dims[d];
+                cbase += ci * Adims[d] * dest_stride[d];
+            }
+
+            size_t adoff = 0;
+            tmp = ad;
+            for (size_t id = 0; id < N; ++id)
+            {
+                size_t d = N - 1 - id;
+                size_t ai = tmp % Adims[d];
+                tmp /= Adims[d];
+                adoff += ai * dest_stride[d];
+            }
+
+            atomic_add_helper(dest + (base0 + cbase + adoff + o * Ai_cols + ah), wv * Ai[ad * Ai_cols + ah]);
         }
 
         template <typename T>

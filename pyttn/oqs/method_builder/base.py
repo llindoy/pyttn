@@ -56,6 +56,25 @@ def _is_fermionic(bath) -> bool:
     raise TypeError(f"Cannot determine whether bath object {bath!r} is bosonic or fermionic.")
 
 
+def _system_is_fermionic(system_info) -> bool:
+    """Return whether any primitive mode of the system is fermionic.
+
+    The system has to be tested separately from the baths: a fermionic system coupled to
+    a bosonic bath - or to no bath at all - still needs the Jordan-Wigner transformation,
+    and deciding that from the baths alone silently leaves such a generator untransformed.
+    """
+    for label in system_info.composite_labels():
+        for primitive in system_info.primitive_labels(label):
+            if system_info[label][primitive].fermionic():
+                return True
+    return False
+
+
+def _model_is_fermionic(model) -> bool:
+    """Return whether a model has fermionic content, in either its system or any of its baths."""
+    return _system_is_fermionic(model.system_info) or any(_is_fermionic(spec.bath) for spec in model.baths)
+
+
 class MethodBuilder(metaclass=abc.ABCMeta):
     """Abstract base class for OQS simulation method builders.
 

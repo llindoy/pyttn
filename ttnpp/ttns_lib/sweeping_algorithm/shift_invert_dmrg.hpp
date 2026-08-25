@@ -24,8 +24,13 @@ namespace ttns
 {
 
     /*
-     * A one-site DMRG-style sweeping algorithm whose local update is a shift-invert Arnoldi solve, targeting the eigenstate of the
-     * operator with eigenvalue nearest -shift rather than the smallest-real-part eigenstate the standard DMRG targets. 
+     * A one-site DMRG-style sweeping algorithm whose local update is a shift-invert
+     * Arnoldi solve (see shift_invert_gso_engine), targeting the eigenstate of the
+     * operator with eigenvalue nearest -shift rather than the smallest-real-part
+     * eigenstate the standard DMRG targets.  Built for interior eigenproblems -
+     * principally the stationary state of a non-Hermitian Liouville-space generator,
+     * where the eigenvalue of interest sits at zero surrounded by slowly-decaying
+     * modes of large imaginary part that defeat plain Ritz targeting.
      */
     template <typename T, typename backend, template <typename, typename> class ttn_class>
     class _one_site_shift_invert_dmrg : public sweeping_algorithm<T, backend, ttn_class, shift_invert_gso_engine, sop_environment, single_site>
@@ -90,6 +95,14 @@ namespace ttns
     template <typename T, typename backend>
     using multiset_one_site_shift_invert_dmrg = _one_site_shift_invert_dmrg<T, backend, ms_ttn>;
 
+    /*
+     * The adaptive-bond-dimension variant: identical local shift-invert updates,
+     * composed with the standard two-site variance subspace expansion.  The
+     * expansion metric measures the component of the operator's action leaving the
+     * current tangent space, which requires no Hermiticity - it is the same
+     * enrichment criterion the adaptive TDVP integrator applies to Liouville-space
+     * generators - so it serves the interior eigenproblem unchanged.
+     */
     template <typename T, typename backend, template <typename, typename> class ttn_class>
     class _adaptive_one_site_shift_invert_dmrg : public sweeping_algorithm<T, backend, ttn_class, shift_invert_gso_engine, sop_environment, variance_subspace_expansion>
     {

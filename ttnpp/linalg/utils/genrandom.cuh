@@ -162,6 +162,22 @@ namespace linalg
             curand_safe_call(curandSetPseudoRandomGeneratorSeed(m_gen, m_seed));
         }
 
+        // An independent engine determined entirely by this engine's seed and index.  Used
+        // to give each parallel work item its own stream without the stream depending on
+        // how the work happened to be partitioned.  Does not modify *this.
+        random_engine derive(unsigned long long index) const
+        {
+            // splitmix64 finalisation - decorrelates neighbouring (seed, index) pairs, which
+            // curand's sequence selection would otherwise map onto related streams.
+            unsigned long long z = m_seed + 0x9E3779B97F4A7C15ull * (index + 1ull);
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+            z = z ^ (z >> 31);
+            random_engine child;
+            child.set_seed(z);
+            return child;
+        }
+
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, cuda_backend>::value, void>::type>
         void fill_normal(ArrType &array)
         {

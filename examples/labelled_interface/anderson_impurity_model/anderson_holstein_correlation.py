@@ -21,86 +21,6 @@ from pyttn.simulation import compile_operator
 from anderson_holstein import sisyphus_build, sisyphus_initial_state
 
 
-def find_steady_state_dmrg(A, h_ss, trace_state, max_sweeps, tol, observables, shift=1e-4, krylov_dim=16, adaptive=True, spawning_threshold=1e-6, unoccupied_threshold=1e-4, nunoccupied=0, linear_solver_tol=1e-12, linear_solver_max_iter=2000, verbose=True):
-    """Find the stationary state of the HEOM generator by shift-invert DMRG sweeps.
-
-    Each local update runs the Arnoldi eigensolver in invert mode on
-    :math:`(H_\\mathrm{eff} + \\sigma)^{-1}` - the inverse applied iteratively with a
-    BiCGSTAB(l) linear solver - so the sweep targets the eigenvalue of the generator
-    nearest :math:`-\\sigma`.  With the operator passed as :math:`iG` (whose spectrum
-    has non-negative real part) and a small positive shift, that is the stationary
-    eigenvalue at zero, which plain Ritz targeting cannot isolate from the
-    surrounding slowly-decaying coherences.  Convergence is declared when every
-    monitored observable moves less than ``tol`` between sweeps.
-
-    :param A: The state to optimise, modified in place
-    :type A: ttn
-    :param h_ss: The compiled operator :math:`iG` (build it from a scaled copy of the generator, not the generator itself)
-    :type h_ss: sop_operator
-    :param trace_state: The trace state used to normalise the monitored observables
-    :type trace_state: ttn
-    :param max_sweeps: The maximum number of DMRG sweeps
-    :type max_sweeps: int
-    :param tol: The convergence tolerance on the monitored observables
-    :type tol: float
-    :param observables: Named site operators monitored for convergence
-    :type observables: dict[str, site_operator]
-    :param shift: The spectral shift :math:`\\sigma`, defaults to 1e-4.  It sets the conditioning of the local solves; it need only sit below the slowest nonstationary decay rate, not resolve it.
-    :type shift: float, optional
-    :param krylov_dim: The Arnoldi subspace dimension of the local eigensolver, defaults to 16
-    :type krylov_dim: int, optional
-    :param adaptive: Whether to use the variance-based subspace expansion sweeps, defaults to True
-    :type adaptive: bool, optional
-    :param spawning_threshold: The subspace expansion spawning threshold, defaults to 1e-6
-    :type spawning_threshold: float, optional
-    :param unoccupied_threshold: The subspace expansion unoccupied threshold, defaults to 1e-4
-    :type unoccupied_threshold: float, optional
-    :param nunoccupied: The minimum number of unoccupied functions retained, defaults to 0
-    :type nunoccupied: int, optional
-    :param linear_solver_tol: The BiCGSTAB(l) residual tolerance, defaults to 1e-12
-    :type linear_solver_tol: float, optional
-    :param linear_solver_max_iter: The BiCGSTAB(l) iteration cap, defaults to 2000
-    :type linear_solver_max_iter: int, optional
-    :param verbose: Whether to print the convergence trajectory, defaults to True
-    :type verbose: bool, optional
-    :return: The number of sweeps taken and the final eigenvalue estimate (exactly zero for a trace-preserving generator)
-    :rtype: tuple[int, complex]
-    """
-    from pyttn.ttnpp import adaptive_one_site_shift_invert_dmrg_complex, one_site_shift_invert_dmrg_complex
-
-    if adaptive:
-        sweep = adaptive_one_site_shift_invert_dmrg_complex(A, h_ss, krylov_dim, 10, 2, 1, 1)
-        sweep.spawning_threshold, sweep.unoccupied_threshold, sweep.minimum_unoccupied = spawning_threshold, unoccupied_threshold, nunoccupied
-    else:
-        sweep = one_site_shift_invert_dmrg_complex(A, h_ss, krylov_dim, 1, 1)
-    sweep.shift = shift
-    sweep.linear_solver_tol = linear_solver_tol
-    sweep.linear_solver_max_iter = linear_solver_max_iter
-
-    mel = pyttn.matrix_element(A)
-
-    def measure():
-        # mel(op, A, ref) returns <A|op|ref> = conj(<ref|op|A>) while mel(ref, A)
-        # returns <ref|A>: conjugate the numerator so the ratio is invariant under
-        # the arbitrary global phase an eigensolver state carries
-        tr = mel(trace_state, A)
-        return {k: np.conj(mel(op, A, trace_state)) / tr for k, op in observables.items()}
-
-    prev = measure()
-    sweeps = 0
-    for sweeps in range(1, max_sweeps + 1):
-        sweep.step(A, h_ss)
-        cur = measure()
-        delta = max(abs(cur[k] - prev[k]) for k in cur)
-        if verbose:
-            vals = "  ".join(f"{k}={np.real(v):+.6f}" for k, v in cur.items())
-            print(f"  si-dmrg sweep {sweeps:3d}  eig={complex(sweep.E()):.3e}  max|dO|={delta:.2e}  {vals}", flush=True)
-        if delta < tol:
-            break
-        prev = cur
-    return sweeps, complex(sweep.E())
-
-
 def find_steady_state(A, h, trace_state, dt, max_steps, check_stride, tol, observables, adaptive=True, spawning_threshold=1e-6, unoccupied_threshold=1e-4, nunoccupied=0, verbose=True):
     """Relax a Liouville-space state onto the stationary state of the HEOM generator.
 
@@ -179,7 +99,7 @@ def find_steady_state(A, h, trace_state, dt, max_steps, check_stride, tol, obser
     return steps, lam
 
 
-def resonator_correlation_function(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonator_dim, dt, chi0=8, beta=None, nstep=1, degree=1, Nk=6, method="heom", ss_method="dmrg", ss_dt=None, ss_max_steps=20000, ss_check_stride=50, ss_tol=1e-8, ss_max_sweeps=200, ss_shift=1e-4, adaptive=True, spawning_threshold=1e-6, unoccupied_threshold=1e-4, nunoccupied=0, ofname="sisyphus_corr.h5", verbose=True):
+def resonator_correlation_function(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonator_dim, dt, chi0=8, beta=None, nstep=1, degree=1, Nk=6, max_children=2, method="heom", ss_dt=None, ss_max_steps=20000, ss_check_stride=50, ss_tol=1e-8, adaptive=True, spawning_threshold=1e-6, unoccupied_threshold=1e-4, nunoccupied=0, ofname="sisyphus_corr.h5", verbose=True):
     """The thermal resonator position autocorrelation function of the Sisyphus model,
 
     .. math::
@@ -233,9 +153,7 @@ def resonator_correlation_function(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj,
     :type Nk: int, optional
     :param method: The Liouville method, defaults to "heom"
     :type method: {"heom", "pseudomode"}, optional
-    :param ss_method: How the stationary state is found: "dmrg" (shift-invert DMRG on :math:`iG`; the default) or "relax" (long time evolution - robust but slow when the generator has slowly-decaying modes)
-    :type ss_method: {"dmrg", "relax"}, optional
-    :param ss_dt: The relaxation timestep (ss_method="relax" only), defaults to 5*dt
+    :param ss_dt: The relaxation timestep, defaults to 5*dt
     :type ss_dt: float, optional
     :param ss_max_steps: The maximum number of relaxation steps, defaults to 20000
     :type ss_max_steps: int, optional
@@ -243,10 +161,6 @@ def resonator_correlation_function(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj,
     :type ss_check_stride: int, optional
     :param ss_tol: The stationary-state convergence tolerance on the monitored observables, defaults to 1e-8
     :type ss_tol: float, optional
-    :param ss_max_sweeps: The maximum number of DMRG sweeps (ss_method="dmrg" only), defaults to 200
-    :type ss_max_sweeps: int, optional
-    :param ss_shift: The spectral shift of the shift-invert local solves (ss_method="dmrg" only), defaults to 1e-4
-    :type ss_shift: float, optional
     :param adaptive: Whether to use the subspace expansion integrator, defaults to True
     :type adaptive: bool, optional
     :param spawning_threshold: The subspace expansion spawning threshold, defaults to 1e-6
@@ -267,10 +181,10 @@ def resonator_correlation_function(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj,
     if ss_dt is None:
         ss_dt = 5 * dt
 
-    result, ops = sisyphus_build(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonator_dim, dt, chi0=chi0, beta=beta, nstep=nstep, degree=degree, method=method, Nk=Nk)
+    result, ops = sisyphus_build(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonator_dim, dt, chi0=chi0, beta=beta, nstep=nstep, degree=degree, method=method, Nk=Nk, max_children=max_children)
 
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
-    sisyphus_initial_state(result, A, Nb, resonator_dim, method)
+    sisyphus_initial_state(result, A, resonator_dim, method)
 
     h = pyttn.sop_operator(result.generator, A, result.system_modes)
     ref = result.trace_state
@@ -279,25 +193,14 @@ def resonator_correlation_function(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj,
     op_n = compile_operator(ops["n"](), result, A=A)
     op_nres = compile_operator(ops["nres"](), result, A=A)
 
-    # stage 1: find the stationary state - the generator eigenvector with the
-    # largest (zero) real eigenvalue - either directly by non-Hermitian DMRG or by
-    # relaxation under long time evolution
+    # stage 1: relax onto the stationary state - the generator eigenvector with the
+    # largest (zero) real eigenvalue
     monitored = {"N": op_n, "q": op_q, "n_res": op_nres}
-    if ss_method == "dmrg":
-        if verbose:
-            print("finding the stationary state by DMRG on iG:", flush=True)
-        Gs = type(result.generator)(result.generator)
-        Gs *= 1.0j
-        h_ss = pyttn.sop_operator(Gs, A, result.system_modes)
-        sweeps, eig = find_steady_state_dmrg(A, h_ss, ref, ss_max_sweeps, ss_tol, monitored, shift=ss_shift, adaptive=adaptive, spawning_threshold=spawning_threshold, unoccupied_threshold=unoccupied_threshold, nunoccupied=nunoccupied, verbose=verbose)
-        if verbose:
-            print(f"stationary state after {sweeps} sweeps; eigenvalue of iG = {eig:.3e} (Re should be ~0)", flush=True)
-    else:
-        if verbose:
-            print("relaxing onto the stationary state:", flush=True)
-        steps, lam = find_steady_state(A, h, ref, ss_dt, ss_max_steps, ss_check_stride, ss_tol, monitored, adaptive=adaptive, spawning_threshold=spawning_threshold, unoccupied_threshold=unoccupied_threshold, nunoccupied=nunoccupied, verbose=verbose)
-        if verbose:
-            print(f"steady state after {steps} steps; Rayleigh quotient lambda = {lam:.3e} (Re should be ~0)", flush=True)
+    if verbose:
+        print("relaxing onto the stationary state:", flush=True)
+    steps, lam = find_steady_state(A, h, ref, ss_dt, ss_max_steps, ss_check_stride, ss_tol, monitored, adaptive=adaptive, spawning_threshold=spawning_threshold, unoccupied_threshold=unoccupied_threshold, nunoccupied=nunoccupied, verbose=verbose)
+    if verbose:
+        print(f"steady state after {steps} steps; Rayleigh quotient lambda = {lam:.3e} (Re should be ~0)", flush=True)
 
     mel = pyttn.matrix_element(A)
     Z = mel(ref, A)  # Tr[rho_ss]; the correlation function is normalised by it below
@@ -343,6 +246,7 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Thermal resonator position autocorrelation function of the Sisyphus model with the fermionic HEOM method")
     parser.add_argument("--method", type=str, default="heom", choices=["heom", "pseudomode"])
+    parser.add_argument("--max_children", type=int, default=2, help="cap on the number of children of any node of the system topology")
     parser.add_argument("--Nk", type=int, default=6, help="exponentials per bath channel")
     parser.add_argument("--Nimp", type=int, default=4)
     parser.add_argument("--Gamma", type=float, default=1)
@@ -360,11 +264,8 @@ if __name__ == "__main__":
     parser.add_argument("--degree", type=int, default=1)
     parser.add_argument("--dt", type=float, default=0.01)
     parser.add_argument("--tmax", type=float, default=10.0)
-    parser.add_argument("--ss_method", type=str, default="dmrg", choices=["dmrg", "relax"])
     parser.add_argument("--ss_tol", type=float, default=1e-8)
-    parser.add_argument("--ss_tmax", type=float, default=200.0, help="relaxation window (ss_method=relax)")
-    parser.add_argument("--ss_max_sweeps", type=int, default=200, help="DMRG sweep cap (ss_method=dmrg)")
-    parser.add_argument("--ss_shift", type=float, default=1e-4, help="shift-invert spectral shift (ss_method=dmrg)")
+    parser.add_argument("--ss_tmax", type=float, default=200.0, help="relaxation window")
     parser.add_argument("--fname", type=str, default="sisyphus_corr.h5")
 
     args = parser.parse_args()
@@ -372,5 +273,5 @@ if __name__ == "__main__":
     ss_dt = 5 * args.dt
     ss_max_steps = int(round(args.ss_tmax / ss_dt))
 
-    ts, Cqq = resonator_correlation_function(args.Nimp, 0, args.Gamma, args.W, args.Crf, args.Vrf, args.Ct, args.Vt, args.Cj, args.Vj, args.chi, args.Nhilb, args.dt, chi0=args.chi0, beta=args.beta, nstep=nstep, degree=args.degree, Nk=args.Nk, method=args.method, ss_method=args.ss_method, ss_dt=ss_dt, ss_max_steps=ss_max_steps, ss_tol=args.ss_tol, ss_max_sweeps=args.ss_max_sweeps, ss_shift=args.ss_shift, ofname=args.fname)
+    ts, Cqq = resonator_correlation_function(args.Nimp, 0, args.Gamma, args.W, args.Crf, args.Vrf, args.Ct, args.Vt, args.Cj, args.Vj, args.chi, args.Nhilb, args.dt, chi0=args.chi0, beta=args.beta, nstep=nstep, degree=args.degree, Nk=args.Nk, max_children=args.max_children, method=args.method, ss_dt=ss_dt, ss_max_steps=ss_max_steps, ss_tol=args.ss_tol, ofname=args.fname)
     print(f"C_qq(0) = {Cqq[0]:.6f}, C_qq(tmax) = {Cqq[-1]:.6f}")

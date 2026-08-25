@@ -2,7 +2,7 @@
 Quickstart
 ##########
 
-This page provides a set of examples demonstrating the use of pyTTN in range of different contexts. 
+This page provides a set of examples demonstrating the use of pyTTN in range of different contexts.
 
 +++++++++++++++++++++++++
 Ground State Calculations
@@ -42,6 +42,15 @@ Non-Markovian Open Quantum System Dynamics
    Spin Boson Model <spin_boson_model>
 
 
+The single impurity Anderson model, run with every method pyTTN provides for it - a discretised
+lead propagated in Hilbert space (as a star and as a chain) or in Liouville space, and a lead
+represented by a fitted correlation function through the fermionic HEOM and pseudomode methods.
+
+.. toctree::
+   :maxdepth: 1
+
+   oqs_siam_all_methods
+
 
 +++++++++++++++++++++++++
 Using the Multiset Ansatz
@@ -49,3 +58,6 @@ Using the Multiset Ansatz
 
 .. toctree::
    :maxdepth: 1
+
+   multiset_holstein_1d
+   multiset_holstein_2d

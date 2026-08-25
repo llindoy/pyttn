@@ -2,6 +2,10 @@
 requires = [
     "setuptools>=42",
     "pybind11>=2.10.0",
+    # setup.py probes `import ninja` to select the Ninja generator; under PEP 517
+    # build isolation that import fails unless ninja is a build requirement, so
+    # without this every build silently falls back to Unix Makefiles.
+    "ninja",
 ]
 build-backend="setuptools.build_meta"
 
@@ -18,7 +22,7 @@ keywords = [
     "pseudomode"
 ]
 
-version="0.0.1"
+version="0.1.0"
 readme="README.md"
 license = "Apache-2.0"
 license-files=["LICENSE"]
@@ -57,7 +61,8 @@ docs = [
     "jupyter-sphinx >= 0.5.3",
     "reno >= 4.0.0",
     "sphinx-autodoc-typehints >= 2.0.0",
-    "pydata-sphinx-theme"
+    "pydata-sphinx-theme",
+    "sphinx-design >= 0.7.0"
 ]
 notebook = [
     "notebook >= 7.1.0",

@@ -20,6 +20,14 @@ Open Quantum System Dynamics
 
    pyttn.oqs
 
+Running Simulations
+-------------------
+
+.. toctree::
+   :maxdepth: 3
+
+   pyttn.simulation
+
 Utilities
 ---------
 
