@@ -626,11 +626,27 @@ public:
         template <typename T>
         static inline void assign(const T *src, size_type n, T *dest, T beta = T(0))
         {
-            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::addition_assign_array<<<dg, db, 0, hCuda()>>>(src, n, dest);
+            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend assign operation failed.  The cuda environment has not yet been initialised.");
+            // Matches the blas backend's semantics: beta == 0 overwrites dest,
+            // otherwise dest = beta*dest + src.  The previous implementation
+            // launched addition_assign_array unconditionally (dest += src,
+            // beta ignored), silently accumulating into stale destination
+            // memory whenever dest was not already zero-filled.
+            if (beta == T(0))
+            {
+                CALL_AND_RETHROW(copy(src, n, dest));
+            }
+            else
+            {
+                if (beta != T(1))
+                {
+                    CALL_AND_RETHROW(scal(static_cast<int_type>(n), beta, dest, 1));
+                }
+                size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
+                dim3 dg((n + nthreads - 1) / nthreads);
+                dim3 db(nthreads);
+                cuda_kernels::addition_assign_array<<<dg, db, 0, hCuda()>>>(src, n, dest);
+            }
         }
 
         template <typename T>

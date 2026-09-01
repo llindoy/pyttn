@@ -364,6 +364,16 @@ namespace utils
                             // perform partial arnoldi step
                             CALL_AND_HANDLE(ended_early = m_arnoldi.partial_krylov_step(x, 0, scalefactor, istart, iend, false, std::forward<Args>(args)...), "Failed to construct the krylov subspace using a arnoldi iteration");
 
+                            // An overflowed formation aborts with whatever prefix of H was
+                            // already written -- including the very entry that tripped the
+                            // overflow when it fires at the first step.  Those numbers are
+                            // meaningless (and, with hk1k never written, present themselves
+                            // as converged), so report NO eigenvalues rather than garbage.
+                            if (m_arnoldi.overflowed())
+                            {
+                                return 0;
+                            }
+
                             if (iend > 1)
                             {
                                 if (ended_early)
@@ -379,7 +389,13 @@ namespace utils
                                 size_type eigindex = eigorder[eigenvalues_evaluated - 1];
 
                                 // and compute the associated residue
-                                m_residues(iter) = m_arnoldi.hk1k() * std::abs(m_rvecs(m_vals.size() - 1, eigindex));
+                                // The residue must be stored at the row the convergence test
+                                // below reads (eigindex); writing at linear index `iter` put it
+                                // in row 0, so for eigindex != 0 the test read a zero-filled
+                                // entry and declared instant convergence -- making the returned
+                                // eigenvalues depend on the (backend-specific) random start
+                                // vector rather than on the operator.
+                                m_residues(eigindex, iter) = m_arnoldi.hk1k() * std::abs(m_rvecs(m_vals.size() - 1, eigindex));
 
                                 if (m_residues(eigindex, iter) < m_eps || m_residues(eigindex, iter) < m_rel_eps * std::abs((m_invert_mode ? real_type(1.0) / m_vals(eigindex, eigindex) : m_vals(eigindex, eigindex))))
                                 {

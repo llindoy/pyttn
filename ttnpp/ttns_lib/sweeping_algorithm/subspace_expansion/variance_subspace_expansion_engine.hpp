@@ -149,6 +149,15 @@ namespace ttns
         bool &energy_variance_expansion_enabled() { return m_ss_expand.energy_variance_expansion_enabled(); }
         const bool &energy_variance_expansion_enabled() const { return m_ss_expand.energy_variance_expansion_enabled(); }
 
+        bool &adaptive_spawn_rank() { return m_ss_expand.adaptive_spawn_rank(); }
+        const bool &adaptive_spawn_rank() const { return m_ss_expand.adaptive_spawn_rank(); }
+
+        size_type &max_spawn_growth_rounds() { return m_ss_expand.max_spawn_growth_rounds(); }
+        const size_type &max_spawn_growth_rounds() const { return m_ss_expand.max_spawn_growth_rounds(); }
+
+        size_type &max_spawn_krylov_dim() { return m_ss_expand.max_spawn_krylov_dim(); }
+        const size_type &max_spawn_krylov_dim() const { return m_ss_expand.max_spawn_krylov_dim(); }
+
         real_type &spawning_threshold() { return m_ss_expand.spawning_threshold(); }
         const real_type &spawning_threshold() const { return m_ss_expand.spawning_threshold(); }
 

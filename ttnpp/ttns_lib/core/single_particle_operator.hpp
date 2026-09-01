@@ -710,6 +710,7 @@ namespace ttns
                 ms_sop_env_slice<T, backend> hslice(hspf, row, ci);
                 CALL_AND_HANDLE(evaluate_branch_setup(cinf()[row][ci], B(row), A(col), buffer, hslice, compute_identity, update_all, ti),
                                 "Failed to set up the single particle operator evaluation for a multiset block.");
+
             });
 
             const size_type chunk = items.empty() ? size_type(1) : std::max<size_type>(size_type(1), size_type(items.size()) / ngroups);

@@ -64,6 +64,8 @@ namespace ttns
         linalg::vector<size_type> m_inds;
         linalg::vector<size_type> m_cis;
         linalg::vector<T> m_coeffs;
+        std::vector<real_type> m_src_amp;
+        std::vector<uint8_t> m_src_r_valid;
         triad_type m_2s_1;
         std::vector<linalg::tensor<T, 3, backend>> m_2s_2;
 
@@ -89,6 +91,16 @@ namespace ttns
         bool m_only_apply_when_no_unoccupied = false;
         bool m_eval_but_dont_apply = false;
         bool m_energy_variance_expansion_enabled = true;
+        // Growth of the eigenpair request while the variance spectrum is unresolved
+        // below the spawning threshold - see solve_variance_eigenpairs().
+        bool m_adaptive_spawn_rank = true;
+        // A round at most doubles the request, so this bounds the request at
+        // 2^m_max_spawn_growth_rounds times the configured value.
+        size_type m_max_spawn_growth_rounds = 6;
+        // User-fixed ceiling on the krylov subspace enlargement performed by the
+        // growth loop in solve_variance_eigenpairs() - it bounds only that loop's
+        // enlargement, not the configured base krylov dimension.
+        size_type m_max_spawn_krylov_dim = 64;
         size_type m_set_var_nthreads = 1;
         // Term (Hamiltonian sum) axis budget - see set_expansion_nthreads().
         size_type m_opsum_nthreads = 1;
@@ -309,6 +321,9 @@ namespace ttns
                 worker.m_only_apply_when_no_unoccupied = m_only_apply_when_no_unoccupied;
                 worker.m_eval_but_dont_apply = m_eval_but_dont_apply;
                 worker.m_energy_variance_expansion_enabled = m_energy_variance_expansion_enabled;
+                worker.m_adaptive_spawn_rank = m_adaptive_spawn_rank;
+                worker.m_max_spawn_growth_rounds = m_max_spawn_growth_rounds;
+                worker.m_max_spawn_krylov_dim = m_max_spawn_krylov_dim;
                 worker.m_trunc_mode = m_trunc_mode;
             }
         }
@@ -332,6 +347,22 @@ namespace ttns
 
                 const auto *selection = A1.nset() == 0 ? nullptr : A1()[0].active_selection();
                 real_type total_norm = get_total_norm(pops, selection);
+                // Per-set scalar amplitudes and bond-matrix validity for the two-site
+                // variance construction: a set whose decomposition did not run this sweep
+                // (a frozen set under an action selection) has a stale bond matrix, so the
+                // construction falls back to its scalar amplitude instead - a frozen slice
+                // is static, so its weight is exact even though its current bond structure
+                // is unavailable.
+                m_src_amp.resize(A1.nset());
+                m_src_r_valid.assign(A1.nset(), 1);
+                for (size_type ws = 0; ws < A1.nset(); ++ws)
+                {
+                    m_src_amp[ws] = std::sqrt(twosite::sum_of_squares(pops[ws]));
+                    if (selection != nullptr && !selection->output_active(ws))
+                    {
+                        m_src_r_valid[ws] = 0;
+                    }
+                }
                 const size_type nactive = selection ? selection->active_output_count() : A1.nset();
                 size_type nworkers = std::min(m_set_var_nthreads, nactive);
 #ifdef PYTTN_BUILD_CUDA
@@ -348,6 +379,8 @@ namespace ttns
                     {
                         m_worker_expansions[i]->m_onesite_expansions = 0;
                         m_worker_expansions[i]->m_twosite_expansions = 0;
+                        m_worker_expansions[i]->m_src_amp = m_src_amp;
+                        m_worker_expansions[i]->m_src_r_valid = m_src_r_valid;
                     }
                     ASSERT(m_worker_eigensolvers.size() >= nworkers && m_worker_buffers.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
                     m_expanded_sets.assign(A1.nset(), 0);
@@ -357,7 +390,7 @@ namespace ttns
                     dispatch_work_items<backend>(nactive, nworkers, 0, [&](size_type active_index, size_type tid)
                     {
                         const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        m_expansion_plans[alpha] = m_worker_expansions[tid]->decide_down_one_set(alpha, A1, A2, mode, pops[alpha], h, hinf_node, op, m_set_rngs[alpha], m_worker_eigensolvers[tid], m_worker_buffers[tid], svd_scale, total_norm);
+                        m_expansion_plans[alpha] = m_worker_expansions[tid]->decide_down_one_set(alpha, A1, A2, mode, pops[alpha], r, h, hinf_node, op, m_set_rngs[alpha], m_worker_eigensolvers[tid], m_worker_buffers[tid], svd_scale, total_norm);
                     });
                     for (size_type i = 0; i < nworkers; ++i)
                     {
@@ -379,7 +412,7 @@ namespace ttns
                     for (size_type active_index = 0; active_index < nactive; ++active_index)
                     {
                         const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        CALL_AND_HANDLE(subspace_expanded = down_one_set(alpha, A1, A2, mode, r[alpha], pops[alpha], h, hinf_node, op, m_set_rngs[alpha], eigensolver, buf, svd_scale, total_norm) || subspace_expanded,
+                        CALL_AND_HANDLE(subspace_expanded = down_one_set(alpha, A1, A2, mode, r, pops[alpha], h, hinf_node, op, m_set_rngs[alpha], eigensolver, buf, svd_scale, total_norm) || subspace_expanded,
                                         "Failed to perform subspace expansion for one set index.");
                     }
                 }
@@ -407,6 +440,22 @@ namespace ttns
 
                 const auto *selection = A1.nset() == 0 ? nullptr : A1()[0].active_selection();
                 real_type total_norm = get_total_norm(pops, selection);
+                // Per-set scalar amplitudes and bond-matrix validity for the two-site
+                // variance construction: a set whose decomposition did not run this sweep
+                // (a frozen set under an action selection) has a stale bond matrix, so the
+                // construction falls back to its scalar amplitude instead - a frozen slice
+                // is static, so its weight is exact even though its current bond structure
+                // is unavailable.
+                m_src_amp.resize(A1.nset());
+                m_src_r_valid.assign(A1.nset(), 1);
+                for (size_type ws = 0; ws < A1.nset(); ++ws)
+                {
+                    m_src_amp[ws] = std::sqrt(twosite::sum_of_squares(pops[ws]));
+                    if (selection != nullptr && !selection->output_active(ws))
+                    {
+                        m_src_r_valid[ws] = 0;
+                    }
+                }
                 const size_type nactive = selection ? selection->active_output_count() : A1.nset();
                 size_type nworkers = std::min(m_set_var_nthreads, nactive);
 #ifdef PYTTN_BUILD_CUDA
@@ -423,6 +472,8 @@ namespace ttns
                     {
                         m_worker_expansions[i]->m_onesite_expansions = 0;
                         m_worker_expansions[i]->m_twosite_expansions = 0;
+                        m_worker_expansions[i]->m_src_amp = m_src_amp;
+                        m_worker_expansions[i]->m_src_r_valid = m_src_r_valid;
                     }
                     ASSERT(m_worker_eigensolvers.size() >= nworkers && m_worker_buffers.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
                     m_expanded_sets.assign(A1.nset(), 0);
@@ -431,7 +482,7 @@ namespace ttns
                     dispatch_work_items<backend>(nactive, nworkers, 0, [&](size_type active_index, size_type tid)
                     {
                         const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        m_expansion_plans[alpha] = m_worker_expansions[tid]->decide_up_one_set(alpha, A1, A2, mode, pops[alpha], h, hinf_node, op, m_set_rngs[alpha], m_worker_eigensolvers[tid], m_worker_buffers[tid], svd_scale, total_norm);
+                        m_expansion_plans[alpha] = m_worker_expansions[tid]->decide_up_one_set(alpha, A1, A2, mode, pops[alpha], r, h, hinf_node, op, m_set_rngs[alpha], m_worker_eigensolvers[tid], m_worker_buffers[tid], svd_scale, total_norm);
                     });
                     for (size_type i = 0; i < nworkers; ++i)
                     {
@@ -454,7 +505,7 @@ namespace ttns
                     for (size_type active_index = 0; active_index < nactive; ++active_index)
                     {
                         const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        CALL_AND_HANDLE(subspace_expanded = up_one_set(alpha, A1, A2, mode, r[alpha], pops[alpha], h, hinf_node, op, m_set_rngs[alpha], eigensolver, buf, svd_scale, total_norm) || subspace_expanded,
+                        CALL_AND_HANDLE(subspace_expanded = up_one_set(alpha, A1, A2, mode, r, pops[alpha], h, hinf_node, op, m_set_rngs[alpha], eigensolver, buf, svd_scale, total_norm) || subspace_expanded,
                                         "Failed to perform subspace expansion for one set index.");
                     }
                 }
@@ -479,6 +530,15 @@ namespace ttns
 
         bool &energy_variance_expansion_enabled() { return m_energy_variance_expansion_enabled; }
         const bool &energy_variance_expansion_enabled() const { return m_energy_variance_expansion_enabled; }
+
+        bool &adaptive_spawn_rank() { return m_adaptive_spawn_rank; }
+        const bool &adaptive_spawn_rank() const { return m_adaptive_spawn_rank; }
+
+        size_type &max_spawn_growth_rounds() { return m_max_spawn_growth_rounds; }
+        const size_type &max_spawn_growth_rounds() const { return m_max_spawn_growth_rounds; }
+
+        size_type &max_spawn_krylov_dim() { return m_max_spawn_krylov_dim; }
+        const size_type &max_spawn_krylov_dim() const { return m_max_spawn_krylov_dim; }
 
         real_type &unoccupied_threshold() { return m_unoccupied_threshold; }
         const real_type &unoccupied_threshold() const { return m_unoccupied_threshold; }
@@ -512,6 +572,114 @@ namespace ttns
             m_allocated_neigenvalues = req;
         }
 
+        // A request that every computed direction survives leaves the variance spectrum
+        // unresolved below the spawning threshold, so the survivor count is a floor set
+        // by the request rather than a property of the operator.  Returns the enlarged
+        // request, or 0 when the request must not grow any further.
+        size_type grown_eigenpair_request(size_type request, size_type nadd, size_type neigs_evaluated, size_type max_request, size_type round) const
+        {
+            if (!m_adaptive_spawn_rank || round >= m_max_spawn_growth_rounds)
+            {
+                return 0;
+            }
+            if (neigs_evaluated == 0 || nadd != neigs_evaluated || request >= max_request)
+            {
+                return 0;
+            }
+            size_type grown = request + (request < 2 ? 2 : request);
+            return grown > max_request ? max_request : grown;
+        }
+
+        // Compute the dominant eigenpairs of the two site variance operator into vecs,
+        // growing the request while every computed direction survives the spawning
+        // threshold.  Returns the survivor count before the max_add clamp.  The first
+        // solve is exactly the solve the fixed request performs, so a spectrum that is
+        // already resolved below the threshold never enters the growth loop.
+        template <typename IntegType, typename BufType>
+        size_type solve_variance_eigenpairs(mat_type &vecs, size_type neigs_request, size_type max_add, bool mconjm, size_type nterms, IntegType &eigensolver, BufType &buf, real_type local_svd_scale)
+        {
+            const size_type solver_dim = eigensolver.dim();
+            const size_type initial_krylov_dim = eigensolver.krylov_dim();
+            // The solver cannot return more eigenpairs than the dimension of the vectors
+            // it acts on, and more than max_add of them could never be applied.
+            const size_type max_request = m_rvec.size() < max_add ? m_rvec.size() : max_add;
+            if (neigs_request > initial_krylov_dim)
+            {
+                neigs_request = initial_krylov_dim;
+            }
+
+            size_type nadd = 0;
+            for (size_type round = 0;; ++round)
+            {
+                ensure_eigenpair_capacity(neigs_request);
+                eigensolver.neigs() = neigs_request;
+                CALL_AND_HANDLE(vecs.resize(neigs_request, m_rvec.size()), "Failed to resize eigenvector array.");
+                // Only row 0 seeds the krylov subspace (see
+                // arnoldi_iteration::partial_krylov_step) - the remaining rows are pure
+                // outputs, so a grown solve restarts from the same trial vector rather
+                // than warm starting from the previous ritz vectors.
+                for (size_type i = 0; i < neigs_request; ++i)
+                {
+                    CALL_AND_HANDLE(vecs[i] = m_rvec, "Failed to copy rvec.");
+                }
+
+                size_type neigs_evaluated = 0;
+                CALL_AND_HANDLE(neigs_evaluated = eigensolver(vecs, m_S, m_twosite, m_coeffs, m_2s_1, m_2s_2, nterms, m_trvec, m_trvec2, buf.temp[0], buf.temp2[0], mconjm), "Failed to compute sparse svd.");
+                if (neigs_evaluated > m_S.shape(0))
+                {
+                    neigs_evaluated = m_S.shape(0);
+                }
+                nadd = twosite::count_truncation_survivors(m_S, neigs_evaluated, m_trunc_mode, local_svd_scale, m_spawning_threshold);
+
+                size_type grown = grown_eigenpair_request(neigs_request, nadd, neigs_evaluated, max_request, round);
+                if (grown == 0)
+                {
+                    break;
+                }
+
+                // The krylov subspace must hold at least as many vectors as eigenpairs
+                // requested; a couple of extra keep the smallest requested ritz value
+                // meaningful.  The subspace is only ever enlarged here.
+                size_type krylov_dim = grown + 2;
+                if (krylov_dim > m_rvec.size())
+                {
+                    krylov_dim = m_rvec.size();
+                }
+                // The user-fixed ceiling bounds only this growth loop's enlargement; it
+                // must never push the subspace below the configured base krylov dim.
+                if (krylov_dim > m_max_spawn_krylov_dim)
+                {
+                    krylov_dim = m_max_spawn_krylov_dim;
+                }
+                if (krylov_dim < eigensolver.krylov_dim())
+                {
+                    krylov_dim = eigensolver.krylov_dim();
+                }
+                if (grown > krylov_dim)
+                {
+                    grown = krylov_dim;
+                }
+                if (grown <= neigs_request)
+                {
+                    break;
+                }
+                if (krylov_dim != eigensolver.krylov_dim())
+                {
+                    CALL_AND_HANDLE(eigensolver.resize(krylov_dim, solver_dim), "Failed to enlarge the subspace eigensolver krylov subspace.");
+                }
+                neigs_request = grown;
+            }
+
+            // The enlargement lasts only for the growth loop - every bond must see the
+            // configured krylov dimension so that its result never depends on what an
+            // earlier bond requested.
+            if (eigensolver.krylov_dim() != initial_krylov_dim)
+            {
+                CALL_AND_HANDLE(eigensolver.resize(initial_krylov_dim, solver_dim), "Failed to restore the subspace eigensolver krylov subspace.");
+            }
+            return nadd;
+        }
+
     public:
 
         size_type &maximum_bond_dimension() { return m_max_dim; }
@@ -525,7 +693,7 @@ namespace ttns
 
     protected:
         template <typename IntegType, typename BufType>
-        set_expansion_plan decide_down_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, const dmat_type &pops, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
+        set_expansion_plan decide_down_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, const dmat_type &pops, const bond_matrix_type &rset, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
         {
             set_expansion_plan plan;
             bool unoccupied_spawning = m_unoccupied_threshold > 0;
@@ -555,7 +723,10 @@ namespace ttns
             size_type n_unocc;
             CALL_AND_HANDLE(n_unocc = get_nunoccupied(pops, total_norm), "Failed determine the number of unoccupied vectors");
 
-            real_type local_svd_scale = (svd_scale / total_norm) * std::sqrt(get_set_weight(pops, total_norm));
+            // The constructed variance terms now carry each source slice's amplitude
+            // through its bond matrix (see construct_two_site_energy_terms_lower), so the
+            // criterion scale normalises by the total norm only - no per-set weight here.
+            real_type local_svd_scale = svd_scale / total_norm;
             if (m_only_apply_when_no_unoccupied && n_unocc >= m_minimum_unoccupied)
             {
                 return plan;
@@ -590,33 +761,16 @@ namespace ttns
 
                     ms_twosite::set_indices(hinf_node(), alpha, include_cross_set_coupling, m_inds, m_cis, m_coeffs, op, selection);
 
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, buf.HA, buf.temp, m_inds, m_cis, twosite_workers(buf), true, selection),
+                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, buf.HA, buf.temp, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, selection),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
                     CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, m_cis, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
 
                     CALL_AND_HANDLE(A2(alpha).generate_random_orthogonal(mode, buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
 
-                    size_type neigs_request = request_neigenvalues(alpha);
-                    if (neigs_request > eigensolver.krylov_dim()) { neigs_request = eigensolver.krylov_dim(); }
-                    ensure_eigenpair_capacity(neigs_request);
-                    eigensolver.neigs() = neigs_request;
-                    CALL_AND_HANDLE(m_V.resize(neigs_request, m_rvec.size()), "Failed to resize m_U array.");
-                    for (size_type i = 0; i < neigs_request; ++i)
-                    {
-                        CALL_AND_HANDLE(m_V[i] = m_rvec, "Failed to copy rvec.");
-                    }
-
                     bool mconjm = true;
-                    size_type neigs_evaluated = 0;
-                    CALL_AND_HANDLE(neigs_evaluated = eigensolver(m_V, m_S, m_twosite, m_coeffs, m_2s_1, m_2s_2, nterms, m_trvec, m_trvec2, buf.temp[0], buf.temp2[0], mconjm), "Failed to compute sparse svd.");
-                    if (neigs_evaluated > m_S.shape(0))
-                    {
-                        neigs_evaluated = m_S.shape(0);
-                    }
+                    CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_V, request_neigenvalues(alpha), max_add, mconjm, nterms, eigensolver, buf, local_svd_scale), "Failed to compute the two site variance eigenpairs.");
                     CALL_AND_HANDLE(m_V = linalg::conj(m_V), "Failed to conjugate the right singular vectors.");
-
-                    nadd = twosite::count_truncation_survivors(m_S, neigs_evaluated, m_trunc_mode, local_svd_scale, m_spawning_threshold);
 
                     if (nadd > max_add)
                     {
@@ -651,6 +805,29 @@ namespace ttns
             return plan;
         }
 
+        // SPAWNDIAG: attribute each applied bond expansion to the mechanism that
+        // produced it.  plan.twosite_nadd comes from the energy-variance
+        // criterion; plan.unoccupied_add is the unoccupied top-up.  Enabled only
+        // when PYTTN_SPAWNDIAG is set, and only non-zero events are emitted, so
+        // this is inert in production and cheap in the loose-threshold regime
+        // where most bonds add nothing.  Diagnostic only - no behaviour change.
+        static inline bool spawndiag_enabled()
+        {
+            static const bool on = (std::getenv("PYTTN_SPAWNDIAG") != nullptr);
+            return on;
+        }
+
+        static inline void spawndiag_emit(const char *dir, size_type alpha, size_type mode,
+                                          size_type var_add, size_type unocc_add)
+        {
+            if (!spawndiag_enabled() || (var_add == 0 && unocc_add == 0))
+            {
+                return;
+            }
+            std::cout << "SPAWN " << dir << " set=" << alpha << " mode=" << mode
+                      << " var=" << var_add << " unocc=" << unocc_add << std::endl;
+        }
+
         template <typename BufType>
         bool apply_down_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, mat_type &r, env_node_type &h, const sop_node_type &hinf_node, linalg::random_engine<backend> &rng, BufType &buf, const set_expansion_plan &plan)
         {
@@ -658,6 +835,8 @@ namespace ttns
             {
                 return false;
             }
+            spawndiag_emit("down", alpha, mode, plan.twosite_ready ? plan.twosite_nadd : 0,
+                           plan.unoccupied_ready ? plan.unoccupied_add : 0);
             bool subspace_expanded = false;
             if (plan.twosite_ready)
             {
@@ -682,17 +861,19 @@ namespace ttns
             return subspace_expanded;
         }
 
+
+
         template <typename IntegType, typename BufType>
-        bool down_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, mat_type &r, const dmat_type &pops, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
+        bool down_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, bond_matrix_type &rset, const dmat_type &pops, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
         {
             set_expansion_plan plan;
-            CALL_AND_HANDLE(plan = decide_down_one_set(alpha, A1, A2, mode, pops, h, hinf_node, op, rng, eigensolver, buf, svd_scale, total_norm), "Failed to decide subspace expansion for one set index.");
+            CALL_AND_HANDLE(plan = decide_down_one_set(alpha, A1, A2, mode, pops, rset, h, hinf_node, op, rng, eigensolver, buf, svd_scale, total_norm), "Failed to decide subspace expansion for one set index.");
             bool subspace_expanded = false;
-            CALL_AND_HANDLE(subspace_expanded = apply_down_one_set(alpha, A1, A2, mode, r, h, hinf_node, rng, buf, plan), "Failed to apply subspace expansion for one set index.");
+            CALL_AND_HANDLE(subspace_expanded = apply_down_one_set(alpha, A1, A2, mode, rset[alpha], h, hinf_node, rng, buf, plan), "Failed to apply subspace expansion for one set index.");
             return subspace_expanded;
         }
         template <typename IntegType, typename BufType>
-        set_expansion_plan decide_up_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, const dmat_type &pops, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
+        set_expansion_plan decide_up_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, const dmat_type &pops, const bond_matrix_type &rset, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
         {
             set_expansion_plan plan;
             bool unoccupied_spawning = m_unoccupied_threshold > 0;
@@ -726,7 +907,10 @@ namespace ttns
             }
             plan.active = true;
 
-            real_type local_svd_scale = (svd_scale / total_norm) * std::sqrt(get_set_weight(pops, total_norm));
+            // The constructed variance terms now carry each source slice's amplitude
+            // through its bond matrix (see construct_two_site_energy_terms_lower), so the
+            // criterion scale normalises by the total norm only - no per-set weight here.
+            real_type local_svd_scale = svd_scale / total_norm;
 
             size_type max_add2 = max_dimension - A1(alpha).shape(1);
             max_add = max_add < max_add2 ? max_add : max_add2;
@@ -758,30 +942,13 @@ namespace ttns
 
                     CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, m_cis, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, buf.HA, buf.temp, m_inds, m_cis, twosite_workers(buf), true, selection),
+                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, buf.HA, buf.temp, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, selection),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
 
                     CALL_AND_HANDLE(A1(alpha).generate_random_orthogonal(A1.nmodes(), buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
-                    // revival warm-start (see the matching comment in the down path)
-                    size_type neigs_request = request_neigenvalues(alpha);
-                    if (neigs_request > eigensolver.krylov_dim()) { neigs_request = eigensolver.krylov_dim(); }
-                    ensure_eigenpair_capacity(neigs_request);
-                    eigensolver.neigs() = neigs_request;
-                    CALL_AND_HANDLE(m_U.resize(neigs_request, m_rvec.size()), "Failed to resize m_U array.");
-                    for (size_type i = 0; i < neigs_request; ++i)
-                    {
-                        CALL_AND_HANDLE(m_U[i] = m_rvec, "Failed to copy rvec into U");
-                    }
 
                     bool mconjm = false;
-                    size_type neigs_evaluated = 0;
-                    CALL_AND_HANDLE(neigs_evaluated = eigensolver(m_U, m_S, m_twosite, m_coeffs, m_2s_1, m_2s_2, nterms, m_trvec, m_trvec2, buf.temp[0], buf.temp2[0], mconjm), "Failed to compute sparse svd.");
-                    if (neigs_evaluated > m_S.shape(0))
-                    {
-                        neigs_evaluated = m_S.shape(0);
-                    }
-
-                    nadd = twosite::count_truncation_survivors(m_S, neigs_evaluated, m_trunc_mode, local_svd_scale, m_spawning_threshold);
+                    CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_U, request_neigenvalues(alpha), max_add, mconjm, nterms, eigensolver, buf, local_svd_scale), "Failed to compute the two site variance eigenpairs.");
 
                     if (nadd > max_add)
                     {
@@ -824,6 +991,8 @@ namespace ttns
             {
                 return false;
             }
+            spawndiag_emit("up", alpha, mode, plan.twosite_ready ? plan.twosite_nadd : 0,
+                           plan.unoccupied_ready ? plan.unoccupied_add : 0);
             bool subspace_expanded = false;
             if (plan.twosite_ready)
             {
@@ -849,12 +1018,12 @@ namespace ttns
         }
 
         template <typename IntegType, typename BufType>
-        bool up_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, mat_type &r, const dmat_type &pops, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
+        bool up_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, bond_matrix_type &rset, const dmat_type &pops, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
         {
             set_expansion_plan plan;
-            CALL_AND_HANDLE(plan = decide_up_one_set(alpha, A1, A2, mode, pops, h, hinf_node, op, rng, eigensolver, buf, svd_scale, total_norm), "Failed to decide subspace expansion for one set index.");
+            CALL_AND_HANDLE(plan = decide_up_one_set(alpha, A1, A2, mode, pops, rset, h, hinf_node, op, rng, eigensolver, buf, svd_scale, total_norm), "Failed to decide subspace expansion for one set index.");
             bool subspace_expanded = false;
-            CALL_AND_HANDLE(subspace_expanded = apply_up_one_set(alpha, A1, A2, mode, r, h, hinf_node, rng, buf, plan), "Failed to apply subspace expansion for one set index.");
+            CALL_AND_HANDLE(subspace_expanded = apply_up_one_set(alpha, A1, A2, mode, rset[alpha], h, hinf_node, rng, buf, plan), "Failed to apply subspace expansion for one set index.");
             return subspace_expanded;
         }
 

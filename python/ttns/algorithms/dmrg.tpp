@@ -119,6 +119,9 @@ void init_dmrg_adaptive_generic(py::module &m, const std::string &label)
     BIND_RW_PROPERTY(cls, admrg, size_type, minimum_unoccupied, "The minimum number of unoccupied variables required at each subspace expansion step.  If fewer are detected, additional vectors will be added to reach this limit.");
     BIND_RW_PROPERTY(cls, admrg, size_type, maximum_bond_dimension, "The maximum bond dimension we can expand to through a subspace expansion step.");
     BIND_RW_PROPERTY(cls, admrg, orthogonality::truncation_mode, truncation_mode, "The convention used for the subspace-expansion spawning criteria: truncation_mode.singular_values_truncation (the default) compares c*sqrt(lambda_s) against spawning_threshold/unoccupied_threshold; truncation_mode.weight_truncation compares c^2*lambda_s directly.");
+    BIND_RW_PROPERTY(cls, admrg, bool, adaptive_spawn_rank, "Whether the two-site energy-variance eigenpair request grows automatically while every computed direction survives the spawning threshold (default: True).");
+    BIND_RW_PROPERTY(cls, admrg, size_type, max_spawn_growth_rounds, "The maximum number of growth rounds performed by the adaptive spawn-rank loop; a round at most doubles the request, so this bounds the request at 2^max_spawn_growth_rounds times the configured value.");
+    BIND_RW_PROPERTY(cls, admrg, size_type, max_spawn_krylov_dim, "User-fixed ceiling on the krylov subspace dimension the adaptive spawn-rank growth loop may enlarge to. This bounds only that loop's enlargement, not the configured base krylov dimension.");
 
     bind_dtype<T>(cls);
     bind_copyable(cls);
@@ -206,6 +209,9 @@ void init_shift_invert_dmrg_adaptive(py::module &m, const std::string &label)
     BIND_RW_PROPERTY(cls, sidmrg, real_type, unoccupied_threshold, "The variable used to determine whether or not to spawn a new basis vector based on the variables being occupied.");
     BIND_RW_PROPERTY(cls, sidmrg, real_type, subspace_weighting_factor, "A coefficient used to weight the importance of the second order contributions.");
     BIND_RW_PROPERTY(cls, sidmrg, size_type, minimum_unoccupied, "The minimum number of unoccupied functions to be included following the subspace expansion.");
+    BIND_RW_PROPERTY(cls, sidmrg, bool, adaptive_spawn_rank, "Whether the two-site energy-variance eigenpair request grows automatically while every computed direction survives the spawning threshold (default: True).");
+    BIND_RW_PROPERTY(cls, sidmrg, size_type, max_spawn_growth_rounds, "The maximum number of growth rounds performed by the adaptive spawn-rank loop; a round at most doubles the request, so this bounds the request at 2^max_spawn_growth_rounds times the configured value.");
+    BIND_RW_PROPERTY(cls, sidmrg, size_type, max_spawn_krylov_dim, "User-fixed ceiling on the krylov subspace dimension the adaptive spawn-rank growth loop may enlarge to. This bounds only that loop's enlargement, not the configured base krylov dimension.");
 
     bind_dtype<T>(cls);
     bind_copyable(cls);

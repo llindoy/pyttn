@@ -98,35 +98,35 @@ namespace ttns
 
         size_type &slice_index() { return m_slice_index; }
         const size_type &slice_index() const { return m_slice_index; }
-        size_type max_dim(size_type n) const { return base_type::m_obj.max_dim(n); }
+        size_type max_dim(size_type n) const { return obj().max_dim(n); }
 
         bool is_leaf() const
         {
-            return base_type::m_obj.is_leaf();
+            return obj().is_leaf();
         }
 
         size_type leaf_index() const
         {
-            return base_type::m_obj.leaf_index();
+            return obj().leaf_index();
         }
 
-        size_type maxhrank(bool use_capacity = false) const { return base_type::m_obj.maxhrank(use_capacity); }
-        size_type maxsize() const { return base_type::m_obj.maxsize(); }
-        size_type nmodes() const { return base_type::m_obj.nmodes(); }
+        size_type maxhrank(bool use_capacity = false) const { return obj().maxhrank(use_capacity); }
+        size_type maxsize() const { return obj().maxsize(); }
+        size_type nmodes() const { return obj().nmodes(); }
 
-        // tree-navigation  
-        bool is_root() const { return base_type::m_obj.is_root(); }
-        size_type size() const { return base_type::m_obj.size(); }
-        size_type id() const { return base_type::m_obj.id(); }
-        size_type child_id() const { return base_type::m_obj.child_id(); }
+        // tree-navigation
+        bool is_root() const { return obj().is_root(); }
+        size_type size() const { return obj().size(); }
+        size_type id() const { return obj().id(); }
+        size_type child_id() const { return obj().child_id(); }
 
-        node_type parent() const { return node_type(base_type::m_obj.parent(), m_slice_index); }
+        node_type parent() const { return node_type(obj().parent(), m_slice_index); }
 
         template <typename U>
         inline node_type operator[](U &&ind) { return node_type(base_type::m_obj[ind], m_slice_index); }
 
         template <typename U>
-        inline const multiset_ttn_node_slice<T, backend, true> operator[](U &&ind) const { return multiset_ttn_node_slice<T, backend, true>(base_type::m_obj[ind], m_slice_index); }
+        inline const multiset_ttn_node_slice<T, backend, true> operator[](U &&ind) const { return multiset_ttn_node_slice<T, backend, true>(obj()[ind], m_slice_index); }
 
         const_node_data dataview(size_type) const { return base_type::get_node_data_slice(m_slice_index); }
         node_data dataview(size_type) { return base_type::get_node_data_slice(m_slice_index); }
@@ -260,8 +260,8 @@ namespace ttns
         }
 
         size_type nset() const { return 1; }
-        size_type size() const { return base_type::m_obj.size(); }
-        size_type nmodes() const { return base_type::m_obj.nmodes(); }
+        size_type size() const { return obj().size(); }
+        size_type nmodes() const { return obj().nmodes(); }
 
         // a slice is a non-owning view into an already-allocated ms_ttn, so - unlike a plain ttn's
         // own clear() (which deallocates the whole tree) - the only sensible equivalent here is to
@@ -282,23 +282,23 @@ namespace ttns
         inline slice_ref operator[](U &&ind) { return slice_ref(base_type::m_obj[ind], m_slice_index); }
 
         template <typename U>
-        inline const_slice_ref operator[](U &&ind) const { return const_slice_ref(base_type::m_obj[ind], m_slice_index); }
+        inline const_slice_ref operator[](U &&ind) const { return const_slice_ref(obj()[ind], m_slice_index); }
 
-        bool is_orthogonalised() const { return base_type::m_obj.is_orthogonalised(); }
-        bool is_orthogonalised_at_root() const { return base_type::m_obj.is_orthogonalised_at_root(); }
-        bool has_orthogonality_centre() const { return base_type::m_obj.has_orthogonality_centre(); }
-        size_type orthogonality_centre() const { return base_type::m_obj.orthogonality_centre(); }
+        bool is_orthogonalised() const { return obj().is_orthogonalised(); }
+        bool is_orthogonalised_at_root() const { return obj().is_orthogonalised_at_root(); }
+        bool has_orthogonality_centre() const { return obj().has_orthogonality_centre(); }
+        size_type orthogonality_centre() const { return obj().orthogonality_centre(); }
 
         template <typename ancestor_index>
         void ancestor_indexing(const size_type &ind, ancestor_index &inds) const
         {
-            CALL_AND_RETHROW(base_type::m_obj.ancestor_indexing(ind, inds));
+            CALL_AND_RETHROW(obj().ancestor_indexing(ind, inds));
         }
 
         template <typename mode_type, typename ancestor_index>
         void ancestor_indexing_leaf(const mode_type &li, ancestor_index &inds) const
         {
-            CALL_AND_RETHROW(base_type::m_obj.ancestor_indexing_leaf(li, inds));
+            CALL_AND_RETHROW(obj().ancestor_indexing_leaf(li, inds));
         }
 
     protected:

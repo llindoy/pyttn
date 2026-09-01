@@ -29,6 +29,24 @@ namespace linalg
     template <typename T>
     struct generate_norm_vec;
 
+    // curand's normal generators produce Box-Muller pairs and REJECT odd
+    // counts (CURAND_STATUS_LENGTH_NOT_MULTIPLE), so a real array of odd
+    // length cannot be filled directly -- the case real-valued ttns hit
+    // whenever a padding vector's length n1*n3 is odd.  The odd tail is
+    // handled by generating one extra pair into a persistent device scratch
+    // and copying a single value across; the RAW draw count (n+1 for odd n)
+    // is returned so sequence-offset accounting stays exact.
+    template <typename R>
+    inline R *odd_tail_scratch()
+    {
+        static R *scratch = nullptr;
+        if (scratch == nullptr)
+        {
+            cuda_safe_call(cudaMalloc(reinterpret_cast<void **>(&scratch), 2 * sizeof(R)));
+        }
+        return scratch;
+    }
+
     template <>
     struct generate_norm_vec<float>
     {
@@ -36,9 +54,21 @@ namespace linalg
         {
             float mean = 0;
             float stdev = 1;
-            curand_safe_call(curandGenerateNormal(gen, buffer, n, mean, stdev));
+            if (n % 2 == 0)
+            {
+                curand_safe_call(curandGenerateNormal(gen, buffer, n, mean, stdev));
+                cuda_backend::synchronise();
+                return n;
+            }
+            if (n > 1)
+            {
+                curand_safe_call(curandGenerateNormal(gen, buffer, n - 1, mean, stdev));
+            }
+            float *scratch = odd_tail_scratch<float>();
+            curand_safe_call(curandGenerateNormal(gen, scratch, 2, mean, stdev));
+            cuda_safe_call(cudaMemcpy(buffer + (n - 1), scratch, sizeof(float), cudaMemcpyDeviceToDevice));
             cuda_backend::synchronise();
-            return n;
+            return n + 1;
         }
     };
 
@@ -49,9 +79,21 @@ namespace linalg
         {
             double mean = 0;
             double stdev = 1;
-            curand_safe_call(curandGenerateNormalDouble(gen, buffer, n, mean, stdev));
+            if (n % 2 == 0)
+            {
+                curand_safe_call(curandGenerateNormalDouble(gen, buffer, n, mean, stdev));
+                cuda_backend::synchronise();
+                return n;
+            }
+            if (n > 1)
+            {
+                curand_safe_call(curandGenerateNormalDouble(gen, buffer, n - 1, mean, stdev));
+            }
+            double *scratch = odd_tail_scratch<double>();
+            curand_safe_call(curandGenerateNormalDouble(gen, scratch, 2, mean, stdev));
+            cuda_safe_call(cudaMemcpy(buffer + (n - 1), scratch, sizeof(double), cudaMemcpyDeviceToDevice));
             cuda_backend::synchronise();
-            return n;
+            return n + 1;
         }
     };
 
@@ -106,6 +148,7 @@ namespace linalg
             set_seed(o.seed());
             m_ngenerated = o.ngenerated();
             m_active = o.active();
+            restore_position();
         }
         random_engine(random_engine &&o)
         {
@@ -117,6 +160,7 @@ namespace linalg
             set_seed(o.seed());
             m_ngenerated = o.ngenerated();
             m_active = o.active();
+            restore_position();
 
             o.clear();
         }
@@ -132,6 +176,7 @@ namespace linalg
             set_seed(o.seed());
             m_ngenerated = o.ngenerated();
             m_active = o.active();
+            restore_position();
             return *this;
         }
         random_engine &operator=(random_engine &&o)
@@ -145,6 +190,7 @@ namespace linalg
             set_seed(o.seed());
             m_ngenerated = o.ngenerated();
             m_active = o.active();
+            restore_position();
 
             o.clear();
             return *this;
@@ -191,6 +237,20 @@ namespace linalg
             initialise();
             using T = typename traits<ArrType>::device_value_type;
             CALL_AND_HANDLE(m_ngenerated += generate_norm_vec<T>::generate(m_gen, array.buffer(), array.size()), "Failed to generate normal valued terms");
+        }
+
+
+        // Restore the generator's position in its sequence.  set_seed resets
+        // curand to the start of the stream, so a copied/moved engine must
+        // skip ahead by the number of raw values the source had already
+        // generated (m_ngenerated counts RAW draws: the complex fills return
+        // 2*n) or every copy silently restarts the "random" sequence.
+        void restore_position()
+        {
+            if (m_active && m_ngenerated != 0)
+            {
+                curand_safe_call(curandSetGeneratorOffset(m_gen, m_ngenerated));
+            }
         }
 
     protected:

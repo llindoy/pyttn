@@ -530,6 +530,26 @@ namespace ttns
                     CALL_AND_HANDLE(m_env.update_env_up(op, a, hspf), "Failed to update the environment tensor.");
                 }
 
+                // Rebuild the mean-field environments top-down as well, so that this
+                // function always hands over a COMPLETE environment.  m_env.initialise
+                // (triggered above on a generation change) allocates structure only and
+                // destroys all previously computed environment content; the sweep loops
+                // recompute each node's mean field only AFTER the subspace-expansion
+                // decision at that node (and skip frozen edges entirely), so any decide
+                // in the first step after a reinitialisation would otherwise project its
+                // cross-set driving through uninitialised mf/mf_id blocks - zeros on
+                // freshly mapped host pages, garbage on recycled device allocations -
+                // producing backend- and build-dependent spawning decisions.
+                for (auto z : zip(A, m_ham))
+                {
+                    const auto &a = std::get<0>(z);
+                    auto &hmf = std::get<1>(z);
+                    if (!a.is_root())
+                    {
+                        CALL_AND_HANDLE(m_env.update_env_down(op, a.parent(), hmf), "Failed to update the mean field environment tensor.");
+                    }
+                }
+
                 // shift the orthogonality centre down to the boundary of the frozen and unfrozen nodes
                 CALL_AND_HANDLE(shift_orthogonality_to_boundary(A, op), "Failed to shift the orthogonality centre to the frozen boundary.");
 

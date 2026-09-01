@@ -43,6 +43,10 @@ add_executable(adaptive_test.x  adaptive_test.cu
 
 )
 
+add_executable(svd_decomposition_test.x svd_decomposition_test.cu
+    ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu
+)
+
 add_executable(ttn_algebra_test.x  ttn_algebra_test.cu
     ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu
 
@@ -104,6 +108,19 @@ set_property(TARGET adaptive_test.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
 endif()
 
 install(TARGETS adaptive_test.x
+        DESTINATION ${CMAKE_SOURCE_DIR}/bin)
+
+target_include_directories(svd_decomposition_test.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp ${CEREAL_INCLUDE_DIRS}
+        $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
+set_target_properties(svd_decomposition_test.x PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
+target_include_directories(svd_decomposition_test.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
+target_link_libraries(svd_decomposition_test.x PUBLIC ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart)
+
+if(ipo)
+set_property(TARGET svd_decomposition_test.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
+endif()
+
+install(TARGETS svd_decomposition_test.x
         DESTINATION ${CMAKE_SOURCE_DIR}/bin)
 
 target_include_directories(ttn_algebra_test.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp   ${CEREAL_INCLUDE_DIRS}

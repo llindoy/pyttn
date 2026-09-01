@@ -719,7 +719,11 @@ namespace ttns
                         sv = sv * scale * scale;
                     }
                 }
-                if (!std::isnan(sv) && sv > threshold)
+                // isfinite rather than !isnan: an overflowed eigensolver can hand
+                // back +inf or absurd-but-finite magnitudes; neither is evidence of
+                // real variance.  Anything beyond a generous physical ceiling is
+                // treated as numerically meaningless rather than as a spawn signal.
+                if (std::isfinite(sv) && sv < real_type(1e50) && sv > threshold)
                 {
                     ++nadd;
                 }

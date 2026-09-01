@@ -92,7 +92,14 @@ namespace linalg
 
             if(w < W && h < iadd && d < D)
             {
-                dst[ (d*Hout + (h + H))*W+w] = src[ (d*H + h)*W + w];
+                // The padding buffer is candidate-major: row h holds one padding
+                // vector of length D*W, so the source index is (h*D + d)*W + w --
+                // matching the blas reference pad[(j*n1 + i)*n3 + k].  The previous
+                // (d*H + h)*W + w read scrambled slices of the candidate matrix
+                // (and used the old bond dimension H as a stride into a buffer
+                // whose layout does not involve H at all), silently appending
+                // garbage vectors on the cuda backend.
+                dst[ (d*Hout + (h + H))*W+w] = src[ (h*D + d)*W + w];
             }
         }
 
@@ -730,8 +737,8 @@ namespace linalg
             size_t sstr = TILE_DIM;
             size_t bskip = TILE_DIM * sstr;
             // see sdata_raw comment above re: extern __shared__ symbol sharing
-            extern __shared__ unsigned char local_buffer_raw[];
-            T5 *local_buffer = reinterpret_cast<T5 *>(local_buffer_raw);
+            extern __shared__ unsigned char sdata_raw[];
+            T5 *local_buffer = reinterpret_cast<T5 *>(sdata_raw);
             T3 *blocal = reinterpret_cast<T3 *>(local_buffer);
             decltype(T1() * T2()) *alocal = reinterpret_cast<decltype(T1() * T2()) *>(local_buffer + bskip);
 
@@ -824,8 +831,8 @@ namespace linalg
             size_t sstr = TILE_DIM + 1;
             size_t bskip = TILE_DIM * sstr;
             // see sdata_raw comment above re: extern __shared__ symbol sharing
-            extern __shared__ unsigned char local_buffer_raw[];
-            T5 *local_buffer = reinterpret_cast<T5 *>(local_buffer_raw);
+            extern __shared__ unsigned char sdata_raw[];
+            T5 *local_buffer = reinterpret_cast<T5 *>(sdata_raw);
             T3 *blocal = reinterpret_cast<T3 *>(local_buffer);
             decltype(T1() * T2()) *alocal = reinterpret_cast<decltype(T1() * T2()) *>(local_buffer + bskip);
 
@@ -912,8 +919,8 @@ namespace linalg
             size_t sstr = TILE_DIM;
             size_t askip = TILE_DIM * sstr;
             // see sdata_raw comment above re: extern __shared__ symbol sharing
-            extern __shared__ unsigned char local_buffer_raw[];
-            T5 *local_buffer = reinterpret_cast<T5 *>(local_buffer_raw);
+            extern __shared__ unsigned char sdata_raw[];
+            T5 *local_buffer = reinterpret_cast<T5 *>(sdata_raw);
             T2 *alocal = reinterpret_cast<T2 *>(local_buffer);
             decltype(T3() * T1()) *blocal = reinterpret_cast<decltype(T3() * T1()) *>(local_buffer + askip);
 
@@ -999,8 +1006,8 @@ namespace linalg
             size_t sstr = TILE_DIM + 1;
             size_t askip = TILE_DIM * sstr;
             // see sdata_raw comment above re: extern __shared__ symbol sharing
-            extern __shared__ unsigned char local_buffer_raw[];
-            T5 *local_buffer = reinterpret_cast<T5 *>(local_buffer_raw);
+            extern __shared__ unsigned char sdata_raw[];
+            T5 *local_buffer = reinterpret_cast<T5 *>(sdata_raw);
             T2 *alocal = reinterpret_cast<T2 *>(local_buffer);
             decltype(T3() * T1()) *blocal = reinterpret_cast<decltype(T3() * T1()) *>(local_buffer + askip);
 

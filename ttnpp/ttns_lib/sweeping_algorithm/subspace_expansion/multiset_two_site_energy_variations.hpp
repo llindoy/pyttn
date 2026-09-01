@@ -116,7 +116,8 @@ namespace ttns
             }
         }
 
-        static inline void construct_two_site_energy_terms_lower(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, const ms_env_type &hprim, triad &res, triad &HA, triad &temp, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, size_type nworkers, bool apply_projector = true, const multiset_action_selection */*selection*/ = nullptr)
+        template <typename RSetType>
+        static inline void construct_two_site_energy_terms_lower(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, const ms_env_type &hprim, triad &res, triad &HA, triad &temp, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, const RSetType &rset, const std::vector<real_type> &src_amp, const std::vector<uint8_t> &src_r_valid, size_type nworkers, bool apply_projector = true, const multiset_action_selection */*selection*/ = nullptr)
         {
 #ifdef TRACE_LOG
             logging::trace("constructing the multiset terms required to evaluate the two site energy terms on the node further from the root of the ttn.");
@@ -239,6 +240,30 @@ namespace ttns
                             }
                         }
                     }
+
+
+                    // Insert the source slice's bond matrix.  With the orthogonality centre
+                    // factored onto this bond, both site tensors and every environment
+                    // contraction are isometric, so rset[col] is the sole carrier of slice
+                    // col's amplitude and of its bond occupation structure: inserting it makes
+                    // each term H acting on the actual slice (the multiset analogue of the
+                    // single-set rmat step).  Without it every slice enters at unit norm with
+                    // a uniformly occupied bond, regardless of its weight.  For a source set
+                    // whose decomposition did not run this sweep (a frozen set under an action
+                    // selection) rset[col] is stale: fall back to the slice's scalar
+                    // amplitude - a frozen slice is static, so its weight is exact even though
+                    // its current bond structure is unavailable.
+                    if (src_r_valid.empty() || src_r_valid[col])
+                    {
+                        CALL_AND_HANDLE(temp[ti] = res[r] * rset[col], "Failed to apply the source-set bond matrix.");
+                        CALL_AND_HANDLE(res[r] = temp[ti], "Failed to copy the bond-matrix-weighted term back.");
+                    }
+                    else
+                    {
+                        CALL_AND_HANDLE(temp[ti] = T(src_amp[col]) * res[r], "Failed to apply the source-set scalar amplitude.");
+                        CALL_AND_HANDLE(res[r] = temp[ti], "Failed to copy the amplitude-weighted term back.");
+                    }
+
 
                     if (!diagonal)
                     {

@@ -25,6 +25,7 @@
 #include <chrono>
 #include <iostream>
 #include <iomanip>
+#include <numeric>
 #include <vector>
 
 using namespace ttns;
@@ -65,6 +66,15 @@ void test_single_set_adaptive(const std::string &label)
     A.set_state(state);
 
     sop_operator<complex_type, backend_type> sop_op(sop, A, inf);
+    matrix_element<complex_type, backend_type> mel(A, sop_op);
+
+    ttn<complex_type, backend_type> centre_probe(A);
+    matrix_element<complex_type, backend_type> probe_mel(centre_probe);
+    const real_type probe_before = probe_mel(centre_probe);
+    centre_probe.set_orthogonality_centre(1);
+    const real_type probe_after = probe_mel(centre_probe);
+    std::cout << "  centre-shift probe overlap_before=" << probe_before
+              << " overlap_after=" << probe_after << std::endl;
 
     adaptive_one_site_tdvp<complex_type, backend_type> sweep(A, sop_op, 12, 1, 4, 2);
     sweep.dt() = 0.05;
@@ -74,6 +84,9 @@ void test_single_set_adaptive(const std::string &label)
     sweep.minimum_unoccupied() = 0;
     CALL_AND_HANDLE(sweep.prepare_environment(A, sop_op), "Failed to prepare the hamiltonian buffer for evolution.");
 
+    std::cout << "  initial overlap=" << mel(A)
+              << " energy=" << mel(sop_op, A) << std::endl;
+
     for (size_t i = 0; i < 5; ++i)
     {
         auto t1 = std::chrono::high_resolution_clock::now();
@@ -81,6 +94,8 @@ void test_single_set_adaptive(const std::string &label)
         auto t2 = std::chrono::high_resolution_clock::now();
         auto duration = std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1);
         std::cout << "  step " << i << "  max_chi=" << A.maximum_bond_dimension()
+                  << "  overlap=" << mel(A)
+                  << "  energy=" << mel(sop_op, A)
                   << "  time=" << duration.count() << "us" << std::endl;
     }
     std::cout << "  single-set adaptive TDVP (" << label << ") completed without error." << std::endl;
@@ -136,6 +151,18 @@ void test_multiset_adaptive(const std::string &label)
     A.set_state(coeff, state);
 
     multiset_sop_operator<complex_type, backend_type> sop_op(H, A, inf);
+    matrix_element<complex_type, backend_type> mel(A, sop_op);
+
+    ms_ttn<complex_type, backend_type> centre_probe(A);
+    matrix_element<complex_type, backend_type> probe_mel(centre_probe);
+    const real_type probe_before = probe_mel(centre_probe);
+    centre_probe.set_orthogonality_centre(1);
+    const real_type probe_after = probe_mel(centre_probe);
+    const auto probe_weights = multiset_set_weights(centre_probe);
+    std::cout << "  centre-shift probe overlap_before=" << probe_before
+              << " overlap_after=" << probe_after
+              << " set_weight_sum=" << std::accumulate(probe_weights.begin(), probe_weights.end(), real_type(0))
+              << std::endl;
 
     multiset_adaptive_one_site_tdvp<complex_type, backend_type> sweep(A, sop_op, 12, 1, 4, 2);
     sweep.dt() = 0.05;
@@ -145,13 +172,23 @@ void test_multiset_adaptive(const std::string &label)
     sweep.minimum_unoccupied() = 0;
     CALL_AND_HANDLE(sweep.prepare_environment(A, sop_op), "Failed to prepare the hamiltonian buffer for evolution.");
 
+    auto weights = multiset_set_weights(A);
+    std::cout << "  initial overlap=" << mel(A)
+              << " energy=" << mel(sop_op, A)
+              << " set_weight_sum=" << std::accumulate(weights.begin(), weights.end(), real_type(0))
+              << std::endl;
+
     for (size_t i = 0; i < 5; ++i)
     {
         auto t1 = std::chrono::high_resolution_clock::now();
         sweep(A, sop_op);
         auto t2 = std::chrono::high_resolution_clock::now();
         auto duration = std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1);
+        weights = multiset_set_weights(A);
         std::cout << "  step " << i << "  max_chi=" << A.maximum_bond_dimension()
+                  << "  overlap=" << mel(A)
+                  << "  energy=" << mel(sop_op, A)
+                  << "  set_weight_sum=" << std::accumulate(weights.begin(), weights.end(), real_type(0))
                   << "  time=" << duration.count() << "us" << std::endl;
     }
     std::cout << "  multiset adaptive TDVP (" << label << ") completed without error." << std::endl;
@@ -162,15 +199,22 @@ int main(int /*argc*/, char * /*argv*/[])
     try
     {
         test_single_set_adaptive<linalg::blas_backend>("blas");
-        test_single_set_adaptive<linalg::cuda_backend>("cuda");
         test_multiset_adaptive<linalg::blas_backend>("blas");
+
+        linalg::cuda_backend::initialise(0, 1);
+        test_single_set_adaptive<linalg::cuda_backend>("cuda");
         test_multiset_adaptive<linalg::cuda_backend>("cuda");
+        linalg::cuda_backend::destroy();
         return 0;
     }
     catch (const std::exception &ex)
     {
         logging::error(ex.what());
         std::cerr << "FAILED: " << ex.what() << std::endl;
+        if (linalg::cuda_backend::environment().is_initialised())
+        {
+            linalg::cuda_backend::destroy();
+        }
         return 1;
     }
 }

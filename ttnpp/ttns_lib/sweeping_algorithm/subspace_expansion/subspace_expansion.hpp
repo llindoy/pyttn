@@ -64,6 +64,7 @@ namespace ttns
         real_type m_unoccupied_threshold = -1.0;
         size_type m_minimum_unoccupied = 0;
         size_type m_neigenvalues = 2;
+        size_type m_allocated_neigenvalues = 0;
         size_type m_onesite_expansions = 0;
         size_type m_twosite_expansions = 0;
         size_type m_maxcapacity;
@@ -79,9 +80,140 @@ namespace ttns
         bool m_eval_but_dont_apply = false;
 
         bool m_energy_variance_expansion_enabled = true;
+        // Growth of the eigenpair request while the variance spectrum is unresolved
+        // below the spawning threshold - see solve_variance_eigenpairs().
+        bool m_adaptive_spawn_rank = true;
+        // A round at most doubles the request, so this bounds the request at
+        // 2^m_max_spawn_growth_rounds times the configured value.
+        size_type m_max_spawn_growth_rounds = 6;
+        // User-fixed ceiling on the krylov subspace enlargement performed by the
+        // growth loop in solve_variance_eigenpairs() - it bounds only that loop's
+        // enlargement, not the configured base krylov dimension.
+        size_type m_max_spawn_krylov_dim = 64;
 
         size_type m_opsum_nthreads = 1;
         size_type m_set_var_nthreads = 1;
+
+    private:
+        void ensure_eigenpair_capacity(size_type req)
+        {
+            if (req <= m_allocated_neigenvalues)
+            {
+                return;
+            }
+            CALL_AND_HANDLE(m_S.resize(req), "Failed to resize singular value buffer for the eigenpair request.");
+            CALL_AND_HANDLE(m_U.reallocate(req * m_maxcapacity), "Failed to reallocate U buffer for the eigenpair request.");
+            CALL_AND_HANDLE(m_V.reallocate(req * m_maxcapacity), "Failed to reallocate V buffer for the eigenpair request.");
+            m_allocated_neigenvalues = req;
+        }
+
+        // A request that every computed direction survives leaves the variance spectrum
+        // unresolved below the spawning threshold, so the survivor count is a floor set
+        // by the request rather than a property of the operator.  Returns the enlarged
+        // request, or 0 when the request must not grow any further.
+        size_type grown_eigenpair_request(size_type request, size_type nadd, size_type neigs_evaluated, size_type max_request, size_type round) const
+        {
+            if (!m_adaptive_spawn_rank || round >= m_max_spawn_growth_rounds)
+            {
+                return 0;
+            }
+            if (neigs_evaluated == 0 || nadd != neigs_evaluated || request >= max_request)
+            {
+                return 0;
+            }
+            size_type grown = request + (request < 2 ? 2 : request);
+            return grown > max_request ? max_request : grown;
+        }
+
+        // Compute the dominant eigenpairs of the two site variance operator into vecs,
+        // growing the request while every computed direction survives the spawning
+        // threshold.  Returns the survivor count before the max_add clamp.  The first
+        // solve is exactly the solve the fixed request performs, so a spectrum that is
+        // already resolved below the threshold never enters the growth loop.
+        template <typename IntegType, typename BufType>
+        size_type solve_variance_eigenpairs(mat_type &vecs, size_type neigs_request, size_type max_add, bool mconjm, size_type nterms, IntegType &eigensolver, BufType &buf, real_type svd_scale)
+        {
+            const size_type solver_dim = eigensolver.dim();
+            const size_type initial_krylov_dim = eigensolver.krylov_dim();
+            // The solver cannot return more eigenpairs than the dimension of the vectors
+            // it acts on, and more than max_add of them could never be applied.
+            const size_type max_request = m_rvec.size() < max_add ? m_rvec.size() : max_add;
+            if (neigs_request > initial_krylov_dim)
+            {
+                neigs_request = initial_krylov_dim;
+            }
+
+            size_type nadd = 0;
+            for (size_type round = 0;; ++round)
+            {
+                ensure_eigenpair_capacity(neigs_request);
+                eigensolver.neigs() = neigs_request;
+                CALL_AND_HANDLE(vecs.resize(neigs_request, m_rvec.size()), "Failed to resize eigenvector array.");
+                // Only row 0 seeds the krylov subspace (see
+                // arnoldi_iteration::partial_krylov_step) - the remaining rows are pure
+                // outputs, so a grown solve restarts from the same trial vector rather
+                // than warm starting from the previous ritz vectors.
+                for (size_type i = 0; i < neigs_request; ++i)
+                {
+                    CALL_AND_HANDLE(vecs[i] = m_rvec, "Failed to copy rvec.");
+                }
+
+                size_type neigs_evaluated = 0;
+                CALL_AND_HANDLE(neigs_evaluated = eigensolver(vecs, m_S, m_twosite, m_coeffs, m_2s_1, m_2s_2, nterms, m_trvec, m_trvec2, buf.temp[0], buf.temp2[0], mconjm), "Failed to compute sparse svd.");
+                if (neigs_evaluated > m_S.shape(0))
+                {
+                    neigs_evaluated = m_S.shape(0);
+                }
+                nadd = twosite::count_truncation_survivors(m_S, neigs_evaluated, m_trunc_mode, svd_scale, m_spawning_threshold);
+
+                size_type grown = grown_eigenpair_request(neigs_request, nadd, neigs_evaluated, max_request, round);
+                if (grown == 0)
+                {
+                    break;
+                }
+
+                // The krylov subspace must hold at least as many vectors as eigenpairs
+                // requested; a couple of extra keep the smallest requested ritz value
+                // meaningful.  The subspace is only ever enlarged here.
+                size_type krylov_dim = grown + 2;
+                if (krylov_dim > m_rvec.size())
+                {
+                    krylov_dim = m_rvec.size();
+                }
+                // The user-fixed ceiling bounds only this growth loop's enlargement; it
+                // must never push the subspace below the configured base krylov dim.
+                if (krylov_dim > m_max_spawn_krylov_dim)
+                {
+                    krylov_dim = m_max_spawn_krylov_dim;
+                }
+                if (krylov_dim < eigensolver.krylov_dim())
+                {
+                    krylov_dim = eigensolver.krylov_dim();
+                }
+                if (grown > krylov_dim)
+                {
+                    grown = krylov_dim;
+                }
+                if (grown <= neigs_request)
+                {
+                    break;
+                }
+                if (krylov_dim != eigensolver.krylov_dim())
+                {
+                    CALL_AND_HANDLE(eigensolver.resize(krylov_dim, solver_dim), "Failed to enlarge the subspace eigensolver krylov subspace.");
+                }
+                neigs_request = grown;
+            }
+
+            // The enlargement lasts only for the growth loop - every bond must see the
+            // configured krylov dimension so that its result never depends on what an
+            // earlier bond requested.
+            if (eigensolver.krylov_dim() != initial_krylov_dim)
+            {
+                CALL_AND_HANDLE(eigensolver.resize(initial_krylov_dim, solver_dim), "Failed to restore the subspace eigensolver krylov subspace.");
+            }
+            return nadd;
+        }
 
     public:
         subspace_expansion() : m_twosite() {}
@@ -148,6 +280,7 @@ namespace ttns
                 m_S.resize(m_neigenvalues);
                 m_U.reallocate(m_neigenvalues * maxcapacity);
                 m_V.reallocate(m_neigenvalues * maxcapacity);
+                m_allocated_neigenvalues = m_neigenvalues;
                 m_rvec.reallocate(maxcapacity);
                 m_trvec.reallocate(maxcapacity);
                 m_trvec2.reallocate(maxcapacity);
@@ -184,6 +317,7 @@ namespace ttns
                 m_onesite_expansions = 0;
                 m_twosite_expansions = 0;
                 m_maxcapacity=0;
+                m_allocated_neigenvalues = 0;
             }
             catch (const std::exception &ex)
             {
@@ -293,29 +427,12 @@ namespace ttns
                         // now we compute the singular value using the sparse functions
 
                         CALL_AND_HANDLE(A2().generate_random_orthogonal(mode, buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
-                        CALL_AND_HANDLE(m_V.resize(m_neigenvalues, m_rvec.size()), "Failed to resize m_U array.");
-
-                        // now we compute the singular value using the sparse functions
-                        for (size_type i = 0; i < m_neigenvalues; ++i)
-                        {
-                            CALL_AND_HANDLE(m_V[i] = m_rvec, "Failed to copy rvec.");
-                        }
 
                         // now compute the eigenvectors using this
                         bool mconjm = true;
-                        size_type maxkrylov_dim = eigensolver.krylov_dim();
-                        if (m_rvec.size() < maxkrylov_dim)
-                        {
-                            maxkrylov_dim = m_rvec.size();
-                        }
-
-                        size_type neigs_evaluated = 0;
                         // computes the complex conjugate of the right singular vectors
-                        CALL_AND_HANDLE(neigs_evaluated = eigensolver(m_V, m_S, m_twosite, m_coeffs, m_2s_1, m_2s_2, nterms, m_trvec, m_trvec2, buf.temp[0], buf.temp2[0], mconjm), "Failed to compute sparse svd.");
-                        if(neigs_evaluated > m_S.shape(0)){neigs_evaluated = m_S.shape(0);}
+                        CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_V, m_neigenvalues, max_add, mconjm, nterms, eigensolver, buf, svd_scale), "Failed to compute the two site variance eigenpairs.");
                         CALL_AND_HANDLE(m_V = linalg::conj(m_V), "Failed to conjugate the right singular vectors.");
-
-                        nadd = twosite::count_truncation_survivors(m_S, neigs_evaluated, m_trunc_mode, svd_scale, m_spawning_threshold);
 
                         if (nadd > max_add)
                         {
@@ -480,27 +597,11 @@ namespace ttns
 
                         // CALL_AND_HANDLE(m_twosite.generate_orthogonal_trial_vector(A1(), A1().nmodes(), rng, m_rvec), "Failed to generate othrogonal tensor.");
                         CALL_AND_HANDLE(A1().generate_random_orthogonal(A1().nmodes(), buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
-                        CALL_AND_HANDLE(m_U.resize(m_neigenvalues, m_rvec.size()), "Failed to resize m_U array.");
-                        // now we compute the singular value using the sparse functions
-                        for (size_type i = 0; i < m_neigenvalues; ++i)
-                        {
-                            CALL_AND_HANDLE(m_U[i] = m_rvec, "Failed to copy rvec into U");
-                        }
-
-                        // firs go ahead and generate random r vector
-                        size_type maxkrylov_dim = eigensolver.krylov_dim();
-                        if (m_rvec.size() < maxkrylov_dim)
-                        {
-                            maxkrylov_dim = m_rvec.size();
-                        }
 
                         bool mconjm = false;
 
                         // computes U but stored with its columns as rows - e.g. this is U^T.  E.g. the singular vectors are currently the rows of m_U
-                        size_type neigs_evaluated = 0;
-                        CALL_AND_HANDLE(neigs_evaluated = eigensolver(m_U, m_S, m_twosite, m_coeffs, m_2s_1, m_2s_2, nterms, m_trvec, m_trvec2, buf.temp[0], buf.temp2[0], mconjm), "Failed to compute sparse svd.");
-                        if(neigs_evaluated > m_S.shape(0)){neigs_evaluated = m_S.shape(0);}
-                        nadd = twosite::count_truncation_survivors(m_S, neigs_evaluated, m_trunc_mode, svd_scale, m_spawning_threshold);
+                        CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_U, m_neigenvalues, max_add, mconjm, nterms, eigensolver, buf, svd_scale), "Failed to compute the two site variance eigenpairs.");
 
                         if (nadd > max_add)
                         {
@@ -592,6 +693,15 @@ namespace ttns
 
         bool &energy_variance_expansion_enabled() { return m_energy_variance_expansion_enabled; }
         const bool &energy_variance_expansion_enabled() const { return m_energy_variance_expansion_enabled; }
+
+        bool &adaptive_spawn_rank() { return m_adaptive_spawn_rank; }
+        const bool &adaptive_spawn_rank() const { return m_adaptive_spawn_rank; }
+
+        size_type &max_spawn_growth_rounds() { return m_max_spawn_growth_rounds; }
+        const size_type &max_spawn_growth_rounds() const { return m_max_spawn_growth_rounds; }
+
+        size_type &max_spawn_krylov_dim() { return m_max_spawn_krylov_dim; }
+        const size_type &max_spawn_krylov_dim() const { return m_max_spawn_krylov_dim; }
 
         real_type &spawning_threshold() { return m_spawning_threshold; }
         const real_type &spawning_threshold() const { return m_spawning_threshold; }
