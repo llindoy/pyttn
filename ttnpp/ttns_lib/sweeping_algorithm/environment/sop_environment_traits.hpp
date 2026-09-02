@@ -197,6 +197,12 @@ namespace ttns
             else
             {
                 size_t ind = indx - nadd;
+                // a column removed in full by ttn_to_sop's tolerance leaves a sparse term with no single
+                // particle factors at all; it contributes nothing, and indexing it reads out of bounds
+                if (ind >= cinf.dense_width() && !cinf.is_identity_spf_at(ind) && cinf[ind].nspf_terms() == 0)
+                {
+                    return;
+                }
                 if (cinf.is_identity_spf_at(ind))
                 {
                     if (cinf.is_identity_mf_at(ind))
@@ -241,6 +247,12 @@ namespace ttns
             else
             {
                 size_t ind = indx - nadd;
+                // a column removed in full by ttn_to_sop's tolerance leaves a sparse term with no single
+                // particle factors at all; it contributes nothing, and indexing it reads out of bounds
+                if (ind >= cinf.dense_width() && !cinf.is_identity_spf_at(ind) && cinf[ind].nspf_terms() == 0)
+                {
+                    return;
+                }
                 if (cinf.is_identity_spf_at(ind))
                 {
                     CALL_AND_HANDLE(t1 = h.spf_id() * v, "Failed to apply the single particle contribution.");
@@ -347,6 +359,12 @@ namespace ttns
                     else
                     {
                         size_t ind = indx - nadd;
+                        // a column removed in full by ttn_to_sop's tolerance leaves a sparse term with no single
+                        // particle factors at all; it contributes nothing, and indexing it reads out of bounds
+                        if (ind >= cinf.dense_width() && !cinf.is_identity_spf_at(ind) && cinf[ind].nspf_terms() == 0)
+                        {
+                            return;
+                        }
                         if (cinf.is_identity_spf_at(ind))
                         {
                             T coeff(0);
@@ -426,6 +444,12 @@ namespace ttns
                     else
                     {
                         size_t ind = indx - nadd;
+                        // a column removed in full by ttn_to_sop's tolerance leaves a sparse term with no single
+                        // particle factors at all; it contributes nothing, and indexing it reads out of bounds
+                        if (ind >= cinf.dense_width() && !cinf.is_identity_spf_at(ind) && cinf[ind].nspf_terms() == 0)
+                        {
+                            return;
+                        }
                         if (cinf.is_identity_spf_at(ind))
                         {
                             T coeff(0);
@@ -680,6 +704,12 @@ namespace ttns
                 else
                 {
                     size_t ind = indx - nadd + dwidth;
+                    // a column removed in full by ttn_to_sop's tolerance leaves a sparse term with no single
+                    // particle factors at all; it contributes nothing, and indexing it reads out of bounds
+                    if (ind >= cinf.dense_width() && !cinf.is_identity_spf_at(ind) && cinf[ind].nspf_terms() == 0)
+                    {
+                        return;
+                    }
                     if (cinf.is_identity_spf_at(ind))
                     {
                         T coeff(0);
@@ -893,6 +923,12 @@ namespace ttns
                 else
                 {
                     size_t ind = indx - nadd + dwidth;
+                    // a column removed in full by ttn_to_sop's tolerance leaves a sparse term with no single
+                    // particle factors at all; it contributes nothing, and indexing it reads out of bounds
+                    if (ind >= cinf.dense_width() && !cinf.is_identity_spf_at(ind) && cinf[ind].nspf_terms() == 0)
+                    {
+                        return;
+                    }
                     if (cinf.is_identity_spf_at(ind))
                     {
                         T coeff = cinf[ind].spf_coeff(0) * cinf.coeff_at(ind);

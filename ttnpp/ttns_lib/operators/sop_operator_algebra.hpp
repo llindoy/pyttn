@@ -61,6 +61,12 @@ namespace ttns
             offset[p.id()] = p().nterms();
         }
 
+        std::vector<size_type> mode_offset(P.mode_operators().size(), 0);
+        for (size_type nu = 0; nu < P.mode_operators().size(); ++nu)
+        {
+            mode_offset[nu] = P.mode_operators()[nu].size();
+        }
+
         tree_type cinf;
         cinf.construct_topology(P.contraction_info());
 
@@ -120,8 +126,15 @@ namespace ttns
                 {
                     for (auto &pair : term)
                     {
-                        size_type ref_id = p.is_leaf() ? p.id() : child_ids[pair[0]];
-                        pair[1] += offset[ref_id];
+                        if (p.is_leaf())
+                        {
+                            ASSERT(pair[0] < mode_offset.size(), "Failed to combine sop_operator objects.  A leaf spf index refers to a mode that is out of range.");
+                            pair[1] += mode_offset[pair[0]];
+                        }
+                        else
+                        {
+                            pair[1] += offset[child_ids[pair[0]]];
+                        }
                     }
                 }
 

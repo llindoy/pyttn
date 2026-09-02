@@ -1076,10 +1076,16 @@ namespace ttns
             {
                 const auto &A = merged.as_matrix();
                 linalg::matrix<T, backend> U, V;
-                U.resize(A.shape(0), A.shape(1));
-                V.resize(A.shape(1), A.shape(1));
+                // The raw merged tensor's parent axis carries the operator bond as well as the
+                // state bond, so A is routinely far wider than it is tall.  Only min(m, n)
+                // singular triplets can be non-zero, so the decomposition is taken economy
+                // sized: allocating V and the engine's scratch at n x n instead costs a factor
+                // n/m more memory for no extra information.
+                const size_type minmn = (A.shape(0) < A.shape(1) ? A.shape(0) : A.shape(1));
+                U.resize(A.shape(0), minmn);
+                V.resize(minmn, A.shape(1));
                 typename orthogonality::decomposition_engine<T, backend, false>::dmat_type S;
-                size_type chi = m_decomp(A, U, V, S, m_tol, m_nbond);
+                size_type chi = m_decomp(A, U, V, S, m_tol, m_nbond, false, orthogonality::truncation_mode::singular_values_truncation, false, true);
 
                 rv.reallocate(chi, resdimen);
                 rv.resize(chi, resdimen);
@@ -1359,7 +1365,7 @@ namespace ttns
 
                     size_type child_id = r[ni][k].id();
                     CALL_AND_HANDLE(
-                        (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(m_decomp, cur, U, m_downward[child_id], S, tm, k, m_tol, m_nbond)),
+                        (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(m_decomp, cur, U, m_downward[child_id], S, tm, k, m_tol, m_nbond, false, orthogonality::truncation_mode::singular_values_truncation, false, true)),
                         "Failed to decompose the merged tensor toward a child node in CBC pass B.");
                 }
             }
@@ -1425,10 +1431,11 @@ namespace ttns
                 Smat.resize(W.dimen(), Lp.shape(1));
                 CALL_AND_HANDLE(Smat = W.as_matrix() * Lp, "Failed to contract the downward factor into the merged tensor in CBC pass C.");
 
-                Q.resize(Smat.shape(0), Smat.shape(1));
-                V.resize(Smat.shape(1), Smat.shape(1));
+                const size_type minmn = (Smat.shape(0) < Smat.shape(1) ? Smat.shape(0) : Smat.shape(1));
+                Q.resize(Smat.shape(0), minmn);
+                V.resize(minmn, Smat.shape(1));
                 size_type chi;
-                CALL_AND_HANDLE(chi = m_decomp(Smat, Q, V, S, real_type(0), size_type(0)), "Failed to isometrise the node tensor in CBC pass C.");
+                CALL_AND_HANDLE(chi = m_decomp(Smat, Q, V, S, real_type(0), size_type(0), false, orthogonality::truncation_mode::singular_values_truncation, false, true), "Failed to isometrise the node tensor in CBC pass C.");
 
                 rv.reallocate(chi, resdimen);
                 rv.resize(chi, resdimen);

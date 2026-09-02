@@ -371,7 +371,24 @@ namespace linalg
                     }
                     else
                     {
-                        if (compute_full || true)
+                        // No transpose needed here: the row-major R x C input is already the
+                        // C x R column major matrix cusolver wants, and C >= R satisfies its
+                        // m >= n restriction.  Because cusolver therefore sees mat^T, the two
+                        // output slots are swapped below - our Vh buffer receives cusolver's U
+                        // and our U buffer receives cusolver's V^H - which is why no transpose
+                        // is applied to the results afterwards.
+                        //
+                        // Economy ('S') is honoured here as well as in the transposed branch
+                        // above.  It yields cusolver U = C x min(C,R) = C x R into our Vh
+                        // (validated to R x C row major, ld = Vh.shape(1) = C) and cusolver
+                        // V^H = R x R into our U (validated R x R, ld = U.shape(1) = R), so
+                        // every leading dimension still satisfies ldu >= m, ldvt >= min(m,n).
+                        // It also drops the internal m_mat from max(m,n)^2 to m x n, since
+                        // validate_minimal resizes with requires_square_matrix = false.
+                        // 'S'/'S' is not a new cusolver code path: the transposed branch above
+                        // has always used it, and that is the branch every orthogonality sweep
+                        // takes (decomposition_engine passes compute_full = rows < cols).
+                        if (compute_full)
                         {
                             CALL_AND_RETHROW(validate(mat, S, U, Vh));
                             jobu = 'A';

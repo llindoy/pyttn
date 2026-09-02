@@ -25,6 +25,8 @@ from .opExt import op, Op
 from .build import build_operator
 from .ttnToSopExt import (
     combine,
+    compress_ttno,
+    ttno_compress_report,
     to_dense_ttno,
     to_sparse_ttno,
     ms_combine,
@@ -67,6 +69,8 @@ __all__: list[str] = [
     "to_sparse_msttno",
     "ms_ttn_to_sop",
     "ms_ttn_to_sop_report",
+    "compress_ttno",
+    "ttno_compress_report",
 ]
 
 

@@ -54,8 +54,8 @@ def visualise_ntree(tree: ntree, prog: str = "dot", ax=None, node_size: int = 30
 
         pos = graphviz_layout(G, prog=prog, root=tree())
         nx.draw(G, pos, labels=labeldict, node_size=node_size, width=linewidth, ax=ax)
-    except Exception:
-        raise RuntimeError("Failed to visualise tree structure.") from None
+    except Exception as e:
+        raise RuntimeError("Failed to visualise tree structure.") from e
 
 
 def visualise_ttn(tree: ttn, prog: str = "dot", ax=None, node_size: int = 300, linewidth: int = 3, bond_prop: Optional[str] = None, colourmap: str = "viridis", label_all_bonds: bool = False, ) -> None:
@@ -146,8 +146,8 @@ def visualise_ttn(tree: ttn, prog: str = "dot", ax=None, node_size: int = 300, l
                 nx.draw(G, pos, node_size=node_size, width=linewidth, ax=ax)
                 nx.draw_networkx_edge_labels(G, pos, edge_labels=edge_labels)
 
-    except Exception:
-        raise RuntimeError("Failed to visualise tree structure.") from None
+    except Exception as e:
+        raise RuntimeError("Failed to visualise tree structure.") from e
 
 
 def visualise_tree(tree: Union[ntree, ttn, ms_ttn], prog: str = "dot", ax=None, node_size: int = 300, linewidth: int = 3, add_labels: bool = True, bond_prop: Optional[str] = None, colourmap: str = "viridis", label_all_bonds: bool = False, ) -> None:

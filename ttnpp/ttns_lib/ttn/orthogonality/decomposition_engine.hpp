@@ -294,20 +294,53 @@ namespace ttns
             }
 
         public:
+            // Decompose A (m x n) as A = U V, returning the retained bond dimension.
+            //
+            // With economy = false (the default) a wide matrix (m < n) is decomposed with a
+            // full svd: U comes back m x m and the temporary right singular vector buffer is
+            // n x n, and the bond dimension defaults to n with U zero padded out to m x n and
+            // the trailing n - m singular values set to zero.  This is what the orthogonality
+            // sweeps need, as leaf_to_root/root_to_leaf_decomposition_engine::apply_bond_matrix
+            // both assert that the bond matrix they contract is square.
+            //
+            // With economy = true only the min(m, n) singular triplets that can carry any
+            // weight are computed: the temporary buffer is min(m, n) x n rather than n x n
+            // (a factor n/m less memory for the wide matrices that dominate the ttnExpression
+            // passes) and the bond dimension is capped at min(m, n).  This is exact - the
+            // directions it drops are exactly the zero padding the default path would have
+            // produced - but it does change the bond dimension a wide matrix decomposes to,
+            // so it must only be used by callers that accept a rectangular V.
             template <typename Atype, typename Utype, typename Vtype, typename Stype>
-            size_type operator()(const Atype &A, Utype &U, Vtype &V, Stype &S, real_type tol = real_type(-1), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation, bool save_shost = false)
+            size_type operator()(const Atype &A, Utype &U, Vtype &V, Stype &S, real_type tol = real_type(-1), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation, bool save_shost = false, bool economy = false)
             {
 #ifdef TRACE_LOG
                 logging::trace("decomposing site tensor.");
 #endif
                 try
                 {
-                    // check that the temporary arrays have the linalg::backend_algebra<backend>:: capacity
-                    CALL_AND_HANDLE(S.resize(A.shape(1), A.shape(1)), "Failed to resize S matrix.");
-                    CALL_AND_HANDLE(m_temp.resize(V.shape()), "Failed to resize temporary V matrix to ensure it has the linalg::backend_algebra<backend>:: shape.");
-                    CALL_AND_HANDLE(m_svd(A, S, U, m_temp, A.shape(0) < A.shape(1)), "Failed when evaluating the decomposition.")
+                    const size_type minmn = (A.shape(0) < A.shape(1) ? A.shape(0) : A.shape(1));
+                    // the largest bond dimension this decomposition can return
+                    const size_type maxchi = (economy ? minmn : A.shape(1));
 
-                    size_type bond_dimension = get_truncated_bond_dimension(S, A.shape(1), tol, nchi, rel_truncate, trunc_mode);
+                    // check that the temporary arrays have the linalg::backend_algebra<backend>:: capacity
+                    CALL_AND_HANDLE(S.resize(maxchi, maxchi), "Failed to resize S matrix.");
+                    if (economy)
+                    {
+                        // the economy sized right singular vector buffer.  Both the blas and the
+                        // cusolver wrappers honour compute_full = false for either orientation and
+                        // leave this at min(m, n) x n, but a backend that could not form an economy
+                        // sized decomposition for a given shape is free to resize it back up to
+                        // n x n: everything below handles either shape.
+                        CALL_AND_HANDLE(m_temp.resize(minmn, A.shape(1)), "Failed to resize temporary V matrix to ensure it has the linalg::backend_algebra<backend>:: shape.");
+                        CALL_AND_HANDLE(m_svd(A, S, U, m_temp, false), "Failed when evaluating the decomposition.")
+                    }
+                    else
+                    {
+                        CALL_AND_HANDLE(m_temp.resize(V.shape()), "Failed to resize temporary V matrix to ensure it has the linalg::backend_algebra<backend>:: shape.");
+                        CALL_AND_HANDLE(m_svd(A, S, U, m_temp, A.shape(0) < A.shape(1)), "Failed when evaluating the decomposition.")
+                    }
+
+                    size_type bond_dimension = get_truncated_bond_dimension(S, maxchi, tol, nchi, rel_truncate, trunc_mode);
                     if (A.shape(1) > 1 && A.shape(0) > 1)
                     {
                         if (bond_dimension < 2)

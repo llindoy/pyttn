@@ -103,12 +103,48 @@ namespace linalg
             }
         }
 
+        // ---------------------------------------------------------------------------------
+        // Kernel metadata parameter structs.
+        //
+        // The index metadata these kernels need (dims/strides/offsets) is a handful of
+        // arrays of at most MAX_D words, rebuilt on the host for every single call.  Passing
+        // it through device pointers forced each launch site to cudaMalloc + a *blocking*
+        // cudaMemcpy + cudaFree per array - profiling a half-second circuit run measured
+        // ~10k cudaMalloc/cudaFree pairs and ~11k H2D copies averaging 44 bytes, roughly a
+        // third of the wall time, and every blocking copy is an implicit stream sync that
+        // also blocks any attempt at stream parallelism.
+        //
+        // Instead the metadata is bundled into a POD struct passed to the kernel BY VALUE,
+        // which the driver places in the kernel's constant parameter space.  That space is
+        // 4 kB; the largest struct below is 1032 bytes (four MAX_D=32 size_t arrays plus the
+        // rank) giving ~1056 bytes of total parameters for copy_tensor_subblock_nd, so a
+        // single MAX_D = 32 instantiation covers the whole supported rank range with no need
+        // for a narrower fast path.  The device-side index algebra is unchanged: `dims[d]`
+        // simply became `meta.dims[d]`.
+        // ---------------------------------------------------------------------------------
+
+        // Metadata for copy_tensor_subblock_nd: the source strides/dims, the destination
+        // strides, and the per-axis destination offset ("skip"), all length D, plus the rank.
+        template <size_t MAX_D = 32>
+        struct subblock_meta
+        {
+            static constexpr size_t max_rank = MAX_D;
+
+            size_t src_strides[MAX_D];
+            size_t src_dims[MAX_D];
+            size_t dst_strides[MAX_D];
+            size_t dst_offset[MAX_D];
+            size_t D;
+        };
+
         template <typename T, size_t MAX_D=32>
-        __global__ void copy_tensor_subblock_nd(const T* __restrict__ src, const size_t* __restrict__ src_strides, const size_t* __restrict__ src_dims, 
-            T* __restrict dst, const size_t* __restrict__ dst_strides, const size_t* __restrict__ dst_offset, size_t D, size_t nelem)
+        __global__ void copy_tensor_subblock_nd(const T* __restrict__ src, T* __restrict dst,
+            subblock_meta<MAX_D> meta, size_t nelem)
         {
             size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
             if(idx >= nelem){return;}
+
+            const size_t D = meta.D;
 
             //now we go ahead and unravel the linear 1d coordinate into the D-d coordinate space
             size_t coord[MAX_D];
@@ -120,8 +156,8 @@ namespace linalg
                 // id=0 -> d=D-1, id=D-1 -> d=0.  The previous "id-(D+1)" formula underflowed
                 // (size_t is unsigned and id < D+1), reading/writing far out of bounds.
                 size_t d = D-1-id;
-                coord[d] = tmp % src_dims[d];
-                tmp /= src_dims[d];
+                coord[d] = tmp % meta.src_dims[d];
+                tmp /= meta.src_dims[d];
             }
 
             //now compute the offsets
@@ -129,8 +165,8 @@ namespace linalg
             size_t dst_off = 0;
             for(size_t d = 0; d < D; ++d)
             {
-                src_off += coord[d] * src_strides[d];
-                dst_off += (coord[d]+dst_offset[d]) * dst_strides[d]; 
+                src_off += coord[d] * meta.src_strides[d];
+                dst_off += (coord[d]+meta.dst_offset[d]) * meta.dst_strides[d];
             }
 
             dst[dst_off] = src[src_off];
@@ -169,6 +205,19 @@ namespace linalg
             return val.real() == T(0) && val.imag() == T(0);
         }
 
+        // Metadata for scatter_accumulate_block.  dest_stride carries N+1 entries (the trailing
+        // one is the stride of Ai's column index), hence the MAX_D+1 array bound.  Passed by
+        // value for the reasons documented on subblock_meta above; 528 bytes at MAX_D = 32.
+        template <size_t MAX_D = 32>
+        struct scatter_block_meta
+        {
+            static constexpr size_t max_rank = MAX_D;
+
+            size_t Adims[MAX_D];
+            size_t dest_stride[MAX_D + 1];
+            size_t N;
+        };
+
         // GPU port of sop_ttn_contraction.hpp's add_block: scatter-accumulates lcoeff*Ai(ad,ah) into
         // dest[coeff_index + matrix_index] for every (ad, ah) in Ai (shape Ai_rows x Ai_cols), where
         // matrix_index is computed from Ai's row index `ad` unravelled into Aind[0..N-1] (odometer
@@ -180,12 +229,14 @@ namespace linalg
         // accumulation.
         template <typename T, size_t MAX_D = 32>
         __global__ void scatter_accumulate_block(const T* __restrict__ Ai, size_t Ai_rows, size_t Ai_cols,
-            const size_t* __restrict__ Adims, const size_t* __restrict__ dest_stride, size_t N,
+            scatter_block_meta<MAX_D> meta,
             T lcoeff, size_t coeff_index, T* __restrict__ dest)
         {
             size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
             size_t nelem = Ai_rows * Ai_cols;
             if (idx >= nelem) { return; }
+
+            const size_t N = meta.N;
 
             size_t ah = idx % Ai_cols;
             size_t ad = idx / Ai_cols;
@@ -195,18 +246,31 @@ namespace linalg
             for (size_t id = 0; id < N; ++id)
             {
                 size_t d = N - 1 - id;
-                coord[d] = tmp % Adims[d];
-                tmp /= Adims[d];
+                coord[d] = tmp % meta.Adims[d];
+                tmp /= meta.Adims[d];
             }
 
-            size_t matrix_index = ah * dest_stride[N];
+            size_t matrix_index = ah * meta.dest_stride[N];
             for (size_t d = 0; d < N; ++d)
             {
-                matrix_index += coord[d] * dest_stride[d];
+                matrix_index += coord[d] * meta.dest_stride[d];
             }
 
             atomic_add_helper(dest + (coeff_index + matrix_index), lcoeff * Ai[ad * Ai_cols + ah]);
         }
+
+        // Metadata for scatter_accumulate_dense_block: scatter_block_meta plus the dense
+        // section's own child dimensions.  784 bytes at MAX_D = 32, passed by value.
+        template <size_t MAX_D = 32>
+        struct scatter_dense_block_meta
+        {
+            static constexpr size_t max_rank = MAX_D;
+
+            size_t Adims[MAX_D];
+            size_t dense_dims[MAX_D];
+            size_t dest_stride[MAX_D + 1];
+            size_t N;
+        };
 
         // GPU port of sop_ttn_contraction.hpp's add_dense_block.  Where scatter_accumulate_block
         // above places one sparse term, this places a node's whole dense section in a single
@@ -219,13 +283,14 @@ namespace linalg
         template <typename T, size_t MAX_D = 32>
         __global__ void scatter_accumulate_dense_block(const T* __restrict__ Ai, size_t Ai_rows, size_t Ai_cols,
             const T* __restrict__ w, size_t nrows, size_t dw,
-            const size_t* __restrict__ Adims, const size_t* __restrict__ dense_dims,
-            const size_t* __restrict__ dest_stride, size_t N,
+            scatter_dense_block_meta<MAX_D> meta,
             T rcoeff, size_t base0, T* __restrict__ dest)
         {
             size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
             size_t nelem = nrows * dw * Ai_rows * Ai_cols;
             if (idx >= nelem) { return; }
+
+            const size_t N = meta.N;
 
             size_t ah = idx % Ai_cols;
             size_t rest = idx / Ai_cols;
@@ -242,9 +307,9 @@ namespace linalg
             for (size_t id = 0; id < N; ++id)
             {
                 size_t d = N - 1 - id;
-                size_t ci = tmp % dense_dims[d];
-                tmp /= dense_dims[d];
-                cbase += ci * Adims[d] * dest_stride[d];
+                size_t ci = tmp % meta.dense_dims[d];
+                tmp /= meta.dense_dims[d];
+                cbase += ci * meta.Adims[d] * meta.dest_stride[d];
             }
 
             size_t adoff = 0;
@@ -252,9 +317,9 @@ namespace linalg
             for (size_t id = 0; id < N; ++id)
             {
                 size_t d = N - 1 - id;
-                size_t ai = tmp % Adims[d];
-                tmp /= Adims[d];
-                adoff += ai * dest_stride[d];
+                size_t ai = tmp % meta.Adims[d];
+                tmp /= meta.Adims[d];
+                adoff += ai * meta.dest_stride[d];
             }
 
             atomic_add_helper(dest + (base0 + cbase + adoff + o * Ai_cols + ah), wv * Ai[ad * Ai_cols + ah]);

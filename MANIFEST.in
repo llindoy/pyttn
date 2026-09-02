@@ -6,6 +6,12 @@ recursive-include docs/ *
 recursive-include cmake *
 recursive-include tests/pyttn *
 
+# add-on submodules (bundled into the wheel when PYTTN_BUILD_<X> is on)
+graft addons
+prune addons/*/build
+prune addons/*/docs/build
+prune addons/*/.git
+
 global-exclude */__pycache__/*
 
 recursive-exclude docs/build *

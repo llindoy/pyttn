@@ -26,6 +26,8 @@
 #include <tuple>
 #include <utility>
 #include <iostream>
+#include <cstdlib>
+#include <cstdint>
 
 #include <cuda_runtime.h>
 
@@ -78,13 +80,27 @@ namespace linalg
 
         cudaDeviceProp prop;
 
-        // Index 0 always uses the legacy default (null) stream, matching
-        // the pre-existing single-stream behaviour exactly; indices 1..N-1
-        // are explicitly created streams.  The currently selected index is
-        // tracked per host thread (see t_current_stream below) so that
-        // different threads can safely use different streams concurrently.
+        // In the default (blocking) configuration index 0 uses the legacy
+        // default (null) stream, matching the pre-existing single-stream
+        // behaviour exactly, and indices 1..N-1 are ordinary blocking streams.
+        // When non_blocking is set every index, 0 included, holds a stream
+        // created with cudaStreamCreateWithFlags(cudaStreamNonBlocking).  The
+        // currently selected index is tracked per host thread (see
+        // t_current_stream below) so that different threads can safely use
+        // different streams concurrently.
         std::vector<stream_resources> streams;
+        bool non_blocking = false;
         cutensorHandle_t cutensor_handle;
+
+        // Stream-ordered memory pool (cudaMallocAsync backend).  Created in
+        // init() when the device supports it, destroyed in destroy().  When
+        // mempool_supported is false the device allocator falls back to plain
+        // cudaMalloc / cudaFree.  See cuda_environment.hpp and
+        // memory_helper.cuh for the rationale.
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
+        cudaMemPool_t mempool = nullptr;
+#endif
+        bool mempool_supported = false;
 
         static thread_local size_t t_current_stream;
 
@@ -98,16 +114,32 @@ namespace linalg
 
     thread_local size_t cuda_environment::impl::t_current_stream = 0;
 
+namespace
+{
+    // Escape hatch allowing the non blocking stream configuration to be turned
+    // on for a whole process without any call site (or python binding) change.
+    bool non_blocking_streams_requested_by_environment()
+    {
+        const char *v = std::getenv("PYTTN_CUDA_NON_BLOCKING_STREAMS");
+        if (v == nullptr)
+        {
+            return false;
+        }
+        const char c = v[0];
+        return !(c == '\0' || c == '0' || c == 'n' || c == 'N' || c == 'f' || c == 'F');
+    }
+} // namespace
+
 /*
  *  Constructor implementaiton
  */
-cuda_environment::cuda_environment() : m_impl(new impl()) 
+cuda_environment::cuda_environment() : m_impl(new impl())
 {
     init(0, 1);
 }
-cuda_environment::cuda_environment(int device_id, int nstreams) : m_impl(new impl())
+cuda_environment::cuda_environment(int device_id, int nstreams, bool non_blocking_streams) : m_impl(new impl())
 {
-    CALL_AND_HANDLE(init(device_id, nstreams), "Failed to construct cuda_environment object.  Error when initialising the device properties.");
+    CALL_AND_HANDLE(init(device_id, nstreams, non_blocking_streams), "Failed to construct cuda_environment object.  Error when initialising the device properties.");
 }
 cuda_environment::cuda_environment(cuda_environment &&other) : m_impl(other.m_impl)
 {
@@ -137,7 +169,7 @@ cuda_environment::~cuda_environment()
 
 
 // functions for updating the state of the cuda_environment
-void cuda_environment::init(int device_id, int nstreams)
+void cuda_environment::init(int device_id, int nstreams, bool non_blocking_streams)
 {
     // ASSERT(!m_initialised, "Failed to initialise cuda_environment object.  Cannot initialise an already initialised object.");
     if (m_impl->initialised)
@@ -154,20 +186,68 @@ void cuda_environment::init(int device_id, int nstreams)
     // initialise the device object
     CALL_AND_HANDLE(cuda_safe_call(cudaGetDeviceProperties(&m_impl->prop, device_id)), 
         "Failed to initialise cuda_environment object.  Error when accessing device properties.");
-    CALL_AND_HANDLE(cuda_safe_call(cudaSetDevice(device_id)), 
+    CALL_AND_HANDLE(cuda_safe_call(cudaSetDevice(device_id)),
         "Failed to initialise the cuda_environment object.  Error when calling cudaSetDevice.");
 
-    // now set up the per-stream resources.  Index 0 always reuses the
-    // legacy default (null) stream so that nstreams == 1 (the default)
-    // behaves identically to the pre-existing single-stream implementation.
+    // Create the stream-ordered memory pool used by the device allocator.  This
+    // is a near drop-in replacement for the per-buffer cudaMalloc / cudaFree
+    // that the allocator used to issue on every evaluation pass; the release
+    // threshold is set to the maximum so that freed buffers are retained inside
+    // the pool for reuse rather than handed straight back to the OS (which is
+    // what removes the per-allocation syscall after warm-up).  Everything is
+    // guarded so that a pre-11.2 runtime, or a device without pool support,
+    // simply leaves mempool_supported false and the allocator keeps using plain
+    // cudaMalloc / cudaFree with exactly the previous behaviour.
+    m_impl->mempool_supported = false;
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
+    m_impl->mempool = nullptr;
+    {
+        int pools_supported = 0;
+        cudaError_t attr_err = cudaDeviceGetAttribute(&pools_supported, cudaDevAttrMemoryPoolsSupported, device_id);
+        // Clear any error state set by probing the attribute on an old driver
+        // that does not know it, so that it cannot be mistaken for a genuine
+        // failure by a later cuda_safe_call.
+        cudaGetLastError();
+        if (attr_err == cudaSuccess && pools_supported != 0)
+        {
+            cudaMemPoolProps props = {};
+            props.allocType = cudaMemAllocationTypePinned;
+            props.handleTypes = cudaMemHandleTypeNone;
+            props.location.type = cudaMemLocationTypeDevice;
+            props.location.id = device_id;
+            if (cudaMemPoolCreate(&m_impl->mempool, &props) == cudaSuccess)
+            {
+                std::uint64_t threshold = UINT64_MAX;
+                cudaMemPoolSetAttribute(m_impl->mempool, cudaMemPoolAttrReleaseThreshold, &threshold);
+                m_impl->mempool_supported = true;
+            }
+            else
+            {
+                m_impl->mempool = nullptr;
+                cudaGetLastError();
+            }
+        }
+    }
+#endif
+
+    // now set up the per-stream resources.  In the default (blocking)
+    // configuration index 0 reuses the legacy default (null) stream so that
+    // nstreams == 1 behaves identically to the pre-existing single-stream
+    // implementation.  In the non blocking configuration every index gets a
+    // real, non blocking stream - see the discussion in cuda_environment.hpp.
     if (nstreams < 1){nstreams = 1;}
+    m_impl->non_blocking = non_blocking_streams || non_blocking_streams_requested_by_environment();
     m_impl->streams.assign(static_cast<size_t>(nstreams), impl::stream_resources());
     impl::t_current_stream = 0;
 
     for (size_t i = 0; i < m_impl->streams.size(); ++i)
     {
         auto &res = m_impl->streams[i];
-        if (i == 0)
+        if (m_impl->non_blocking)
+        {
+            CALL_AND_HANDLE(cuda_safe_call(cudaStreamCreateWithFlags(&res.stream, cudaStreamNonBlocking)), "Failed to initialise cuda_environment object.  Error when creating a non blocking cuda stream.");
+        }
+        else if (i == 0)
         {
             res.stream = 0;
         }
@@ -203,13 +283,32 @@ void cuda_environment::destroy()
             CALL_AND_HANDLE(cublas_safe_call(cublasDestroy(res.cublas_handle)), "Failed to destroy cuda_environment object.  Error when destroying cublas_handle object.");
             CALL_AND_HANDLE(cusolver_safe_call(cusolverDnDestroy(res.cusolver_dn_handle)), "Failed to destroy cuda_environment object.  Error when destroying cusolver_dn_handle object.");
             CALL_AND_HANDLE(cusparse_safe_call(cusparseDestroy(res.cusparse_handle)), "Failed to destroy cuda_environment object.  Error when destroying cusparse_handle object.");
-            if (i != 0)
+            // res.stream == 0 is the legacy default stream, which is not ours
+            // to destroy.  Everything else was created by init.
+            if (res.stream != 0)
             {
                 CALL_AND_HANDLE(cuda_safe_call(cudaStreamDestroy(res.stream)), "Failed to destroy cuda_environment object.  Error when destroying stream objects.");
             }
         }
         m_impl->streams.clear();
+        m_impl->non_blocking = false;
         CALL_AND_HANDLE(cutensor_safe_call(cutensorDestroy(m_impl->cutensor_handle)), "Failed to initialise cuda_environment object.  Error when destroying cutensor_handle object.");
+
+        // Tear down the stream-ordered memory pool.  Synchronise the whole
+        // device first so that no stream-ordered free is still pending against
+        // the pool.  Any device tensor buffers still holding pool allocations at
+        // this point keep the pool alive until they are freed (cudaMemPoolDestroy
+        // defers reclamation until the last outstanding allocation is released),
+        // and their eventual cudaFreeAsync remains valid.
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
+        if (m_impl->mempool_supported && m_impl->mempool != nullptr)
+        {
+            cudaDeviceSynchronize();
+            CALL_AND_HANDLE(cuda_safe_call(cudaMemPoolDestroy(m_impl->mempool)), "Failed to destroy cuda_environment object.  Error when destroying the device memory pool.");
+        }
+        m_impl->mempool = nullptr;
+#endif
+        m_impl->mempool_supported = false;
         m_impl->initialised = false;
     }
 }
@@ -220,7 +319,39 @@ void cuda_environment::destroy()
 
 bool cuda_environment::is_initialised() const { return m_impl->initialised; }
 
+bool cuda_environment::non_blocking_streams() const { return m_impl->non_blocking; }
+
 void* cuda_environment::current_stream() const { return m_impl->current().stream; }
+
+void* cuda_environment::stream(size_type i) const
+{
+    ASSERT(m_impl->initialised, "Failed to access a cuda_environment stream.  The cuda_environment has not been initialised.");
+    ASSERT(i < m_impl->streams.size(), "Failed to access a cuda_environment stream.  The requested stream id is out of range.");
+    return m_impl->streams[i].stream;
+}
+
+void cuda_environment::stream_synchronise() const
+{
+    ASSERT(m_impl->initialised, "Failed to synchronise the cuda_environment's current stream.  The cuda_environment has not been initialised.");
+    CALL_AND_HANDLE(cuda_safe_call(cudaStreamSynchronize(m_impl->current().stream)), "Failed to synchronise the cuda_environment's current stream.");
+}
+
+void cuda_environment::stream_synchronise(size_type i) const
+{
+    ASSERT(m_impl->initialised, "Failed to synchronise a cuda_environment stream.  The cuda_environment has not been initialised.");
+    ASSERT(i < m_impl->streams.size(), "Failed to synchronise a cuda_environment stream.  The requested stream id is out of range.");
+    CALL_AND_HANDLE(cuda_safe_call(cudaStreamSynchronize(m_impl->streams[i].stream)), "Failed to synchronise a cuda_environment stream.");
+}
+
+void cuda_environment::synchronise_all_streams() const
+{
+    ASSERT(m_impl->initialised, "Failed to synchronise the cuda_environment's streams.  The cuda_environment has not been initialised.");
+    for (size_t i = 0; i < m_impl->streams.size(); ++i)
+    {
+        CALL_AND_HANDLE(cuda_safe_call(cudaStreamSynchronize(m_impl->streams[i].stream)), "Failed to synchronise the cuda_environment's streams.");
+    }
+}
+
 void cuda_environment::increment_stream_id()
 {
     ASSERT(m_impl->initialised, "Failed to increment the cuda_environment's current stream.  The cuda_environment has not been initialised.");
@@ -290,6 +421,34 @@ const void* cuda_environment::cutensor_handle() const
 {
     ASSERT(m_impl->initialised, "Failed to acces the cuda_environment object's cutensor handle.  The cuda_environment has not been initialised.");
     return m_impl->cutensor_handle;
+}
+
+void* cuda_environment::memory_pool() const
+{
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
+    if (m_impl->initialised && m_impl->mempool_supported)
+    {
+        return static_cast<void *>(m_impl->mempool);
+    }
+#endif
+    return nullptr;
+}
+
+bool cuda_environment::memory_pool_supported() const { return m_impl->mempool_supported; }
+
+void cuda_environment::trim_memory_pool(size_type keep_bytes) const
+{
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
+    if (m_impl->initialised && m_impl->mempool_supported && m_impl->mempool != nullptr)
+    {
+        // Any outstanding stream-ordered free must have completed before the
+        // pool can hand its retained memory back to the OS.
+        CALL_AND_HANDLE(cuda_safe_call(cudaDeviceSynchronize()), "Failed to trim the device memory pool.  Error when synchronising the device.");
+        CALL_AND_HANDLE(cuda_safe_call(cudaMemPoolTrimTo(m_impl->mempool, static_cast<std::size_t>(keep_bytes))), "Failed to trim the device memory pool.");
+    }
+#else
+    (void)keep_bytes;
+#endif
 }
 
 void cuda_environment::set_device() const

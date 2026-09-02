@@ -15,7 +15,6 @@ from typing import Optional
 import networkx as nx
 import numpy as np
 
-from scipy.sparse.linalg import eigsh
 
 def __spectral_split_indices(indices, W):
     """
@@ -41,8 +40,19 @@ def __spectral_split_indices(indices, W):
     L = D - subW
 
     try:
-        vals, vecs = eigsh(L, k=2, which="SM")
+        # L is already a dense matrix here, so a dense LAPACK eigendecomposition costs
+        # nothing extra and - unlike ARPACK's iterative eigsh, whose which="SM" mode on
+        # a (singular) graph Laplacian can nondeterministically fail to converge even
+        # with a fixed starting vector - it is fully deterministic.  An eigenvector's
+        # sign is still arbitrary, so canonicalise it; together these make the split
+        # (and hence the whole tree structure) identical across identical calls.
+        vals, vecs = np.linalg.eigh(L)
         fiedler = vecs[:, 1]
+        for x in fiedler:
+            if abs(x) > 1e-12:
+                if x < 0:
+                    fiedler = -fiedler
+                break
         A = [indices[i] for i in range(len(indices)) if fiedler[i] >= 0]
         B = [indices[i] for i in range(len(indices)) if fiedler[i] < 0]
     except Exception:

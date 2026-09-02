@@ -33,13 +33,20 @@ void initialise_cuda_backend(py::module &m)
             :param nstreams: The number of cuda streams to use
             :type nstreams: int
             )mydelim")
-        .def("init", &cuda_environment::init, py::arg(), py::arg("nstreams") = 1, R"mydelim(
+        .def("init", &cuda_environment::init, py::arg(), py::arg("nstreams") = 1, py::arg("non_blocking_streams") = false, R"mydelim(
             Construct a cuda environment specifying the device id and number of streams
 
             :param device_id: The cuda device index
             :type device_id: int
             :param nstreams: The number of cuda streams to use
             :type nstreams: int, Optional
+            :param non_blocking_streams: Whether to create every stream, index 0 included, as a
+                non blocking stream rather than using the legacy default (null) stream for index 0.
+                This is required for work issued to different streams to genuinely overlap, but it
+                removes the implicit ordering that the backend's remaining null stream cudaMemcpy
+                calls rely on, so it is opt in.  May also be forced on for a whole process with the
+                PYTTN_CUDA_NON_BLOCKING_STREAMS environment variable. (Default: False)
+            :type non_blocking_streams: bool, Optional
             )mydelim")
         .def("destroy", &cuda_environment::destroy, R"mydelim(
             Destroys the cuda environment object deallocating any internal memory.
@@ -47,6 +54,27 @@ void initialise_cuda_backend(py::module &m)
         .def("is_initialised", &cuda_environment::is_initialised, R"mydelim(
             :returns: Whether or not the cuda_environment object has been successfully initialised.
             "rtype: bool
+            )mydelim")
+        .def("non_blocking_streams", &cuda_environment::non_blocking_streams, R"mydelim(
+            :returns: Whether the environment's streams were created as non blocking streams.
+            :rtype: bool
+            )mydelim")
+        .def("nstreams", &cuda_environment::nstreams, R"mydelim(
+            :returns: The number of cuda streams held by the environment.
+            :rtype: int
+            )mydelim")
+        .def("stream_synchronise", [](const cuda_environment &e, py::object id)
+             {
+                if(id.is_none()){ e.stream_synchronise(); }
+                else { e.stream_synchronise(id.cast<cuda_environment::size_type>()); } }, py::arg("id") = py::none(), R"mydelim(
+            Wait for the work queued on one of the environment's streams to complete.  In contrast
+            to backend.synchronise() this does not act as a whole device barrier.
+
+            :param id: The stream index to wait on, or None for the calling thread's current stream. (Default: None)
+            :type id: int, Optional
+            )mydelim")
+        .def("synchronise_all_streams", &cuda_environment::synchronise_all_streams, R"mydelim(
+            Wait for the work queued on every stream held by the environment to complete.
             )mydelim")
         .def_static("number_of_devices", &cuda_environment::number_of_devices, R"mydelim(
             :returns: The number of cuda devices available on the system

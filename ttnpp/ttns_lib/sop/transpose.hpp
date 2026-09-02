@@ -33,7 +33,7 @@ namespace ttns
         static inline void apply(const sOP& op, const system_modes &sysinf, sNBO<T> &res)
         {
             ASSERT(op.mode() < sysinf.nmodes(), "Failed to transpose operator.  Operator index out of bounds.");
-            auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(op.mode()).type(), op.op());
+            auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(op.mode()), op.op());
             auto tinfo = opinfo->transpose();
             res = std::get<0>(tinfo)*sOP(std::get<1>(tinfo), op.mode(), op.fermionic());
         }
@@ -48,7 +48,7 @@ namespace ttns
             {
                 ASSERT(site_op.mode() < sysinf.nmodes(), "Failed to transpose operator.  Operator index out of bounds.");
 
-                auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(site_op.mode()).type(), site_op.op());
+                auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(site_op.mode()), site_op.op());
                 auto tinfo = opinfo->transpose();
 
                 coeff *= std::get<0>(tinfo);
@@ -66,7 +66,7 @@ namespace ttns
             {
                 ASSERT(site_op.mode() < sysinf.nmodes(), "Failed to transpose operator.  Operator index out of bounds.");
 
-                auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(site_op.mode()).type(), site_op.op());
+                auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(site_op.mode()), site_op.op());
                 auto tinfo = opinfo->transpose();
 
                 coeff *= std::get<0>(tinfo);
@@ -94,7 +94,7 @@ namespace ttns
                 {
                     // now for each term we get the transpose operator.  This requires a query of the default operator dictionary associated
                     // with the system mode std::pair<T, std::string>
-                    auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(site_op.mode()).type(), site_op.op());
+                    auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(site_op.mode()), site_op.op());
                     auto tinfo = opinfo->transpose();
                     coeff *= std::get<0>(tinfo);
                     lt *= sOP(std::get<1>(tinfo), site_op.mode(), site_op.fermionic());
@@ -125,7 +125,7 @@ namespace ttns
                 {
                     // now for each term we get the transpose operator.  This requires a query of the default operator dictionary associated
                     // with the system mode std::pair<T, std::string>
-                    auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(site_op.mode()).type(), site_op.op());
+                    auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(site_op.mode()), site_op.op());
                     auto tinfo = opinfo->transpose();
                     coeff *= std::get<0>(tinfo);
                     lt *= sOP(std::get<1>(tinfo), site_op.mode(), site_op.fermionic());
@@ -153,7 +153,7 @@ namespace ttns
             {
                 // now for each term we get the transpose operator.  This requires a query of the default operator dictionary associated
                 // with the system mode std::pair<T, std::string>
-                auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(site_op.mode()).type(), site_op.op());
+                auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(site_op.mode()), site_op.op());
                 auto tinfo = opinfo->transpose();
                 res = static_cast<U>(std::get<0>(tinfo))*sOP(std::get<1>(tinfo), site_op.mode(), site_op.fermionic());
             }
@@ -184,7 +184,7 @@ namespace ttns
                 {
                     // now for each term we get the transpose operator.  This requires a query of the default operator dictionary associated
                     // with the system mode std::pair<T, std::string>
-                    auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(site_op.mode()).type(), site_op.op());
+                    auto opinfo = query_default_operator_dictionary<T>(sysinf.primitive_mode(site_op.mode()), site_op.op());
                     auto tinfo = opinfo->transpose();
                     coeff *= std::get<0>(tinfo);
                     lt *= sOP(std::get<1>(tinfo), site_op.mode() , site_op.fermionic());
@@ -220,7 +220,7 @@ namespace ttns
                 {
                     // now for each term we get the transpose operator.  This requires a query of the default operator dictionary associated
                     // with the system mode std::pair<T, std::string>
-                    auto opinfo = query_default_operator_dictionary<U>(sysinf.primitive_mode(site_op.mode()).type(), site_op.op());
+                    auto opinfo = query_default_operator_dictionary<U>(sysinf.primitive_mode(site_op.mode()), site_op.op());
                     auto tinfo = opinfo->transpose();
                     coeff *= std::get<0>(tinfo);
                     lt *= sOP(std::get<1>(tinfo), site_op.mode() , site_op.fermionic());
@@ -264,7 +264,7 @@ namespace ttns
                     {
                         // now for each term we get the transpose operator.  This requires a query of the default operator dictionary associated
                         // with the system mode std::pair<T, std::string>
-                        auto opinfo = query_default_operator_dictionary<U>(sysinf.primitive_mode(site_op.mode()).type(), site_op.op());
+                        auto opinfo = query_default_operator_dictionary<U>(sysinf.primitive_mode(site_op.mode()), site_op.op());
                         auto tinfo = opinfo->transpose();
                         coeff *= std::get<0>(tinfo);
                         lt *= sOP(std::get<1>(tinfo), site_op.mode() , site_op.fermionic());
@@ -309,7 +309,7 @@ namespace ttns
                     {
                         // now for each term we get the transpose operator.  This requires a query of the default operator dictionary associated
                         // with the system mode std::pair<T, std::string>
-                        auto opinfo = query_default_operator_dictionary<U>(sysinf.primitive_mode(site_op.mode()).type(), site_op.op());
+                        auto opinfo = query_default_operator_dictionary<U>(sysinf.primitive_mode(site_op.mode()), site_op.op());
                         auto tinfo = opinfo->transpose();
                         coeff *= std::get<0>(tinfo);
                         lt *= sOP(std::get<1>(tinfo), site_op.mode() , site_op.fermionic());

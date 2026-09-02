@@ -25,6 +25,7 @@ if(NOT USE_CUDA)
         ttns/sop/operator_dictionary.cpp ttns/sop/liouville_space.cpp ttns/sop/symbolic_transpose.cpp
         #ttns/sop/state.cpp 
         ttns/sop/toDense.cpp
+        ttns/sop/molecular.cpp
         ttns/ttn/ntree.cpp ttns/ttn/ttn.cpp ttns/ttn/ms_ttn.cpp ttns/ttn/ttnAlgebra/ttnExpression.cpp
         ttns/observables/matrix_element.cpp ttns/observables/rdm.cpp ttns/observables/ttndo_trace.cpp
         ttns/operators/siteOperators.cpp ttns/operators/product_operator.cpp ttns/operators/sop_operator.cpp ttns/operators/Op.cpp ttns/operators/applyOp.cpp
@@ -55,6 +56,9 @@ else()
         cuda/ttns/sop/liouville_space.cu cuda/ttns/sop/symbolic_transpose.cu
         #ttns/sop/state.cpp 
         ttns/sop/toDense.cpp
+        # the molecular geometry / Wilson G matrix oracle drives the blas-only tci engine, so like
+        # tci itself it is built as a host translation unit inside a cuda build
+        ttns/sop/molecular.cpp
         ttns/ttn/ntree.cpp cuda/ttns/ttn/ttn.cu cuda/ttns/ttn/ms_ttn.cu cuda/ttns/ttn/ttnAlgebra/ttnExpression.cu
         cuda/ttns/observables/matrix_element.cu cuda/ttns/observables/rdm.cu cuda/ttns/observables/ttndo_trace.cu
         cuda/ttns/operators/siteOperators.cu cuda/ttns/operators/product_operator.cu cuda/ttns/operators/sop_operator.cu cuda/ttns/operators/Op.cu cuda/ttns/operators/applyOp.cu

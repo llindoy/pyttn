@@ -5,6 +5,11 @@ stages:
   - build
   - pages
 
+variables:
+  # addons/ holds the add-on submodules; pyttn-oqs is bundled by default and
+  # setup.py refuses to build without its source present.
+  GIT_SUBMODULE_STRATEGY: recursive
+
 before_script:
     - apt-get update --yes
     - apt-get install --yes cmake
@@ -32,7 +37,8 @@ build:
 
     - ruff check .
     - export OMP_NUM_THREADS=1
-    - python -m pytest -n 2 tests
+    # no path argument: pytest.ini's testpaths also covers the bundled add-on tests
+    - python -m pytest -n 2
 
 pages:
   stage: pages

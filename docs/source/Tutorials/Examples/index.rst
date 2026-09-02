@@ -30,26 +30,10 @@ Dynamics Calculations
 Non-Markovian Open Quantum System Dynamics
 ++++++++++++++++++++++++++++++++++++++++++
 
-.. toctree::
-   :maxdepth: 1
-
-   oqs_baths
-
-
-.. toctree::
-   :maxdepth: 2
-
-   Spin Boson Model <spin_boson_model>
-
-
-The single impurity Anderson model, run with every method pyTTN provides for it - a discretised
-lead propagated in Hilbert space (as a star and as a chain) or in Liouville space, and a lead
-represented by a fitted correlation function through the fermionic HEOM and pseudomode methods.
-
-.. toctree::
-   :maxdepth: 1
-
-   oqs_siam_all_methods
+The open quantum system examples (bath construction, the spin boson model with
+every method pyTTN provides, and the single impurity Anderson model) live with
+the `pyTTN-oqs <https://llindoy.github.io/pyttn-oqs>`__ add-on package - see its
+`tutorials and examples <https://llindoy.github.io/pyttn-oqs/Tutorials/index.html>`__.
 
 
 +++++++++++++++++++++++++

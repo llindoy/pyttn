@@ -23,6 +23,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <map>
 #include <vector>
 
 namespace ttns
@@ -36,6 +37,9 @@ namespace ttns
         real_type tol = real_type(0.0);
         std::size_t max_total_terms = 0;
         bool dense = false;
+
+        std::map<std::size_t, linalg::matrix<T>> leaf_left;
+        std::map<std::size_t, linalg::matrix<T>> leaf_right;
     };
 
     struct ttn_to_sop_report
@@ -45,15 +49,7 @@ namespace ttns
     };
 
     // Fills in every node's mean-field indexing from its parent's spf indexing.
-    //
-    // Each node term r records which of the parent's terms q reference it, together with the
-    // sibling factors of that product, so the mean-field environment can be assembled.  A node
-    // whose mf list comes out empty is flagged is_identity_mf.  This must be run on any
-    // sop_operator built term-by-term rather than by autoSOP: an empty mf list is not an error,
-    // it produces a silently zero mean-field environment, so eval_mode::als would return zeros.
-    //
-    // Operates purely on the contraction-info tree, so it serves any builder, not just
-    // ttn_to_sop.
+
     template <typename T, typename tree_type>
     void rebuild_mf_indexing(tree_type &cinf)
     {
@@ -127,8 +123,6 @@ namespace ttns
         }
     }
 
-    // Promotes a ttn<T,backend> into a sop_operator<T,backend>, for use as a Hamiltonian term in TDVP/DMRG -
-    // Each leaf's physical/mode index is promoted into a diagonal operator
     template <typename T, typename backend>
     sop_operator<T, backend> ttn_to_sop(const ttn<T, backend> &A, const ttn_to_sop_options<T> &opt = ttn_to_sop_options<T>(), ttn_to_sop_report *report = nullptr)
     {
@@ -176,6 +170,16 @@ namespace ttns
                 mode_ops[lp].clear();
                 mode_ops[lp].reserve(r);
                 terms.reserve(r);
+
+                // an optional similarity transform of this leaf's operators
+                auto lit = opt.leaf_left.find(lp);
+                auto rit = opt.leaf_right.find(lp);
+                bool has_left = (lit != opt.leaf_left.end());
+                bool has_right = (rit != opt.leaf_right.end());
+                bool transformed = has_left || has_right;
+                if (has_left){ASSERT(lit->second.shape(0) == n && lit->second.shape(1) == n, "Failed to promote ttn to sop_operator.  A ttn_to_sop_options::leaf_left matrix does not have the same dimension as the leaf it acts on.");}
+                if (has_right){ASSERT(rit->second.shape(0) == n && rit->second.shape(1) == n, "Failed to promote ttn to sop_operator.  A ttn_to_sop_options::leaf_right matrix does not have the same dimension as the leaf it acts on.");}
+
                 for (size_type k = 0; k < r; ++k)
                 {
                     std::vector<T> col(n);
@@ -183,7 +187,32 @@ namespace ttns
                     {
                         col[s] = nd(s, k);
                     }
-                    mode_ops[lp].push_back(site_operator<T, backend>(ops::diagonal_matrix_operator<T, backend>(col), lp));
+
+                    if (transformed)
+                    {
+                        linalg::matrix<T> M(n, n);
+                        M.fill_zeros();
+                        for (size_type s = 0; s < n; ++s)
+                        {
+                            for (size_type i = 0; i < n; ++i)
+                            {
+                                T lis = has_left ? lit->second(i, s) : (i == s ? T(1.0) : T(0.0));
+                                if (lis == T(0.0)){continue;}
+                                T lc = lis * col[s];
+                                for (size_type j = 0; j < n; ++j)
+                                {
+                                    T rsj = has_right ? rit->second(s, j) : (s == j ? T(1.0) : T(0.0));
+                                    M(i, j) += lc * rsj;
+                                }
+                            }
+                        }
+                        linalg::matrix<T, backend> Mb(M);
+                        mode_ops[lp].push_back(site_operator<T, backend>(ops::dense_matrix_operator<T, backend>(Mb), lp));
+                    }
+                    else
+                    {
+                        mode_ops[lp].push_back(site_operator<T, backend>(ops::diagonal_matrix_operator<T, backend>(col), lp));
+                    }
 
                     spf_index_type sp(1, std::vector<std::array<size_type, 2>>(1, std::array<size_type, 2>{{lp, k}}));
                     typename cinf_type::accum_coeff_int_type spf_c(1, literal::coeff<T>(T(1.0)));

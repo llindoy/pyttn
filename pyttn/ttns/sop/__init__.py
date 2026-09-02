@@ -11,7 +11,14 @@
 # limitations under the License
 
 from pyttn.ttnpp import (
+    basis_info,
     boson_mode,
+    dvr_basis,
+    dvr_mode,
+    exponential_dvr,
+    hermite_dvr,
+    legendre_dvr,
+    sine_dvr,
     set_identity,
     combine_systems,
     convert_to_dense,
@@ -98,6 +105,13 @@ __all__: list[str] = [
     "primitive_mode_data",
     "fermion_mode",
     "boson_mode",
+    "basis_info",
+    "dvr_basis",
+    "dvr_mode",
+    "hermite_dvr",
+    "sine_dvr",
+    "legendre_dvr",
+    "exponential_dvr",
     "qubit_mode",
     "tls_mode",
     "nlevel_mode",

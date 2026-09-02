@@ -33,9 +33,23 @@ extensions = [
     'nbsphinx_link',
     "sphinx_autodoc_typehints",
     "sphinx_design",
+    "sphinx.ext.intersphinx",
     ]
 
 autosummary_generate=True
+
+# Cross-references into the add-on packages' documentation.  The open quantum
+# system, quantum circuit and molecular layers live in their own repositories
+# and document themselves under the public pyttn.<name> spelling, so e.g.
+# :class:`~pyttn.oqs.MethodBuilder` resolves through these inventories.
+intersphinx_mapping = {
+    "python": ("https://docs.python.org/3", None),
+    "numpy": ("https://numpy.org/doc/stable", None),
+    "pyttn_oqs": ("https://llindoy.github.io/pyttn-oqs", None),
+    "pyttn_circuit": ("https://llindoy.github.io/pyttn-circuit", None),
+    "pyttn_molecule": ("https://llindoy.github.io/pyttn-molecule", None),
+}
+intersphinx_timeout = 10
 
 templates_path = ['_templates']
 exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store', '**.ipynb_checkpoints']

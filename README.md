@@ -141,6 +141,18 @@ Several other environment variables exist for altering the compilation of pyTTN.
  - `PYTTN_SKIP_BUILD_TTNPP_LIBRARY`: A boolean flag that will skip the compilation of the underlying C++ module, useful when modifying the python interface.
  - `PYTTN_CXX_COMPILER`: Allowing for the user to specialise an alternative C++ compiler compared to the default selected by CMake.
  - `PYTTN_BUILD_SERIAL`: A boolean flag as to whether to build a serial or parallel version of pyTTN.  Setting this variable to `true` will disable OpenMP parallelisation.
+ - `PYTTN_BUILD_OQS`, `PYTTN_BUILD_CIRCUIT`, `PYTTN_BUILD_MOLECULE`: Boolean flags controlling which of the [add-on packages](#add-on-packages) are bundled into the pyTTN build from the `addons/` submodules (defaults: `1`, `0`, `0`).
+
+## Add-on Packages
+Several layers of pyTTN are developed in their own repositories.  These add-on can either be bundled into the pyTTN build (clone with `git clone --recurse-submodules` and set the `PYTTN_BUILD_<NAME>` flag above) or installed standalone against an existing pyTTN installation - but never both at once.
+
+| Add-on | Import | Installed by default | Repository | Documentation |
+| --- | --- | --- | --- | --- |
+| pyTTN-oqs: open quantum system dynamics | `pyttn.oqs` | yes | <https://github.com/llindoy/pyttn-oqs> | <https://llindoy.github.io/pyttn-oqs> |
+| pyTTN-circuit: quantum circuit simulation | `pyttn.circuit` | no: `pip install 'pyttn[circuit]'` or `PYTTN_BUILD_CIRCUIT=1` | <https://github.com/llindoy/pyttn-circuit> | <https://llindoy.github.io/pyttn-circuit> |
+| pyTTN-molecule: molecular vibrational dynamics | `pyttn.molecule` | no: `pip install 'pyttn[molecule]'` or `PYTTN_BUILD_MOLECULE=1` | <https://github.com/llindoy/pyttn-molecule> | <https://llindoy.github.io/pyttn-molecule> |
+
+Other add-ons can register aliases through the `pyttn.addons` entry point (see `pyttn/_addons.py`).
 
 
 ## Using the Software

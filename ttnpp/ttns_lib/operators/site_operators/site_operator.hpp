@@ -137,7 +137,7 @@ namespace ttns
             std::string label = sop.op();
             using opdictype = operator_from_default_dictionaries<T, backend>;
             std::shared_ptr<ops::primitive<T, backend>> op;
-            CALL_AND_HANDLE(op = opdictype::query(label, basis, sys.primitive_mode(nu).type(), use_sparse), "Failed to insert new element in mode operator.");
+            CALL_AND_HANDLE(op = opdictype::query(label, basis, sys.primitive_mode(nu), use_sparse), "Failed to insert new element in mode operator.");
 
             ASSERT(op != nullptr, "Failed to construct site operator object.");
 
@@ -176,7 +176,7 @@ namespace ttns
 
             if (op == nullptr)
             {
-                CALL_AND_HANDLE(op = opdictype::query(label, basis, sys.primitive_mode(nu).type(), use_sparse), "Failed to insert new element in mode operator.");
+                CALL_AND_HANDLE(op = opdictype::query(label, basis, sys.primitive_mode(nu), use_sparse), "Failed to insert new element in mode operator.");
                 ASSERT(op != nullptr, "Failed to construct site operator object.");
             }
 

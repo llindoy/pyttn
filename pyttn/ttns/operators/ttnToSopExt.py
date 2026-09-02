@@ -12,6 +12,8 @@
 
 from pyttn.ttnpp import (
     combine as _combine_blas,
+    compress_ttno as _compress_ttno_blas,
+    ttno_compress_report,
     to_dense_ttno as _to_dense_ttno_blas,
     to_sparse_ttno as _to_sparse_ttno_blas,
     ms_combine as _ms_combine_blas,
@@ -56,6 +58,8 @@ __all__ = [
     "to_sparse_msttno",
     "ms_ttn_to_sop",
     "ms_ttn_to_sop_report",
+    "compress_ttno",
+    "ttno_compress_report",
 ]
 
 # ttn_to_sop/ms_ttn_to_sop are already dtype-overloaded at the pybind11 level
@@ -144,17 +148,92 @@ def to_dense_msttno(A):
     return _dispatch("to_dense_msttno", _to_dense_msttno_blas, _to_dense_msttno_cuda if _cuda_import else None, A)
 
 
-def combine(A, B):
+def _require_blas(name, *ops):
+    """Raises unless every operand is a blas-backend operator.
+
+    :param name: The function name, used in error messages.
+    :type name: str
+    :param ops: The operator arguments.
+    """
+    for op in ops:
+        if op.backend() != "blas":
+            raise RuntimeError(f"Cannot call {name} on a {op.backend()} operator - it is only implemented for the blas backend.")
+
+
+def compress_ttno(A, tol=0.0, nbond=0, dense=True, zip_tol=0.0, report=None):
+    """SVD rounding of a sum-of-products operator.
+
+    combine() concatenates term lists, so summing N operators adds their bond dimensions with no
+    recompression at all.  This rounds the resulting TTNO back down with the standard two-half
+    tree sweep - leaf-to-root orthogonalisation, then a root-to-leaf SVD truncation in which
+    every bond is truncated with the rest of the tree isometric, so the discarded singular
+    values are the exact Hilbert-Schmidt error.  Sparse, dense and mixed operators are all
+    accepted, and the result is an ordinary sop_operator that dmrg/tdvp/matrix_element and a
+    further combine() consume directly.
+
+    Rounding cannot preserve time-dependent coefficients, so a time-dependent operator is
+    rejected rather than silently frozen at t = 0.  Eshift is carried through unchanged.
+
+    :param A: The operator to round.
+    :type A: sop_operator
+    :param tol: Singular value cut on every bond, relative to that bond's largest singular
+        value.  0 (default) applies no tolerance based cut, leaving an exact rank reduction.
+    :type tol: float, optional
+    :param nbond: Hard cap on every operator bond dimension.  0 (default) = uncapped.  It caps
+        the leaf-to-root half's intermediates too, which is what makes it a memory bound and not
+        only a bound on the result - so unlike tol it does take a one-directional decision when
+        it bites.
+    :type nbond: int, optional
+    :param dense: When True (default) the result stores every branch core in a dense section.
+        False expands those back into sparse terms, which is what combine() needs to add the
+        result to another operator that already carries a dense section.
+    :type dense: bool, optional
+    :param zip_tol: Tolerance for the leaf-to-root half of the sweep, which orthogonalises every
+        node towards the root.  That half sees only each subtree's own singular values, so any
+        cut it makes is one-directional in a way the root-to-leaf half's is not; it therefore
+        defaults to 0, an exact reduction to each subtree's numerical rank, leaving the
+        root-to-leaf half as the only place a truncation decision is taken.  Raising it shrinks
+        the intermediates on very large sums at the cost of exactly that bias.
+    :type zip_tol: float, optional
+    :param report: Optional ttno_compress_report, filled with the before/after bond dimensions
+        and the discarded weights.
+    :type report: ttno_compress_report, optional
+    :returns: The rounded operator.
+    :rtype: sop_operator
+    """
+    _require_blas("compress_ttno", A)
+    return _compress_ttno_blas(A, tol=tol, nbond=nbond, dense=dense, zip_tol=zip_tol, report=report)
+
+
+def combine(A, B, tol=None, nbond=0, dense=True, zip_tol=0.0, report=None):
     """Returns a new sop_operator representing A + B.  A and B must share the same tree topology.
 
     :param A: The first operand.
     :type A: sop_operator
     :param B: The second operand.
     :type B: sop_operator
+    :param tol: When given, the result is rounded by compress_ttno(tol=tol, ...) - which is how a
+        long sum is accumulated without the bond dimension growing additively at every step.
+        Either operand may carry a dense section in that case.  None (default) is the plain,
+        uncompressed sum.
+    :type tol: float, optional
+    :param nbond: Hard cap on every operator bond dimension of the rounded result.  Ignored
+        unless tol is given.
+    :type nbond: int, optional
+    :param dense: Representation of the rounded result.  Ignored unless tol is given.
+    :type dense: bool, optional
+    :param zip_tol: Tolerance for the leaf-to-root half of the rounding sweep.  Ignored unless
+        tol is given.
+    :type zip_tol: float, optional
+    :param report: Optional ttno_compress_report.  Ignored unless tol is given.
+    :type report: ttno_compress_report, optional
     :returns: A new operator representing A + B.
     :rtype: sop_operator
     """
-    return _dispatch("combine", _combine_blas, _combine_cuda if _cuda_import else None, A, B)
+    if tol is None:
+        return _dispatch("combine", _combine_blas, _combine_cuda if _cuda_import else None, A, B)
+    _require_blas("combine with tol", A, B)
+    return _combine_blas(A, B, tol=tol, nbond=nbond, dense=dense, zip_tol=zip_tol, report=report)
 
 
 def ms_combine(A, B):

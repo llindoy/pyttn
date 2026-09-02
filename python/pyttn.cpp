@@ -58,6 +58,7 @@
 #include "ttns/sop/operator_dictionary.hpp"
 #include "ttns/sop/sSOP.hpp"
 #include "ttns/sop/system_information.hpp"
+#include "ttns/sop/molecular.hpp"
 #include "ttns/sop/toDense.hpp"
 
 #include "ttns/sop/models/models.hpp"
@@ -114,6 +115,12 @@ PYBIND11_MODULE(ttnpp, m)
 
     auto m_ops = m.def_submodule("ops", R"mydelimiter(
         Operator submodule for TTNS library.
+        )mydelimiter");
+
+    auto m_molecular = m.def_submodule("molecular", R"mydelimiter(
+        Submodule containing the native molecular geometry and kinetic energy metric oracle - the
+        z-matrix embedding, its Wilson s-vectors, the sparse metric they define, and the grid index
+        callbacks that drive a tree cross interpolation fit of a metric element entirely in C++.
         )mydelimiter");
 
     python_bindings::bind_lazy_context(m);
@@ -284,6 +291,10 @@ PYBIND11_MODULE(ttnpp, m)
     initialise_bond_capacity_probe_msttn(m);
 
     initialise_tci_ttn(m);
+
+    // the molecular geometry/metric oracle hands fitted metric elements back as tci_complex
+    // objects, so it is bound after initialise_tci_ttn has registered that type.
+    initialise_molecular(m_molecular);
 
     // ttn_to_sop's ms_ttn_to_sop binding takes ms_ttn_matrix (registered by
     // initialise_tci_ttn above) as a parameter type, so this must run after it.

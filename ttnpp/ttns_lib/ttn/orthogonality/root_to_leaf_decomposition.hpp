@@ -150,8 +150,12 @@ namespace ttns
                 r.resize(max_dim, max_dim);
             }
 
+            // Decompose the mode-th matricisation of A.  With economy = true the bond matrix R
+            // is only min(d1, d2) x d2 rather than d2 x d2 (see decomposition_engine::operator()
+            // for exactly what this does and does not change).  It must be left false by any
+            // caller that goes on to hand R to apply_bond_matrix, which requires a square R.
             template <typename engine>
-            static inline size_type evaluate(engine &eng, const hdata &A, mat &U, mat &R, dmat &S, mat &tm, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation, bool save_svd = false)
+            static inline size_type evaluate(engine &eng, const hdata &A, mat &U, mat &R, dmat &S, mat &tm, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation, bool save_svd = false, bool economy = false)
             {
 #ifdef TRACE_LOG
                 logging::trace("evaluating root to leaf decomposition.");
@@ -160,10 +164,11 @@ namespace ttns
 
                 size_type d1 = (A.hrank() * A.dimen()) / A.dim(mode);
                 size_type d2 = A.dim(mode);
+                size_type dr = economy ? (d1 < d2 ? d1 : d2) : d2;
 
                 CALL_AND_HANDLE(U.resize(A.size(0), A.size(1)), "Failed when resizing the U matrix so that it has the correct shape.");
-                CALL_AND_HANDLE(tm.resize(d1, d2), "Failed when resizing the U matrix so that it has the correct shape.");
-                CALL_AND_HANDLE(R.resize(d2, d2), "Failed when resizing the R matrix so that it has the correct shape.");
+                CALL_AND_HANDLE(tm.resize(d1, dr), "Failed when resizing the U matrix so that it has the correct shape.");
+                CALL_AND_HANDLE(R.resize(dr, d2), "Failed when resizing the R matrix so that it has the correct shape.");
 
                 // indices useful for reordering the A tensor
                 size_type id1 = 1;
@@ -191,7 +196,7 @@ namespace ttns
                 CALL_AND_HANDLE(
                     {
                         auto umat = U.reinterpret_shape(d1, d2);
-                        bond_dimension = eng(umat, tm, R, S, tol, nchi, rel_truncate, trunc_mode, save_svd);
+                        bond_dimension = eng(umat, tm, R, S, tol, nchi, rel_truncate, trunc_mode, save_svd, economy);
                     },
                     "Failed when evaluating the decomposition of the resultant matricisation.");
 

@@ -178,7 +178,7 @@ namespace ttns
 
                     // query the mode from the default dictionaries
                     std::shared_ptr<op_type> op;
-                    CALL_AND_HANDLE(op = dfop_dict::query(label, basis, sys.primitive_mode(nu).type(), use_sparse), "Failed to query operator from dictionary.");
+                    CALL_AND_HANDLE(op = dfop_dict::query(label, basis, sys.primitive_mode(nu), use_sparse), "Failed to query operator from dictionary.");
 
                     // and set up the mode operator
                     setup_mode_operator(sys, mode, lmode, mode_index, op, is_composite_mode);
@@ -212,7 +212,7 @@ namespace ttns
                         std::shared_ptr<utils::occupation_number_basis> basis = std::make_shared<utils::direct_product_occupation_number_basis>(hilbert_space_dimension, 1);
 
                         // and add the new primitive mode operator to act on the correct local mode of the composite mode operator
-                        CALL_AND_HANDLE(ops[lmode].push_back(dfop_dict::query(label, basis, sys.primitive_mode(nu).type(), use_sparse)), "Failed to insert new element in mode operator.");
+                        CALL_AND_HANDLE(ops[lmode].push_back(dfop_dict::query(label, basis, sys.primitive_mode(nu), use_sparse)), "Failed to insert new element in mode operator.");
                     }
                     size_t smode = sys.mode_index(mode);
                     // now construct the mode operator object from this local mode information.
@@ -270,7 +270,7 @@ namespace ttns
                     }
                     else
                     {
-                        CALL_AND_HANDLE(op = dfop_dict::query(label, basis, sys.primitive_mode(nu).type(), use_sparse), "Failed to query operator from dictionary.");
+                        CALL_AND_HANDLE(op = dfop_dict::query(label, basis, sys.primitive_mode(nu), use_sparse), "Failed to query operator from dictionary.");
                     }
 
                     // and set up the mode operator
@@ -313,7 +313,7 @@ namespace ttns
                         }
                         else
                         {
-                            CALL_AND_HANDLE(op = dfop_dict::query(label, basis, sys.primitive_mode(nu).type(), use_sparse), "Failed to query operator from dictionary.");
+                            CALL_AND_HANDLE(op = dfop_dict::query(label, basis, sys.primitive_mode(nu), use_sparse), "Failed to query operator from dictionary.");
                         }
 
                         // and add the new primitive mode operator to act on the correct local mode of the composite mode operator

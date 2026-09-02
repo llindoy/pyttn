@@ -63,6 +63,49 @@ Installation
 
    Installation </Installation/index>
 
+Add-on packages
+---------------
+
+Three application layers are developed in their own repositories and plug into
+pyTTN as add-ons.  Each is importable as a ``pyttn.<name>`` subpackage once
+installed, is documented on its own site, and links back here.  ``pyttn-oqs`` is
+bundled with pyTTN by default; the other two are optional (``pip install
+'pyttn[circuit]'`` / ``'pyttn[molecule]'``, or build pyTTN with
+``PYTTN_BUILD_CIRCUIT=1`` / ``PYTTN_BUILD_MOLECULE=1``).
+
+.. grid:: 1 1 3 3
+   :gutter: 3
+
+   .. grid-item-card:: pyTTN-oqs
+      :link: https://llindoy.github.io/pyttn-oqs
+
+      ``pyttn.oqs`` - open quantum system dynamics: HEOM, pseudomodes, unitary
+      chain mappings, bath fitting and the :class:`~pyttn.oqs.MethodBuilder`
+      interface.  Installed with pyTTN by default.
+
+      +++
+      `GitHub <https://github.com/llindoy/pyttn-oqs>`__
+
+   .. grid-item-card:: pyTTN-circuit
+      :link: https://llindoy.github.io/pyttn-circuit
+
+      ``pyttn.circuit`` - quantum circuit simulation on tree tensor network
+      states: gate library, layer compilation, circuit-informed topologies,
+      sampling and OpenQASM import/export.
+
+      +++
+      `GitHub <https://github.com/llindoy/pyttn-circuit>`__
+
+   .. grid-item-card:: pyTTN-molecule
+      :link: https://llindoy.github.io/pyttn-molecule
+
+      ``pyttn.molecule`` - molecular vibrational Hamiltonians: internal
+      coordinates, DVR grids, exact kinetic energy operator TTNOs and potential
+      energy surface decomposition.
+
+      +++
+      `GitHub <https://github.com/llindoy/pyttn-molecule>`__
+
 Tutorials
 ---------
 .. toctree::

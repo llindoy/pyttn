@@ -37,7 +37,7 @@ namespace ttns
         using op_type = ops::primitive<T, backend>;
 
     public:
-        static std::shared_ptr<op_type> query(const std::string &label, std::shared_ptr<utils::occupation_number_basis> basis, const mode_type &type, bool use_sparse, size_t mode_index = 0)
+        static std::shared_ptr<op_type> query(const std::string &label, std::shared_ptr<utils::occupation_number_basis> basis, const primitive_mode_data &mode, bool use_sparse, size_t mode_index = 0)
         {
             size_t hilbert_space_dimension = basis->nstates();
             if (label == "id" || label == "Id" || label == "1")
@@ -46,7 +46,7 @@ namespace ttns
             }
             else
             {
-                std::shared_ptr<single_site_operator<T>> s_op = query_default_operator_dictionary<T>(type, label);
+                std::shared_ptr<single_site_operator<T>> s_op = query_default_operator_dictionary<T>(mode, label);
                 if (use_sparse)
                 {
                     if (s_op->is_diagonal())

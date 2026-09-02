@@ -20,6 +20,7 @@
 #include "spin_operator.hpp"
 #include "pauli_operator.hpp"
 #include "nlevel_operator.hpp"
+#include "dvr_operator.hpp"
 
 #include <unordered_map>
 
@@ -305,8 +306,27 @@ namespace ttns
         case mode_type::GENERIC_MODE:
             RAISE_EXCEPTION("No default mode dictionary for generic mode types.");
 
+        case mode_type::DVR_MODE:
+            RAISE_EXCEPTION("Failed to query the default operator dictionary for a dvr mode.  The dvr operators depend on the basis of the mode, so the full primitive_mode_data object is required.");
+
         };
         return std::shared_ptr<single_site_operator<T>>(nullptr);
+    }
+
+    // The dvr operators are all defined by the basis attached to the mode rather than by its type
+    // alone, so any caller that has the full primitive_mode_data object should use this overload.
+    // Every other mode type is forwarded to the type only version above.
+    template <typename T>
+    std::shared_ptr<single_site_operator<T>> query_default_operator_dictionary(const primitive_mode_data &mode, const std::string &label)
+    {
+        if (mode.type() == mode_type::DVR_MODE)
+        {
+            ASSERT(mode.info() != nullptr, "Failed to query the default operator dictionary for a dvr mode.  The mode does not store a basis.");
+            std::shared_ptr<dvr::dvr_basis<double>> basis = std::dynamic_pointer_cast<dvr::dvr_basis<double>>(mode.info());
+            ASSERT(basis != nullptr, "Failed to query the default operator dictionary for a dvr mode.  The basis stored by the mode is not a dvr basis.");
+            CALL_AND_RETHROW(return dvr::query_dvr_operator<T>(basis, label));
+        }
+        CALL_AND_RETHROW(return query_default_operator_dictionary<T>(mode.type(), label));
     }
 
 } // namespace ttns

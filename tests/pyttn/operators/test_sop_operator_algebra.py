@@ -91,3 +91,82 @@ def test_combine_eshift_adds():
     opC = combine(opA, opB)
 
     assert abs(opC.Eshift - (opA.Eshift + opB.Eshift)) < 1e-12
+
+
+def _product_basis(topo, dims):
+    """Every product basis state of the tree, for brute-force densification."""
+    total = int(np.prod(dims))
+    basis = []
+    for flat in range(total):
+        occ, rem = [], flat
+        for d in reversed(dims):
+            occ.append(rem % d)
+            rem //= d
+        b = ttn(topo, dtype=complex)
+        b.set_state(occ[::-1])
+        basis.append(b)
+    return basis
+
+
+def _densify(op, basis):
+    mel = matrix_element(basis[0], nbuffers=1)
+    n = len(basis)
+    out = np.zeros((n, n), dtype=complex)
+    for j in range(n):
+        for i in range(n):
+            out[i, j] = mel(op, basis[i], basis[j])
+    return out
+
+
+@pytest.mark.parametrize(
+    "label, N, topo, sopA_terms, sopB_terms",
+    [
+        # A is a single one-site product: its leaf bond dimension (1) is smaller
+        # than the number of site operators bound to mode 0 (sx plus the
+        # identity), which combine() used to conflate when shifting B's leaf
+        # operator indices.
+        (
+            "single-site A",
+            2,
+            "(1(2)(2))",
+            [(0.7, [("sx", 0)])],
+            [(0.5, [("sx", 0), ("sx", 1)])],
+        ),
+        # both operands carry two distinct non-identity operators per site:
+        # three site operators per mode against only two bond terms.
+        (
+            "two operators per site",
+            3,
+            "(1(2)(1(2)(2)))",
+            [(0.9, [("sx", i)]) for i in range(3)] + [(0.4, [("sz", i)]) for i in range(3)],
+            [(0.7, [("sz", i), ("sz", i + 1)]) for i in range(2)],
+        ),
+    ],
+)
+def test_combine_matches_sum_of_densified_operands(label, N, topo, sopA_terms, sopB_terms):
+    def build(terms):
+        s = SOP(N)
+        for coeff, ops in terms:
+            t = coeff
+            for lab, mode in ops:
+                t = t * sOP(lab, mode)
+            s += t
+        return s
+
+    ref = ttn(topo, dtype=complex)
+    ref.set_seed(1)
+    ref.random()
+    sysinf = system_modes(N)
+    for i in range(N):
+        sysinf[i] = spin_mode(2)
+
+    opA = sop_operator(build(sopA_terms), ref, sysinf)
+    opB = sop_operator(build(sopB_terms), ref, sysinf)
+
+    basis = _product_basis(topo, [2] * N)
+    dA = _densify(opA, basis)
+    dB = _densify(opB, basis)
+    for order, (X, Y) in (("A+B", (opA, opB)), ("B+A", (opB, opA))):
+        dC = _densify(combine(X, Y), basis)
+        err = float(np.max(np.abs(dC - (dA + dB))))
+        assert err < 1e-10, f"{label}: combine {order} != A + B (max err={err})"

@@ -16,7 +16,10 @@
 #define PYTTN_TTNS_LIB_SOP_SYSTEM_INFORMATION_HPP_
 
 #include <iostream>
+#include <memory>
 #include <utils/occupation_number_basis_indexing.hpp>
+
+#include "dvr/dvr.hpp"
 
 namespace ttns
 {
@@ -27,8 +30,9 @@ namespace ttns
         BOSON_MODE,
         SPIN_MODE,
         QUBIT_MODE,
-        GENERIC_MODE, 
-        NLEVEL_MODE
+        GENERIC_MODE,
+        NLEVEL_MODE,
+        DVR_MODE
     };
 
     class primitive_mode_data
@@ -36,11 +40,14 @@ namespace ttns
     protected:
         size_t m_lhd; // local hilbert space dimension
         mode_type m_type;
+        // any additional information required to define the primitive basis of this mode.
+        std::shared_ptr<basis_info> m_info;
 
     public:
-        primitive_mode_data() : m_lhd(1), m_type(mode_type::GENERIC_MODE) {}
-        primitive_mode_data(size_t d) : m_lhd(d), m_type(mode_type::GENERIC_MODE) {}
-        primitive_mode_data(size_t d, mode_type type) : m_lhd(d), m_type(type) {}
+        primitive_mode_data() : m_lhd(1), m_type(mode_type::GENERIC_MODE), m_info(nullptr) {}
+        primitive_mode_data(size_t d) : m_lhd(d), m_type(mode_type::GENERIC_MODE), m_info(nullptr) {}
+        primitive_mode_data(size_t d, mode_type type) : m_lhd(d), m_type(type), m_info(nullptr) {}
+        primitive_mode_data(size_t d, mode_type type, std::shared_ptr<basis_info> info) : m_lhd(d), m_type(type), m_info(info) {}
 
         primitive_mode_data(const primitive_mode_data &o) = default;
         primitive_mode_data(primitive_mode_data &&o) = default;
@@ -53,15 +60,21 @@ namespace ttns
 
         bool fermionic() const { return m_type == mode_type::FERMION_MODE; }
 
+        const std::shared_ptr<basis_info> &info() const { return m_info; }
+        std::shared_ptr<basis_info> &info() { return m_info; }
+
+        bool has_info() const { return m_info != nullptr; }
+
         const size_t &lhd() const { return m_lhd; }
         size_t &lhd() { return m_lhd; }
 #ifdef CEREAL_LIBRARY_FOUND
     public:
         template <typename archive>
-        void serialize(archive &ar) 
+        void serialize(archive &ar)
         {
             CALL_AND_HANDLE(ar(cereal::make_nvp("lhd", m_lhd)), "Failed to serialise sum of primitive mode dataa.  Failed to serialise local Hilbert space dimension.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("type", m_type)), "Failed to serialise sum of primitive mode dataa.  Failed to serialise mode type.");
+            CALL_AND_HANDLE(ar(cereal::make_nvp("info", m_info)), "Failed to serialise sum of primitive mode dataa.  Failed to serialise primitive basis information.");
         }
 #endif
     };
@@ -160,6 +173,17 @@ namespace ttns
             m_modes.resize(n);
         }
 
+        // Whether every primitive mode making up this composite mode is a DVR mode.
+        bool is_dvr_mode() const
+        {
+            bool is_dvr = true;
+            for (const auto &m : m_modes)
+            {
+                is_dvr = is_dvr && (m.type() == mode_type::DVR_MODE);
+            }
+            return is_dvr;
+        }
+
         size_t nmodes() const { return m_modes.size(); }
         size_t lhd() const
         {
@@ -228,6 +252,11 @@ namespace ttns
     inline primitive_mode_data spin_mode(size_t N) { return primitive_mode_data(N, mode_type::SPIN_MODE); }
     inline primitive_mode_data generic_mode(size_t N) { return primitive_mode_data(N, mode_type::GENERIC_MODE); }
     inline primitive_mode_data nlevel_mode(size_t N) { return primitive_mode_data(N, mode_type::NLEVEL_MODE); }
+    inline primitive_mode_data dvr_mode(std::shared_ptr<dvr::dvr_basis<double>> basis)
+    {
+        ASSERT(basis != nullptr, "Failed to construct dvr mode.  The dvr basis is null.");
+        return primitive_mode_data(basis->dimen(), mode_type::DVR_MODE, std::static_pointer_cast<basis_info>(basis));
+    }
 
 
     class system_modes
@@ -576,6 +605,9 @@ inline std::ostream &operator<<(std::ostream &o, const ttns::mode_type &m)
         break;
     case ttns::mode_type::NLEVEL_MODE:
         o << "nlevel";
+        break;
+    case ttns::mode_type::DVR_MODE:
+        o << "dvr";
         break;
     }
     return o;

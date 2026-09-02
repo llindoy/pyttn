@@ -17,7 +17,14 @@ try:
 except PackageNotFoundError:  # running from a source tree with no install
     __version__ = "0.1.0"
 
-from .ttns import (  # noqa: I001
+# The add-on alias finder must be in place before anything else is imported, so
+# that `pyttn.oqs` / `pyttn.circuit` / `pyttn.molecule` resolve to the
+# pyttn_<name> distributions (see pyttn/_addons.py).
+from . import _addons as _addons  # noqa: E402,I001
+
+_addons.install_finder()
+
+from .ttns import (  # noqa: I001,E402
     SOP,
     OperatorBuilder,
     operator_context, 
@@ -31,9 +38,18 @@ from .ttns import (  # noqa: I001
     NodeSumSetter,
     OPBase,
     available_backends,
+    basis_info,
     boson_mode,
+    dvr_basis,
+    dvr_mode,
+    exponential_dvr,
+    hermite_dvr,
+    legendre_dvr,
+    sine_dvr,
     coeff,
     combine,
+    compress_ttno,
+    ttno_compress_report,
     to_dense_ttno,
     to_sparse_ttno,
     combine_systems,
@@ -154,16 +170,25 @@ from .ttns import (  # noqa: I001
     ms_ttn_scal_op,
     ms_sop_ttn_contraction_term,
 )
-from . import linalg, models, oqs, utils
-from .lazy import lazy
+from . import linalg, models, utils  # noqa: E402
 
-from pyttn.ttnpp import set_logging_level, set_logger, get_logger, init_logger
-from pyttn.ttnpp import (
+from .lazy import lazy  # noqa: E402
+
+from pyttn.ttnpp import set_logging_level, set_logger, get_logger, init_logger  # noqa: E402
+from pyttn.ttnpp import (  # noqa: E402
     set_blas_num_threads,
     get_blas_num_threads,
     set_internal_dispatch_num_threads,
     get_internal_dispatch_num_threads,
 )
+
+# pyttn.oqs ships with pyttn by default, so bind it eagerly: `from pyttn import
+# oqs` and `pyttn.oqs.X` keep working unchanged.  This must stay *below* the
+# `from .ttns import (...)` block: pyttn_oqs modules do `from pyttn import ntree,
+# sSOP, ttn, ...` at module scope, which resolves against this half-initialised
+# module, so every name they ask for has to be bound already.
+if _addons.available("oqs"):
+    from . import oqs  # noqa: F401,E402  (through the add-on alias finder)
 
 __all__: list[str] = [
     "set_blas_num_threads",
@@ -174,7 +199,6 @@ __all__: list[str] = [
     "set_logger",
     "get_logger",
     "init_logger",
-    "oqs",
     "models",
     "linalg",
     "utils",
@@ -221,6 +245,8 @@ __all__: list[str] = [
     "ttn_to_sop_options",
     "ttn_to_sop_report",
     "combine",
+    "compress_ttno",
+    "ttno_compress_report",
     "to_dense_ttno",
     "to_sparse_ttno",
     "ms_combine",
@@ -255,6 +281,13 @@ __all__: list[str] = [
     "primitive_mode_data",
     "fermion_mode",
     "boson_mode",
+    "basis_info",
+    "dvr_basis",
+    "dvr_mode",
+    "hermite_dvr",
+    "sine_dvr",
+    "legendre_dvr",
+    "exponential_dvr",
     "qubit_mode",
     "tls_mode",
     "nlevel_mode",
@@ -318,3 +351,26 @@ __all__: list[str] = [
     "ms_sop_ttn_contraction_term",
     "__version__",
 ]
+
+# Add-on aliases are appended only when importable: an absent one in __all__
+# would make `from pyttn import *` raise through __getattr__ below.
+__all__ += [name for name in _addons.installed() if name not in __all__]
+
+
+def __getattr__(name: str):
+    """Resolve the add-on subpackages lazily on first attribute access.
+
+    ``pyttn.circuit`` and ``pyttn.molecule`` are optional and comparatively
+    heavy, so ``import pyttn`` does not import them; PEP 562 defers them to first
+    use.  An absent add-on raises :class:`ModuleNotFoundError` naming the
+    distribution and how to obtain it, rather than a bare AttributeError.
+    """
+    if name in _addons.REGISTRY:
+        module = _addons.load(name)
+        globals()[name] = module  # cache so __getattr__ runs once per name
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list:
+    return sorted(set(globals()) | set(_addons.REGISTRY))
