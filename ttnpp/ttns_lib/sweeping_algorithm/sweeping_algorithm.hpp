@@ -26,6 +26,8 @@
 #include <numeric>
 #include <type_traits>
 
+#include <linalg/backends/residency_types.hpp>
+
 #include "../ttn/ttn.hpp"
 #include "../ttn/ms_ttn.hpp"
 #include "multiset_set_freezing.hpp"
@@ -128,6 +130,30 @@ namespace ttns
         // whether or not nodes where chi saturates the local hilbert space dimension should be saturated
         bool m_freeze_saturated_nodes = true;
 
+        /*
+         * Heterogeneous placement of the state's nodes (cuda backend only).
+         *
+         * A node whose tensor has at least m_gpu_threshold elements is asked
+         * to live on the device, one with fewer than m_gpu_return_threshold to
+         * live on the host, and anything in between is left exactly where it
+         * is.  The band between the two is what keeps a node whose bond
+         * dimension is drifting across a single threshold from being paged
+         * back and forth every sweep; only a node that has moved decisively
+         * changes side.
+         *
+         * m_gpu_threshold == 0 means "device only": apply_residency_policy
+         * then does nothing whatsoever - not even a registry call - so a run
+         * that asks for it is bit-for-bit the pure gpu run it was before this
+         * existed.
+         *
+         * That is the DEFAULT: heterogeneous placement is opt in.  Setting
+         * gpu_threshold(1 << 15) turns it on with the planned band, since the
+         * return threshold keeps its own default of 1 << 14 across the off
+         * state (see gpu_threshold's setter).
+         */
+        size_type m_gpu_threshold = 0;
+        size_type m_gpu_return_threshold = size_type(1) << 14;
+
         env_container_type m_ham;
 
         // the last generation of the ttn state this is compatible with
@@ -220,6 +246,74 @@ namespace ttns
         }
 
         bool is_node_frozen(const hnode &n) const { return m_freeze_saturated_nodes && n.is_frozen(); }
+
+        ///////////////////////////////////////////////////////////////////////
+        //             heterogeneous (cuda) residency placement              //
+        ///////////////////////////////////////////////////////////////////////
+        /*
+         * Whether this instantiation runs on the heterogeneous backend at all.
+         *
+         * Everything below is gated on it with `if constexpr`, so a blas build
+         * compiles the whole policy away and never names a residency symbol.
+         * linalg::cuda_backend only exists at all in a cuda build, hence the
+         * preprocessor guard around the trait itself.
+         */
+        static constexpr bool residency_backend()
+        {
+#ifdef PYTTN_BUILD_CUDA
+            return std::is_same<backend, linalg::cuda_backend>::value;
+#else
+            return false;
+#endif
+        }
+
+        using residency_policy = linalg::residency::policy<backend>;
+
+        // Total number of elements a node holds, summed over the sets of a
+        // multiset state (a node is placed as a whole: one preference for all
+        // of its set slices).
+        static size_type node_element_count(const ttn_type &A, size_type id)
+        {
+            const auto &data = A[id]();
+            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
+            {
+                size_type n = 0;
+                for (const auto &d : data)
+                {
+                    n += d.size();
+                }
+                return n;
+            }
+            else
+            {
+                return data.size();
+            }
+        }
+
+        // The allocation a node's residency is reported on: its set-0 slice,
+        // which is the one every set of the node is placed alongside.
+        static const void *node_probe_buffer(const ttn_type &A, size_type id)
+        {
+            const auto &data = A[id]();
+            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
+            {
+                return (data.empty() ? nullptr : static_cast<const void *>(data[0].buffer()));
+            }
+            else
+            {
+                return static_cast<const void *>(data.buffer());
+            }
+        }
+
+        // Which side node `id` would currently be operated on - see
+        // linalg::residency::policy<cuda_backend>::effective_side for the rule.
+        static linalg::residency::side node_side(const ttn_type &A, size_type id)
+        {
+            return residency_policy::effective_side(node_probe_buffer(A, id));
+        }
+
+        // The lower edge of the hysteresis band, never above the upper one.
+        size_type return_threshold() const { return (m_gpu_return_threshold < m_gpu_threshold ? m_gpu_return_threshold : m_gpu_threshold); }
 
         void configure_subspace_parallelism()
         {
@@ -399,6 +493,11 @@ namespace ttns
             
             try
             {
+                // Placed before anything touches the state, so that the
+                // orthogonalisation and the environment build of this step
+                // already happen where the nodes are going to live.
+                CALL_AND_HANDLE(apply_residency_policy(A), "Failed to apply the residency policy to the state.");
+
                 A.setup_orthogonality();
                 canonicalise_set_freezing_centre(A);
 
@@ -1007,6 +1106,192 @@ namespace ttns
         bool &freeze_saturated_nodes() { return m_freeze_saturated_nodes; }
         const bool &freeze_saturated_nodes() const { return m_freeze_saturated_nodes; }
 
+        ///////////////////////////////////////////////////////////////////////
+        //             heterogeneous (cuda) residency placement              //
+        ///////////////////////////////////////////////////////////////////////
+        /*
+         * The element count at or above which a node is asked to live on the
+         * device, and the one below which it is asked to live on the host.
+         *
+         * Zero disables the policy entirely (see gpu_only()) and is the
+         * DEFAULT: heterogeneous placement is opt in, and an untouched
+         * sweeping algorithm runs entirely on the device exactly as it did
+         * before the policy existed.  The return threshold is never allowed
+         * above the device one; lowering the device threshold to a non-zero
+         * value lowers the return threshold with it, while setting it to zero
+         * leaves the return threshold alone so that turning the policy off and
+         * on again is lossless - which is also what makes gpu_threshold(1 <<
+         * 15) on a default constructed object give the (1 << 15, 1 << 14) band.
+         */
+        size_type gpu_threshold() const { return m_gpu_threshold; }
+        void gpu_threshold(size_type v)
+        {
+            m_gpu_threshold = v;
+            if (v != 0 && m_gpu_return_threshold > v)
+            {
+                m_gpu_return_threshold = v;
+            }
+        }
+
+        size_type gpu_return_threshold() const { return m_gpu_return_threshold; }
+        void gpu_return_threshold(size_type v)
+        {
+            ASSERT(m_gpu_threshold == 0 || v <= m_gpu_threshold, "Failed to set the residency return threshold.  It must not exceed the device threshold.");
+            m_gpu_return_threshold = v;
+        }
+
+        // Whether the policy is off, in which case a step is bit-for-bit the
+        // device only step it was before the policy existed.
+        bool gpu_only() const { return m_gpu_threshold == 0; }
+
+        /*
+         * Place every node of A on the side its size calls for.
+         *
+         * The rule, per node id:
+         *
+         *     n = sum over sets of A[id]()[s].size()   (just A[id]().size() for a ttn)
+         *     n >= gpu_threshold()          -> device
+         *     n <  gpu_return_threshold()   -> host
+         *     otherwise                     -> keep (the registry is not touched at all)
+         *
+         * and the chosen preference is applied to the buffer of EVERY set
+         * slice of the node, so that a multiset node moves as a unit.
+         *
+         * Nothing else is placed.  The R/U/S and work matrices, the Krylov
+         * vectors, the environment blocks and the population matrices all
+         * follow the data through the registry's own rule (an output's
+         * preference, failing that the largest input's, failing that wherever
+         * the most operand bytes already are), which is why the policy only
+         * needs to speak about the nodes.
+         */
+        void apply_residency_policy(const ttn_type &A)
+        {
+            if constexpr (residency_backend())
+            {
+                // the device only path costs nothing at all, not even a
+                // registry query: it is the pre-residency behaviour verbatim
+                if (m_gpu_threshold == 0)
+                {
+                    return;
+                }
+                const size_type lower = return_threshold();
+                for (size_type id = 0; id < A.size(); ++id)
+                {
+                    const size_type n = node_element_count(A, id);
+                    linalg::residency::preference p = linalg::residency::preference::none;
+                    if (n >= m_gpu_threshold)
+                    {
+                        p = linalg::residency::preference::device;
+                    }
+                    else if (n < lower)
+                    {
+                        p = linalg::residency::preference::host;
+                    }
+                    else
+                    {
+                        // inside the hysteresis band: leave this node wherever
+                        // it already is
+                        continue;
+                    }
+
+                    const auto &data = A[id]();
+                    if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
+                    {
+                        for (const auto &d : data)
+                        {
+                            CALL_AND_RETHROW(residency_policy::set_preference(static_cast<const void *>(d.buffer()), p));
+                        }
+                    }
+                    else
+                    {
+                        CALL_AND_RETHROW(residency_policy::set_preference(static_cast<const void *>(data.buffer()), p));
+                    }
+                }
+            }
+            else
+            {
+                (void)A;
+            }
+        }
+
+        /*
+         * Diagnostics.  All four answer 0/empty on a backend with a single
+         * memory space.
+         */
+
+        // The number of nodes whose set-0 allocation would currently be
+        // operated on on the DEVICE: a device preference, or no preference and
+        // a valid device copy.  A node with a host preference, and one with no
+        // preference whose only valid copy is the host mirror, are not counted.
+        size_type device_resident_nodes(const ttn_type &A) const
+        {
+            if constexpr (residency_backend())
+            {
+                size_type count = 0;
+                for (size_type id = 0; id < A.size(); ++id)
+                {
+                    if (node_side(A, id) == linalg::residency::side::device)
+                    {
+                        ++count;
+                    }
+                }
+                return count;
+            }
+            else
+            {
+                (void)A;
+                return 0;
+            }
+        }
+
+        // The number of parent/child bonds whose two ends are currently on
+        // different sides - the edges across which a sweep has to move data.
+        size_type number_boundary_edges(const ttn_type &A) const
+        {
+            if constexpr (residency_backend())
+            {
+                size_type count = 0;
+                for (size_type id = 1; id < A.size(); ++id)
+                {
+                    const size_type parent = A[id].parent().id();
+                    if (node_side(A, id) != node_side(A, parent))
+                    {
+                        ++count;
+                    }
+                }
+                return count;
+            }
+            else
+            {
+                (void)A;
+                return 0;
+            }
+        }
+
+        // The standing dispatch preference of node `id`'s set-0 allocation -
+        // what the policy last asked for, as opposed to node_side()'s "where
+        // would this run".  The two differ exactly where the preference has
+        // been lost (a reallocation that failed to carry it over) or has never
+        // been set (a node inside the hysteresis band).
+        linalg::residency::preference node_preference(const ttn_type &A, size_type id) const
+        {
+            if constexpr (residency_backend())
+            {
+                return residency_policy::get_preference(node_probe_buffer(A, id));
+            }
+            else
+            {
+                (void)A;
+                (void)id;
+                return linalg::residency::preference::none;
+            }
+        }
+
+        // The registry's cumulative host <-> device transfer counters.  These
+        // are process wide, not per object.
+        linalg::residency::transfer_stats residency_stats() const { return residency_policy::stats(); }
+        void reset_residency_stats() { residency_policy::reset_stats(); }
+
 #ifdef CEREAL_LIBRARY_FOUND
     template <typename archive>
     void save(archive& ar) const
@@ -1026,6 +1311,8 @@ namespace ttns
         CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_opsum_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for operator sums.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for set variables.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("validate", m_validate_inputs)), "Failed to serialise sweeping algorithm.  Failed to serialise whether or not to validate inputs.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_threshold", m_gpu_threshold)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency device threshold.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_return_threshold", m_gpu_return_threshold)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency return threshold.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("ham", m_ham)), "Failed to serialise sweeping algorithm.  Failed to serialise the current Hamiltonian matrix.");
     }
 
@@ -1047,6 +1334,8 @@ namespace ttns
         CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_opsum_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for operator sums.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for set variables.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("validate", m_validate_inputs)), "Failed to serialise sweeping algorithm.  Failed to serialise whether or not to validate inputs.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_threshold", m_gpu_threshold)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency device threshold.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_return_threshold", m_gpu_return_threshold)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency return threshold.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("ham", m_ham)), "Failed to serialise sweeping algorithm.  Failed to serialise the current Hamiltonian matrix.");
 
         CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to configure subspace-expansion parallelism after deserialisation.");

@@ -132,9 +132,18 @@ namespace linalg
             // construct the sparse matrix descriptor
             cusparse_safe_call(cusparseCreateConstCsr(&matA, m, n, nnz, static_cast<const void *>(rowptr), static_cast<const void *>(colind), static_cast<const void *>(A), offset_type, offset_type, CUSPARSE_INDEX_BASE_ZERO, value_type));
 
-            // construct the dense matrix descriptors
-            cusparse_safe_call(cusparseCreateConstDnVec(&vecX, n, static_cast<const void *>(X), value_type));
-            cusparse_safe_call(cusparseCreateDnVec(&vecY, m, static_cast<void *>(Y), value_type));
+            // construct the dense vector descriptors.  A is m x n, so op(A) is
+            // m x n for the untransposed operation and n x m for the two
+            // transposed ones: which of X and Y is the length m vector depends
+            // on opA.  These used to be sized (n, m) unconditionally, so
+            // cusparseSpMV rejected every transposed csr product outright
+            // ("matA.cols != vecY.size with operation TRANSPOSE") - the cuda
+            // backend's transposed csrmv has never actually run.
+            const bool trans = (opA == CUSPARSE_OPERATION_TRANSPOSE || opA == CUSPARSE_OPERATION_CONJUGATE_TRANSPOSE);
+            const size_type xlen = (trans ? m : n);
+            const size_type ylen = (trans ? n : m);
+            cusparse_safe_call(cusparseCreateConstDnVec(&vecX, xlen, static_cast<const void *>(X), value_type));
+            cusparse_safe_call(cusparseCreateDnVec(&vecY, ylen, static_cast<void *>(Y), value_type));
 
             void *buffer;
             size_t bufferSize = 0;

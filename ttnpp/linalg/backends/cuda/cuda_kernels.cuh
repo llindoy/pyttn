@@ -38,12 +38,28 @@ namespace linalg
         };
 
         template <typename T>
+        __device__ inline void atomic_add_helper(T* addr, const T& val)
+        {
+            atomicAdd(addr, val);
+        }
+
+        template <typename T>
+        __device__ inline void atomic_add_helper(cuda::std::complex<T>* addr, const cuda::std::complex<T>& val)
+        {
+            T* real_ptr = reinterpret_cast<T*>(addr);
+            atomicAdd(real_ptr, val.real());
+            atomicAdd(real_ptr + 1, val.imag());
+        }
+
+        template <typename T>
         __global__ void trace_grid_atomic(const T* __restrict__ A, size_t n, size_t incx, T* __restrict__ out)
         {
             T local = 0;
             for(size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x*gridDim.x)
             {
-                local += A[i*incx+i];
+                // A[i*incx], matching eblas_kernels::trace - the caller passes the
+                // stride BETWEEN diagonal elements, not the row length
+                local += A[i*incx];
             }
 
             // extern __shared__ arrays share one symbol across every instantiation of
@@ -66,7 +82,9 @@ namespace linalg
 
             if(tid == 0)
             {
-                atomicAdd(out, sdata[0]);
+                // atomic_add_helper rather than atomicAdd: there is no atomicAdd for
+                // cuda::std::complex, and the helper does the two component adds
+                atomic_add_helper(out, sdata[0]);
             }
         }
 
@@ -176,19 +194,6 @@ namespace linalg
         // real atomicAdd calls against the real/imaginary parts, relying on the same
         // guaranteed-contiguous two-scalars layout std::complex itself guarantees.  Real T
         // (the non-complex overload) just forwards straight to the native atomicAdd.
-        template <typename T>
-        __device__ inline void atomic_add_helper(T* addr, const T& val)
-        {
-            atomicAdd(addr, val);
-        }
-
-        template <typename T>
-        __device__ inline void atomic_add_helper(cuda::std::complex<T>* addr, const cuda::std::complex<T>& val)
-        {
-            T* real_ptr = reinterpret_cast<T*>(addr);
-            atomicAdd(real_ptr, val.real());
-            atomicAdd(real_ptr + 1, val.imag());
-        }
 
         // Exact zero test, mirroring the host-side `wv == T(0)` skips in
         // sop_ttn_contraction.hpp - cuda::std::complex has no operator== against a scalar

@@ -16,6 +16,11 @@
 
 #include "../../common_bindings.hpp"
 
+#include <cstdint>
+#include <map>
+#include <string>
+#include <type_traits>
+
 
 namespace python_bindings
 {
@@ -121,6 +126,74 @@ namespace python_bindings
         cls.def("backend", [](const Alg &){ return linalg::traits<backend>::label(); });
 
         BIND_RW_PROPERTY(cls, Alg, bool, freeze_saturated_nodes, "Whether nodes whose bond dimension fully saturates the true Hilbert-space dimension of the subtree they root are treated as fixed, gauge-only basis transforms and skipped during sweeps (exact, not an approximation). (Default: True)");
+
+#ifdef PYTTN_BUILD_CUDA
+        /*
+         * The heterogeneous residency policy, cuda only.
+         *
+         * This is the minimum surface the C++ policy needs to be steerable and
+         * observable from a test; the user-facing factory kwargs come later.
+         * Every one of them is meaningless on a backend with a single memory
+         * space, which is why they are only bound for the cuda one rather than
+         * bound everywhere and made to answer zero.
+         */
+        if constexpr (std::is_same<backend, linalg::cuda_backend>::value)
+        {
+            cls.def_property(
+                "gpu_threshold", [](const Alg &o)
+                { return o.gpu_threshold(); },
+                [](Alg &o, size_type v)
+                { o.gpu_threshold(v); },
+                "The number of tensor elements at or above which a node is placed on the GPU.  Zero disables the policy entirely, running every operation on the device exactly as before it existed, and is the default: heterogeneous placement is opt in.  Lowering it below the return threshold lowers that too, so setting 32768 on a fresh object gives the (32768, 16384) band. (Default: 0)");
+
+            cls.def_property(
+                "gpu_return_threshold", [](const Alg &o)
+                { return o.gpu_return_threshold(); },
+                [](Alg &o, size_type v)
+                { o.gpu_return_threshold(v); },
+                "The number of tensor elements below which a node is placed on the host.  Must not exceed gpu_threshold unless the policy is off; nodes between the two are left wherever they already are, which is what stops a node whose size is drifting across the threshold from being paged back and forth.  Kept across gpu_threshold = 0 so that turning the policy off and on again is lossless. (Default: 16384)");
+
+            cls.def(
+                "gpu_only", [](const Alg &o)
+                { return o.gpu_only(); },
+                "Whether the residency policy is off (gpu_threshold == 0).");
+
+            cls.def(
+                "device_resident_nodes", [](const Alg &o, const _ttn &A)
+                { return o.device_resident_nodes(A); },
+                py::arg(), "The number of nodes of A whose set-0 allocation would currently be operated on on the device: one carrying a device preference, or no preference and a valid device copy.");
+
+            cls.def(
+                "number_boundary_edges", [](const Alg &o, const _ttn &A)
+                { return o.number_boundary_edges(A); },
+                py::arg(), "The number of parent/child bonds of A whose two ends currently sit on different sides.");
+
+            cls.def(
+                "node_preference", [](const Alg &o, const _ttn &A, size_type id)
+                {
+                    const auto p = o.node_preference(A, id);
+                    if (p == linalg::residency::preference::host) { return std::string("host"); }
+                    if (p == linalg::residency::preference::device) { return std::string("device"); }
+                    return std::string("none"); },
+                py::arg(), py::arg(), "The standing residency preference of node `id` of A, as one of \"host\", \"device\" or \"none\".");
+
+            cls.def(
+                "residency_stats", [](const Alg &o)
+                {
+                    const auto s = o.residency_stats();
+                    std::map<std::string, std::uint64_t> r;
+                    r["bytes_h2d"] = s.bytes_h2d;
+                    r["bytes_d2h"] = s.bytes_d2h;
+                    r["n_syncs"] = s.n_syncs;
+                    return r; },
+                "The residency registry's cumulative host <-> device transfer counters (process wide, not per object), as a dict with the keys \"bytes_h2d\", \"bytes_d2h\" and \"n_syncs\".");
+
+            cls.def(
+                "reset_residency_stats", [](Alg &o)
+                { o.reset_residency_stats(); },
+                "Zero the residency registry's transfer counters.");
+        }
+#endif
 
         cls.doc() = docs::class_doc(alg_name).c_str();
     }

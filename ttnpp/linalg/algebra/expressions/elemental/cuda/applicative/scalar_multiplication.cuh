@@ -23,6 +23,14 @@ namespace linalg
 
     namespace expression_templates
     {
+    /*
+     * The apply() overloads below are __host__ __device__ rather than
+     * __device__ only: the same expression tree is evaluated on the host when
+     * the residency registry places its operands there (see
+     * backend_algebra<cuda_backend>::evaluate_expression_tree), and that
+     * evaluation reads the tree through these same operators over the
+     * allocations' host mirrors.
+     */
 
         template <>
         class multiplication_op<cuda_backend>
@@ -32,13 +40,13 @@ namespace linalg
 
         public:
             template <typename T1, typename T2>
-            static inline __device__ auto apply(T1 a, const T2 *b, size_type i) -> decltype(a * b[i]) { return a * b[i]; }
+            static inline __host__ __device__ auto apply(T1 a, const T2 *b, size_type i) -> decltype(a * b[i]) { return a * b[i]; }
 
             template <typename T, typename ltype, typename rtype, template <typename> class op>
-            static inline __device__ auto apply(T a, binary_expression<ltype, rtype, op, cuda_backend> b, size_type i) -> decltype(a * b[i]) { return a * b[i]; }
+            static inline __host__ __device__ auto apply(T a, binary_expression<ltype, rtype, op, cuda_backend> b, size_type i) -> decltype(a * b[i]) { return a * b[i]; }
 
             template <typename T, typename vtype, template <typename> class op>
-            static inline __device__ auto apply(T a, unary_expression<vtype, op, cuda_backend> b, size_type i) -> decltype(a * b[i]) { return a * b[i]; }
+            static inline __host__ __device__ auto apply(T a, unary_expression<vtype, op, cuda_backend> b, size_type i) -> decltype(a * b[i]) { return a * b[i]; }
         };
     } // namespace expression_templates
 } // namespace linalg

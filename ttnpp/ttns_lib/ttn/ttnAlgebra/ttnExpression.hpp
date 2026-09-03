@@ -631,19 +631,63 @@ namespace ttns
         using real_type = typename linalg::get_real_type<T>::type;
 
     protected:
+        // Per-worker scratch for the passes of the zipup / CBC evaluators.  A
+        // level-synchronous wavefront scheduler (the follow-up increment) may run
+        // the per-node routines of passes A/B/C on several workers concurrently;
+        // each concurrent worker must own an independent decomposition engine and
+        // its own set of temporaries so the node evaluations do not race on shared
+        // scratch.  This mirrors matrix_element_buffer, which pre-allocates one
+        // replicated set of working matrices per worker (nbuffers) and indexes
+        // them by a worker id.  The default is a single worker, so this holds
+        // exactly one engine and single-worker evaluation costs what it did
+        // before the replication was introduced.
+        struct worker_scratch
+        {
+            // leaf-merge staging buffer (formerly m_temp1) and the per-term leaf
+            // working buffers (formerly m_t1/m_t2/m_t3).
+            linalg::matrix<T, backend> temp1;
+            linalg::matrix<T, backend> t1;
+            linalg::matrix<T, backend> t2;
+            linalg::matrix<T, backend> t3;
+
+            // the decomposition engine used by every SVD / isometrisation in the
+            // passes (formerly the single m_decomp member).  Not reentrant, hence
+            // one per worker.
+            orthogonality::decomposition_engine<T, backend, false> decomp;
+
+            // CBC pass-B node-local factors (formerly hoisted above the pass-B
+            // node loop).
+            linalg::matrix<T, backend> b_U;
+            linalg::matrix<T, backend> b_tm;
+            linalg::matrix<T, backend> b_folded;
+
+            // CBC pass-C node-local factors (formerly hoisted above the pass-C
+            // node loop).
+            linalg::matrix<T, backend> c_Smat;
+            linalg::matrix<T, backend> c_Q;
+            linalg::matrix<T, backend> c_V;
+
+            // singular-value scratch shared by that worker's pass-B and pass-C
+            // decompositions.
+            typename orthogonality::decomposition_engine<T, backend, false>::dmat_type S;
+        };
+
         std::list<term_type> m_terms;
-        linalg::matrix<T, backend> m_temp1;
+        // m_temp2 is only ever sized in resize_working() and read nowhere in the
+        // passes, so it stays a single (worker-independent) buffer.
         linalg::matrix<T, backend> m_temp2;
-        linalg::matrix<T, backend> m_t1;
-        linalg::matrix<T, backend> m_t2;
-        linalg::matrix<T, backend> m_t3;
         size_type m_size;
+
+        // one scratch set per worker; always sized to at least one, and grown to
+        // m_nworkers lazily (see ensure_workers()).  Not copied on assignment: it
+        // is pure scratch, rebuilt on demand, matching the historical behaviour
+        // where the decomposition engine was left fresh after a copy.
+        std::vector<worker_scratch> m_workers;
 
         // zipup-only working state: whether the R factor has been moved to the parent
         std::vector<linalg::matrix<T, backend>> m_carried;
-        orthogonality::decomposition_engine<T, backend, false> m_decomp;
 
-        // cbc-only working state: 
+        // cbc-only working state:
         std::vector<linalg::matrix<T, backend>> m_downward;
         std::vector<linalg::matrix<T, backend>> m_cbc_remainder;
 
@@ -655,17 +699,27 @@ namespace ttns
 
         eval_mode m_als_guess;
 
-        // combining N simultaneous terms via block-diagonal 
+        // combining N simultaneous terms via block-diagonal
         bool m_full_contraction;
         //threading if not full contraction
         size_type m_nthreads;
+        // number of independent workers (decomposition engine + scratch + stream)
+        // the per-node pass routines may be dispatched across.  Defaults to 1, in
+        // which case every pass runs serially on worker 0 exactly as before.  The
+        // wavefront scheduler raises this; it is intentionally kept separate from
+        // m_nthreads (which controls the pairwise term-reduction dispatch) so that
+        // one does not silently perturb the other.
+        size_type m_nworkers;
 
     public:
-        ttnExpression() : m_size(0), m_eval(eval_mode::exact), m_nsweeps(1), m_tol(0), m_nbond(0), m_als_guess(eval_mode::none), m_full_contraction(false), m_nthreads(1) {}
+        ttnExpression() : m_size(0), m_eval(eval_mode::exact), m_nsweeps(1), m_tol(0), m_nbond(0), m_als_guess(eval_mode::none), m_full_contraction(false), m_nthreads(1), m_nworkers(1) {}
 
         ttnExpression(const ttnExpression &other)
-            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads)
+            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads), m_nworkers(other.m_nworkers)
         {
+            // m_workers is deliberately not copied: it is scratch, rebuilt lazily
+            // by ensure_workers() on the next evaluation (exactly as the single
+            // decomposition engine was previously left default-constructed).
             for (auto &&term : other.m_terms)
             {
                 m_terms.push_back(term->clone());
@@ -687,6 +741,8 @@ namespace ttns
                 m_als_guess = other.m_als_guess;
                 m_full_contraction = other.m_full_contraction;
                 m_nthreads = other.m_nthreads;
+                m_nworkers = other.m_nworkers;
+                // m_workers left as-is / rebuilt lazily; it is pure scratch.
                 for (auto &&term : other.m_terms)
                 {
                     m_terms.push_back(term->clone());
@@ -879,6 +935,13 @@ namespace ttns
         size_type &nthreads() { return m_nthreads; }
         const size_type &nthreads() const { return m_nthreads; }
 
+        // Number of independent workers (decomposition engine + scratch + stream)
+        // the per-node pass routines may be dispatched across.  Defaults to 1
+        // (serial, byte-identical to before).  Kept distinct from nthreads(),
+        // which drives the pairwise term-reduction dispatch.
+        size_type &nworkers() { return m_nworkers; }
+        const size_type &nworkers() const { return m_nworkers; }
+
         // expressions are generically time independent for ALS
         bool is_time_dependent() const { return false; }
 
@@ -895,6 +958,22 @@ namespace ttns
         }
 
     protected:
+        // Ensure at least max(1, m_nworkers) worker scratch sets exist.  Only ever
+        // grows the vector, so worker 0's engine and buffers persist across
+        // evaluations (their internal allocations are reused) exactly as the
+        // single decomposition engine did before the per-worker replication.
+        void ensure_workers()
+        {
+            size_type need = (m_nworkers < size_type(1) ? size_type(1) : m_nworkers);
+            if (m_workers.size() < need)
+            {
+                m_workers.resize(need);
+            }
+        }
+
+        worker_scratch &worker(size_type w) { return m_workers[w]; }
+        const worker_scratch &worker(size_type w) const { return m_workers[w]; }
+
         // get each of the terms in the expression
         void materialise_terms(std::vector<ttn<T, backend>> &out) const
         {
@@ -937,8 +1016,9 @@ namespace ttns
             return res_hrank;
         }
 
-        void evaluate_expression_exact_leaf(size_type ni, linalg::matrix<T, backend> &res)
+        void evaluate_expression_exact_leaf(size_type ni, linalg::matrix<T, backend> &res, size_type w = 0)
         {
+            worker_scratch &ws = worker(w);
             size_type skip = 0;
             std::vector<size_type> termSize;
 
@@ -947,18 +1027,18 @@ namespace ttns
                 term->result_size(ni, termSize);
                 size_type nelem = termSize[0] * termSize[1];
 
-                m_t1.resize(1, nelem);
-                m_t2.resize(1, nelem);
-                m_t3.resize(1, nelem);
+                ws.t1.resize(1, nelem);
+                ws.t2.resize(1, nelem);
+                ws.t3.resize(1, nelem);
 
-                // evaluate the expression into m_t1
-                CALL_AND_HANDLE(term->evaluate_leaf_node(ni, m_t3, m_t2, m_t1), "Failed to evaluate tensor network expression at leaf node.");
+                // evaluate the expression into t1
+                CALL_AND_HANDLE(term->evaluate_leaf_node(ni, ws.t3, ws.t2, ws.t1), "Failed to evaluate tensor network expression at leaf node.");
 
                 // now copy t1 into the correct location in the temp array
-                linalg::backend_algebra<backend>::copy(m_t1.buffer(), m_t1.size(), m_temp1.buffer() + skip);
+                linalg::backend_algebra<backend>::copy(ws.t1.buffer(), ws.t1.size(), ws.temp1.buffer() + skip);
                 skip += nelem;
             }
-            res = linalg::trans(m_temp1);
+            res = linalg::trans(ws.temp1);
         }
 
         template <typename node_type>
@@ -970,9 +1050,9 @@ namespace ttns
 
             rv.reallocate(res_hrank, resdimen);
             rv.resize(res_hrank, resdimen);
-            m_temp1.resize(res_hrank, rv.dimen());
+            worker(0).temp1.resize(res_hrank, rv.dimen());
 
-            evaluate_expression_exact_leaf(ni, rv.as_matrix());
+            evaluate_expression_exact_leaf(ni, rv.as_matrix(), 0);
         }
 
         void evaluate_expression_exact_branch(linalg::matrix<T, backend> &r, const std::vector<size_type> &dest_dims, size_type ni, bool is_root)
@@ -1063,7 +1143,7 @@ namespace ttns
             }
         }
 
-        void finalize_zipup_node(ttn_node_data<T, backend> &rv, ttn_node_data<T, backend> &merged, bool is_root, size_type ni)
+        void finalize_zipup_node(ttn_node_data<T, backend> &rv, ttn_node_data<T, backend> &merged, bool is_root, size_type ni, size_type w = 0)
         {
             std::vector<size_type> resdimen(merged.dims());
             if (is_root)
@@ -1084,8 +1164,8 @@ namespace ttns
                 const size_type minmn = (A.shape(0) < A.shape(1) ? A.shape(0) : A.shape(1));
                 U.resize(A.shape(0), minmn);
                 V.resize(minmn, A.shape(1));
-                typename orthogonality::decomposition_engine<T, backend, false>::dmat_type S;
-                size_type chi = m_decomp(A, U, V, S, m_tol, m_nbond, false, orthogonality::truncation_mode::singular_values_truncation, false, true);
+                worker_scratch &ws = worker(w);
+                size_type chi = ws.decomp(A, U, V, ws.S, m_tol, m_nbond, false, orthogonality::truncation_mode::singular_values_truncation, false, true);
 
                 rv.reallocate(chi, resdimen);
                 rv.resize(chi, resdimen);
@@ -1161,6 +1241,94 @@ namespace ttns
             CALL_AND_HANDLE(final_expr.evaluate(r), "Failed to evaluate the fully pairwise-reduced expression.");
         }
 
+        // Zipup / CBC pass A for a single node.  Reads m_carried[child] (written
+        // by the node's children, which have larger ids and so are processed
+        // first in the reverse-id loop) and writes r[ni] and m_carried[ni]; it
+        // touches no other node's slots.  All scratch is taken from worker w, so
+        // distinct nodes evaluated on distinct workers cannot race.  This is the
+        // unit a wavefront scheduler dispatches; the serial driver below calls it
+        // with worker 0.
+        template <typename ttn_type>
+        void zipup_node(ttn_type &r, size_type ni, size_type w = 0)
+        {
+            bool is_root = r[ni].is_root();
+            auto &rv = r[ni].dataview(0);
+
+            if (r[ni].is_leaf())
+            {
+                // a leaf has no children, so there is nothing to contract child factors into
+                std::vector<size_type> resdimen;
+                size_type res_hrank = get_leaf_dimens(ni, resdimen);
+                worker(w).temp1.resize(res_hrank, resdimen[0]);
+
+                ttn_node_data<T, backend> merged;
+                merged.reallocate(res_hrank, resdimen);
+                merged.resize(res_hrank, resdimen);
+                evaluate_expression_exact_leaf(ni, merged.as_matrix(), w);
+
+                finalize_zipup_node(rv, merged, is_root, ni, w);
+            }
+            else
+            {
+                std::vector<size_type> resdimen;
+                std::vector<size_type> resshape;
+                size_type res_hrank = 0;
+                std::vector<size_type> termSize;
+
+                for (auto &&term : m_terms)
+                {
+                    term->result_size(ni, termSize);
+                    if (resdimen.size() == 0)
+                    {
+                        resshape = termSize;
+                        resdimen.assign(termSize.begin(), termSize.end() - 1);
+                        res_hrank = termSize.back();
+                    }
+                    else
+                    {
+                        for (size_type i = 0; i < resdimen.size(); ++i)
+                        {
+                            resshape[i] += termSize[i];
+                            resdimen[i] += termSize[i];
+                        }
+                        if (!is_root)
+                        {
+                            resshape.back() += termSize.back();
+                            res_hrank += termSize.back();
+                        }
+                    }
+                }
+
+                ttn_node_data<T, backend> merged;
+                merged.reallocate(res_hrank, resdimen);
+                merged.resize(res_hrank, resdimen);
+                evaluate_expression_exact_branch(merged.as_matrix(), resshape, ni, is_root);
+
+                size_type nmodes_ni = merged.nmodes();
+                std::vector<const linalg::matrix<T, backend> *> child_factors(nmodes_ni, nullptr);
+                bool any_factor = false;
+                for (size_type c = 0; c < nmodes_ni; ++c)
+                {
+                    size_type child_id = r[ni][c].id();
+                    if (m_carried[child_id].size() > 0)
+                    {
+                        child_factors[c] = &m_carried[child_id];
+                        any_factor = true;
+                    }
+                }
+
+                if (any_factor)
+                {
+                    ttn_node_data<T, backend> contracted = ttn_algebra_detail::apply_child_factors(merged, child_factors);
+                    finalize_zipup_node(rv, contracted, is_root, ni, w);
+                }
+                else
+                {
+                    finalize_zipup_node(rv, merged, is_root, ni, w);
+                }
+            }
+        }
+
         template <typename ttn_type>
         void evaluate_expression_zipup(ttn_type &r)
         {
@@ -1174,99 +1342,27 @@ namespace ttns
             m_carried.clear();
             m_carried.resize(m_size);
 
+            // Serial (single-worker) driver.  A wavefront scheduler would replace
+            // this loop with a level-synchronous dispatch of zipup_node across
+            // workers; the bottom-up (reverse-id) order is the only ordering the
+            // per-node routine relies on.
             for (size_t ii = m_size; ii-- > 0;)
             {
-                size_type ni = static_cast<size_type>(ii);
-                bool is_root = r[ni].is_root();
-                auto &rv = r[ni].dataview(0);
-
-                if (r[ni].is_leaf())
-                {
-                    // a leaf has no children, so there is nothing to contract child factors into 
-                    std::vector<size_type> resdimen;
-                    size_type res_hrank = get_leaf_dimens(ni, resdimen);
-                    m_temp1.resize(res_hrank, resdimen[0]);
-
-                    ttn_node_data<T, backend> merged;
-                    merged.reallocate(res_hrank, resdimen);
-                    merged.resize(res_hrank, resdimen);
-                    evaluate_expression_exact_leaf(ni, merged.as_matrix());
-
-                    finalize_zipup_node(rv, merged, is_root, ni);
-                }
-                else
-                {
-                    std::vector<size_type> resdimen;
-                    std::vector<size_type> resshape;
-                    size_type res_hrank = 0;
-                    std::vector<size_type> termSize;
-
-                    for (auto &&term : m_terms)
-                    {
-                        term->result_size(ni, termSize);
-                        if (resdimen.size() == 0)
-                        {
-                            resshape = termSize;
-                            resdimen.assign(termSize.begin(), termSize.end() - 1);
-                            res_hrank = termSize.back();
-                        }
-                        else
-                        {
-                            for (size_type i = 0; i < resdimen.size(); ++i)
-                            {
-                                resshape[i] += termSize[i];
-                                resdimen[i] += termSize[i];
-                            }
-                            if (!is_root)
-                            {
-                                resshape.back() += termSize.back();
-                                res_hrank += termSize.back();
-                            }
-                        }
-                    }
-
-                    ttn_node_data<T, backend> merged;
-                    merged.reallocate(res_hrank, resdimen);
-                    merged.resize(res_hrank, resdimen);
-                    evaluate_expression_exact_branch(merged.as_matrix(), resshape, ni, is_root);
-
-                    size_type nmodes_ni = merged.nmodes();
-                    std::vector<const linalg::matrix<T, backend> *> child_factors(nmodes_ni, nullptr);
-                    bool any_factor = false;
-                    for (size_type c = 0; c < nmodes_ni; ++c)
-                    {
-                        size_type child_id = r[ni][c].id();
-                        if (m_carried[child_id].size() > 0)
-                        {
-                            child_factors[c] = &m_carried[child_id];
-                            any_factor = true;
-                        }
-                    }
-
-                    if (any_factor)
-                    {
-                        ttn_node_data<T, backend> contracted = ttn_algebra_detail::apply_child_factors(merged, child_factors);
-                        finalize_zipup_node(rv, contracted, is_root, ni);
-                    }
-                    else
-                    {
-                        finalize_zipup_node(rv, merged, is_root, ni);
-                    }
-                }
+                zipup_node(r, static_cast<size_type>(ii), 0);
             }
         }
 
-        void build_raw_merge_node(size_type ni, bool is_leaf, bool is_root, ttn_node_data<T, backend> &merged)
+        void build_raw_merge_node(size_type ni, bool is_leaf, bool is_root, ttn_node_data<T, backend> &merged, size_type w = 0)
         {
             std::vector<size_type> resdimen;
             if (is_leaf)
             {
                 size_type res_hrank = get_leaf_dimens(ni, resdimen);
-                m_temp1.resize(res_hrank, resdimen[0]);
+                worker(w).temp1.resize(res_hrank, resdimen[0]);
 
                 merged.reallocate(res_hrank, resdimen);
                 merged.resize(res_hrank, resdimen);
-                CALL_AND_HANDLE(evaluate_expression_exact_leaf(ni, merged.as_matrix()), "Failed to build the raw merged leaf tensor.");
+                CALL_AND_HANDLE(evaluate_expression_exact_leaf(ni, merged.as_matrix(), w), "Failed to build the raw merged leaf tensor.");
             }
             else
             {
@@ -1304,6 +1400,66 @@ namespace ttns
             }
         }
 
+        // CBC pass B for a single (non-leaf) node.  Reads m_carried[*] (read-only)
+        // and m_downward[ni]; writes m_downward[child] for each child mode of ni.
+        // Since the writes target the children's disjoint downward slots and all
+        // scratch is taken from worker w, distinct parents on distinct workers do
+        // not race.  The per-child-mode loop is itself an independent axis of
+        // concurrency (each k writes a different child slot) that a scheduler may
+        // later exploit; for now it runs serially on the one worker.
+        template <typename ttn_type>
+        void cbc_pass_b_node(ttn_type &r, size_type ni, size_type w = 0)
+        {
+            worker_scratch &ws = worker(w);
+            bool is_root = r[ni].is_root();
+
+            ttn_node_data<T, backend> merged;
+            CALL_AND_HANDLE(build_raw_merge_node(ni, false, is_root, merged, w), "Failed to build the raw merged tensor for CBC pass B.");
+
+            size_type nmodes_ni = merged.nmodes();
+            for (size_type k = 0; k < nmodes_ni; ++k)
+            {
+                // every child *except* k contributes its own Pass-A factor
+                std::vector<const linalg::matrix<T, backend> *> child_factors(nmodes_ni, nullptr);
+                for (size_type c = 0; c < nmodes_ni; ++c)
+                {
+                    if (c == k)
+                    {
+                        continue;
+                    }
+                    size_type child_id = r[ni][c].id();
+                    if (m_carried[child_id].size() > 0)
+                    {
+                        child_factors[c] = &m_carried[child_id];
+                    }
+                }
+
+                ttn_node_data<T, backend> cur;
+                CALL_AND_HANDLE(cur = ttn_algebra_detail::apply_child_factors(merged, child_factors), "Failed to fold sibling factors into the merged tensor in CBC pass B.");
+
+                if (!is_root)
+                {
+                    const auto &Lp = m_downward[ni];
+                    ASSERT(Lp.shape(0) == cur.hrank(), "Failed to evaluate CBC pass B.  The downward factor's row count does not match the merged tensor's parent axis size.");
+
+                    ws.b_folded.resize(cur.dimen(), Lp.shape(1));
+                    CALL_AND_HANDLE(ws.b_folded = cur.as_matrix() * Lp, "Failed to contract the parent's downward factor into the merged tensor in CBC pass B.");
+
+                    std::vector<size_type> curdims(cur.dims());
+                    ttn_node_data<T, backend> next;
+                    next.reallocate(Lp.shape(1), curdims);
+                    next.resize(Lp.shape(1), curdims);
+                    CALL_AND_HANDLE(next.as_matrix() = ws.b_folded, "Failed to store the parent-contracted tensor in CBC pass B.");
+                    cur = std::move(next);
+                }
+
+                size_type child_id = r[ni][k].id();
+                CALL_AND_HANDLE(
+                    (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(ws.decomp, cur, ws.b_U, m_downward[child_id], ws.S, ws.b_tm, k, m_tol, m_nbond, false, orthogonality::truncation_mode::singular_values_truncation, false, true)),
+                    "Failed to decompose the merged tensor toward a child node in CBC pass B.");
+            }
+        }
+
         // CBC second pass
         template <typename ttn_type>
         void evaluate_expression_cbc_pass_b(ttn_type &r)
@@ -1311,9 +1467,9 @@ namespace ttns
             m_downward.clear();
             m_downward.resize(m_size);
 
-            linalg::matrix<T, backend> U, tm, folded;
-            typename orthogonality::decomposition_engine<T, backend, false>::dmat_type S;
-
+            // Serial (single-worker) top-down driver.  A wavefront scheduler would
+            // replace this ascending-id loop with a level-synchronous dispatch of
+            // cbc_pass_b_node across workers.
             for (size_t ii = 0; ii < m_size; ++ii)
             {
                 size_type ni = static_cast<size_type>(ii);
@@ -1321,54 +1477,80 @@ namespace ttns
                 {
                     continue;
                 }
-                bool is_root = r[ni].is_root();
+                cbc_pass_b_node(r, ni, 0);
+            }
+        }
 
-                ttn_node_data<T, backend> merged;
-                CALL_AND_HANDLE(build_raw_merge_node(ni, false, is_root, merged), "Failed to build the raw merged tensor for CBC pass B.");
+        // CBC pass C for a single node.  Reads m_cbc_remainder[child] (written by
+        // ni's children, which have larger ids and so are already done in the
+        // reverse-id loop) and m_downward[ni] (read-only); writes r[ni] and
+        // m_cbc_remainder[ni].  Touches no other node's slots and uses only
+        // worker w's scratch, so distinct nodes on distinct workers do not race.
+        template <typename ttn_type>
+        void cbc_pass_c_node(ttn_type &r, size_type ni, size_type w = 0)
+        {
+            worker_scratch &ws = worker(w);
+            bool is_root = r[ni].is_root();
+            bool is_leaf = r[ni].is_leaf();
+            auto &rv = r[ni].dataview(0);
 
+            ttn_node_data<T, backend> merged;
+            CALL_AND_HANDLE(build_raw_merge_node(ni, is_leaf, is_root, merged, w), "Failed to build the raw merged tensor for CBC pass C.");
+
+            ttn_node_data<T, backend> contracted;
+            const ttn_node_data<T, backend> *Wp = &merged;
+            if (!is_leaf)
+            {
                 size_type nmodes_ni = merged.nmodes();
-                for (size_type k = 0; k < nmodes_ni; ++k)
+                std::vector<const linalg::matrix<T, backend> *> child_factors(nmodes_ni, nullptr);
+                bool any_factor = false;
+                for (size_type c = 0; c < nmodes_ni; ++c)
                 {
-                    // every child *except* k contributes its own Pass-A factor
-                    std::vector<const linalg::matrix<T, backend> *> child_factors(nmodes_ni, nullptr);
-                    for (size_type c = 0; c < nmodes_ni; ++c)
+                    size_type child_id = r[ni][c].id();
+                    if (m_cbc_remainder[child_id].size() > 0)
                     {
-                        if (c == k)
-                        {
-                            continue;
-                        }
-                        size_type child_id = r[ni][c].id();
-                        if (m_carried[child_id].size() > 0)
-                        {
-                            child_factors[c] = &m_carried[child_id];
-                        }
+                        child_factors[c] = &m_cbc_remainder[child_id];
+                        any_factor = true;
                     }
-
-                    ttn_node_data<T, backend> cur;
-                    CALL_AND_HANDLE(cur = ttn_algebra_detail::apply_child_factors(merged, child_factors), "Failed to fold sibling factors into the merged tensor in CBC pass B.");
-
-                    if (!is_root)
-                    {
-                        const auto &Lp = m_downward[ni];
-                        ASSERT(Lp.shape(0) == cur.hrank(), "Failed to evaluate CBC pass B.  The downward factor's row count does not match the merged tensor's parent axis size.");
-
-                        folded.resize(cur.dimen(), Lp.shape(1));
-                        CALL_AND_HANDLE(folded = cur.as_matrix() * Lp, "Failed to contract the parent's downward factor into the merged tensor in CBC pass B.");
-
-                        std::vector<size_type> curdims(cur.dims());
-                        ttn_node_data<T, backend> next;
-                        next.reallocate(Lp.shape(1), curdims);
-                        next.resize(Lp.shape(1), curdims);
-                        CALL_AND_HANDLE(next.as_matrix() = folded, "Failed to store the parent-contracted tensor in CBC pass B.");
-                        cur = std::move(next);
-                    }
-
-                    size_type child_id = r[ni][k].id();
-                    CALL_AND_HANDLE(
-                        (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(m_decomp, cur, U, m_downward[child_id], S, tm, k, m_tol, m_nbond, false, orthogonality::truncation_mode::singular_values_truncation, false, true)),
-                        "Failed to decompose the merged tensor toward a child node in CBC pass B.");
+                }
+                if (any_factor)
+                {
+                    CALL_AND_HANDLE(contracted = ttn_algebra_detail::apply_child_factors(merged, child_factors), "Failed to fold child factors into the merged tensor in CBC pass C.");
+                    Wp = &contracted;
                 }
             }
+            const ttn_node_data<T, backend> &W = *Wp;
+            std::vector<size_type> resdimen(W.dims());
+
+            if (is_root)
+            {
+
+                rv.reallocate(W.hrank(), resdimen);
+                rv.resize(W.hrank(), resdimen);
+                CALL_AND_HANDLE(rv.as_matrix() = W.as_matrix(), "Failed to store the root tensor in CBC pass C.");
+                return;
+            }
+
+            // Eq. 12: take the parent-facing axis from raw down to its already-fixed chi.
+            const auto &Lp = m_downward[ni];
+            ASSERT(Lp.shape(0) == W.hrank(), "Failed to evaluate CBC pass C.  The downward factor's row count does not match the merged tensor's parent axis size.");
+            ws.c_Smat.resize(W.dimen(), Lp.shape(1));
+            CALL_AND_HANDLE(ws.c_Smat = W.as_matrix() * Lp, "Failed to contract the downward factor into the merged tensor in CBC pass C.");
+
+            const size_type minmn = (ws.c_Smat.shape(0) < ws.c_Smat.shape(1) ? ws.c_Smat.shape(0) : ws.c_Smat.shape(1));
+            ws.c_Q.resize(ws.c_Smat.shape(0), minmn);
+            ws.c_V.resize(minmn, ws.c_Smat.shape(1));
+            size_type chi;
+            CALL_AND_HANDLE(chi = ws.decomp(ws.c_Smat, ws.c_Q, ws.c_V, ws.S, real_type(0), size_type(0), false, orthogonality::truncation_mode::singular_values_truncation, false, true), "Failed to isometrise the node tensor in CBC pass C.");
+
+            rv.reallocate(chi, resdimen);
+            rv.resize(chi, resdimen);
+            CALL_AND_HANDLE(rv.as_matrix() = ws.c_Q, "Failed to store the isometric node tensor in CBC pass C.");
+
+            // Eq. 14: the factor handed to ni's own parent, in the (new, old) orientation
+            // apply_child_factors demands.
+            m_cbc_remainder[ni].resize(chi, W.hrank());
+            CALL_AND_HANDLE(m_cbc_remainder[ni] = linalg::adjoint(ws.c_Q) * W.as_matrix(), "Failed to evaluate the projected subsystem tensor in CBC pass C.");
         }
 
         // CBC Pass 3 leaves to root
@@ -1378,73 +1560,12 @@ namespace ttns
             m_cbc_remainder.clear();
             m_cbc_remainder.resize(m_size);
 
-            linalg::matrix<T, backend> Smat, Q, V;
-            typename orthogonality::decomposition_engine<T, backend, false>::dmat_type S;
-
+            // Serial (single-worker) bottom-up driver.  A wavefront scheduler would
+            // replace this reverse-id loop with a level-synchronous dispatch of
+            // cbc_pass_c_node across workers.
             for (size_t ii = m_size; ii-- > 0;)
             {
-                size_type ni = static_cast<size_type>(ii);
-                bool is_root = r[ni].is_root();
-                bool is_leaf = r[ni].is_leaf();
-                auto &rv = r[ni].dataview(0);
-
-                ttn_node_data<T, backend> merged;
-                CALL_AND_HANDLE(build_raw_merge_node(ni, is_leaf, is_root, merged), "Failed to build the raw merged tensor for CBC pass C.");
-
-                ttn_node_data<T, backend> contracted;
-                const ttn_node_data<T, backend> *Wp = &merged;
-                if (!is_leaf)
-                {
-                    size_type nmodes_ni = merged.nmodes();
-                    std::vector<const linalg::matrix<T, backend> *> child_factors(nmodes_ni, nullptr);
-                    bool any_factor = false;
-                    for (size_type c = 0; c < nmodes_ni; ++c)
-                    {
-                        size_type child_id = r[ni][c].id();
-                        if (m_cbc_remainder[child_id].size() > 0)
-                        {
-                            child_factors[c] = &m_cbc_remainder[child_id];
-                            any_factor = true;
-                        }
-                    }
-                    if (any_factor)
-                    {
-                        CALL_AND_HANDLE(contracted = ttn_algebra_detail::apply_child_factors(merged, child_factors), "Failed to fold child factors into the merged tensor in CBC pass C.");
-                        Wp = &contracted;
-                    }
-                }
-                const ttn_node_data<T, backend> &W = *Wp;
-                std::vector<size_type> resdimen(W.dims());
-
-                if (is_root)
-                {
-
-                    rv.reallocate(W.hrank(), resdimen);
-                    rv.resize(W.hrank(), resdimen);
-                    CALL_AND_HANDLE(rv.as_matrix() = W.as_matrix(), "Failed to store the root tensor in CBC pass C.");
-                    continue;
-                }
-
-                // Eq. 12: take the parent-facing axis from raw down to its already-fixed chi.
-                const auto &Lp = m_downward[ni];
-                ASSERT(Lp.shape(0) == W.hrank(), "Failed to evaluate CBC pass C.  The downward factor's row count does not match the merged tensor's parent axis size.");
-                Smat.resize(W.dimen(), Lp.shape(1));
-                CALL_AND_HANDLE(Smat = W.as_matrix() * Lp, "Failed to contract the downward factor into the merged tensor in CBC pass C.");
-
-                const size_type minmn = (Smat.shape(0) < Smat.shape(1) ? Smat.shape(0) : Smat.shape(1));
-                Q.resize(Smat.shape(0), minmn);
-                V.resize(minmn, Smat.shape(1));
-                size_type chi;
-                CALL_AND_HANDLE(chi = m_decomp(Smat, Q, V, S, real_type(0), size_type(0), false, orthogonality::truncation_mode::singular_values_truncation, false, true), "Failed to isometrise the node tensor in CBC pass C.");
-
-                rv.reallocate(chi, resdimen);
-                rv.resize(chi, resdimen);
-                CALL_AND_HANDLE(rv.as_matrix() = Q, "Failed to store the isometric node tensor in CBC pass C.");
-
-                // Eq. 14: the factor handed to ni's own parent, in the (new, old) orientation
-                // apply_child_factors demands.
-                m_cbc_remainder[ni].resize(chi, W.hrank());
-                CALL_AND_HANDLE(m_cbc_remainder[ni] = linalg::adjoint(Q) * W.as_matrix(), "Failed to evaluate the projected subsystem tensor in CBC pass C.");
+                cbc_pass_c_node(r, static_cast<size_type>(ii), 0);
             }
         }
 
@@ -1493,6 +1614,9 @@ namespace ttns
         template <typename ttn_type>
         void evaluate_expression(ttn_type &r)
         {
+            // Make sure at least worker 0 (and, when requested, the full set of
+            // workers) exists before any per-node routine indexes into it.
+            ensure_workers();
             switch (m_eval)
             {
             case eval_mode::exact:
@@ -1566,12 +1690,18 @@ namespace ttns
                 }
             }
 
-            CALL_AND_HANDLE(m_temp1.resize(1, max_dimen), "Failed to resize working array.");
+            // Every worker that may be dispatched needs its own staging buffers at
+            // the tree-wide maximum sizes; with the default single worker this is
+            // exactly the one set of buffers resized before.
+            ensure_workers();
             CALL_AND_HANDLE(m_temp2.resize(1, max_dimen), "Failed to resize working array.");
-
-            CALL_AND_HANDLE(m_t1.resize(1, max_leaf_term_dimen), "Failed to resize working array.");
-            CALL_AND_HANDLE(m_t2.resize(1, max_leaf_term_dimen), "Failed to resize working array.");
-            CALL_AND_HANDLE(m_t3.resize(1, max_leaf_term_dimen), "Failed to resize working array.");
+            for (auto &ws : m_workers)
+            {
+                CALL_AND_HANDLE(ws.temp1.resize(1, max_dimen), "Failed to resize working array.");
+                CALL_AND_HANDLE(ws.t1.resize(1, max_leaf_term_dimen), "Failed to resize working array.");
+                CALL_AND_HANDLE(ws.t2.resize(1, max_leaf_term_dimen), "Failed to resize working array.");
+                CALL_AND_HANDLE(ws.t3.resize(1, max_leaf_term_dimen), "Failed to resize working array.");
+            }
         }
     };
 

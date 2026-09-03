@@ -48,7 +48,7 @@ else()
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
     set(BINDING_SRC
         pyttn.cpp
-        cuda/linalg/tensor.cu cuda/linalg/backend.cu linalg/backend.cpp cuda/linalg/sparseMatrix.cu cuda/linalg/orthogonal_vector_gen.cu 
+        cuda/linalg/tensor.cu cuda/linalg/backend.cu cuda/linalg/residency.cu linalg/backend.cpp cuda/linalg/sparseMatrix.cu cuda/linalg/orthogonal_vector_gen.cu 
 
         utils/orthopol.cpp utils/discretisation.cpp
         ttns/sop/sSOP.cpp ttns/sop/SOP.cpp ttns/sop/system_information.cpp ttns/sop/models/models.cpp

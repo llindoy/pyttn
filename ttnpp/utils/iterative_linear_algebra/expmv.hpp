@@ -236,14 +236,7 @@ namespace utils
 
                 if constexpr (method == propagator_method::pade)
                 {
-                    // Fully eigenvector-free order search: grow the Krylov
-                    // subspace until the Arnoldi breakdown magnitude
-                    // (hk1k(), already tracked with no eigendecomposition
-                    // at all) drops below a tolerance relative to the
-                    // operator's own scale - a standard, cheap Krylov
-                    // truncation indicator.  Only integrate_step() touches
-                    // the projected Hessenberg matrix, via the
-                    // eigenvector-free Pade utility.
+                    // Fully eigenvector-free order search
                     for (iend = order_start; iend < m_krylov_dim + istride && keep_running; iend += istride)
                     {
                         if (iend > krylov_dim)
@@ -408,18 +401,7 @@ namespace utils
                 if constexpr (method == propagator_method::pade)
                 {
                     // evaluate u = exp(dt*coeff*H)*e1 without ever forming
-                    // an eigendecomposition of H - exp(dt*coeff*H)*e1 is
-                    // just the first column of the dense matrix
-                    // exponential, since e1 is the first standard basis
-                    // vector.
-                    // NOTE: H() returns a COLUMN_MAJOR-flagged view; copying
-                    // it directly into a plain (row-major) dense matrix
-                    // silently transposes it (LAPACK-based consumers like
-                    // m_eigensolver take the view/its buffer directly and
-                    // handle the column-major layout internally, but a
-                    // naive `m_Hdense = H` copy does not) - trans(H) here
-                    // corrects for that, confirmed empirically against a
-                    // hand-derived Arnoldi projection identity.
+                    // an eigendecomposition of H - using pade
                     auto H = m_arnoldi.H();
                     CALL_AND_HANDLE(m_Hdense.resize(m_cur_order, m_cur_order), "Failed to resize dense Hessenberg buffer.");
                     CALL_AND_HANDLE(m_Hdense = trans(H), "Failed to copy Hessenberg matrix to dense buffer.");
@@ -471,23 +453,16 @@ namespace utils
             }
         }
 
-        // Eigenvector-free propagation of the current Krylov representation
-        // via the dense Pade matrix exponential.  Runtime fallback for steps
-        // whose Hessenberg is too ill-conditioned for the hseqr+trevc
-        // eigen route (near-defective non-Hermitian operators, e.g. HEOM
-        // generators): exp(dt*coeff*H)*e1 is the first column of the dense
-        // exponential, no eigendecomposition involved.
+        // Pade based eigenvector evaluatino fallback 
         template <typename vec_type>
         void integrate_step_pade(vec_type &x, real_type dt, value_type coeff)
         {
             try
             {
                 m_temp1.resize(m_cur_order);
-                auto H = m_arnoldi.H();
+                auto H = m_arnoldi.H();     //column major order
                 CALL_AND_HANDLE(m_Hdense.resize(m_cur_order, m_cur_order), "Failed to resize dense Hessenberg buffer.");
-                // H() is a COLUMN_MAJOR-flagged view; trans corrects the
-                // silent transpose a naive dense copy would introduce (see
-                // the note in the pade-method integrate_step)
+
                 CALL_AND_HANDLE(m_Hdense = trans(H), "Failed to copy Hessenberg matrix to dense buffer.");
                 linalg::matrix<value_type, linalg::blas_backend> Xexp;
                 CALL_AND_HANDLE(Xexp = m_pade(m_Hdense, dt * coeff), "Failed to evaluate Pade matrix exponential.");
@@ -613,9 +588,6 @@ namespace utils
         using base_type = expmv_base<std::complex<T>, backend, method>;
 
     protected:
-        // API-compatibility with the fixed-substep specialisation: the
-        // adaptive variant chooses its own sub-steps, so this value is
-        // stored but never used
         size_type m_ndt_compat = 1;
 
     public:
@@ -631,11 +603,8 @@ namespace utils
         size_type &nsteps() { return m_ndt_compat; }
 
     protected:
-        // pre-step state preservation so every failure path can restore x
-        // instead of propagating a poisoned vector
         linalg::vector<value_type, backend_type> m_xsave;
 
-        // EXPOKIT-style rounding of the trial step to two significant digits
         static real_type round_step(real_type t)
         {
             using std::abs;
@@ -647,9 +616,6 @@ namespace utils
             return std::copysign(std::ceil(abs(t) / p) * p, t);
         }
 
-        // shape-agnostic (the single-set engine passes a rank-2 matrix view,
-        // the multiset engine a flat vector): operate on raw buffers /
-        // rank-1 reinterpretations throughout
         template <typename vec_type>
         void save_state(const vec_type &x)
         {
@@ -698,10 +664,7 @@ namespace utils
                 size_type nevals = 0;
                 real_type err(0);
                 size_type count = 0;
-                // representation-stability retries (formation overflow or a
-                // non-finite propagated state).  dt is NEVER changed on
-                // these paths - only the operator REPRESENTATION scale,
-                // which the g = dt*coeff/scale algebra compensates exactly.
+
                 size_type stab_retries = 0;
                 real_type stab_scale = real_type(1);
                 while (dt_completed / dt < 1)
@@ -716,12 +679,7 @@ namespace utils
                     {
                         if (base_type::m_arnoldi.overflowed())
                         {
-                            // formation overflow: choose a stabilising
-                            // representation rescale from the largest FINITE
-                            // Hessenberg magnitude observed and retry at the
-                            // SAME dt (Hessenberg entries scale linearly
-                            // with the representation scale, so one directed
-                            // rescale suffices in the common case)
+
                             if (++stab_retries > 2)
                             {
                                 RAISE_NUMERIC("Krylov formation failed to stabilise after representation rescaling.");
@@ -736,11 +694,7 @@ namespace utils
                             ++count;
                             continue;
                         }
-                        // eigensolver/estimator failure on a FINITE
-                        // subspace: the eigen route is untrustworthy here
-                        // (near-defective non-normal Hessenberg), so
-                        // propagate this sub-step with the eigenvector-free
-                        // Pade exponential of the subspace we have
+
                         base_type::m_cur_order = base_type::m_arnoldi.current_krylov_dim();
                         if (base_type::m_cur_order < 1)
                         {
@@ -777,16 +731,6 @@ namespace utils
                     err = err_res / std::abs(dt_trial);
                     ASSERT(base_type::m_cur_order >= 1, "The iend value obtained is not allowed.");
 
-                    // EXPOKIT-style rejection loop: the Krylov subspace is
-                    // dt-independent, so rejected steps are RESCORED on the
-                    // existing subspace at the refined dt (no rebuild).  The
-                    // loop monitors that refinement genuinely reduces the
-                    // error rate: a rate that fails to respond to dt is the
-                    // signature of an ill-conditioned biorthogonal error
-                    // estimate (near-defective non-Hermitian Hessenberg), in
-                    // which case we bail out to the eigenvector-free Pade
-                    // propagation at the entry step rather than chasing the
-                    // broken estimate down to denormal step sizes.
                     bool estimator_unreliable = !std::isfinite(err);
                     const real_type dt_entry = dt_trial;
                     real_type err_prev = err;

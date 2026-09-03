@@ -266,15 +266,7 @@ namespace utils
                         x += alpha * _u[0];
                     }
 
-                    // Perform the MR part of the iteration.  Compute the minimum residue
-                    // polynomial. start by performing a modified gram-schmidt
-                    // orthogonalisation
-                    // The BiCG part above guards its own breakdown, but these divisions
-                    // are by |_r[j]|^2, which collapses to zero once the solve has
-                    // effectively converged - typical when the shifted inverse is applied
-                    // to an already-converged vector.  That is convergence, not breakdown:
-                    // stop refining and keep the current iterate rather than dividing by
-                    // zero and returning nan.
+                    // Perform the MR part of the iteration.
                     for (size_t j = 1; j <= L && !residual_collapsed; ++j)
                     {
                         for (size_t i = 1; i < j; ++i)
@@ -286,7 +278,6 @@ namespace utils
                             }
                             T tv = linalg::dot_product(linalg::conj(_r[i]), _r[j]) / _sigma[i];
                             _tau(j - 1, i - 1) = tv; // form the transpose of the tau operator
-                                                     // here so that it is easier to use later
                             _r[j] -= tv * _r[i];
                         }
                         if (residual_collapsed)

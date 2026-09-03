@@ -23,6 +23,14 @@ namespace linalg
 
     namespace expression_templates
     {
+    /*
+     * The apply() overloads below are __host__ __device__ rather than
+     * __device__ only: the same expression tree is evaluated on the host when
+     * the residency registry places its operands there (see
+     * backend_algebra<cuda_backend>::evaluate_expression_tree), and that
+     * evaluation reads the tree through these same operators over the
+     * allocations' host mirrors.
+     */
         template <>
         class complex_op<cuda_backend>
         {
@@ -31,13 +39,13 @@ namespace linalg
 
         public:
             template <typename T1, typename T2>
-            static inline __device__ auto apply(const T1 *a, const T2 *b, size_type i) -> cuda::std::complex<decltype(a[i] + b[i])> { return cuda::std::complex<decltype(a[i] + b[i])>(a[i], b[i]); }
+            static inline __host__ __device__ auto apply(const T1 *a, const T2 *b, size_type i) -> cuda::std::complex<decltype(a[i] + b[i])> { return cuda::std::complex<decltype(a[i] + b[i])>(a[i], b[i]); }
 
             template <typename T, typename ltype, typename rtype, template <typename> class op>
-            static inline __device__ auto apply(const T *a, binary_expression<ltype, rtype, op, cuda_backend> b, size_type i) -> cuda::std::complex<decltype(a[i] + b[i])> { return cuda::std::complex<decltype(a[i] + b[i])>(a[i], b[i]); }
+            static inline __host__ __device__ auto apply(const T *a, binary_expression<ltype, rtype, op, cuda_backend> b, size_type i) -> cuda::std::complex<decltype(a[i] + b[i])> { return cuda::std::complex<decltype(a[i] + b[i])>(a[i], b[i]); }
 
             template <typename T, typename vtype, template <typename> class op>
-            static inline __device__ auto apply(const T *a, unary_expression<vtype, op, cuda_backend> b, size_type i) -> cuda::std::complex<decltype(a[i] + b[i])> { return cuda::std::complex<decltype(a[i] + b[i])>(a[i], b[i]); }
+            static inline __host__ __device__ auto apply(const T *a, unary_expression<vtype, op, cuda_backend> b, size_type i) -> cuda::std::complex<decltype(a[i] + b[i])> { return cuda::std::complex<decltype(a[i] + b[i])>(a[i], b[i]); }
         };
 
         template <>
@@ -48,13 +56,13 @@ namespace linalg
 
         public:
             template <typename T1, typename T2>
-            static inline __device__ auto apply(const T1 *a, const T2 *b, size_type i) -> cuda::std::complex<decltype(a[i] + b[i])> { return cuda::std::polar(a[i], b[i]); }
+            static inline __host__ __device__ auto apply(const T1 *a, const T2 *b, size_type i) -> cuda::std::complex<decltype(a[i] + b[i])> { return cuda::std::polar(a[i], b[i]); }
 
             template <typename T, typename ltype, typename rtype, template <typename> class op>
-            static inline __device__ auto apply(const T *a, binary_expression<ltype, rtype, op, cuda_backend> b, size_type i) -> cuda::std::complex<decltype(a[i] + b[i])> { return cuda::std::polar(a[i], b[i]); }
+            static inline __host__ __device__ auto apply(const T *a, binary_expression<ltype, rtype, op, cuda_backend> b, size_type i) -> cuda::std::complex<decltype(a[i] + b[i])> { return cuda::std::polar(a[i], b[i]); }
 
             template <typename T, typename vtype, template <typename> class op>
-            static inline __device__ auto apply(const T *a, unary_expression<vtype, op, cuda_backend> b, size_type i) -> cuda::std::complex<decltype(a[i] + b[i])> { return cuda::std::polar(a[i], b[i]); }
+            static inline __host__ __device__ auto apply(const T *a, unary_expression<vtype, op, cuda_backend> b, size_type i) -> cuda::std::complex<decltype(a[i] + b[i])> { return cuda::std::polar(a[i], b[i]); }
         };
 
         template <>
@@ -65,9 +73,9 @@ namespace linalg
 
         public:
             template <typename T>
-            static inline __device__ auto apply(const T *a, size_type i) -> cuda::std::complex<decltype(a[i])> { return cuda::std::complex<decltype(a[i])>(cos(a[i]), sin(a[i])); }
+            static inline __host__ __device__ auto apply(const T *a, size_type i) -> cuda::std::complex<decltype(a[i])> { return cuda::std::complex<decltype(a[i])>(cos(a[i]), sin(a[i])); }
             template <typename T>
-            static inline __device__ auto apply(const T &a, size_type i) -> cuda::std::complex<decltype(a[i])> { return cuda::std::complex<decltype(a[i])>(cos(a[i]), sin(a[i])); }
+            static inline __host__ __device__ auto apply(const T &a, size_type i) -> cuda::std::complex<decltype(a[i])> { return cuda::std::complex<decltype(a[i])>(cos(a[i]), sin(a[i])); }
         };
 
         template <>
@@ -78,9 +86,9 @@ namespace linalg
 
         public:
             template <typename T>
-            static inline __device__ typename get_real_type<T>::type apply(const T *a, size_type i) { return real(a[i]); }
+            static inline __host__ __device__ typename get_real_type<T>::type apply(const T *a, size_type i) { return real(a[i]); }
             template <typename T>
-            static inline __device__ typename get_real_type<typename T::value_type>::type apply(const T &a, size_type i) { return real(a[i]); }
+            static inline __host__ __device__ typename get_real_type<typename T::value_type>::type apply(const T &a, size_type i) { return real(a[i]); }
         };
 
         template <>
@@ -91,9 +99,9 @@ namespace linalg
 
         public:
             template <typename T>
-            static inline __device__ typename get_real_type<T>::type apply(const T *a, size_type i) { return imag(a[i]); }
+            static inline __host__ __device__ typename get_real_type<T>::type apply(const T *a, size_type i) { return imag(a[i]); }
             template <typename T>
-            static inline __device__ typename get_real_type<typename T::value_type>::type apply(const T &a, size_type i) { return imag(a[i]); }
+            static inline __host__ __device__ typename get_real_type<typename T::value_type>::type apply(const T &a, size_type i) { return imag(a[i]); }
         };
 
         template <>
@@ -104,9 +112,9 @@ namespace linalg
 
         public:
             template <typename T>
-            static inline __device__ typename get_real_type<T>::type apply(const T *a, size_type i) { return norm(a[i]); }
+            static inline __host__ __device__ typename get_real_type<T>::type apply(const T *a, size_type i) { return norm(a[i]); }
             template <typename T>
-            static inline __device__ typename get_real_type<typename T::value_type>::type apply(const T &a, size_type i) { return norm(a[i]); }
+            static inline __host__ __device__ typename get_real_type<typename T::value_type>::type apply(const T &a, size_type i) { return norm(a[i]); }
         };
 
         template <>
@@ -117,9 +125,9 @@ namespace linalg
 
         public:
             template <typename T>
-            static inline __device__ typename get_real_type<T>::type apply(const T *a, size_type i) { return arg(a[i]); }
+            static inline __host__ __device__ typename get_real_type<T>::type apply(const T *a, size_type i) { return arg(a[i]); }
             template <typename T>
-            static inline __device__ typename get_real_type<typename T::value_type>::type apply(const T &a, size_type i) { return arg(a[i]); }
+            static inline __host__ __device__ typename get_real_type<typename T::value_type>::type apply(const T &a, size_type i) { return arg(a[i]); }
         };
 
     } // namespace expression_templates

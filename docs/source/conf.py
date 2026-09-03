@@ -6,6 +6,10 @@
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
+import os
+import re
+import subprocess
+
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
 
 project = 'pyTTN'
@@ -19,6 +23,46 @@ try:
 except PackageNotFoundError:
     release = "0.1.0"
 version = ".".join(release.split(".")[:2])
+
+# -- Mirror-aware URLs --------------------------------------------------------
+# The pyTTN repositories are mirrored between accounts (e.g. github.com/llindoy
+# and the pyttn organisation), with each mirror publishing its own GitHub Pages
+# site.  Links between the family's documentation sites are therefore written
+# as root-relative URLs (/pyttn-oqs/ etc.): every mirror's sites are siblings
+# under the same *.github.io host, so the same built HTML points at the right
+# family wherever it is served.  Links to the GitHub repositories themselves
+# cannot be relative (different host); they are derived here from the
+# repository the build is running in -- GITHUB_REPOSITORY in CI, the origin
+# remote locally -- and exposed to the .rst sources as rst_epilog link targets.
+
+
+def _detect_repository(default="llindoy/pyttn"):
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    if repo:
+        return repo
+    try:
+        url = subprocess.check_output(
+            ["git", "remote", "get-url", "origin"],
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return default
+    match = re.search(r"github\.com[:/]([^/]+)/(.+?)(?:\.git)?/?$", url)
+    return f"{match.group(1)}/{match.group(2)}" if match else default
+
+
+_repository = _detect_repository()
+_owner, _repo_name = _repository.split("/")
+_github_base = f"https://github.com/{_owner}"
+_pages_base = f"https://{_owner}.github.io"
+
+rst_epilog = f"""
+.. _pyttn-github: https://github.com/{_repository}
+.. _pyttn-docs: {_pages_base}/{_repo_name}
+.. _oqs-github: {_github_base}/pyttn-oqs
+"""
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
@@ -38,16 +82,22 @@ extensions = [
 
 autosummary_generate=True
 
-# Cross-references into the add-on packages' documentation.  The open quantum
-# system, quantum circuit and molecular layers live in their own repositories
-# and document themselves under the public pyttn.<name> spelling, so e.g.
-# :class:`~pyttn.oqs.MethodBuilder` resolves through these inventories.
+# Cross-references into the pyTTN-oqs add-on's documentation, which lives in
+# its own repository and documents itself under the public pyttn.oqs spelling,
+# so e.g. :class:`~pyttn.oqs.MethodBuilder` resolves through this inventory.
+# The link target is root-relative (see the mirror-aware URLs note above); the
+# inventory is fetched from the mirror being built, falling back to the
+# canonical site.
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
     "numpy": ("https://numpy.org/doc/stable", None),
-    "pyttn_oqs": ("https://llindoy.github.io/pyttn-oqs", None),
-    "pyttn_circuit": ("https://llindoy.github.io/pyttn-circuit", None),
-    "pyttn_molecule": ("https://llindoy.github.io/pyttn-molecule", None),
+    "pyttn_oqs": (
+        "/pyttn-oqs/",
+        (
+            f"{_pages_base}/pyttn-oqs/objects.inv",
+            "https://llindoy.github.io/pyttn-oqs/objects.inv",
+        ),
+    ),
 }
 intersphinx_timeout = 10
 
@@ -71,7 +121,7 @@ html_context = {
 }
 
 html_theme_options = {
-    "github_url": "https://github.com/pyttn/pyTTN",
+    "github_url": f"https://github.com/{_repository}",
     "icon_links": [
         {
             "name": "GitLab",

@@ -32,8 +32,8 @@ Non-Markovian Open Quantum System Dynamics
 
 The open quantum system examples (bath construction, the spin boson model with
 every method pyTTN provides, and the single impurity Anderson model) live with
-the `pyTTN-oqs <https://llindoy.github.io/pyttn-oqs>`__ add-on package - see its
-`tutorials and examples <https://llindoy.github.io/pyttn-oqs/Tutorials/index.html>`__.
+the `pyTTN-oqs </pyttn-oqs/>`__ add-on package - see its
+`tutorials and examples </pyttn-oqs/Tutorials/index.html>`__.
 
 
 +++++++++++++++++++++++++

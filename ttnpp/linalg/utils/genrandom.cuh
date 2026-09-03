@@ -22,6 +22,7 @@
 #include <curand.h>
 #include "../backends/cuda/curand_wrapper.cuh"
 #include "../backends/cuda/cuda_backend.hpp"
+#include "../backends/cuda/residency.cuh"
 
 
 namespace linalg
@@ -224,10 +225,14 @@ namespace linalg
             return child;
         }
 
+        // curand writes straight into the array's device buffer, so the fill has
+        // to be declared to the residency registry: whatever the allocation's
+        // host mirror held is now stale.
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, cuda_backend>::value, void>::type>
         void fill_normal(ArrType &array)
         {
             using T = typename traits<ArrType>::device_value_type;
+            CALL_AND_RETHROW(residency::registry::acquire_write(array.buffer(), array.size() * sizeof(T), residency::side::device));
             CALL_AND_HANDLE(m_ngenerated += generate_norm_vec<T>::generate(m_gen, array.buffer(), array.size()), "Failed to generate normal valued terms");
         }
 
@@ -236,6 +241,7 @@ namespace linalg
         {
             initialise();
             using T = typename traits<ArrType>::device_value_type;
+            CALL_AND_RETHROW(residency::registry::acquire_write(array.buffer(), array.size() * sizeof(T), residency::side::device));
             CALL_AND_HANDLE(m_ngenerated += generate_norm_vec<T>::generate(m_gen, array.buffer(), array.size()), "Failed to generate normal valued terms");
         }
 

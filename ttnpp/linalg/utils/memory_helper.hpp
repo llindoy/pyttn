@@ -18,6 +18,7 @@
 #include <common/exception_handling.hpp>
 #include "../linalg_forward_decl.hpp"
 #include "../backends/blas/blas_backend.hpp"
+#include "../backends/residency_types.hpp"
 
 
 namespace linalg

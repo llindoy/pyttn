@@ -20,8 +20,8 @@ __version__ = "0.1.0"
 # alias -> (env var, submodule directory, top-level package, default)
 ADDONS = {
     "oqs":      ("PYTTN_BUILD_OQS",      "addons/pyttn-oqs",      "pyttn_oqs",      True),
-    "circuit":  ("PYTTN_BUILD_CIRCUIT",  "addons/pyttn-circuit",  "pyttn_circuit",  False),
-    "molecule": ("PYTTN_BUILD_MOLECULE", "addons/pyttn-molecule", "pyttn_molecule", False),
+#    "circuit":  ("PYTTN_BUILD_CIRCUIT",  "addons/pyttn-circuit",  "pyttn_circuit",  False),
+#    "molecule": ("PYTTN_BUILD_MOLECULE", "addons/pyttn-molecule", "pyttn_molecule", False),
 }
 
 

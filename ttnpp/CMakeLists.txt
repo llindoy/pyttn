@@ -18,6 +18,12 @@ endif()
 if(USE_OPENMP AND OpenMP_CXX_FOUND)
     target_compile_definitions(ttnpp_core INTERFACE USE_OPENMP)
     target_link_libraries(ttnpp_core INTERFACE OpenMP::OpenMP_CXX)
+    if(USE_CUDA)
+        # OpenMP::OpenMP_CXX only adds the OpenMP flag to CXX sources.  Forward it to the host
+        # compiler for CUDA sources as well, otherwise the omp regions in the cuda backend
+        # (parallel_for over worker streams) compile to serial code.
+        target_compile_options(ttnpp_core INTERFACE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=${OpenMP_CXX_FLAGS}>)
+    endif()
 endif()
 if(USE_GEMM3M)
     target_compile_definitions(ttnpp_core INTERFACE USE_GEMM3M)

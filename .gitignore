@@ -13,7 +13,8 @@
 !/CONTRIBUTING.md
 !/setup.py
 
-#add-on packages vendored as git submodules under addons/ (see setup.py ADDONS)
+
+# add-on packages vendored as git submodules under addons/ (see setup.py ADDONS)
 !/.gitmodules
 !addons
 !addons/*
@@ -30,7 +31,7 @@
 !patches/*
 
 
-#add cuda source files and example build
+# add cuda source files and example build
 !cuda
 !cuda/*
 !cuda/linalg

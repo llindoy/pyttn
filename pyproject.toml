@@ -2,9 +2,6 @@
 requires = [
     "setuptools>=42",
     "pybind11>=2.10.0",
-    # setup.py probes `import ninja` to select the Ninja generator; under PEP 517
-    # build isolation that import fails unless ninja is a build requirement, so
-    # without this every build silently falls back to Unix Makefiles.
     "ninja",
 ]
 build-backend="setuptools.build_meta"
@@ -37,27 +34,19 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The open quantum system, quantum circuit and molecular layers ship as their
-# own distributions (see pyttn/_addons.py).  PEP 508 direct references let these
-# point at the git repositories while the projects are not on PyPI; PyPI itself
-# rejects metadata containing direct references, so if pyttn is ever published
-# these must become plain `pyttn-<x> >= 0.1` requirements.
-#
-# `oqs` is bundled into the pyttn build by default (PYTTN_BUILD_OQS=1); the extra
-# is the escape hatch for a build made with PYTTN_BUILD_OQS=0.  Do not combine a
-# bundled add-on with its standalone install - both would own pyttn_<x>.
 oqs = [
     "pyttn-oqs @ git+https://github.com/llindoy/pyttn-oqs.git",
 ]
-circuit = [
-    "pyttn-circuit @ git+https://github.com/llindoy/pyttn-circuit.git",
-]
-molecule = [
-    "pyttn-molecule @ git+https://github.com/llindoy/pyttn-molecule.git",
-]
-addons = [
-    "pyttn[circuit,molecule]",
-]
+#add ons to add in the future
+#circuit = [
+#    "pyttn-circuit @ git+https://github.com/pyttn/pyttn-circuit.git",
+#]
+#molecule = [
+#    "pyttn-molecule @ git+https://github.com/llindoy/pyttn-molecule.git",
+#]
+#addons = [
+#    "pyttn[circuit,molecule]",
+#]
 visualisation = [
     "pydot", 
     "graphviz",

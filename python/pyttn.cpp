@@ -193,6 +193,8 @@ PYBIND11_MODULE(ttnpp, m)
 
     // the GPU implementations
     initialise_tensors_cuda(m_linalg_gpu);
+    // residency registry controls, on the cuda submodule itself
+    initialise_residency_cuda(m_cuda);
     initialise_sparse_matrices_cuda(m_linalg_gpu);
     initialise_orthogonal_vector_cuda(m_linalg_gpu);
 

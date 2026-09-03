@@ -311,12 +311,48 @@ namespace linalg
             CALL_AND_HANDLE(m_buffer = allocator::allocate(capacity), "Allocate buffer failed.");
         }
 
+        /*
+         * The dispatch preference of the buffer, carried across a
+         * reallocation.
+         *
+         * Every growing path below frees the old buffer and allocates a new
+         * one, and the residency registry keys its state on the ALLOCATION, so
+         * the new buffer starts with no preference at all: a node a residency
+         * policy has placed on the host would silently move back to the device
+         * the first time an adaptive step grew it.  capture_preference() is
+         * read BEFORE the free (the record is erased by it) and applied to the
+         * new buffer afterwards.
+         *
+         * For every backend but the cuda one residency::policy is the no-op
+         * primary template, so both calls compile away entirely; on the cuda
+         * backend a run with no host state anywhere answers from one relaxed
+         * atomic load without touching the registry.
+         */
+    protected:
+        using residency_policy = residency::policy<backend_type>;
+
+        inline residency::preference capture_preference() const
+        {
+            return (m_buffer == nullptr ? residency::preference::none : residency_policy::get_preference(static_cast<const void *>(m_buffer)));
+        }
+
+        inline void apply_preference(residency::preference p)
+        {
+            if (p != residency::preference::none && m_buffer != nullptr)
+            {
+                residency_policy::set_preference(static_cast<const void *>(m_buffer), p);
+            }
+        }
+
+    public:
         template <typename... Args>
         inline void reallocate(Args &&...args)
         {
             static_assert(sizeof...(args) == rank || sizeof...(args) == 1, "Incorrect number of arguments passed to tensor allocator");
+            const residency::preference pref = capture_preference();
             CALL_AND_HANDLE(deallocate(), "Failed to reallocate tensor object.  Error when deallocating previously allocated tensor object.");
             CALL_AND_HANDLE(allocate(std::forward<Args>(args)...), "Failed to reallocate tensor object.  Error when allocate new buffers.");
+            CALL_AND_RETHROW(apply_preference(pref));
         }
 
         inline void clear() { CALL_AND_HANDLE(deallocate(), "Failed to clear tensor object."); }
@@ -334,12 +370,14 @@ namespace linalg
 
             if (m_totcapacity < size_prod)
             {
+                const residency::preference pref = capture_preference();
                 if (m_buffer != nullptr)
                 {
                     CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Failed to reallocate buffer object.  Error when deallocating previous buffer.");
                 }
                 CALL_AND_HANDLE(m_buffer = allocator::allocate(size_prod), "Failed to reallocate tensor object.  Error when allocating the buffer.");
                 m_totcapacity = size_prod;
+                CALL_AND_RETHROW(apply_preference(pref));
             }
             m_totsize = size_prod;
         }
@@ -357,12 +395,14 @@ namespace linalg
                 init_stride();
                 if (m_totcapacity < mtotsize)
                 {
+                    const residency::preference pref = capture_preference();
                     if (m_buffer != nullptr)
                     {
                         CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Failed to reallocate buffer object.  Error when deallocating previous buffer.");
                     }
                     CALL_AND_HANDLE(m_buffer = allocator::allocate(mtotsize), "Failed to reallocate tensor object.  Error when allocating the buffer.");
                     m_totcapacity = mtotsize;
+                    CALL_AND_RETHROW(apply_preference(pref));
                 }
                 m_totsize = mtotsize;
             }
@@ -376,6 +416,9 @@ namespace linalg
                 pointer temp;
                 CALL_AND_HANDLE(temp = allocator::allocate(m_totsize), "Failed to shrink the buffer object.  Error when allocating the new storage buffer.");
                 CALL_AND_HANDLE(memtransfer<backend_type>::copy(m_buffer, m_totsize, temp), "Failed to shrink the buffer object.  Failed when copying the current buffer into the new storage buffer.");
+                // both allocations are live here, so the new one can take the
+                // old one's dispatch preference directly
+                CALL_AND_HANDLE(residency_policy::inherit_preference(static_cast<const void *>(temp), static_cast<const void *>(m_buffer)), "Failed to carry the residency preference of the buffer object over to its shrunk copy.");
                 CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Failed to shrink the buffer object.  Failed to deallocate the previous buffer object.");
                 m_buffer = temp;
                 temp = nullptr;

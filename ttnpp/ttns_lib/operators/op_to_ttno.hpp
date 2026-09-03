@@ -36,32 +36,21 @@ namespace ttns
     {
         using real_type = typename linalg::get_real_type<T>::type;
 
-        //! Relative tolerance for truncating the operator's own bond dimensions.  This is
-        //! distinct from the state-side truncation knobs: truncating an operator changes the
-        //! operator, and truncating a unitary gate destroys its unitarity, so the default is
-        //! exact.  Unlike the state-side convention this is relative to the largest singular
-        //! value at each bond.
+        //Relative tolerance for truncating the operator's own bond dimension
         real_type tol_op = real_type(0);
 
-        //! Hard cap on the operator's bond dimension.  0 means uncapped.
+        //Hard cap on the operator's bond dimension. 
         std::size_t nbond_op = 0;
 
-        //! Entries of a node core whose magnitude is at or below this (relative to the core's
-        //! largest entry) are dropped from the sparse term list.  0 keeps every nonzero.
+        //cutoff for discarding terms
         real_type term_cutoff = real_type(0);
-
-        //! Guard on fusing a cluster of operators whose supports overlap: they have to be
-        //! multiplied together as dense matrices over the union of their supports, which costs
-        //! prod(dims) squared.  Exceeding this raises rather than quietly allocating.
         std::size_t max_cluster_dim = 4096;
     };
 
     namespace op_ttno_detail
     {
 
-        //! A single node's operator core, held on the host.  For a branch, `data` has shape
-        //! `(r_up, b_0, ..., b_{k-1})` over the in-subtree children named by `child_slots`;
-        //! for an acted-on leaf it has shape `(r_up, d, d)`.
+        //A single node's operator core
         template <typename T>
         struct node_core
         {
@@ -75,68 +64,41 @@ namespace ttns
         std::size_t product(const Shape &s, std::size_t begin, std::size_t end)
         {
             std::size_t p = 1;
-            for (std::size_t i = begin; i < end; ++i)
-            {
-                p *= s[i];
-            }
+            for (std::size_t i = begin; i < end; ++i){ p *= s[i];}
             return p;
         }
 
-        //! Truncate an SVD to the rank implied by the operator options, keeping the leading
-        //! singular values.  There is deliberately no floor of 2 here (the state-side
-        //! truncation has one): an operator bond of 1 is legitimate and is the common case -
-        //! every product operator has one.
+        //Truncate an SVD to the rank implied by the operator options
         template <typename T, typename real_type>
-        std::size_t retained_rank(const linalg::diagonal_matrix<real_type, linalg::blas_backend> &S,
-                                  const op_ttno_options<T> &opt)
+        std::size_t retained_rank(const linalg::diagonal_matrix<real_type, linalg::blas_backend> &S, const op_ttno_options<T> &opt)
         {
             std::size_t nsv = S.size();
-            if (nsv == 0)
-            {
-                return 0;
-            }
+            if (nsv == 0){return 0;}
 
             std::size_t chi = nsv;
             if (opt.tol_op > real_type(0))
             {
                 real_type thresh = opt.tol_op * std::abs(S(0, 0));
                 std::size_t nkeep = 0;
-                while (nkeep < nsv && std::abs(S(nkeep, nkeep)) > thresh)
-                {
-                    ++nkeep;
-                }
+                while (nkeep < nsv && std::abs(S(nkeep, nkeep)) > thresh){++nkeep;}
                 chi = nkeep == 0 ? 1 : nkeep;
             }
-            if (opt.nbond_op > 0)
-            {
-                chi = std::min(chi, opt.nbond_op);
-            }
+            if (opt.nbond_op > 0){chi = std::min(chi, opt.nbond_op);}
             return chi;
         }
 
-        //! Fuse each mode's (row, col) legs and reorder the modes into tree order.
-        //!
-        //! The operator's own index order is ascending by mode index, which has nothing to do
-        //! with the order those leaves appear in the tree.  Doing this once, up front, is what
-        //! makes every subsequent split a contiguous bipartition - so the recursion below never
-        //! needs a transpose of rank higher than 3.
+        //Fuse each mode's (row, col) legs and reorder the modes into tree order..
         template <typename T, typename backend>
         std::vector<T> permute_to_tree_order(const Op<T, backend> &op, const std::vector<std::size_t> &tree_positions)
         {
             const auto &dims = op.dims();
             std::size_t n = dims.size();
             std::size_t D = 1;
-            for (auto d : dims)
-            {
-                D *= d;
-            }
+            for (auto d : dims){D *= d;}
 
             // strides of the operator's own (ascending) index order, last mode fastest
             std::vector<std::size_t> src_stride(n, 1);
-            for (std::size_t i = n - 1; i-- > 0;)
-            {
-                src_stride[i] = src_stride[i + 1] * dims[i + 1];
-            }
+            for (std::size_t i = n - 1; i-- > 0;){src_stride[i] = src_stride[i + 1] * dims[i + 1];}
 
             // strides of the output, one fused axis per mode in tree order
             std::vector<std::size_t> dst_stride(n, 1);
@@ -182,19 +144,9 @@ namespace ttns
 
     } // namespace op_ttno_detail
 
-    //! Decompose a dense N-body operator into a TTNO laid out on `A`'s own tree, and return it
-    //! as a sop_operator that can be applied through the usual contraction machinery.
-    //!
-    //! Nodes outside the subtree spanning the acted-on leaves carry a single identity term, so
-    //! their bonds are untouched and, being identity, their tensors cannot be changed by the
-    //! application.  `active` (if given) is filled with that classification, one entry per node,
-    //! so callers can skip the untouched part of the tree entirely.
+    //Decompose a dense N-body operator into a TTNO, and return it as a sop_operator
     namespace op_ttno_detail
     {
-
-        //! The result of decomposing one operator over a tree: a core per node in the subtree
-        //! spanning the acted-on leaves, plus the number of acted-on leaves beneath each node
-        //! (nonzero exactly on that subtree).
         template <typename T>
         struct decomposition
         {
@@ -202,12 +154,9 @@ namespace ttns
             std::vector<std::size_t> nacted;
         };
 
-        //! Decompose a dense operator into per-node cores laid out on `A`'s tree.  Split out of
-        //! op_to_ttno so that a layer of operators can decompose each of its clusters separately
-        //! and merge the cores before assembly.
+        //! Decompose a dense operator into per-node cores
         template <typename T, typename backend>
-        decomposition<T> decompose_op(const Op<T, backend> &op, const ttn<T, backend> &A,
-                                      const op_ttno_options<T> &opt)
+        decomposition<T> decompose_op(const Op<T, backend> &op, const ttn<T, backend> &A, const op_ttno_options<T> &opt)
         {
         using real_type = typename linalg::get_real_type<T>::type;
         using size_type = std::size_t;
@@ -223,9 +172,7 @@ namespace ttns
             ASSERT(dims[i] == A.mode_dimensions()[modes[i]], "Failed to build a ttno from an Op.  Incompatible mode dimension.");
         }
 
-        // ------------------------------------------------------------------ classification
-        // Number of acted-on leaves beneath each node.  A node is in the spanning subtree iff
-        // this is nonzero; the lowest common ancestor is the deepest node where it is N.
+        // Number of acted-on leaves beneath each node.
         std::vector<size_type> nacted(A.size(), 0);
         std::function<void(size_type)> count = [&](size_type id)
         {
@@ -246,30 +193,24 @@ namespace ttns
         };
         count(0);
 
-        // the acted-on modes in tree order (preorder, children in increasing child index)
+        // the acted-on modes in tree order
         std::vector<size_type> tree_modes;
         tree_modes.reserve(N);
         std::function<void(size_type)> collect = [&](size_type id)
         {
             const auto &node = A.at(id);
-            if (nacted[id] == 0)
-            {
-                return;
-            }
+            if (nacted[id] == 0){return;}
             if (node.is_leaf())
             {
                 tree_modes.push_back(node.leaf_index());
                 return;
             }
-            for (size_type c = 0; c < node.size(); ++c)
-            {
-                collect(node[c].id());
-            }
+            for (size_type c = 0; c < node.size(); ++c){collect(node[c].id());}
         };
         collect(0);
         ASSERT(tree_modes.size() == N, "Failed to build a ttno from an Op.  Could not locate every acted-on mode in the tree.");
 
-        // position within the Op's own (ascending) ordering of each tree-ordered mode
+        // position within the Op's own ordering of each tree-ordered mode
         std::vector<size_type> tree_positions(N);
         for (size_type p = 0; p < N; ++p)
         {
@@ -287,9 +228,7 @@ namespace ttns
 
         std::vector<T> Ohat = permute_to_tree_order(op, tree_positions);
 
-        // ------------------------------------------------------------------- decomposition
-        // Index, within tree_modes, of the acted-on leaves beneath each node.  Because
-        // tree_modes is in preorder, every node's block is contiguous.
+        // Index of the acted-on leaves beneath each node. 
         std::vector<size_type> first_mode(A.size(), 0);
         {
             size_type running = 0;
@@ -297,19 +236,13 @@ namespace ttns
             {
                 const auto &node = A.at(id);
                 first_mode[id] = running;
-                if (nacted[id] == 0)
-                {
-                    return;
-                }
+                if (nacted[id] == 0){return;}
                 if (node.is_leaf())
                 {
                     ++running;
                     return;
                 }
-                for (size_type c = 0; c < node.size(); ++c)
-                {
-                    assign(node[c].id());
-                }
+                for (size_type c = 0; c < node.size(); ++c){assign(node[c].id());}
             };
             assign(0);
         }
@@ -317,10 +250,7 @@ namespace ttns
         auto xdim = [&](size_type id)
         {
             size_type p = 1;
-            for (size_type k = 0; k < nacted[id]; ++k)
-            {
-                p *= fused[first_mode[id] + k];
-            }
+            for (size_type k = 0; k < nacted[id]; ++k){p *= fused[first_mode[id] + k];}
             return p;
         };
 
@@ -328,8 +258,7 @@ namespace ttns
         linalg::singular_value_decomposition<hmatrix, false> svd;
 
         // C holds (r_up, X_node) row-major, the node's acted legs contiguous and in tree order
-        std::function<void(size_type, std::vector<T> &, size_type)> decompose =
-            [&](size_type id, std::vector<T> &C, size_type r_up)
+        std::function<void(size_type, std::vector<T> &, size_type)> decompose = [&](size_type id, std::vector<T> &C, size_type r_up)
         {
             const auto &node = A.at(id);
             auto &core = cores[id];
@@ -465,20 +394,9 @@ namespace ttns
 
     } // namespace op_ttno_detail
 
-    //! Decompose a dense N-body operator into a TTNO laid out on `A`'s own tree, and return it
-    //! as a sop_operator that can be applied through the usual contraction machinery.
-    //!
-    //! Nodes outside the subtree spanning the acted-on leaves carry a single identity term, so
-    //! their bonds are untouched and, being identity, their tensors cannot be changed by the
-    //! application.  `active` (if given) is filled with that classification, one entry per node,
-    //! so callers can skip the untouched part of the tree entirely.
+    //! Decompose a dense N-body operator into a TTNO
     namespace op_ttno_detail
     {
-
-        //! Turn per-node cores into a sop_operator laid out on `A`'s tree.
-        //!
-        //! Nodes with no acted-on leaf beneath them get a single identity term, which keeps
-        //! their bond at one and lets the contraction short-circuit them entirely.
         template <typename T, typename backend>
         sop_operator<T, backend> assemble_ttno(const ttn<T, backend> &A,
                                                const std::vector<node_core<T>> &cores,
@@ -619,13 +537,6 @@ namespace ttns
 
     } // namespace op_ttno_detail
 
-    //! Decompose a dense N-body operator into a TTNO laid out on `A`'s own tree, and return it
-    //! as a sop_operator that can be applied through the usual contraction machinery.
-    //!
-    //! Nodes outside the subtree spanning the acted-on leaves carry a single identity term, so
-    //! their bonds are untouched and, being identity, their tensors cannot be changed by the
-    //! application.  `active` (if given) is filled with that classification, one entry per node,
-    //! so callers can skip the untouched part of the tree entirely.
     template <typename T, typename backend>
     sop_operator<T, backend> op_to_ttno(const Op<T, backend> &op, const ttn<T, backend> &A,
                                         const op_ttno_options<T> &opt = op_ttno_options<T>(),
@@ -804,13 +715,6 @@ namespace ttns
     } // namespace op_ttno_detail
 
     //! An ordered product of dense operators, applied to a state as a single ttno.
-    //!
-    //! `append(g1); append(g2)` means g1 acts first, i.e. the layer represents g2*g1.  Operators
-    //! whose supports overlap are fused into one dense operator over the union of their supports
-    //! (where the order matters); operators with disjoint supports commute and are merged
-    //! per-node instead, so a set of gates that touch different leaves costs nothing extra even
-    //! when their paths through the tree overlap - the bond dimension on a shared bond is then
-    //! the product, which is its true operator rank.
     template <typename T, typename backend>
     class op_layer
     {

@@ -18,9 +18,9 @@ Open Quantum System Dynamics
 The open quantum system layer (``pyttn.oqs``: baths, spectral densities, bath
 fitting, HEOM, pseudomodes, unitary chain mappings and the
 :class:`~pyttn.oqs.MethodBuilder` interface) is provided by the
-`pyTTN-oqs <https://llindoy.github.io/pyttn-oqs>`__ add-on package, which is
+`pyTTN-oqs </pyttn-oqs/>`__ add-on package, which is
 installed with pyTTN by default.  Its API reference lives in the
-`pyTTN-oqs documentation <https://llindoy.github.io/pyttn-oqs>`__.
+`pyTTN-oqs documentation </pyttn-oqs/>`__.
 
 Running Simulations
 -------------------

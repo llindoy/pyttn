@@ -16,6 +16,7 @@
 #define PYTTN_BACKENDS_CUDA_HOST_ACCESS_CUH_
 
 #include "../../utils/memory_helper.cuh"
+#include "residency.cuh"
 
 #include <cstdint>
 
@@ -87,17 +88,34 @@ namespace linalg
          * that succeeds cannot be followed by a fill and therefore clears the
          * marker again.
          *
-         * m_valid    - the mirror has been filled and has not been invalidated.
-         * m_asserted - the fill was explicit, so the mirror is trusted outside
-         *              a host_cache_scope too.
-         * m_epoch    - the cache epoch current when the mirror was filled.
-         * m_tested   - a failing accessor guard test has happened and a fill may
-         *              be about to follow.
+         * On top of that sits the residency record of the ALLOCATION the mirror
+         * belongs to, when the device buffer is one the registry knows about.
+         * A per object flag can only ever narrow the allocation wide state:
+         * some other object referring to the same allocation - a view, a slice,
+         * or a second reference to the tensor itself - may have had it written
+         * to on the device since this object filled its mirror, and only the
+         * record knows that.  This is the staleness the per object bool could
+         * not see at all.
+         *
+         * m_valid      - the mirror has been filled and has not been invalidated.
+         * m_asserted   - the fill was explicit, so the mirror is trusted outside
+         *                a host_cache_scope too.
+         * m_epoch      - the cache epoch current when the mirror was filled.
+         * m_tested     - a failing accessor guard test has happened and a fill may
+         *                be about to follow.
+         * m_record     - the allocation's residency record, or nullptr for a
+         *                buffer the registry does not know about.  Records are
+         *                recycled rather than destroyed, so this is always safe
+         *                to dereference.
+         * m_record_ser - the serial m_record carried when it was bound.  It
+         *                changes if the record is recycled onto a different
+         *                allocation or its mirror moves, either of which forces
+         *                a refill (which re-resolves) instead of a stale read.
          */
         class cache_flag
         {
         public:
-            cache_flag() : m_valid(false), m_asserted(false), m_epoch(0), m_tested(false) {}
+            cache_flag() : m_valid(false), m_asserted(false), m_epoch(0), m_tested(false), m_record(nullptr), m_record_ser(0) {}
 
             // non marking query; use this everywhere except the accessor guard
             bool valid() const
@@ -106,12 +124,28 @@ namespace linalg
                 {
                     return false;
                 }
+                if (m_record != nullptr)
+                {
+                    if (!m_record->current(m_record_ser) || !m_record->host_valid())
+                    {
+                        return false;
+                    }
+                }
                 if (m_asserted)
                 {
                     return true;
                 }
                 return cache_scope_active() && m_epoch == cache_epoch();
             }
+
+            // associate the flag with the residency record backing the mirror
+            void bind(const residency::record *rec, std::uint64_t serial)
+            {
+                m_record = rec;
+                m_record_ser = serial;
+            }
+
+            const residency::record *record() const { return m_record; }
 
             explicit operator bool() const
             {
@@ -158,6 +192,8 @@ namespace linalg
             bool m_asserted;
             std::uint64_t m_epoch;
             mutable bool m_tested;
+            const residency::record *m_record;
+            std::uint64_t m_record_ser;
         };
     } // namespace host_access_internal
 
@@ -200,6 +236,30 @@ namespace linalg
         }
     };
 
+    /*
+     * Host side access to a cuda backend buffer.
+     *
+     * This is a thin wrapper over the buffer's residency record (residency.cuh)
+     * rather than an owner of memory in its own right.  The mirror it hands out
+     * belongs to the ALLOCATION, so every object referring to a given device
+     * buffer - the tensor, a view of it, each of its slices, and any copy of
+     * any of those - sees the same host bytes and the same answer to "has the
+     * device been written to since this was last read".  Objects used to mirror
+     * their own window independently, which cost one transfer per object and
+     * let two of them disagree about the memory they shared.
+     *
+     * m_host_buffer is the mirror of THIS object's device pointer, that is the
+     * allocation's mirror advanced by the object's own byte offset within the
+     * allocation, so the accessors that index it from zero keep addressing the
+     * elements they always did.
+     *
+     * A device pointer the registry does not know about - foreign memory
+     * wrapped in a tensor_view, or one of the backend's bare cudaMalloc scratch
+     * buffers - falls back to a per object mirror allocated here, which is
+     * exactly the previous behaviour.  No library allocated tensor takes that
+     * path: every buffer that allocator<T, cuda_backend> hands out is
+     * registered.
+     */
     template <typename T>
     struct host_access
     {
@@ -213,6 +273,8 @@ namespace linalg
         using device_value_type = typename device_type<T, cuda_backend>::type;
         using device_pointer = device_value_type*;
 
+        // the mirror of this object's device pointer.  NOT owned when it points
+        // into a residency record's mirror, which is the usual case.
         mutable T* m_host_buffer;
         mutable size_t m_host_buffer_size;
         mutable host_access_internal::cache_flag m_copied_from_host;
@@ -221,59 +283,121 @@ namespace linalg
         // whether newly allocated mirrors should be page locked
         mutable bool m_pinned_requested;
 
+        // fallback mirror for unregistered device pointers; null whenever the
+        // registry is serving this object.
+        mutable T* m_owned_buffer;
+        mutable size_t m_owned_buffer_size;
+        // the device pointer m_host_buffer was resolved from, so that the parts
+        // of the validity protocol that take no arguments can find the record
+        // again.  Null until the first transfer.
+        mutable const void* m_device_buffer;
+
     protected:
         void allocate_host(size_t dim) const
         {
-            if(m_host_buffer == nullptr)
+            if(m_owned_buffer == nullptr)
             {
                 if(m_pinned_requested)
                 {
-                    CALL_AND_HANDLE(m_host_buffer = pinned_allocator::allocate(dim), "Failed to copy from host.  Pinned buffer allocation failed.");
+                    CALL_AND_HANDLE(m_owned_buffer = pinned_allocator::allocate(dim), "Failed to copy from host.  Pinned buffer allocation failed.");
                     m_host_buffer_pinned = true;
                 }
                 else
                 {
-                    CALL_AND_HANDLE(m_host_buffer = host_allocator::allocate(dim), "Failed to copy from host.  Buffer allocation failed.");
+                    CALL_AND_HANDLE(m_owned_buffer = host_allocator::allocate(dim), "Failed to copy from host.  Buffer allocation failed.");
                     m_host_buffer_pinned = false;
                 }
-                m_host_buffer_size = dim;
+                m_owned_buffer_size = dim;
             }
+            m_host_buffer = m_owned_buffer;
+            m_host_buffer_size = m_owned_buffer_size;
         }
 
-        // ensure the mirror exists and is large enough to hold totsize elements
+        // ensure the fallback mirror exists and is large enough to hold totsize elements
         void prepare_host_buffer(size_t totsize) const
         {
-            if(m_host_buffer == nullptr)
+            if(m_owned_buffer != nullptr && (m_owned_buffer_size < totsize || m_host_buffer_pinned != m_pinned_requested))
             {
-                allocate_host(totsize);
+                release_owned_buffer();
             }
-            else
+            allocate_host(totsize);
+        }
+
+        void release_owned_buffer() const
+        {
+            if (m_owned_buffer != nullptr)
             {
-                if(m_host_buffer_size < totsize || m_host_buffer_pinned != m_pinned_requested)
+                if (m_host_buffer == m_owned_buffer)
                 {
-                    clear_host();
-                    allocate_host(totsize);
+                    m_host_buffer = nullptr;
+                    m_host_buffer_size = 0;
+                }
+                if(m_host_buffer_pinned)
+                {
+                    pinned_allocator::deallocate(m_owned_buffer);
+                }
+                else
+                {
+                    host_allocator::deallocate(m_owned_buffer);
                 }
             }
+            m_owned_buffer = nullptr;
+            m_owned_buffer_size = 0;
+        }
+
+        /*
+         * Page buffer's allocation in on the host and point the mirror at it.
+         *
+         * The transfer moves the WHOLE allocation, not just this object's
+         * window: the mirror mirrors the allocation, and filling part of it
+         * would leave the rest silently stale for every other object that
+         * shares it.  For a tensor that is what used to happen anyway; for a
+         * slice it trades a larger first transfer for never having to repeat it
+         * across the slices of one parent.
+         *
+         * Returns false if buffer belongs to no registered allocation.
+         */
+        bool bind_registry_mirror(device_pointer buffer, size_t totsize) const
+        {
+            std::size_t avail = 0;
+            const residency::record *rec = nullptr;
+            std::uint64_t serial = 0;
+            void *mirror = nullptr;
+            CALL_AND_HANDLE(mirror = residency::registry::acquire_host_mirror(static_cast<const void *>(buffer), &avail, &rec, &serial), "Failed to acquire the host mirror of a device buffer.");
+            if (mirror == nullptr)
+            {
+                return false;
+            }
+            ASSERT(avail >= totsize * sizeof(T), "Failed to acquire the host mirror of a device buffer.  The buffer extends beyond the allocation it resolved to.");
+            // the allocation's mirror supersedes any mirror of our own
+            release_owned_buffer();
+            m_host_buffer = reinterpret_cast<T *>(mirror);
+            m_host_buffer_size = avail / sizeof(T);
+            m_host_buffer_pinned = rec->host_pinned;
+            m_device_buffer = static_cast<const void *>(buffer);
+            m_copied_from_host.bind(rec, serial);
+            return true;
         }
 
     public:
-        host_access() : m_host_buffer(nullptr), m_host_buffer_size(0), m_copied_from_host(), m_host_buffer_pinned(false), m_pinned_requested(false){}
+        host_access() : m_host_buffer(nullptr), m_host_buffer_size(0), m_copied_from_host(), m_host_buffer_pinned(false), m_pinned_requested(false), m_owned_buffer(nullptr), m_owned_buffer_size(0), m_device_buffer(nullptr){}
         ~host_access(){clear_host();}
 
-        // The mirror is owned by exactly one object and is never shared.  The
-        // implicitly generated copy and move operations would copy the raw
-        // m_host_buffer pointer into a second object whose destructor also
-        // frees it - a double free that is only latent today because the mirror
-        // is usually still null when a tensor gets copied.  Copies therefore
-        // start with an empty mirror of their own (the allocation policy is
-        // carried over, since it is a property of how the object is used).
-        host_access(const host_access &other) : m_host_buffer(nullptr), m_host_buffer_size(0), m_copied_from_host(), m_host_buffer_pinned(false), m_pinned_requested(other.m_pinned_requested) {}
-        host_access(host_access &&other) : m_host_buffer(other.m_host_buffer), m_host_buffer_size(other.m_host_buffer_size), m_copied_from_host(other.m_copied_from_host), m_host_buffer_pinned(other.m_host_buffer_pinned), m_pinned_requested(other.m_pinned_requested)
+        // Copies start with no mirror resolved.  This is no longer the double
+        // free hazard it used to be - the mirror a copy would share is owned by
+        // the allocation rather than by either object - but the copy's device
+        // pointer is not known here, so there is nothing to resolve against
+        // until it first reads.  (The allocation policy is carried over, since
+        // it is a property of how the object is used.)
+        host_access(const host_access &other) : m_host_buffer(nullptr), m_host_buffer_size(0), m_copied_from_host(), m_host_buffer_pinned(false), m_pinned_requested(other.m_pinned_requested), m_owned_buffer(nullptr), m_owned_buffer_size(0), m_device_buffer(nullptr) {}
+        host_access(host_access &&other) : m_host_buffer(other.m_host_buffer), m_host_buffer_size(other.m_host_buffer_size), m_copied_from_host(other.m_copied_from_host), m_host_buffer_pinned(other.m_host_buffer_pinned), m_pinned_requested(other.m_pinned_requested), m_owned_buffer(other.m_owned_buffer), m_owned_buffer_size(other.m_owned_buffer_size), m_device_buffer(other.m_device_buffer)
         {
             other.m_host_buffer = nullptr;
             other.m_host_buffer_size = 0;
+            other.m_owned_buffer = nullptr;
+            other.m_owned_buffer_size = 0;
             other.m_host_buffer_pinned = false;
+            other.m_device_buffer = nullptr;
             other.m_copied_from_host.invalidate();
         }
 
@@ -296,31 +420,33 @@ namespace linalg
                 m_host_buffer_size = other.m_host_buffer_size;
                 m_host_buffer_pinned = other.m_host_buffer_pinned;
                 m_pinned_requested = other.m_pinned_requested;
+                m_owned_buffer = other.m_owned_buffer;
+                m_owned_buffer_size = other.m_owned_buffer_size;
+                m_device_buffer = other.m_device_buffer;
                 m_copied_from_host = other.m_copied_from_host;
                 other.m_host_buffer = nullptr;
                 other.m_host_buffer_size = 0;
+                other.m_owned_buffer = nullptr;
+                other.m_owned_buffer_size = 0;
                 other.m_host_buffer_pinned = false;
+                other.m_device_buffer = nullptr;
                 other.m_copied_from_host.invalidate();
             }
             return *this;
         }
 
+        // Drop this object's view of the mirror.  Only a fallback mirror is
+        // freed here; a registry mirror belongs to the allocation and outlives
+        // every object that referred to it, up to the point where the buffer is
+        // deallocated, which is where the registry frees it.
         void clear_host() const
         {
-            if (m_host_buffer != nullptr)
-            {
-                if(m_host_buffer_pinned)
-                {
-                    pinned_allocator::deallocate(m_host_buffer);
-                }
-                else
-                {
-                    host_allocator::deallocate(m_host_buffer);
-                }
-            }
+            release_owned_buffer();
             m_host_buffer = nullptr;
             m_host_buffer_size = 0;
             m_host_buffer_pinned = false;
+            m_device_buffer = nullptr;
+            m_copied_from_host.bind(nullptr, 0);
             m_copied_from_host.invalidate();
         }
 
@@ -334,13 +460,22 @@ namespace linalg
          * push_to_device/pull_from_device overloads below genuinely
          * asynchronous, so the residency manager enables this for the buffers
          * that it pages in and out of device memory.
+         *
+         * For a registered allocation the policy belongs to the allocation, so
+         * it is forwarded to the record; the object's own copy of it governs
+         * only the fallback mirror.
          */
         void enable_pinned_host(bool enable = true) const
         {
             if(enable != m_pinned_requested)
             {
                 m_pinned_requested = enable;
-                if(m_host_buffer != nullptr && m_host_buffer_pinned != enable)
+                if (m_device_buffer != nullptr)
+                {
+                    CALL_AND_RETHROW(residency::registry::set_pinned_mirror(m_device_buffer, enable));
+                    m_copied_from_host.invalidate();
+                }
+                if(m_owned_buffer != nullptr && m_host_buffer_pinned != enable)
                 {
                     clear_host();
                 }
@@ -353,7 +488,9 @@ namespace linalg
         T* host_buffer() const { return m_host_buffer; }
         size_t host_buffer_size() const { return m_host_buffer_size; }
 
-        // preallocate the mirror without transferring anything
+        // preallocate the fallback mirror without transferring anything.  A
+        // registered allocation's mirror is allocated by the registry on its
+        // first host acquire, so there is nothing to reserve for one here.
         void reserve_host(size_t totsize) const
         {
             prepare_host_buffer(totsize);
@@ -364,7 +501,10 @@ namespace linalg
          * Validity protocol.
          *
          * host_valid()        - would a scalar access currently be served from
-         *                       the mirror rather than refilling it.
+         *                       the mirror rather than refilling it.  This now
+         *                       also fails when the ALLOCATION has been written
+         *                       to on the device since the mirror was filled,
+         *                       which a per object flag could not see.
          * mark_host_valid()   - promise that the mirror tracks the device
          *                       buffer, so that it may be reused outside a
          *                       host_cache_scope.  Only call this if you know
@@ -376,11 +516,23 @@ namespace linalg
          *                       to, discarding the mirror's contents.  This is
          *                       what a device side writer should call if it
          *                       wants to keep an explicitly filled mirror
-         *                       honest.
+         *                       honest.  It acts on the whole allocation, since
+         *                       the mirror it invalidates is shared.
+         * invalidate_host()   - drop THIS object's view of the mirror without
+         *                       claiming anything about the device buffer.
          */
         bool host_valid() const { return m_copied_from_host.valid(); }
         void mark_host_valid() const { m_copied_from_host.assert_valid(); }
-        void mark_device_dirty() const { m_copied_from_host.invalidate(); }
+        void mark_device_dirty() const
+        {
+            m_copied_from_host.invalidate();
+            if (m_device_buffer != nullptr)
+            {
+                // mark_written rather than acquire_write: the write has already
+                // happened, so paging the allocation in would overwrite it.
+                CALL_AND_RETHROW(residency::registry::mark_written(m_device_buffer, residency::side::device));
+            }
+        }
         void invalidate_host() const { m_copied_from_host.invalidate(); }
 
         /*
@@ -390,11 +542,23 @@ namespace linalg
          * invalidated; reached from a scalar accessor's guard it marks it valid
          * only for the duration of any enclosing host_cache_scope.  See
          * host_access_internal::cache_flag for why.
+         *
+         * When the allocation is already host resident - because another object
+         * sharing it has just read it, or because it lives on the host - this
+         * costs no transfer at all.
          */
         void pull_from_device(device_pointer buffer, size_t totsize) const
         {
+            bool bound = false;
+            CALL_AND_HANDLE(bound = bind_registry_mirror(buffer, totsize), "Retrieving data from host failed.  Error when resolving the residency of the buffer.");
+            if (bound)
+            {
+                m_copied_from_host = true;
+                return;
+            }
             prepare_host_buffer(totsize);
             CALL_AND_HANDLE(host_memtransfer::copy(buffer, totsize, m_host_buffer), "Retrieving data from host failed.  Error when copying the buffer.");
+            m_device_buffer = static_cast<const void *>(buffer);
             m_copied_from_host = true;
         }
 
@@ -404,12 +568,24 @@ namespace linalg
         // when the mirror is page locked - see enable_pinned_host above - and
         // for that reason the mirror is NOT marked valid here.  Call
         // mark_host_valid() once the stream has been synchronised.
+        //
+        // A registered allocation is served by the registry, whose transfers
+        // carry synchronous semantics, so in that case the mirror is reported
+        // as filled because it genuinely is.
         void pull_from_device(device_pointer buffer, size_t totsize, cudaStream_t stream) const
         {
+            bool bound = false;
+            CALL_AND_HANDLE(bound = bind_registry_mirror(buffer, totsize), "Retrieving data from host failed.  Error when resolving the residency of the buffer.");
+            if (bound)
+            {
+                m_copied_from_host = true;
+                return;
+            }
             prepare_host_buffer(totsize);
             if(m_host_buffer_pinned)
             {
                 CALL_AND_HANDLE(host_memtransfer::copy(buffer, totsize, m_host_buffer, stream), "Retrieving data from host failed.  Error when asynchronously copying the buffer.");
+                m_device_buffer = static_cast<const void *>(buffer);
                 m_copied_from_host.invalidate();
             }
             else
@@ -418,6 +594,7 @@ namespace linalg
                 // is synchronous with respect to the host anyway, so issue the
                 // blocking form and report the mirror as filled.
                 CALL_AND_HANDLE(host_memtransfer::copy(buffer, totsize, m_host_buffer), "Retrieving data from host failed.  Error when copying the buffer.");
+                m_device_buffer = static_cast<const void *>(buffer);
                 m_copied_from_host = true;
             }
         }
@@ -426,6 +603,9 @@ namespace linalg
          * Host -> device transfer of the mirror back into the device buffer.
          * The mirror must already have been allocated (and filled) - the caller
          * owns the contents of m_host_buffer.
+         *
+         * The transfer routes through memory::transfer, which declares the
+         * write to the registry, so the allocation ends up device resident.
          */
         void push_to_device(device_pointer buffer, size_t totsize) const
         {

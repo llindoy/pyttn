@@ -599,6 +599,107 @@ namespace linalg
             }
         }
 
+        /*
+         * Host analogues of the cuda backend's scatter_accumulate_block /
+         * scatter_accumulate_dense_block.
+         *
+         * The blas path of sop_ttn_contraction.hpp does this work itself, in
+         * add_block / add_dense_block, over tensor objects rather than raw
+         * buffers.  These are the same index algebra expressed against the same
+         * (buffer, dims, strides) signature as the cuda entry points, so that
+         * the cuda backend's host dispatch has a same-named function to call
+         * when the operands are host resident; see cuda_kernels.cuh's
+         * scatter_accumulate_block for the derivation of the index.
+         *
+         * Both ACCUMULATE into Bv: different terms can legitimately target the
+         * same destination element.  On the host that is a plain +=, since the
+         * loop is single threaded (the parallelism in the blas path is over
+         * whole nodes, not over the terms of one node).
+         */
+        template <typename T>
+        static inline void scatter_accumulate_block(const T &lcoeff, size_type coeff_index, const T *Ai, size_type Ai_rows, size_type Ai_cols, T *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &dest_stride)
+        {
+            const size_type N = Adims.size() - 1;
+            std::vector<size_type> coord(N, 0);
+            for (size_type ad = 0; ad < Ai_rows; ++ad)
+            {
+                // ad unravelled over Adims[0..N-1], last axis fastest
+                size_type tmp = ad;
+                for (size_type id = 0; id < N; ++id)
+                {
+                    const size_type d = N - 1 - id;
+                    coord[d] = tmp % Adims[d];
+                    tmp /= Adims[d];
+                }
+                size_type base = coeff_index;
+                for (size_type d = 0; d < N; ++d)
+                {
+                    base += coord[d] * dest_stride[d];
+                }
+                for (size_type ah = 0; ah < Ai_cols; ++ah)
+                {
+                    Bv[base + ah * dest_stride[N]] += lcoeff * Ai[ad * Ai_cols + ah];
+                }
+            }
+        }
+
+        template <typename T>
+        static inline void scatter_accumulate_dense_block(const T &rcoeff, size_type base0, const T *Ai, size_type Ai_rows, size_type Ai_cols, const T *w, size_type nrows, size_type dw, T *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &dense_dims, const std::vector<size_type> &dest_stride)
+        {
+            const size_type N = Adims.size() - 1;
+            ASSERT(dense_dims.size() == N, "Failed to scatter the dense section.  The dense block's child dimensions do not match the node's number of children.");
+            if (nrows == 0 || dw == 0 || Ai_rows == 0 || Ai_cols == 0)
+            {
+                return;
+            }
+
+            // ad -> its contribution to the destination index, hoisted out of
+            // the (flat, o) loops exactly as add_dense_block's adoff is
+            std::vector<size_type> adoff(Ai_rows, 0);
+            for (size_type ad = 0; ad < Ai_rows; ++ad)
+            {
+                size_type tmp = ad;
+                size_type s = 0;
+                for (size_type id = 0; id < N; ++id)
+                {
+                    const size_type d = N - 1 - id;
+                    s += (tmp % Adims[d]) * dest_stride[d];
+                    tmp /= Adims[d];
+                }
+                adoff[ad] = s;
+            }
+
+            for (size_type flat = 0; flat < nrows; ++flat)
+            {
+                size_type tmp = flat;
+                size_type cbase = 0;
+                for (size_type id = 0; id < N; ++id)
+                {
+                    const size_type d = N - 1 - id;
+                    cbase += (tmp % dense_dims[d]) * Adims[d] * dest_stride[d];
+                    tmp /= dense_dims[d];
+                }
+                const T *wrow = w + flat * dw;
+                for (size_type o = 0; o < dw; ++o)
+                {
+                    const T wv = rcoeff * wrow[o];
+                    if (wv == T(0))
+                    {
+                        continue;
+                    }
+                    for (size_type ad = 0; ad < Ai_rows; ++ad)
+                    {
+                        T *dst = Bv + (base0 + cbase + adoff[ad] + o * Ai_cols);
+                        const T *arow = Ai + ad * Ai_cols;
+                        for (size_type ah = 0; ah < Ai_cols; ++ah)
+                        {
+                            dst[ah] += wv * arow[ah];
+                        }
+                    }
+                }
+            }
+        }
+
         // functions for copying
     public:
         // all for use of mkl implementation of the sparse matrix multiplications
@@ -800,19 +901,104 @@ namespace linalg
         }
 
     public:
-        template <typename T>
-        static inline void csrmv(transform_type opA, bool /* conjB */, int_type m, int_type /*n*/, size_type /*nnz*/, T alpha, const T *A, const int *rowptr, const int *colind, const T *X, int_type incx, T beta, T *Y, int_type incy)
+        /*
+         * y = alpha * op(A)^T x + beta * y for a CSR matrix A, with op the
+         * identity or complex conjugation.
+         *
+         * eblas_kernels::csrmv walks A by row and so can only form A x; the
+         * transposed product needs the opposite traversal - each stored element
+         * scatters into y[colind] rather than gathering into y[row] - which is
+         * why it is a separate loop rather than a flag on that kernel.  A is
+         * m x n, so op(A)^T is n x m: x has m entries and y has n.
+         */
+        template <typename T, typename OPA, typename OPB>
+        static inline void csrmv_transposed(int_type m, int_type n, T alpha, const T *A, const int *rowptr, const int *colind, const T *X, int_type incx, T beta, T *Y, int_type incy, OPA &&opa, OPB &&opb)
         {
-            ASSERT(opA == op_c || opA == op_n, "Failed to compute csrmv.  Transposed csr matrices are currently not supported.");
+            if (beta == T(0))
+            {
+                for (int_type i = 0; i < n; ++i)
+                {
+                    Y[i * incy] = T(0);
+                }
+            }
+            else if (beta != T(1))
+            {
+                for (int_type i = 0; i < n; ++i)
+                {
+                    Y[i * incy] *= beta;
+                }
+            }
+
+            for (int_type r = 0; r < m; ++r)
+            {
+                const T xr = alpha * opb(X[r * incx]);
+                if (xr == T(0))
+                {
+                    continue;
+                }
+                for (int k = rowptr[r]; k < rowptr[r + 1]; ++k)
+                {
+                    Y[static_cast<int_type>(colind[k]) * incy] += opa(A[k]) * xr;
+                }
+            }
+        }
+
+        template <typename T>
+        static inline void csrmv(transform_type opA, bool /* conjB */, int_type m, int_type n, size_type /*nnz*/, T alpha, const T *A, const int *rowptr, const int *colind, const T *X, int_type incx, T beta, T *Y, int_type incy)
+        {
+            if (opA == op_t || opA == op_h)
+            {
+                // real values, so conjugation is the identity either way
+                CALL_AND_RETHROW(csrmv_transposed(m, n, alpha, A, rowptr, colind, X, incx, beta, Y, incy, [](const T &a)
+                                                  { return a; }, [](const T &a)
+                                                  { return a; }));
+                return;
+            }
             eblas_kernels::csrmv::eval(m, alpha, A, rowptr, colind, X, incx, beta, Y, incy, [](const T &a)
                                        { return a; }, [](const T &a)
                                        { return a; });
         }
 
         template <typename T>
-        static inline void csrmv(transform_type opA, bool conjB, int_type m, int_type /*n*/, size_type /*nnz*/, std::complex<T> alpha, const std::complex<T> *A, const int *rowptr, const int *colind, const std::complex<T> *X, int_type incx, std::complex<T> beta, std::complex<T> *Y, int_type incy)
+        static inline void csrmv(transform_type opA, bool conjB, int_type m, int_type n, size_type /*nnz*/, std::complex<T> alpha, const std::complex<T> *A, const int *rowptr, const int *colind, const std::complex<T> *X, int_type incx, std::complex<T> beta, std::complex<T> *Y, int_type incy)
         {
-            ASSERT(opA == op_c || opA == op_n, "Failed to compute csrmv.  Transposed csr matrices are currently not supported.");
+            using ct = std::complex<T>;
+            if (opA == op_t || opA == op_h)
+            {
+                // op_h conjugates A as well as transposing it; op_t does not
+                const bool conjA = (opA == op_h);
+                if (conjA)
+                {
+                    if (conjB)
+                    {
+                        CALL_AND_RETHROW(csrmv_transposed(m, n, alpha, A, rowptr, colind, X, incx, beta, Y, incy, [](const ct &a)
+                                                          { return conj(a); }, [](const ct &a)
+                                                          { return conj(a); }));
+                    }
+                    else
+                    {
+                        CALL_AND_RETHROW(csrmv_transposed(m, n, alpha, A, rowptr, colind, X, incx, beta, Y, incy, [](const ct &a)
+                                                          { return conj(a); }, [](const ct &a)
+                                                          { return a; }));
+                    }
+                }
+                else
+                {
+                    if (conjB)
+                    {
+                        CALL_AND_RETHROW(csrmv_transposed(m, n, alpha, A, rowptr, colind, X, incx, beta, Y, incy, [](const ct &a)
+                                                          { return a; }, [](const ct &a)
+                                                          { return conj(a); }));
+                    }
+                    else
+                    {
+                        CALL_AND_RETHROW(csrmv_transposed(m, n, alpha, A, rowptr, colind, X, incx, beta, Y, incy, [](const ct &a)
+                                                          { return a; }, [](const ct &a)
+                                                          { return a; }));
+                    }
+                }
+                return;
+            }
             if (opA == op_c)
             {
                 if (conjB)

@@ -87,10 +87,6 @@ namespace ttns
         using sop_type = sop_operator<T, backend>;
     };
 
-    // TODO: Need to add support for multiset ttn slices.
-    //           - to do this need to provide a way for multiset ttn slices to provide information about whether or not the nodes are leaves
-    // TODO: Extend each function taking two vectors to allow for different left and right types assuming they have
-    //       the same backend and dtype.
     template <typename T, typename backend = linalg::blas_backend>
     class matrix_element
     {
@@ -381,10 +377,6 @@ namespace ttns
                     result[set_index] = std::real(gather_result(m_matel[0]()[r]));
                 }
             }
-            // The exact diagonal identity contractions are nonnegative.  A
-            // negative value can only be round-off from the backend
-            // reduction; clamp it so the public population API cannot feed a
-            // nonphysical value into the freezing policy.
             for (auto &w : result)
             {
                 if (w < real_type(0)) w = real_type(0);
@@ -729,11 +721,7 @@ namespace ttns
                     {
                         T Eshift = sop.Eshift_val(set_index, nr);
                         size_t col = sop.column_index(set_index, nr);
-                        // this accumulation always finishes with accum_root() and never itself
-                        // consults psi.orthogonality_centre() - it hard-codes the assumption that
-                        // root holds the identity/normalisation, so the shortcut needs root
-                        // specifically, not just "some valid centre" (which, with the top-down
-                        // freeze criterion, can legitimately sit elsewhere).
+
                         bool compute_identity = !(psi.is_orthogonalised_at_root()) || (set_index != col);
                         if (col == set_index && sop.is_scalar(set_index, nr) && std::abs(Eshift) > 1e-14)
                         {
@@ -822,93 +810,6 @@ namespace ttns
             }
         }
 
-        /*
-    protected:
-        template <typename state_type, typename mode_type, typename optype>
-        inline std::vector<T>& matrix_element_repeated(std::vector<optype>& op, const mode_type& mode, const state_type& bra, const state_type& ket, std::vector<T>& res)
-        {
-
-            using common::zip;   using common::rzip;
-            if(&bra == &ket)
-            {
-                CALL_AND_HANDLE(res.resize(op.size()), "Failed to resize result buffer");
-                for(size_type i = 0; i < res.size(); ++i)
-                {
-                    CALL_AND_RETHROW(res[i] = expectation_value_internal(op[i], mode, bra));
-                }
-                return res;
-            }
-            else
-            {
-                ASSERT(bra.nset() == ket.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
-
-                ASSERT(has_same_structure(bra, m_matel) && has_same_structure(ket, m_matel), "The two input hiearchical tucker tensor do not both have the same topology as the matrix_element object.");
-
-                //first go through and validate the operator object
-                for(size_type i = 0; i < op.size(); ++i)
-                {
-                    ASSERT(validate_operator(op[i], mode, ket), "The mode that the input operator acts on is out of bounds.");
-                }
-
-                size_type  r = 0;
-                //set up the result buffer
-                CALL_AND_HANDLE(res.resize(op.size()), "Failed to resize result buffer");
-                for(size_type i = 0; i < res.size(); ++i){res[i] = T(0.0)*0.0;}
-
-                //now we iterate over the set indices
-                for(size_type set_index = 0; set_index < bra.nset(); ++set_index)
-                {
-                    //now get the nodes that will be different in the evaluation of each of the ops
-                    ancestor_index inds;
-                    ket.ancestor_indexing_leaf(mode, inds);
-
-                    //now we iterate over the observable index
-                    for(size_type op_index = 0; op_index < op.size(); ++op_index)
-                    {
-                        //in the first iteration of the loop we do the full calculation ensuring all of the mel tensors have been correctly set.
-                        if(op_index == 0)
-                        {
-                            for(auto z : rzip(bra, ket, m_matel, m_is_identity))
-                            {
-                                const auto& b = std::get<0>(z); const auto& k = std::get<1>(z); auto& mel = std::get<2>(z); auto& is_id = std::get<3>(z);
-                                update_matrix_element(b, set_index, k, set_index, mel, r, is_id, op[op_index], mode, m_buf);
-                            }
-                            CALL_AND_HANDLE(res[op_index] += gather_result(m_matel[0]()[r]), "Failed to return result.");
-                        }
-                        //in all subsequent iterations we only need to update the nodes that will change.  In constrast to the expectation value case we don't set the
-                        //is_identity variables to true as they in general won't be
-                        else
-                        {
-                            for(const auto& pair : inds)
-                            {
-                                size_type ind = std::get<0>(pair);
-                                const auto& b = bra[ind]; const auto& k = ket[ind]; auto& mel = m_matel[ind]; auto& is_id = m_is_identity[ind];
-                                update_matrix_element(b, set_index, k, set_index, mel, r, is_id, op[op_index], mode, m_buf);
-                            }
-                            CALL_AND_HANDLE(res[op_index] += gather_result(m_matel[0]()[r]), "Failed to return result.");
-                        }
-                    }
-                }
-
-                return res;
-            }
-        }
-
-    public:
-        template <typename state_type>
-        inline std::vector<T>& operator()(std::vector<site_operator<T, backend>>& op, size_type mode, const state_type& bra, const state_type& ket, std::vector<T>& res)
-        {
-            CALL_AND_HANDLE(return matrix_element_internal(op, mode, bra, ket, res), "Failed to compute matrix element.");
-        }
-
-        //a function that calculates the matrix element of an operator acting on a set of modes of the ttns.
-        template <typename state_type>
-        inline std::vector<T>& operator()(std::vector<std::vector<site_operator<T, backend>>>& ops, const std::vector<size_type>& modes, const state_type& bra, const state_type& ket, std::vector<T>& res)
-        {
-            CALL_AND_HANDLE(return this->matrix_element_repeated(ops, modes, bra, ket, res), "Failed to compute matrix element.");
-        }
-
-     */
     protected:
 #ifdef PYTTN_BUILD_CUDA
         T gather_result(const linalg::matrix<T, linalg::cuda_backend> &o)

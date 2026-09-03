@@ -141,16 +141,16 @@ Several other environment variables exist for altering the compilation of pyTTN.
  - `PYTTN_SKIP_BUILD_TTNPP_LIBRARY`: A boolean flag that will skip the compilation of the underlying C++ module, useful when modifying the python interface.
  - `PYTTN_CXX_COMPILER`: Allowing for the user to specialise an alternative C++ compiler compared to the default selected by CMake.
  - `PYTTN_BUILD_SERIAL`: A boolean flag as to whether to build a serial or parallel version of pyTTN.  Setting this variable to `true` will disable OpenMP parallelisation.
- - `PYTTN_BUILD_OQS`, `PYTTN_BUILD_CIRCUIT`, `PYTTN_BUILD_MOLECULE`: Boolean flags controlling which of the [add-on packages](#add-on-packages) are bundled into the pyTTN build from the `addons/` submodules (defaults: `1`, `0`, `0`).
+ - `PYTTN_BUILD_CUDA`: A boolean flag enabling GPU support.  Setting this variable to `true` compiles the CUDA backend of the underlying C++ module (requires the CUDA toolkit, including `nvcc`); tensors and simulations can then be run on the GPU by selecting the `cuda` backend at runtime.
+ - `PYTTN_CUDA_ARCH`: The CUDA architecture(s) to compile for when `PYTTN_BUILD_CUDA` is enabled, forwarded to CMake as `CMAKE_CUDA_ARCHITECTURES` (e.g. `80` for A100, `90` for H100, or a semicolon-separated list `"80;90"`).  If unset, the build defaults to `native` (the GPU detected on the build machine; CMake >= 3.24) or `75;80;86` for older CMake - set this explicitly when compiling on a machine different from the one the code will run on (e.g. a cluster login node).
+ - `PYTTN_BUILD_OQS`: A boolean flag controlling whether the [pyTTN-oqs add-on](#add-on-packages) is bundled into the pyTTN build from the `addons/` submodules (default: `1`).
 
 ## Add-on Packages
-Several layers of pyTTN are developed in their own repositories.  These add-on can either be bundled into the pyTTN build (clone with `git clone --recurse-submodules` and set the `PYTTN_BUILD_<NAME>` flag above) or installed standalone against an existing pyTTN installation - but never both at once.
+Some layers of pyTTN are developed in their own repositories.  These add-ons can either be bundled into the pyTTN build (clone with `git clone --recurse-submodules` and set the `PYTTN_BUILD_<NAME>` flag above) or installed standalone against an existing pyTTN installation - but never both at once.
 
 | Add-on | Import | Installed by default | Repository | Documentation |
 | --- | --- | --- | --- | --- |
 | pyTTN-oqs: open quantum system dynamics | `pyttn.oqs` | yes | <https://github.com/llindoy/pyttn-oqs> | <https://llindoy.github.io/pyttn-oqs> |
-| pyTTN-circuit: quantum circuit simulation | `pyttn.circuit` | no: `pip install 'pyttn[circuit]'` or `PYTTN_BUILD_CIRCUIT=1` | <https://github.com/llindoy/pyttn-circuit> | <https://llindoy.github.io/pyttn-circuit> |
-| pyTTN-molecule: molecular vibrational dynamics | `pyttn.molecule` | no: `pip install 'pyttn[molecule]'` or `PYTTN_BUILD_MOLECULE=1` | <https://github.com/llindoy/pyttn-molecule> | <https://llindoy.github.io/pyttn-molecule> |
 
 Other add-ons can register aliases through the `pyttn.addons` entry point (see `pyttn/_addons.py`).
 

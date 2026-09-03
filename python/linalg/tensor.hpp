@@ -33,6 +33,8 @@ void initialise_tensors(py::module &m);
 
 #ifdef PYTTN_BUILD_CUDA
 void initialise_tensors_cuda(py::module &m);
+// residency registry controls; bound on the cuda submodule itself
+void initialise_residency_cuda(py::module &m);
 #endif
 
 #endif // PYTHON_BINDING_LINALG_TENSOR_HPP

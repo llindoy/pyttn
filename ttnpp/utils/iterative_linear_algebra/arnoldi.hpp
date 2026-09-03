@@ -364,11 +364,7 @@ namespace utils
                             // perform partial arnoldi step
                             CALL_AND_HANDLE(ended_early = m_arnoldi.partial_krylov_step(x, 0, scalefactor, istart, iend, false, std::forward<Args>(args)...), "Failed to construct the krylov subspace using a arnoldi iteration");
 
-                            // An overflowed formation aborts with whatever prefix of H was
-                            // already written -- including the very entry that tripped the
-                            // overflow when it fires at the first step.  Those numbers are
-                            // meaningless (and, with hk1k never written, present themselves
-                            // as converged), so report NO eigenvalues rather than garbage.
+                            // An overflowed krylov subspace exits
                             if (m_arnoldi.overflowed())
                             {
                                 return 0;
@@ -389,12 +385,6 @@ namespace utils
                                 size_type eigindex = eigorder[eigenvalues_evaluated - 1];
 
                                 // and compute the associated residue
-                                // The residue must be stored at the row the convergence test
-                                // below reads (eigindex); writing at linear index `iter` put it
-                                // in row 0, so for eigindex != 0 the test read a zero-filled
-                                // entry and declared instant convergence -- making the returned
-                                // eigenvalues depend on the (backend-specific) random start
-                                // vector rather than on the operator.
                                 m_residues(eigindex, iter) = m_arnoldi.hk1k() * std::abs(m_rvecs(m_vals.size() - 1, eigindex));
 
                                 if (m_residues(eigindex, iter) < m_eps || m_residues(eigindex, iter) < m_rel_eps * std::abs((m_invert_mode ? real_type(1.0) / m_vals(eigindex, eigindex) : m_vals(eigindex, eigindex))))
@@ -441,121 +431,6 @@ namespace utils
                 RAISE_EXCEPTION("Failed to perform krylov subspace integration.");
             }
         }
-        // TODO: Need to fix arnoldi with explicit deflation.  Currently not using this code
-        // template <typename vals_type, typename vecs_type,  typename ... Args>
-        // typename std::enable_if<linalg::is_same_backend<vals_type, linalg::vector<value_type, backend_type>>::value && linalg::is_same_backend<vecs_type, linalg::vector<value_type, backend_type>>::value, size_t>::type
-        // operator()(vecs_type& x, vals_type& E, Args&& ... args)
-        //{
-        //     try
-        //     {
-        //         size_type neigs = x.shape(0);
-        //         size_type size =  x.size()/neigs;
-        //
-        //         if(m_neigs > 0)
-        //         {
-        //             neigs = std::min(neigs, m_neigs);
-        //         }
-        //         m_neigs = neigs;
-
-        //        size_type krylov_dim = std::min(m_krylov_dim, size);
-        //        size_type istride = std::min(m_istride, krylov_dim);
-
-        //        ASSERT(neigs <= m_krylov_dim, "Cannot compute more eigenvalues than the dimension of the krylov subspace.");
-        //        if(neigs > size){neigs = size;}
-        //        if(E.size(0) != neigs){E.resize(neigs);}
-
-        //        //construct the krylov subspace and store the final matrix element required for computing error estimates and matrix exponentials
-        //        CALL_AND_HANDLE(m_arnoldi.resize(krylov_dim, size), "Failed to resize krylov subspace.");
-        //        CALL_AND_HANDLE(m_arnoldi.reset_zeros(), "Failed to reset arnoldi iteration.");
-        //
-        //        //compute the arnoldi iteration.
-        //        real_type scalefactor = 1.0;
-
-        //        CALL_AND_HANDLE(m_residues.resize(neigs, m_max_iter), "Failed to resize residues array.");  m_residues.fill_zeros();
-        //        CALL_AND_HANDLE(m_converged.resize(neigs), "Failed to resize converged array.");    m_converged.fill_value(false);
-
-        //        //now compute the eigenvalues in the arnoldi subspace
-        //        CALL_AND_HANDLE(m_vals.resize(krylov_dim), "Failed to resize the working buffer.");
-
-        //        bool all_converged = true;
-        //        size_type max_iters = 0;
-        //        for(size_type eigindex = 0; eigindex < neigs; ++eigindex)
-        //        {
-        //            size_type iter = 0;
-
-        //            size_type eigenvalue_index=0;
-        //            bool do_restart = true;
-        //            for(iter = 0; iter < m_max_iter && do_restart; ++iter)
-        //            {
-        //                size_type istart = 0;
-        //                size_type iend = krylov_dim;
-        //                bool keep_running = true;
-        //                size_type iend_start = std::min(size_type(2), krylov_dim);
-
-        //                for(iend = iend_start; iend < krylov_dim+istride && keep_running; iend+=istride)
-        //                {
-        //                    if(iend > krylov_dim){iend = krylov_dim; keep_running = false;}
-        //                    try
-        //                    {
-        //                        bool ended_early = false;
-
-        //                        //perform partial arnoldi step
-        //                        CALL_AND_HANDLE(ended_early = m_arnoldi.partial_krylov_step_deflation(x, eigindex, scalefactor, istart, iend, std::forward<Args>(args)...), "Failed to construct the krylov subspace using a arnoldi iteration");
-
-        //                        if(iend > 1)
-        //                        {
-        //                            if(ended_early){keep_running = false;}
-        //                            auto H = m_arnoldi.H();
-
-        //                            m_eigensolver(H, m_vals, m_rvecs, m_lvecs, false);
-        //                            size_type n = get_eig_index();
-        //                            eigenvalue_index = n;
-
-        //                            m_residues(eigindex, iter) = m_arnoldi.hk1k()*std::abs(m_rvecs(m_vals.size()-1, n));
-        //                            if(m_verbose)
-        //                            {
-        //                                std::cerr << eigindex << " " << iter << " " << iend << " " << m_residues(eigindex, iter) << " " << (m_invert_mode ? 1.0/m_vals(n, n) : m_vals(n, n)) << std::endl;
-        //                            }
-        //                            if(m_residues(eigindex, iter) < m_eps || m_residues(eigindex, iter) < m_rel_eps*std::abs((m_invert_mode ? 1.0/m_vals(n, n) : m_vals(n, n))))
-        //                            {
-        //                                do_restart = false;
-        //                                keep_running=false;
-        //                                m_converged(eigindex) = true;
-        //                            }
-        //                        }
-        //                    }
-        //                    catch(const std::exception& ex)
-        //                    {
-        //                        logging::error(ex.what());
-        //                        RAISE_EXCEPTION("Error when attempting to compute eigenvalues.");
-        //                    }
-        //                }
-
-        //                auto xeig = x[eigindex];
-        //                get_vecs_and_vals(E[eigindex], xeig, eigenvalue_index);
-        //                if(max_iters < iter)
-        //                {
-        //                    max_iters = iter;
-        //                }
-        //                istart = iend + 1;
-        //                if(istart > krylov_dim){keep_running = false;}
-        //            }
-        //            if(!m_converged(eigindex)){all_converged = false;}
-        //        }
-        //        m_niters = max_iters+1;
-        //        return all_converged;
-        //    }
-        //    catch(const common::invalid_value& ex)
-        //    {
-        //        logging::error(ex.what());
-        //        RAISE_NUMERIC("performing krylov subspace integration");
-        //    }
-        //    catch(const std::exception& ex)
-        //    {
-        //        logging::error(ex.what());
-        //        RAISE_EXCEPTION("Failed to perform krylov subspace integration.");
-        //    }
-        //}
 
     protected:
         size_t get_eig_index()
