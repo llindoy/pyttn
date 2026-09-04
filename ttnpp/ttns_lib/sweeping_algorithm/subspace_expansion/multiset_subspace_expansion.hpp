@@ -17,17 +17,18 @@
 
 #include "multiset_two_site_energy_variations.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
-#include "../../ttn/multiset_action_selection.hpp"
+#include "../../ttn/multiset_helpers/multiset_action_selection.hpp"
 #include <common/work_dispatcher.hpp>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <utils/iterative_linear_algebra/arnoldi.hpp>
+#include <linalg/backends/residency_types.hpp>
 
 namespace ttns
 {
     // Multiset generalisation of subspace_expansion
-    template <typename T, typename backend, bool include_cross_set_coupling>
+    template <typename T, typename backend>
     class ms_subspace_expansion
     {
     public:
@@ -61,6 +62,11 @@ namespace ttns
         mat_type m_trvec;
         mat_type m_trvec2;
 
+        void mark_rvec_scratch() const
+        {
+            linalg::residency::mark_scratch<backend>(m_rvec);
+        }
+
         linalg::vector<size_type> m_inds;
         linalg::vector<size_type> m_cis;
         linalg::vector<T> m_coeffs;
@@ -91,15 +97,8 @@ namespace ttns
         bool m_only_apply_when_no_unoccupied = false;
         bool m_eval_but_dont_apply = false;
         bool m_energy_variance_expansion_enabled = true;
-        // Growth of the eigenpair request while the variance spectrum is unresolved
-        // below the spawning threshold - see solve_variance_eigenpairs().
         bool m_adaptive_spawn_rank = true;
-        // A round at most doubles the request, so this bounds the request at
-        // 2^m_max_spawn_growth_rounds times the configured value.
         size_type m_max_spawn_growth_rounds = 6;
-        // User-fixed ceiling on the krylov subspace enlargement performed by the
-        // growth loop in solve_variance_eigenpairs() - it bounds only that loop's
-        // enlargement, not the configured base krylov dimension.
         size_type m_max_spawn_krylov_dim = 64;
         size_type m_set_var_nthreads = 1;
         // Term (Hamiltonian sum) axis budget - see set_expansion_nthreads().
@@ -123,13 +122,6 @@ namespace ttns
         std::vector<set_expansion_plan> m_expansion_plans;
         std::vector<linalg::random_engine<backend>> m_set_rngs;
         std::uint64_t m_stream_counter = 0;
-
-        // Give every set index its own random stream, derived from the sweep engine's state
-        // and a counter advancing once per node visit.  What a set draws then depends only
-        // on (engine state, visit, set index) - never on how the sets were partitioned
-        // across workers, which differs between the multi-threaded cpu path and the
-        // always-serial cuda path.  The same stream serves both the decide and the apply
-        // phase for that set.
         void refresh_set_streams(const linalg::random_engine<backend> &rng, size_type nset)
         {
             m_set_rngs.resize(nset);
@@ -182,7 +174,7 @@ namespace ttns
                 {
                     for (size_type row = 0; row < hinf().size(); ++row)
                     {
-                        size_type nterms = ms_twosite::get_nterms(hinf(), row, include_cross_set_coupling, sop);
+                        size_type nterms = ms_twosite::get_nterms(hinf(), row, sop);
                         if (nterms > m_max_two_site_energy_terms)
                         {
                             m_max_two_site_energy_terms = nterms;
@@ -264,9 +256,6 @@ namespace ttns
             m_twosite.set_nthreads(static_cast<size_type>(ttns::total_worker_count(0, m_opsum_nthreads, m_set_var_nthreads)));
             const size_type nworkers = m_set_var_nthreads;
 
-            // The per-worker state exists only to run the set axis in parallel - each worker
-            // expansion is a deep copy of *this - so allocating any of it when that axis is
-            // serial is pure waste.  The cuda backend always runs it serially (see down()/up()).
             bool set_axis_serial = (nworkers <= 1);
 #ifdef PYTTN_BUILD_CUDA
             if constexpr (std::is_same<backend, linalg::cuda_backend>::value) set_axis_serial = true;
@@ -347,12 +336,7 @@ namespace ttns
 
                 const auto *selection = A1.nset() == 0 ? nullptr : A1()[0].active_selection();
                 real_type total_norm = get_total_norm(pops, selection);
-                // Per-set scalar amplitudes and bond-matrix validity for the two-site
-                // variance construction: a set whose decomposition did not run this sweep
-                // (a frozen set under an action selection) has a stale bond matrix, so the
-                // construction falls back to its scalar amplitude instead - a frozen slice
-                // is static, so its weight is exact even though its current bond structure
-                // is unavailable.
+
                 m_src_amp.resize(A1.nset());
                 m_src_r_valid.assign(A1.nset(), 1);
                 for (size_type ws = 0; ws < A1.nset(); ++ws)
@@ -366,8 +350,6 @@ namespace ttns
                 const size_type nactive = selection ? selection->active_output_count() : A1.nset();
                 size_type nworkers = std::min(m_set_var_nthreads, nactive);
 #ifdef PYTTN_BUILD_CUDA
-                // Each worker owns its own arnoldi solver and device buffers, which cannot
-                // safely share a device - the set axis is therefore always serial on cuda.
                 if constexpr (std::is_same<backend, linalg::cuda_backend>::value) nworkers = 1;
 #endif
                 refresh_set_streams(rng, A1.nset());
@@ -440,12 +422,7 @@ namespace ttns
 
                 const auto *selection = A1.nset() == 0 ? nullptr : A1()[0].active_selection();
                 real_type total_norm = get_total_norm(pops, selection);
-                // Per-set scalar amplitudes and bond-matrix validity for the two-site
-                // variance construction: a set whose decomposition did not run this sweep
-                // (a frozen set under an action selection) has a stale bond matrix, so the
-                // construction falls back to its scalar amplitude instead - a frozen slice
-                // is static, so its weight is exact even though its current bond structure
-                // is unavailable.
+
                 m_src_amp.resize(A1.nset());
                 m_src_r_valid.assign(A1.nset(), 1);
                 for (size_type ws = 0; ws < A1.nset(); ++ws)
@@ -459,8 +436,6 @@ namespace ttns
                 const size_type nactive = selection ? selection->active_output_count() : A1.nset();
                 size_type nworkers = std::min(m_set_var_nthreads, nactive);
 #ifdef PYTTN_BUILD_CUDA
-                // Each worker owns its own arnoldi solver and device buffers, which cannot
-                // safely share a device - the set axis is therefore always serial on cuda.
                 if constexpr (std::is_same<backend, linalg::cuda_backend>::value) nworkers = 1;
 #endif
                 refresh_set_streams(rng, A1.nset());
@@ -572,10 +547,6 @@ namespace ttns
             m_allocated_neigenvalues = req;
         }
 
-        // A request that every computed direction survives leaves the variance spectrum
-        // unresolved below the spawning threshold, so the survivor count is a floor set
-        // by the request rather than a property of the operator.  Returns the enlarged
-        // request, or 0 when the request must not grow any further.
         size_type grown_eigenpair_request(size_type request, size_type nadd, size_type neigs_evaluated, size_type max_request, size_type round) const
         {
             if (!m_adaptive_spawn_rank || round >= m_max_spawn_growth_rounds)
@@ -590,18 +561,12 @@ namespace ttns
             return grown > max_request ? max_request : grown;
         }
 
-        // Compute the dominant eigenpairs of the two site variance operator into vecs,
-        // growing the request while every computed direction survives the spawning
-        // threshold.  Returns the survivor count before the max_add clamp.  The first
-        // solve is exactly the solve the fixed request performs, so a spectrum that is
-        // already resolved below the threshold never enters the growth loop.
         template <typename IntegType, typename BufType>
         size_type solve_variance_eigenpairs(mat_type &vecs, size_type neigs_request, size_type max_add, bool mconjm, size_type nterms, IntegType &eigensolver, BufType &buf, real_type local_svd_scale)
         {
             const size_type solver_dim = eigensolver.dim();
             const size_type initial_krylov_dim = eigensolver.krylov_dim();
-            // The solver cannot return more eigenpairs than the dimension of the vectors
-            // it acts on, and more than max_add of them could never be applied.
+
             const size_type max_request = m_rvec.size() < max_add ? m_rvec.size() : max_add;
             if (neigs_request > initial_krylov_dim)
             {
@@ -614,10 +579,8 @@ namespace ttns
                 ensure_eigenpair_capacity(neigs_request);
                 eigensolver.neigs() = neigs_request;
                 CALL_AND_HANDLE(vecs.resize(neigs_request, m_rvec.size()), "Failed to resize eigenvector array.");
-                // Only row 0 seeds the krylov subspace (see
-                // arnoldi_iteration::partial_krylov_step) - the remaining rows are pure
-                // outputs, so a grown solve restarts from the same trial vector rather
-                // than warm starting from the previous ritz vectors.
+
+
                 for (size_type i = 0; i < neigs_request; ++i)
                 {
                     CALL_AND_HANDLE(vecs[i] = m_rvec, "Failed to copy rvec.");
@@ -637,9 +600,7 @@ namespace ttns
                     break;
                 }
 
-                // The krylov subspace must hold at least as many vectors as eigenpairs
-                // requested; a couple of extra keep the smallest requested ritz value
-                // meaningful.  The subspace is only ever enlarged here.
+                // The krylov subspace must hold at least as many vectors as eigenpairs requested
                 size_type krylov_dim = grown + 2;
                 if (krylov_dim > m_rvec.size())
                 {
@@ -750,7 +711,7 @@ namespace ttns
             if (A1(alpha).shape(1) < A1(alpha).shape(0) && A1(alpha).shape(1) != 1 && subspace_spawning)
             {
                 const auto *selection = A1(alpha).active_selection();
-                size_type nterms = ms_twosite::get_nterms(hinf_node(), alpha, include_cross_set_coupling, op, selection);
+                size_type nterms = ms_twosite::get_nterms(hinf_node(), alpha, op, selection);
                 if (nterms != 0)
                 {
                     ASSERT(m_2s_1.size() >= nterms, "Unable to store temporaries needed for computing the multiset two-site energy.  The buffers are not sufficient.");
@@ -759,13 +720,14 @@ namespace ttns
                     CALL_AND_HANDLE(m_cis.resize(nterms), "Failed to resize block indices array.");
                     CALL_AND_HANDLE(m_coeffs.resize(nterms), "Failed to resize coefficients array.");
 
-                    ms_twosite::set_indices(hinf_node(), alpha, include_cross_set_coupling, m_inds, m_cis, m_coeffs, op, selection);
+                    ms_twosite::set_indices(hinf_node(), alpha, m_inds, m_cis, m_coeffs, op, selection);
 
                     CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, buf.HA, buf.temp, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, selection),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
                     CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, m_cis, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
 
+                    mark_rvec_scratch();
                     CALL_AND_HANDLE(A2(alpha).generate_random_orthogonal(mode, buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
 
                     bool mconjm = true;
@@ -929,7 +891,7 @@ namespace ttns
             if (A2tens.shape(1) < A2tens.shape(0) * A2tens.shape(2) && A2tens.shape(1) != 1 && subspace_spawning)
             {
                 const auto *selection = A1(alpha).active_selection();
-                size_type nterms = ms_twosite::get_nterms(hinf_node(), alpha, include_cross_set_coupling, op, selection);
+                size_type nterms = ms_twosite::get_nterms(hinf_node(), alpha, op, selection);
                 if (nterms != 0)
                 {
                     ASSERT(m_2s_1.size() >= nterms, "Unable to store temporaries needed for computing the multiset two-site energy.  The buffers are not sufficient.");
@@ -938,13 +900,14 @@ namespace ttns
                     CALL_AND_HANDLE(m_cis.resize(nterms), "Failed to resize block indices array.");
                     CALL_AND_HANDLE(m_coeffs.resize(nterms), "Failed to resize coefficients array.");
 
-                    ms_twosite::set_indices(hinf_node(), alpha, include_cross_set_coupling, m_inds, m_cis, m_coeffs, op, selection);
+                    ms_twosite::set_indices(hinf_node(), alpha, m_inds, m_cis, m_coeffs, op, selection);
 
                     CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, m_cis, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
                     CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, buf.HA, buf.temp, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, selection),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
 
+                    mark_rvec_scratch();
                     CALL_AND_HANDLE(A1(alpha).generate_random_orthogonal(A1.nmodes(), buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
 
                     bool mconjm = false;

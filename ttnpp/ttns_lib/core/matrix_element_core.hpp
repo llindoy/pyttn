@@ -39,6 +39,14 @@ namespace ttns
         using size_type = typename hdata::size_type;
         using op_base = ops::primitive<T, backend>;
 
+        // index of the per-thread work buffer: omp_get_thread_num() clamped to the buffers
+        // available, so that an engine sized for a single thread can also be called from inside a
+        // caller's own parallel region (the thread ids seen there are not this engine's).
+        static inline size_type thread_slot(const triad_type &buffers)
+        {
+            return std::min(static_cast<size_type>(omp_get_thread_num()), static_cast<size_type>(buffers.size() - 1));
+        }
+
     public:
         static inline void compute_leaf(const hdata &p, observable_node &res, size_type r, boolnode &is_identity)
         {
@@ -79,7 +87,7 @@ namespace ttns
                 }
                 else
                 {
-                    size_type ti = omp_get_thread_num();
+                    size_type ti = thread_slot(temp);
                     ASSERT(op.nmodes() == p.dimen(), "The dimension of the operator must be the same as the dimension of the primitive dimensions of the ttn node.");
 
                     CALL_AND_HANDLE(res()[r].resize(p.hrank(), p.hrank()), "Failed to resize matel object.");
@@ -116,7 +124,7 @@ namespace ttns
                 }
                 else
                 {
-                    size_type ti = omp_get_thread_num();
+                    size_type ti = thread_slot(temp);
                     ASSERT(op->size() == p.dimen(), "The dimension of the operator must be the same as the dimension of the primitive dimensions of the ttn node.");
 
                     CALL_AND_HANDLE(res()[r].resize(p.hrank(), p.hrank()), "Failed to resize matel object.");
@@ -153,7 +161,7 @@ namespace ttns
                 }
                 else
                 {
-                    size_type ti = omp_get_thread_num();
+                    size_type ti = thread_slot(temp);
                     ASSERT(op.size() == p.dimen(), "The dimension of the operator must be the same as the dimension of the primitive dimensions of the ttn node.");
 
                     CALL_AND_HANDLE(res()[r].resize(p.hrank(), p.hrank()), "Failed to resize matel object.");
@@ -197,7 +205,7 @@ namespace ttns
                 }
 
                 // if some of the children are not the identity operators then we need to evaluate the kronecker product operator.
-                size_type ti = omp_get_thread_num();
+                size_type ti = thread_slot(temp);
                 const auto &psi = p.as_matrix();
                 auto &ha = HA[ti];
                 auto &t = temp[ti];
@@ -256,7 +264,7 @@ namespace ttns
 
                 CALL_AND_HANDLE(res()[r].resize(b.hrank(), k.hrank()), "Failed to resize matel object.");
 
-                size_type ti = omp_get_thread_num();
+                size_type ti = thread_slot(temp);
                 const auto &bra = b.as_matrix();
                 const auto &ket = k.as_matrix();
                 auto &HA = temp[ti];
@@ -286,7 +294,7 @@ namespace ttns
 
                 CALL_AND_HANDLE(res()[r].resize(b.hrank(), k.hrank()), "Failed to resize matel object.");
 
-                size_type ti = omp_get_thread_num();
+                size_type ti = thread_slot(temp);
                 const auto &bra = b.as_matrix();
                 const auto &ket = k.as_matrix();
                 auto &HA = temp[ti];
@@ -323,7 +331,7 @@ namespace ttns
                 const auto &bra = b.as_matrix();
                 using kpo = kronecker_product_operator_mel<T, backend>;
 
-                size_type ti = omp_get_thread_num();
+                size_type ti = thread_slot(temp);
                 // handle the case where the dimensions of the bra and ket are the same
                 if (b.dims() == k.dims())
                 {

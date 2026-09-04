@@ -212,7 +212,7 @@ namespace linalg
                         if (!residency::registry::is_valid_on(src, residency::side::device))
                         {
                             std::size_t avail = 0;
-                            void *mirror = residency::registry::acquire_host_mirror(src, &avail);
+                            void *mirror = residency::registry::acquire_host_mirror(src, &avail, nullptr, nullptr, nbytes);
                             if (mirror != nullptr && avail >= nbytes)
                             {
                                 std::memcpy(static_cast<void *>(dest), mirror, nbytes);
@@ -223,9 +223,54 @@ namespace linalg
                     }
                     if (type == cudaMemcpyHostToDevice)
                     {
-                        // src may be the destination allocation's own host mirror
-                        // (push_to_device), so the debug poisoning of the mirror is
-                        // deferred until the copy has been read out of it
+                        /*
+                         * A host to device copy whose destination is placed on
+                         * the HOST is made into the mirror instead.
+                         *
+                         * The same reasoning as the device to device branch
+                         * below: a copy follows the placement rather than
+                         * setting it.  Staging to the device and leaving the
+                         * allocation device-only makes the next host operation
+                         * on it page the bytes straight back - measured as the
+                         * whole of the residual transfer traffic of an all-host
+                         * step, expmv_base::integrate_step handing its Krylov
+                         * coefficient vector to a gemv that then runs on the
+                         * host (591 round trips of 192 bytes per sbm chi = 4
+                         * step, each with a stream synchronise).
+                         *
+                         * memmove because src may be the destination
+                         * allocation's own host mirror (push_to_device), which
+                         * is also why the device path below defers the debug
+                         * poisoning of that mirror until the copy has been read
+                         * out of it.
+                         */
+                        if (residency::registry::host_state_count() != 0)
+                        {
+                            const void *ops[1] = {static_cast<const void *>(dest)};
+                            bool all_registered = false;
+                            residency::side s = residency::side::device;
+                            if (!residency::registry::scoped_choose(ops, 1, s))
+                            {
+                                CALL_AND_RETHROW(s = residency::registry::choose_n(ops, 1, &all_registered));
+                            }
+                            else
+                            {
+                                all_registered = true;
+                            }
+                            if (all_registered && s == residency::side::host)
+                            {
+                                std::size_t avail = 0;
+                                void *hdest = nullptr;
+                                CALL_AND_HANDLE(hdest = residency::registry::acquire_host_mirror_write(static_cast<const void *>(dest), nbytes, false, &avail), "Failed to acquire the host mirror of a host to device copy's destination.");
+                                if (hdest != nullptr && avail >= nbytes)
+                                {
+                                    std::memmove(hdest, static_cast<const void *>(src), nbytes);
+                                    return true;
+                                }
+                                // an unresolvable (or too short) mirror leaves
+                                // the copy to the device path, always correct
+                            }
+                        }
                         CALL_AND_RETHROW(residency::registry::acquire_write(dest, nbytes, residency::side::device, false));
                         return false;
                     }
@@ -273,7 +318,7 @@ namespace linalg
                             // in the dispatch layer: a write acquired first
                             // could declare the allocation host valid without
                             // its contents ever having been paged in
-                            CALL_AND_HANDLE(hsrc = residency::registry::acquire_host_mirror(static_cast<const void *>(src), &src_avail), "Failed to acquire the host mirror of a device to device copy's source.");
+                            CALL_AND_HANDLE(hsrc = residency::registry::acquire_host_mirror(static_cast<const void *>(src), &src_avail, nullptr, nullptr, nbytes), "Failed to acquire the host mirror of a device to device copy's source.");
                             CALL_AND_HANDLE(hdest = residency::registry::acquire_host_mirror_write(static_cast<const void *>(dest), nbytes, true, &dest_avail), "Failed to acquire the host mirror of a device to device copy's destination.");
                             if (hsrc != nullptr && hdest != nullptr && src_avail >= nbytes && dest_avail >= nbytes)
                             {
@@ -451,14 +496,24 @@ namespace linalg
             using size_type = typename traits<cuda_backend>::size_type;
 
         public:
-            // A fill overwrites the region it covers on the device and so leaves the
-            // allocation device-only; when it lands part way into an allocation the
-            // acquire pages the surrounding bytes in first, since they survive the
-            // fill and would otherwise be lost with the host mirror.
+            /*
+             * The fill declares nothing of its own: backend_algebra<cuda_backend>::fill_n
+             * chooses a side and acquires dest on THAT side.
+             *
+             * This used to acquire dest for writing on the device first, which
+             * made every fill_zeros() of a host placed buffer a device write
+             * immediately undone by a host one.  Two consequences, both
+             * measured on the A100: the record was left device-only, so the
+             * host fill_n that followed paged the allocation straight back in
+             * (13,937 such writes and 11,429 page-ins in one all-host sbm
+             * chi = 4 step, 0.28 s of a 0.55 s step); and for a SCRATCH buffer
+             * it recorded a device write inside a host scoped node update,
+             * which is exactly the cross-side use the scratch contract
+             * forbids - the multiset all-host runs failed on it.
+             */
             template <typename U>
             static inline void fill(T *dest, size_type n, const U &val)
             {
-                CALL_AND_RETHROW(residency::registry::acquire_write(dest, static_cast<std::size_t>(n) * sizeof(T), residency::side::device));
                 backend_algebra<cuda_backend>::fill_n(dest, n, T(val));
             }
         }; // class filler<cuda_backend>

@@ -16,7 +16,6 @@ from scipy.cluster.hierarchy import linkage
 
 
 def __condense_distance_matrix(M: np.ndarray) -> np.ndarray:
-    # converts a dense matrix to a condensed distance matrix form
     N = M.shape[0]
 
     dist = np.zeros((N * (N - 1)) // 2)
@@ -29,10 +28,6 @@ def __condense_distance_matrix(M: np.ndarray) -> np.ndarray:
 
 
 def __linkage_to_nxtree(Z: np.ndarray) -> tuple[nx.Graph, int]:
-    # takes the linkage matrix form returned by scipy.cluster.hierarchy.linkage
-    # and converts it to a networkx tree, with the leaf nodes labelled based on their
-    # index and the interior nodes uniquely labeled in increasing order towards the root
-
     N = Z.shape[0] + 1
 
     edges = []
@@ -81,26 +76,17 @@ def __weight_to_distance(M, distance_metric, **kwargs):
 def generate_hierarchical_clustering_tree(
     M: np.ndarray, distance_metric: str = "gauss", **kwargs
 ) -> tuple[nx.Graph, int]:
-    """Construct a networkx graph object from the maximum weight spanning tree of some matrix M.  This function
-    can optionally insert logical nodes to prevent any node having a more children than max_nchild, and can be chosen
-    so that any node is the root index of the tree.
+    """Construct a networkx graph object from the maximum weight spanning tree of some matrix M.  
 
     :param M: The weight matrix used to define a weighted graph of the nodes to be represented as a tree.
     :type M: np.ndarray
     :param distance_metric: An arguments specifying how to transform the weight matrix to a distance matrix (default: 'gauss')
     :type distance_metric: {'sub', 'exp', 'gauss', 'lorentz'}, optional
-
-    :param `**kwargs`:  Additional keyword arguments that depend on the choice of distance metric.
-
-        - For distance_metric = 'sub': This argument is ignored
-        - For distance_metric={'exp', 'gauss', 'lorentz'}: an optional eps argument can be specified defining the width of the function.
-
+    :param `**kwargs`: Ignored for distance_metric = 'sub', but for distance_metric={'exp', 'gauss', 'lorentz'} an optional eps argument can be specified defining the width of the function.
     :return: A networkx graph containing the generated tree and the index of the root of the tree.
     :rtype: nx.Graph, int
     """
     dist = __condense_distance_matrix(M)
     dist = __weight_to_distance(dist, distance_metric, **kwargs)
     Z = linkage(dist, method="ward")
-    return __linkage_to_nxtree(
-        Z,
-    )
+    return __linkage_to_nxtree(Z,)

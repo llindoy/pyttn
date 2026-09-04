@@ -41,11 +41,8 @@ oqs = [
 #circuit = [
 #    "pyttn-circuit @ git+https://github.com/pyttn/pyttn-circuit.git",
 #]
-#molecule = [
-#    "pyttn-molecule @ git+https://github.com/llindoy/pyttn-molecule.git",
-#]
 #addons = [
-#    "pyttn[circuit,molecule]",
+#    "pyttn[circuit]",
 #]
 visualisation = [
     "pydot", 

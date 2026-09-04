@@ -19,9 +19,7 @@ void initialise_tdvp_adaptive_msttn(py::module &m)
 {
     using complex_type = std::complex<pyttn_real_type>;
     init_tdvp_adaptive<complex_type, ttns::ms_ttn, linalg::blas_backend>(m, std::string("multiset_adaptive_one_site_tdvp_complex"));
-    init_tdvp_adaptive_diagonal<complex_type, ttns::ms_ttn, linalg::blas_backend>(m, std::string("multiset_adaptive_diagonal_one_site_tdvp_complex"));
 #ifdef BUILD_REAL_TTN
     init_tdvp_adaptive<pyttn_real_type, ttns::ms_ttn, linalg::blas_backend>(m, std::string("multiset_adaptive_one_site_tdvp_real"));
-    init_tdvp_adaptive_diagonal<pyttn_real_type, ttns::ms_ttn, linalg::blas_backend>(m, std::string("multiset_adaptive_diagonal_one_site_tdvp_real"));
 #endif
 }

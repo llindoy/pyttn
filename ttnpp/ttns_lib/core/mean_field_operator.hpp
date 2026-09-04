@@ -21,7 +21,7 @@
 #include "sop_env_node.hpp"
 #include "kronecker_product_operator_helper.hpp"
 #include "matrix_element_buffer.hpp"
-#include "../ttn/multiset_action_selection.hpp"
+#include "../ttn/multiset_helpers/multiset_action_selection.hpp"
 #include <common/work_dispatcher.hpp>
 
 namespace ttns

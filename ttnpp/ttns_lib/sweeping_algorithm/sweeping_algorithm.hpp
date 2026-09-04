@@ -52,7 +52,7 @@ namespace ttns
               template <typename, typename, template <typename, typename> class> class Environment = empty_environment,
               template <typename, typename, template <typename, typename> class, template <typename, typename, template <typename, typename> class> class> class SubspaceExpansion = single_site>
     class sweeping_algorithm : public Update<T, backend, ttn_class, Environment>, public SubspaceExpansion<T, backend, ttn_class, Environment>,
-                               public std::conditional_t<std::is_same<ttn_class<T, backend>, ms_ttn<T, backend>>::value, set_freezing<T, backend, ttn_class>, no_set_freezing<T, backend, ttn_class>>
+                               public std::conditional_t<std::is_same<ttn_class<T, backend>, ms_ttn<T, backend>>::value, set_freezing<T, backend, ttn_class>, no_set_freezing<T, backend, ttn_class>>   //conditionally inherit set freezing
     {
     public:
         using update_type = Update<T, backend, ttn_class, Environment>;
@@ -103,23 +103,27 @@ namespace ttns
 
         bool m_validate_inputs = true;
 
+
+//functionality for profiling
 #ifdef PYTTN_PROFILE_SWEEP
     public:
         //Profiling sweeping: compile with -DPYTTN_PROFILE_SWEEP :
         mutable double m_prof_env_time = 0.0;
         mutable double m_prof_update_time = 0.0;
         mutable double m_prof_orthog_time = 0.0;
+        mutable double m_prof_bond_time = 0.0;
         mutable size_type m_prof_env_calls = 0;
         mutable size_type m_prof_update_calls = 0;
         mutable size_type m_prof_orthog_calls = 0;
         void profile_reset() const
         {
-            m_prof_env_time = m_prof_update_time = m_prof_orthog_time = 0.0;
+            m_prof_env_time = m_prof_update_time = m_prof_orthog_time = m_prof_bond_time = 0.0;
             m_prof_env_calls = m_prof_update_calls = m_prof_orthog_calls = 0;
         }
         double profile_env_time() const { return m_prof_env_time; }
         double profile_update_time() const { return m_prof_update_time; }
         double profile_orthog_time() const { return m_prof_orthog_time; }
+        double profile_bond_time() const { return m_prof_bond_time; }
         size_type profile_env_calls() const { return m_prof_env_calls; }
         size_type profile_update_calls() const { return m_prof_update_calls; }
         size_type profile_orthog_calls() const { return m_prof_orthog_calls; }
@@ -130,27 +134,7 @@ namespace ttns
         // whether or not nodes where chi saturates the local hilbert space dimension should be saturated
         bool m_freeze_saturated_nodes = true;
 
-        /*
-         * Heterogeneous placement of the state's nodes (cuda backend only).
-         *
-         * A node whose tensor has at least m_gpu_threshold elements is asked
-         * to live on the device, one with fewer than m_gpu_return_threshold to
-         * live on the host, and anything in between is left exactly where it
-         * is.  The band between the two is what keeps a node whose bond
-         * dimension is drifting across a single threshold from being paged
-         * back and forth every sweep; only a node that has moved decisively
-         * changes side.
-         *
-         * m_gpu_threshold == 0 means "device only": apply_residency_policy
-         * then does nothing whatsoever - not even a registry call - so a run
-         * that asks for it is bit-for-bit the pure gpu run it was before this
-         * existed.
-         *
-         * That is the DEFAULT: heterogeneous placement is opt in.  Setting
-         * gpu_threshold(1 << 15) turns it on with the planned band, since the
-         * return threshold keeps its own default of 1 << 14 across the off
-         * state (see gpu_threshold's setter).
-         */
+        //parameters for heterogeneous algorithm execution
         size_type m_gpu_threshold = 0;
         size_type m_gpu_return_threshold = size_type(1) << 14;
 
@@ -159,6 +143,7 @@ namespace ttns
         // the last generation of the ttn state this is compatible with
         size_type m_last_synced_generation = 0;
 
+        //parameters for determining if we can trust the orthogonality centre.
         size_type m_trusted_canonical_generation = std::numeric_limits<size_type>::max();
         size_type m_trusted_canonical_centre = 0;
         bool m_trusted_canonical = false;
@@ -202,9 +187,7 @@ namespace ttns
 
         bool trusted_canonical_at(const ttn_type &A) const
         {
-            return m_trusted_canonical && A.has_orthogonality_centre() &&
-                   A.orthogonality_centre() == m_trusted_canonical_centre &&
-                   A.generation() == m_trusted_canonical_generation;
+            return m_trusted_canonical && A.has_orthogonality_centre() && A.orthogonality_centre() == m_trusted_canonical_centre && A.generation() == m_trusted_canonical_generation;
         }
 
         void record_trusted_canonical(const ttn_type &A)
@@ -247,17 +230,6 @@ namespace ttns
 
         bool is_node_frozen(const hnode &n) const { return m_freeze_saturated_nodes && n.is_frozen(); }
 
-        ///////////////////////////////////////////////////////////////////////
-        //             heterogeneous (cuda) residency placement              //
-        ///////////////////////////////////////////////////////////////////////
-        /*
-         * Whether this instantiation runs on the heterogeneous backend at all.
-         *
-         * Everything below is gated on it with `if constexpr`, so a blas build
-         * compiles the whole policy away and never names a residency symbol.
-         * linalg::cuda_backend only exists at all in a cuda build, hence the
-         * preprocessor guard around the trait itself.
-         */
         static constexpr bool residency_backend()
         {
 #ifdef PYTTN_BUILD_CUDA
@@ -269,9 +241,6 @@ namespace ttns
 
         using residency_policy = linalg::residency::policy<backend>;
 
-        // Total number of elements a node holds, summed over the sets of a
-        // multiset state (a node is placed as a whole: one preference for all
-        // of its set slices).
         static size_type node_element_count(const ttn_type &A, size_type id)
         {
             const auto &data = A[id]();
@@ -290,8 +259,6 @@ namespace ttns
             }
         }
 
-        // The allocation a node's residency is reported on: its set-0 slice,
-        // which is the one every set of the node is placed alongside.
         static const void *node_probe_buffer(const ttn_type &A, size_type id)
         {
             const auto &data = A[id]();
@@ -305,12 +272,75 @@ namespace ttns
             }
         }
 
-        // Which side node `id` would currently be operated on - see
-        // linalg::residency::policy<cuda_backend>::effective_side for the rule.
         static linalg::residency::side node_side(const ttn_type &A, size_type id)
         {
             return residency_policy::effective_side(node_probe_buffer(A, id));
         }
+
+        // The same probe, for a node the caller already holds rather than one
+        // it has to look up by id.
+        static const void *node_probe_buffer(const hnode &n)
+        {
+            const auto &data = n();
+            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
+            {
+                return (data.empty() ? nullptr : static_cast<const void *>(data[0].buffer()));
+            }
+            else
+            {
+                return static_cast<const void *>(data.buffer());
+            }
+        }
+
+        using side_scope = linalg::residency::current_side_scope<backend>;
+
+        /*
+         * The side one node's local update belongs on.
+         *
+         * The placement the policy asked for, if it named this node; failing
+         * that - a node inside the hysteresis band carries no preference of its
+         * own - wherever its tensor currently is.  Either way the answer is a
+         * definite side, which is the point: the WHOLE of the node's update
+         * runs there, so the working buffers it fills and reads are used on one
+         * side and never have to be moved, and the placement of a node's work
+         * is a property of the node rather than of whichever operand happened
+         * to be the largest.
+         *
+         * none while heterogeneous placement is off, which leaves the registry
+         * on its pre-existing path and the pure device run bit identical.
+         */
+        linalg::residency::preference node_placement(const hnode &n) const
+        {
+            if constexpr (residency_backend())
+            {
+                if (m_gpu_threshold == 0)
+                {
+                    return linalg::residency::preference::none;
+                }
+                const void *buf = node_probe_buffer(n);
+                linalg::residency::preference p = residency_policy::get_preference(buf);
+                if (p == linalg::residency::preference::none || p == linalg::residency::preference::either)
+                {
+                    p = (residency_policy::effective_side(buf) == linalg::residency::side::host
+                             ? linalg::residency::preference::host
+                             : linalg::residency::preference::device);
+                }
+                return p;
+            }
+            else
+            {
+                (void)n;
+                return linalg::residency::preference::none;
+            }
+        }
+
+        /*
+         * The side of the node whose local update is in progress, so that the
+         * bond update that follows it - which is handed a bond matrix rather
+         * than a node - runs on the same side.  The traversal visits a node and
+         * then the bond leaving it, so the last node placed is the right answer.
+         */
+        mutable linalg::residency::preference m_node_side = linalg::residency::preference::none;
 
         // The lower edge of the hysteresis band, never above the upper one.
         size_type return_threshold() const { return (m_gpu_return_threshold < m_gpu_threshold ? m_gpu_return_threshold : m_gpu_threshold); }
@@ -318,6 +348,25 @@ namespace ttns
         void configure_subspace_parallelism()
         {
             CALL_AND_RETHROW(subspace_type::set_expansion_nthreads(m_opsum_nthreads, m_set_var_nthreads));
+        }
+
+        // update engines whose Krylov work runs on the flattened multiset vector expose
+        // set_krylov_nthreads; every other engine has nothing to configure
+        template <typename U, typename = void>
+        struct has_set_krylov_nthreads : std::false_type
+        {
+        };
+        template <typename U>
+        struct has_set_krylov_nthreads<U, std::void_t<decltype(std::declval<U &>().set_krylov_nthreads(size_type(1)))>> : std::true_type
+        {
+        };
+
+        void configure_update_parallelism()
+        {
+            if constexpr (has_set_krylov_nthreads<update_type>::value)
+            {
+                update_type::set_krylov_nthreads(m_set_var_nthreads);
+            }
         }
 
         void configure_set_parallel_orthogonality(const ttn_type &A, size_type set_var_nthreads)
@@ -401,6 +450,7 @@ namespace ttns
                 CALL_AND_HANDLE(sub_init(), "Failed to initialise subspace expansion object.");
                 CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to configure subspace-expansion parallelism.");
                 CALL_AND_HANDLE(upd_init(), "Failed to initialise the update object.");
+                CALL_AND_HANDLE(configure_update_parallelism(), "Failed to configure update-engine parallelism.");
             }
             catch (const std::exception &ex)
             {
@@ -521,6 +571,8 @@ namespace ttns
 #ifdef PYTTN_PROFILE_SWEEP
                         auto _t0 = std::chrono::high_resolution_clock::now();
 #endif
+                        m_node_side = node_placement(_A);
+                        side_scope _side(m_node_side);
                         CALL_AND_RETHROW(static_cast<update_type *>(this)->update_site_tensor(_A, _env, _h, _op));
 #ifdef PYTTN_PROFILE_SWEEP
                         m_prof_update_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
@@ -534,17 +586,36 @@ namespace ttns
                         {
                             selection = this->set_bond_selection().bound() ? &this->set_bond_selection() : A.active_selection();
                         }
+#ifdef PYTTN_PROFILE_SWEEP
+                        auto _t0 = std::chrono::high_resolution_clock::now();
+#endif
+                        // the bond leaving the node just updated, so it belongs
+                        // on that node's side
+                        side_scope _side(m_node_side);
                         CALL_AND_RETHROW(update_bond_selection(static_cast<update_type *>(this), _r, _env, _h, _op, selection, 0));
+#ifdef PYTTN_PROFILE_SWEEP
+                        m_prof_bond_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
+#endif
                     };
                     auto subspace_down = [this](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng)
-                    { CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng)); };
+                    {
+                        m_node_side = node_placement(_a1);
+                        side_scope _side(m_node_side);
+                        CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                    };
                     auto subspace_up = [this](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng)
-                    { CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng)); };
+                    {
+                        m_node_side = node_placement(_a1);
+                        side_scope _side(m_node_side);
+                        CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                    };
                     auto env_down = [this](env_type &_op, hnode &_a1, env_node_type &_h)
                     {
 #ifdef PYTTN_PROFILE_SWEEP
                         auto _t0 = std::chrono::high_resolution_clock::now();
 #endif
+                        m_node_side = node_placement(_a1);
+                        side_scope _side(m_node_side);
                         CALL_AND_RETHROW(this->m_env.update_env_down(_op, _a1, _h));
 #ifdef PYTTN_PROFILE_SWEEP
                         m_prof_env_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
@@ -556,6 +627,8 @@ namespace ttns
 #ifdef PYTTN_PROFILE_SWEEP
                         auto _t0 = std::chrono::high_resolution_clock::now();
 #endif
+                        m_node_side = node_placement(_a1);
+                        side_scope _side(m_node_side);
                         CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h));
 #ifdef PYTTN_PROFILE_SWEEP
                         m_prof_env_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
@@ -626,25 +699,17 @@ namespace ttns
                 {
                     const auto &a = std::get<0>(z);
                     auto &hspf = std::get<1>(z);
+                    side_scope _side(node_placement(a));
                     CALL_AND_HANDLE(m_env.update_env_up(op, a, hspf), "Failed to update the environment tensor.");
                 }
 
-                // Rebuild the mean-field environments top-down as well, so that this
-                // function always hands over a COMPLETE environment.  m_env.initialise
-                // (triggered above on a generation change) allocates structure only and
-                // destroys all previously computed environment content; the sweep loops
-                // recompute each node's mean field only AFTER the subspace-expansion
-                // decision at that node (and skip frozen edges entirely), so any decide
-                // in the first step after a reinitialisation would otherwise project its
-                // cross-set driving through uninitialised mf/mf_id blocks - zeros on
-                // freshly mapped host pages, garbage on recycled device allocations -
-                // producing backend- and build-dependent spawning decisions.
                 for (auto z : zip(A, m_ham))
                 {
                     const auto &a = std::get<0>(z);
                     auto &hmf = std::get<1>(z);
                     if (!a.is_root())
                     {
+                        side_scope _side(node_placement(a.parent()));
                         CALL_AND_HANDLE(m_env.update_env_down(op, a.parent(), hmf), "Failed to update the mean field environment tensor.");
                     }
                 }
@@ -658,14 +723,24 @@ namespace ttns
                     auto node_noop = [](hnode &, const environment_type &, env_node_type &, env_type &) {};
                     auto r_noop = [](bond_matrix_type &, const environment_type &, env_node_type &, env_type &) {};
                     auto subspace_down = [this](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng)
-                    { CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng)); };
+                    {
+                        m_node_side = node_placement(_a1);
+                        side_scope _side(m_node_side);
+                        CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                    };
                     auto subspace_up = [this](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng)
-                    { CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng)); };
+                    {
+                        m_node_side = node_placement(_a1);
+                        side_scope _side(m_node_side);
+                        CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                    };
                     auto env_down = [this](env_type &_op, hnode &_a1, env_node_type &_h)
                     {
 #ifdef PYTTN_PROFILE_SWEEP
                         auto _t0 = std::chrono::high_resolution_clock::now();
 #endif
+                        m_node_side = node_placement(_a1);
+                        side_scope _side(m_node_side);
                         CALL_AND_RETHROW(this->m_env.update_env_down(_op, _a1, _h));
 #ifdef PYTTN_PROFILE_SWEEP
                         m_prof_env_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
@@ -677,6 +752,8 @@ namespace ttns
 #ifdef PYTTN_PROFILE_SWEEP
                         auto _t0 = std::chrono::high_resolution_clock::now();
 #endif
+                        m_node_side = node_placement(_a1);
+                        side_scope _side(m_node_side);
                         CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h));
 #ifdef PYTTN_PROFILE_SWEEP
                         m_prof_env_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
@@ -744,10 +821,12 @@ namespace ttns
                 size_type after = A.orthogonality_centre();
                 if (!A[after].is_root() && A[after].parent().id() == before)
                 {
+                    side_scope _side(node_placement(A[before]));
                     CALL_AND_HANDLE(m_env.update_env_down(op, A[before], m_ham[after]), "Failed to refresh the environment tensor while shifting to the frozen boundary.");
                 }
                 else
                 {
+                    side_scope _side(node_placement(A[before]));
                     CALL_AND_HANDLE(m_env.update_env_up(op, A[before], m_ham[before]), "Failed to refresh the environment tensor while shifting to the frozen boundary.");
                 }
 
@@ -766,6 +845,7 @@ namespace ttns
                 auto &hspf = std::get<1>(z);
                 if (is_node_frozen(a))
                 {
+                    side_scope _side(node_placement(a));
                     CALL_AND_HANDLE(m_env.update_env_up(op, a, hspf), "Failed to refresh the environment tensor for a frozen node.");
                 }
             }
@@ -776,6 +856,7 @@ namespace ttns
                 // refresh MF for EVERY node whose parent is frozen
                 if (!a.is_root() && is_node_frozen(a.parent()))
                 {
+                    side_scope _side(node_placement(a.parent()));
                     CALL_AND_HANDLE(m_env.update_env_down(op, a.parent(), hmf), "Failed to refresh the environment tensor for a node below a frozen parent.");
                 }
             }
@@ -1106,23 +1187,6 @@ namespace ttns
         bool &freeze_saturated_nodes() { return m_freeze_saturated_nodes; }
         const bool &freeze_saturated_nodes() const { return m_freeze_saturated_nodes; }
 
-        ///////////////////////////////////////////////////////////////////////
-        //             heterogeneous (cuda) residency placement              //
-        ///////////////////////////////////////////////////////////////////////
-        /*
-         * The element count at or above which a node is asked to live on the
-         * device, and the one below which it is asked to live on the host.
-         *
-         * Zero disables the policy entirely (see gpu_only()) and is the
-         * DEFAULT: heterogeneous placement is opt in, and an untouched
-         * sweeping algorithm runs entirely on the device exactly as it did
-         * before the policy existed.  The return threshold is never allowed
-         * above the device one; lowering the device threshold to a non-zero
-         * value lowers the return threshold with it, while setting it to zero
-         * leaves the return threshold alone so that turning the policy off and
-         * on again is lossless - which is also what makes gpu_threshold(1 <<
-         * 15) on a default constructed object give the (1 << 15, 1 << 14) band.
-         */
         size_type gpu_threshold() const { return m_gpu_threshold; }
         void gpu_threshold(size_type v)
         {
@@ -1146,23 +1210,6 @@ namespace ttns
 
         /*
          * Place every node of A on the side its size calls for.
-         *
-         * The rule, per node id:
-         *
-         *     n = sum over sets of A[id]()[s].size()   (just A[id]().size() for a ttn)
-         *     n >= gpu_threshold()          -> device
-         *     n <  gpu_return_threshold()   -> host
-         *     otherwise                     -> keep (the registry is not touched at all)
-         *
-         * and the chosen preference is applied to the buffer of EVERY set
-         * slice of the node, so that a multiset node moves as a unit.
-         *
-         * Nothing else is placed.  The R/U/S and work matrices, the Krylov
-         * vectors, the environment blocks and the population matrices all
-         * follow the data through the registry's own rule (an output's
-         * preference, failing that the largest input's, failing that wherever
-         * the most operand bytes already are), which is why the policy only
-         * needs to speak about the nodes.
          */
         void apply_residency_policy(const ttn_type &A)
         {
@@ -1189,8 +1236,6 @@ namespace ttns
                     }
                     else
                     {
-                        // inside the hysteresis band: leave this node wherever
-                        // it already is
                         continue;
                     }
 
@@ -1213,11 +1258,6 @@ namespace ttns
                 (void)A;
             }
         }
-
-        /*
-         * Diagnostics.  All four answer 0/empty on a backend with a single
-         * memory space.
-         */
 
         // The number of nodes whose set-0 allocation would currently be
         // operated on on the DEVICE: a device preference, or no preference and
@@ -1339,6 +1379,7 @@ namespace ttns
         CALL_AND_HANDLE(ar(cereal::make_nvp("ham", m_ham)), "Failed to serialise sweeping algorithm.  Failed to serialise the current Hamiltonian matrix.");
 
         CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to configure subspace-expansion parallelism after deserialisation.");
+        CALL_AND_HANDLE(configure_update_parallelism(), "Failed to configure update-engine parallelism after deserialisation.");
     }
 #endif
 

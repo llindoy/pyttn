@@ -15,6 +15,9 @@
 #ifndef PYTTN_UTILS_ITERATIVE_LINEAR_ALGEBRA_EXPMV_HPP_
 #define PYTTN_UTILS_ITERATIVE_LINEAR_ALGEBRA_EXPMV_HPP_
 
+#ifdef PYTTN_PROFILE_SWEEP
+#include <chrono>
+#endif
 #include <limits>
 #include <utility>
 #include <algorithm>
@@ -178,6 +181,10 @@ namespace utils
 
         const size_type &current_order() const { return m_cur_order; }
 
+        // threads for the chunked level-1 passes over the Krylov vectors (see arnoldi_iteration; blas backend only)
+        size_type nthreads() const { return m_arnoldi.nthreads(); }
+        void set_nthreads(size_type n) { m_arnoldi.set_nthreads(n); }
+
     protected:
         void sort_vecs_and_vals(linalg::diagonal_matrix<value_type, backend_type> &vals, linalg::matrix<value_type, backend_type> &vecs, real_type scalefactor)
         {
@@ -228,7 +235,14 @@ namespace utils
                 real_type emin = -1e10;
                 size_t imin = 0;
 
+#ifdef PYTTN_PROFILE_SWEEP
+                auto _t_reset = std::chrono::high_resolution_clock::now();
+#endif
                 CALL_AND_HANDLE(m_arnoldi.reset_zeros(), "Failed to reset arnoldi iteration.");
+#ifdef PYTTN_PROFILE_SWEEP
+                linalg::arnoldi_profile::get().reset_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_reset).count();
+                ++linalg::arnoldi_profile::get().nexpmv;
+#endif
                 size_type istart = 0;
                 nan_encountered = false;
                 size_type iend;
@@ -396,6 +410,9 @@ namespace utils
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to resize working arrays.");
             }
+#ifdef PYTTN_PROFILE_SWEEP
+            auto _t_small = std::chrono::high_resolution_clock::now();
+#endif
             try
             {
                 if constexpr (method == propagator_method::pade)
@@ -432,13 +449,20 @@ namespace utils
             {
                 RAISE_EXCEPTION("Failed to compute krylov subspace representation of the propagator.");
             }
+#ifdef PYTTN_PROFILE_SWEEP
+            auto _t_comb = std::chrono::high_resolution_clock::now();
+            linalg::arnoldi_profile::get().small_s += std::chrono::duration<double>(_t_comb - _t_small).count();
+#endif
             try
             {
                 // now we transform this vector to the device
                 m_vkry = m_temp1;
 
                 // and we construct our time evolved vector
-                m_tempr = trans(m_arnoldi.Q()) * m_vkry;
+                if (!m_arnoldi.chunked_combine(m_vkry.buffer(), m_tempr.buffer()))
+                {
+                    m_tempr = trans(m_arnoldi.Q()) * m_vkry;
+                }
                 x.set_buffer(m_tempr);
             }
             catch (const common::invalid_value &ex)
@@ -451,6 +475,9 @@ namespace utils
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to apply propagator.");
             }
+#ifdef PYTTN_PROFILE_SWEEP
+            linalg::arnoldi_profile::get().combine_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_comb).count();
+#endif
         }
 
         // Pade based eigenvector evaluatino fallback 
@@ -471,7 +498,10 @@ namespace utils
                     m_temp1(i) = m_arnoldi.beta() * Xexp(i, 0);
                 }
                 m_vkry = m_temp1;
-                m_tempr = trans(m_arnoldi.Q()) * m_vkry;
+                if (!m_arnoldi.chunked_combine(m_vkry.buffer(), m_tempr.buffer()))
+                {
+                    m_tempr = trans(m_arnoldi.Q()) * m_vkry;
+                }
                 x.set_buffer(m_tempr);
             }
             catch (const std::exception &ex)

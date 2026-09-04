@@ -173,11 +173,6 @@ namespace ttns
     template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
     class variance_subspace_expansion_full_two_site;
 
-    // Multiset-only diagonal-block variant of variance_subspace_expansion (ignores cross-set
-    // Hamiltonian coupling in the two-site energy variance metric) - see
-    // variance_subspace_expansion_engine_multiset.hpp.
-    template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
-    class variance_subspace_expansion_diagonal;
 
     /*
      *  Forward declaration of the different update types that have been implemented

@@ -15,23 +15,47 @@ from typing import Optional
 import networkx as nx
 import numpy as np
 
-from .spectral_tree import __spectral_split_indices
-
 def distance_matrix_to_graph(M: np.ndarray) -> nx.Graph:
     return nx.from_numpy_array(np.abs(M - np.diag(np.diag(M))))
 
+def __spectral_split_indices(indices, W):
+    """Split a set of indices into two groups."""
+
+    if len(indices) <= 2:
+        return indices[:1], indices[1:]
+
+    subW = W[np.ix_(indices, indices)]
+
+    if not np.any(subW):
+        half = len(indices) // 2
+        return indices[:half], indices[half:]
+
+    D = np.diag(subW.sum(axis=1))
+    L = D - subW
+
+    try:
+        vals, vecs = np.linalg.eigh(L)
+        fiedler = vecs[:, 1]
+        for x in fiedler:
+            if abs(x) > 1e-12:
+                if x < 0:
+                    fiedler = -fiedler
+                break
+        A = [indices[i] for i in range(len(indices)) if fiedler[i] >= 0]
+        B = [indices[i] for i in range(len(indices)) if fiedler[i] < 0]
+    except Exception:
+        A, B = [], []
+
+    # fallback if degenerate (either eigsh failed to converge, or produced a one-sided split)
+    if len(A) == 0 or len(B) == 0:
+        half = len(indices) // 2
+        A = indices[:half]
+        B = indices[half:]
+
+    return A, B
 
 def __insert_physical_nodes(spanning_tree, N, root_ind, max_children):
-    # a function for taking a networkx tree generated from a max weight spanning tree of a graph
-    # and inserts children nodes below each of the leaf nodes representing the physical tree nodes
-    # additionally this shifts all indices stored in the tree so that they each have a unique label
-    # and the new children nodes have the label that their parent used to have
     nindex = spanning_tree.number_of_nodes()
-
-    # iterate over each node in the tree and determine whether we need to insert the child node
-    # this is done by iterating over the tree in a depth first search order and determining if it
-    # is a leaf node in the tree.  If it is we don't need to do anything, if it is not, then we will
-    # insert a node beneath the present node and update its index
 
     # get a list of all nodes in the tree
     edges = sorted(
@@ -70,9 +94,7 @@ def __insert_physical_nodes(spanning_tree, N, root_ind, max_children):
 
 
 def __build_local_spectral_ttn(nodes, W, T, next_index, max_children):
-    """
-    Build a spectral TTN over nodes with strict degree constraint.
-    Returns (root, next_index).
+    """Build a spectral TTN over nodes with strict degree constraint. Returns (root, next_index).
     """
     if max_children == 1:
         # order nodes using spectral ordering 
@@ -172,12 +194,7 @@ def __restructure_hybrid(spanning_tree: nx.Graph,W: np.ndarray,root_index: int,m
 
     return T_new
 
-def generate_spanning_tree(
-    M: np.ndarray,
-    max_children: Optional[int] = None,
-    max_leaf_children: Optional[int] = None,
-    root_index: int = 0,
-) -> tuple[nx.Graph, int]:
+def generate_spanning_tree(M: np.ndarray,max_children: Optional[int] = None,max_leaf_children: Optional[int] = None,root_index: int = 0,) -> tuple[nx.Graph, int]:
     """Construct a networkx graph object from the maximum weight spanning tree of some matrix M.  This function
     can optionally insert logical nodes to prevent any node having a more children than max_nchild, and can be chosen
     so that any node is the root index of the tree.
@@ -194,20 +211,9 @@ def generate_spanning_tree(
     :rtype: nx.Graph, int
     """
     if root_index > M.shape[0] or root_index < 0:
-        raise RuntimeError(
-            "Failed to generate spanning tree from weight matrix.  User specified root index out of bounds."
-        )
+        raise RuntimeError("Failed to generate spanning tree from weight matrix.  User specified root index out of bounds.")
     G = distance_matrix_to_graph(M)
 
     spanning_tree = nx.maximum_spanning_tree(G)
-
-    spanning_tree = __restructure_hybrid(
-        spanning_tree,
-        M,
-        root_index,
-        max_children,
-    )
-
-
-
+    spanning_tree = __restructure_hybrid(spanning_tree,M,root_index,max_children,)
     return __insert_physical_nodes(spanning_tree, M.shape[0], root_index, max_children)

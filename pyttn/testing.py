@@ -11,20 +11,6 @@
 # limitations under the License
 
 """Shared helpers for cpu/gpu parity tests, for pyTTN and its add-on packages.
-
-This lives in the runtime package (rather than under ``tests/``) so that the
-add-on repositories (``pyttn-oqs``, ``pyttn-circuit``, ``pyttn-molecule``) can
-reuse the same cuda-availability logic instead of forking it.  It is only ever
-imported by test code; ``pytest`` is not a runtime dependency of pyttn.
-
-Every gpu test here compares a cuda run against the blas run of the identical
-construction, and asserts on **scalars** - energies, matrix elements, bond
-dimensions.  It cannot compare raw tensors: the numpy extraction the cpu tests use
-(``node.data().as_matrix()``) has no cuda counterpart.
-
-Prefer :data:`requires_cuda` over wrapping a test body in
-``if "cuda" in available_backends():`` - the latter reports a pass on a cpu-only
-build even though nothing ran.
 """
 
 import numpy as np
@@ -50,11 +36,7 @@ def backends() -> list:
 
 
 def max_bond(A) -> int:
-    """The largest bond dimension anywhere in ``A``.
-
-    Reads the tree's node shapes rather than tensor contents, so it works on both
-    backends (unlike anything that pulls the tensor itself into numpy).
-    """
+    """The largest bond dimension anywhere in ``A``."""
     m = [0]
 
     def rec(node, path):
@@ -69,12 +51,6 @@ def max_bond(A) -> int:
 
 def identical_states(topo, dtype=np.complex128, seed=3, normalise=True):
     """Build the same state on every available backend.
-
-    ``A.random()`` cannot be used for a cpu/gpu comparison: the two backends draw from
-    different generators (mt19937 vs curand), so the same seed gives different tensors and
-    any ``<A|H|A>`` comparison then measures the states, not the operator.  This seeds a
-    cpu state, then copies its node tensors into a state on each backend so every returned
-    state holds identical data.
 
     :param topo: The tree topology to build.
     :param dtype: The state's dtype.  (Default: np.complex128)
@@ -93,8 +69,6 @@ def identical_states(topo, dtype=np.complex128, seed=3, normalise=True):
     if normalise:
         ref.normalise()
 
-    # .at(path) rather than .node(id).data() - the latter returns a temporary wrapper, so
-    # the write never reaches the real tree.
     def paths(node, path):
         out = [list(path)]
         if not node.is_leaf():

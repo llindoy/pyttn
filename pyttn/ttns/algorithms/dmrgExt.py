@@ -11,12 +11,11 @@
 # limitations under the License
 
 from abc import ABCMeta, abstractmethod
-from typing import Union
+from typing import Union, Optional
 
 from pyttn.ttnpp import (
     adaptive_one_site_dmrg_complex,
     adaptive_one_site_shift_invert_dmrg_complex,
-    multiset_adaptive_diagonal_one_site_dmrg_complex,
     multiset_adaptive_one_site_dmrg_complex,
     multiset_one_site_dmrg_complex,
     multiset_one_site_shift_invert_dmrg_complex,
@@ -27,6 +26,7 @@ from pyttn.ttns.algorithms._residency_kwargs import (
     apply_residency_kwargs,
     pop_residency_kwargs,
 )
+from pyttn.ttns.algorithms._thread_kwargs import resolve_set_var_num_threads
 from pyttn.ttns.operators.mssopOperatorExt import ms_sop_operator
 from pyttn.ttns.operators.sopOperatorExt import sop_operator
 from pyttn.ttns.ttns.msttnExt import ms_ttn
@@ -40,9 +40,7 @@ try:
     from pyttn.ttnpp.cuda import (
         multiset_adaptive_one_site_dmrg_complex as multiset_adaptive_one_site_dmrg_complex_cuda,
     )
-    from pyttn.ttnpp.cuda import (
-        multiset_adaptive_diagonal_one_site_dmrg_complex as multiset_adaptive_diagonal_one_site_dmrg_complex_cuda,
-    )
+
     from pyttn.ttnpp.cuda import one_site_shift_invert_dmrg_complex as one_site_shift_invert_dmrg_complex_cuda
     from pyttn.ttnpp.cuda import (
         adaptive_one_site_shift_invert_dmrg_complex as adaptive_one_site_shift_invert_dmrg_complex_cuda,
@@ -77,6 +75,7 @@ def _one_site_dmrg_cuda(A, H, **kwargs):
 
 def _one_site_dmrg(A, H, **kwargs):
     residency = pop_residency_kwargs(A.backend(), kwargs)
+    resolve_set_var_num_threads(A, kwargs)
     if A.backend() == "blas" and H.backend() == "blas":
         obj = _one_site_dmrg_blas(A, H, **kwargs)
     elif _cuda_import and A.backend() == "cuda" and H.backend() == "cuda":
@@ -86,36 +85,32 @@ def _one_site_dmrg(A, H, **kwargs):
     return apply_residency_kwargs(obj, residency)
 
 
-def _subspace_dmrg_blas(A, H, cross_set_coupling: bool = True, **kwargs):
+def _subspace_dmrg_blas(A, H, **kwargs):
     if isinstance(A, ttn) and isinstance(H, sop_operator):
         return adaptive_one_site_dmrg_complex(A, H, **kwargs)
     elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        if cross_set_coupling:
-            return multiset_adaptive_one_site_dmrg_complex(A, H, **kwargs)
-        else:
-            return multiset_adaptive_diagonal_one_site_dmrg_complex(A, H, **kwargs)
+        return multiset_adaptive_one_site_dmrg_complex(A, H, **kwargs)
     else:
         raise RuntimeError("Invalid inputs for one site dmrg")
 
 
-def _subspace_dmrg_cuda(A, H, cross_set_coupling: bool = True, **kwargs):
+def _subspace_dmrg_cuda(A, H, **kwargs):
     if isinstance(A, ttn) and isinstance(H, sop_operator):
         return adaptive_one_site_dmrg_complex_cuda(A, H, **kwargs)
     elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        if cross_set_coupling:
-            return multiset_adaptive_one_site_dmrg_complex_cuda(A, H, **kwargs)
-        else:
-            return multiset_adaptive_diagonal_one_site_dmrg_complex_cuda(A, H, **kwargs)
+        return multiset_adaptive_one_site_dmrg_complex_cuda(A, H, **kwargs)
+
     else:
         raise RuntimeError("Invalid inputs for one site dmrg")
 
 
-def _subspace_dmrg(A, H, cross_set_coupling: bool = True, **kwargs):
+def _subspace_dmrg(A, H, **kwargs):
     residency = pop_residency_kwargs(A.backend(), kwargs)
+    resolve_set_var_num_threads(A, kwargs)
     if A.backend() == "blas":
-        obj = _subspace_dmrg_blas(A, H, cross_set_coupling=cross_set_coupling, **kwargs)
+        obj = _subspace_dmrg_blas(A, H, **kwargs)
     elif _cuda_import and A.backend() == "cuda":
-        obj = _subspace_dmrg_cuda(A, H, cross_set_coupling=cross_set_coupling, **kwargs)
+        obj = _subspace_dmrg_cuda(A, H, **kwargs)
     else:
         raise RuntimeError("Backend not recognised.")
     return apply_residency_kwargs(obj, residency)
@@ -141,6 +136,7 @@ def _shift_invert_dmrg_cuda(A, H, **kwargs):
 
 def _shift_invert_dmrg(A, H, **kwargs):
     residency = pop_residency_kwargs(A.backend(), kwargs)
+    resolve_set_var_num_threads(A, kwargs)
     if A.backend() == "blas" and H.backend() == "blas":
         obj = _shift_invert_dmrg_blas(A, H, **kwargs)
     elif _cuda_import and A.backend() == "cuda" and H.backend() == "cuda":
@@ -170,6 +166,7 @@ def _subspace_shift_invert_dmrg_cuda(A, H, **kwargs):
 
 def _subspace_shift_invert_dmrg(A, H, **kwargs):
     residency = pop_residency_kwargs(A.backend(), kwargs)
+    resolve_set_var_num_threads(A, kwargs)
     if A.backend() == "blas" and H.backend() == "blas":
         obj = _subspace_shift_invert_dmrg_blas(A, H, **kwargs)
     elif _cuda_import and A.backend() == "cuda" and H.backend() == "cuda":
@@ -204,8 +201,7 @@ class DMRG(metaclass=ABCMeta):
             - **num_threads** (int, optional): The number of openmp threads to be used by the solver for parallelising over sum of terms. (Default: 1)
             - **subspace_krylov_dim** (int, optional): Only when expansion="subspace". The subspace expansion based krylov subspace dimension. This is only used if expansion="subspace". (Default: 6)
             - **subspace_neigs** (int, optional): Only when expansion="subspace".The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
-            - **set_var_num_threads** (int, optional): The number of openmp threads to be used by the solver for parallelising over the set variable. (Default: 1)
-            - **cross_set_coupling** (bool, optional): Only when expansion="subspace" and A is a multiset TTN. Whether the two-site energy variance metric used to determine bond expansion includes cross-set Hamiltonian coupling (True), or restricts the metric to each set's own diagonal block (False). Ignored for single-set TTNs. (Default: True)
+            - **set_var_num_threads** (int, optional): The number of openmp threads to be used by the solver for parallelising over the set variable.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
             - **gpu_threshold** (int, optional): cuda backend only. The number of tensor elements at or above which a node is placed on the GPU. 0 disables the heterogeneous residency policy entirely, running every operation on the device exactly as if this kwarg did not exist: heterogeneous placement is opt-in. Popped from `**kwargs` and applied to the constructed engine's `gpu_threshold` property after construction, since the C++ constructor does not accept it. (Default: 0)
             - **gpu_return_threshold** (int, optional): cuda backend only. The number of tensor elements below which a node is placed on the host. Set only when explicitly given; otherwise the C++ default (16384) is left untouched. (Default: None, i.e. unset)
             - **gpu_only** (bool, optional): A convenience alias for the two thresholds above. `True` is equivalent to `gpu_threshold=0` (the residency policy off); passing it together with an explicit nonzero `gpu_threshold` raises `ValueError`. `False` opts into the planned heterogeneous band (`gpu_threshold=1<<15`, `gpu_return_threshold=1<<14`) unless `gpu_threshold` is already nonzero. On the blas backend, which has no residency policy (a single memory space), `gpu_only=True`/`gpu_threshold=0` are accepted and silently ignored (so a script can flip `backend=` without editing its kwargs), while `gpu_only=False` or a nonzero `gpu_threshold` raise `ValueError`. (Default: None)
@@ -334,7 +330,7 @@ class OneSiteDMRG(DMRG):
         H: Union[sop_operator, ms_sop_operator],
         krylov_dim: int = 16,
         num_threads: int = 1,
-        set_var_num_threads: int = 1,
+        set_var_num_threads: Optional[int] = None,
     ) -> "OneSiteDMRG":
         """A factory method for constructing an object used for performing single set DMRG calculations
 
@@ -346,7 +342,7 @@ class OneSiteDMRG(DMRG):
         :type krylov_dim: int, optional
         :param num_threads: The number of openmp threads to be used by the solver for parallelising over the Hamiltonian sum. (Default: 1)
         :type num_threads: int, optional
-        :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable. (Default: 1)
+        :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
         :type set_var_num_threads: int, optional
         :returns: The DMRG evaluation object
         :rtype: OneSiteDMRG
@@ -418,7 +414,6 @@ class SubspaceExpansionDMRG(DMRG):
         subspace_krylov_dim: int = 4,
         subspace_neigs: int = 2,
         num_threads: int = 1,
-        cross_set_coupling: bool = True,
     ) -> "SubspaceExpansionDMRG":
         """A factory method for constructing an object used for performing single set DMRG calculations
 
@@ -434,8 +429,6 @@ class SubspaceExpansionDMRG(DMRG):
         :type subspace_neigs: int, optional
         :param num_threads: The number of openmp threads to be used by the solver. (Default: 1)
         :type num_threads: int, optional
-        :param cross_set_coupling: Only used when A is a multiset TTN. Whether the two-site energy variance metric includes cross-set Hamiltonian coupling (True), or is restricted to each set's own diagonal block (False). Ignored for single-set TTNs. (Default: True)
-        :type cross_set_coupling: bool, optional
 
         :returns: The DMRG evaluation object
         :rtype: SubspaceExpansionDMRG
@@ -452,7 +445,6 @@ class SubspaceExpansionDMRG(DMRG):
             subspace_krylov_dim=subspace_krylov_dim,
             subspace_neigs=subspace_neigs,
             num_threads=num_threads,
-            cross_set_coupling=cross_set_coupling,
         )
 
     def initialise(
@@ -462,7 +454,6 @@ class SubspaceExpansionDMRG(DMRG):
         subspace_krylov_dim: int = 4,
         subspace_neigs: int = 2,
         num_threads: int = 1,
-        cross_set_coupling: bool = True,
     ) -> "SubspaceExpansionDMRG":
         """ Initialise adaptive one-site DMRG object initialising all buffers needed to perform DMRG on a Tree Tensor Network A, with Hamiltonian H.
 
@@ -478,8 +469,6 @@ class SubspaceExpansionDMRG(DMRG):
         :type subspace_neigs: int, optional
         :param num_threads: The number of openmp threads to be used by the solver. (Default: 1)
         :type num_threads: int, optional
-        :param cross_set_coupling: Only used when A is a multiset TTN. Whether the two-site energy variance metric includes cross-set Hamiltonian coupling (True), or is restricted to each set's own diagonal block (False). Ignored for single-set TTNs. (Default: True)
-        :type cross_set_coupling: bool, optional
         """
 
     @property
@@ -535,23 +524,13 @@ class SubspaceExpansionDMRG(DMRG):
 
 SubspaceExpansionDMRG.register(adaptive_one_site_dmrg_complex)
 SubspaceExpansionDMRG.register(multiset_adaptive_one_site_dmrg_complex)
-SubspaceExpansionDMRG.register(multiset_adaptive_diagonal_one_site_dmrg_complex)
 if _cuda_import:
     SubspaceExpansionDMRG.register(adaptive_one_site_dmrg_complex_cuda)
     SubspaceExpansionDMRG.register(multiset_adaptive_one_site_dmrg_complex_cuda)
-    SubspaceExpansionDMRG.register(multiset_adaptive_diagonal_one_site_dmrg_complex_cuda)
 
 
 class ShiftInvertDMRG(DMRG):
-    """The base class for shift-invert DMRG implementations.  Where the standard DMRG classes
-    converge to the extremal eigenvalue, each local update here applies the shifted inverse
-    :math:`(H_{\\mathrm{eff}} + \\sigma)^{-1}` through a BiCGSTAB(l) solve, so the sweep converges to
-    the eigenvalue nearest :math:`-\\sigma` instead.  This targets interior eigenvalues that the
-    extremal solvers cannot reach - for example the steady state of a Liouvillian generator,
-    which is an interior eigenvalue lying among slowly decaying coherences.
-
-    The shift and solver controls are exposed as properties on the returned object: ``shift``,
-    ``linear_solver_tol``, ``linear_solver_max_iter`` and ``require_converged_solves``.
+    """The  shift-invert DMRG targetting interior eigenvalues of the Hamiltonian.
     """
 
     def __new__(
@@ -560,10 +539,10 @@ class ShiftInvertDMRG(DMRG):
         H: Union[sop_operator, ms_sop_operator],
         krylov_dim: int = 16,
         num_threads: int = 1,
-        set_var_num_threads: int = 1,
+        set_var_num_threads: Optional[int] = None,
         **kwargs,
     ) -> "ShiftInvertDMRG":
-        """A factory method for constructing an object used for performing fixed bond dimension shift-invert DMRG calculations
+        """A factory method for shift-invert DMRG objects
 
         :param A: Tree Tensor Network that the DMRG algorithm will act on
         :type A: Union[ttn, ms_ttn]
@@ -573,7 +552,7 @@ class ShiftInvertDMRG(DMRG):
         :type krylov_dim: int, optional
         :param num_threads: The number of openmp threads to be used by the solver for parallelising over the Hamiltonian sum. (Default: 1)
         :type num_threads: int, optional
-        :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable. (Default: 1)
+        :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
         :type set_var_num_threads: int, optional
         :param `**kwargs`: Heterogeneous residency kwargs, forwarded to the constructed engine - see :class:`DMRG` for the full semantics:
 
@@ -600,10 +579,7 @@ if _cuda_import:
 
 
 class SubspaceExpansionShiftInvertDMRG(DMRG):
-    """Shift-invert DMRG with subspace-expansion based bond dimension adaptation.  This combines
-    the interior-eigenvalue targeting of :class:`ShiftInvertDMRG` with the same two-site energy
-    variance expansion criteria used by :class:`SubspaceExpansionDMRG`.  Only single set ttns are
-    supported.
+    """Shift-invert DMRG with subspace-expansion based bond dimension adaptation.
     """
 
     def __new__(
@@ -614,7 +590,7 @@ class SubspaceExpansionShiftInvertDMRG(DMRG):
         subspace_krylov_dim: int = 6,
         subspace_neigs: int = 2,
         num_threads: int = 1,
-        set_var_num_threads: int = 1,
+        set_var_num_threads: Optional[int] = None,
         **kwargs,
     ) -> "SubspaceExpansionShiftInvertDMRG":
         """A factory method for constructing an object used for performing adaptive bond dimension shift-invert DMRG calculations
@@ -631,7 +607,7 @@ class SubspaceExpansionShiftInvertDMRG(DMRG):
         :type subspace_neigs: int, optional
         :param num_threads: The number of openmp threads to be used by the solver for parallelising over the Hamiltonian sum. (Default: 1)
         :type num_threads: int, optional
-        :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable. (Default: 1)
+        :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
         :type set_var_num_threads: int, optional
         :param `**kwargs`: Heterogeneous residency kwargs, forwarded to the constructed engine - see :class:`DMRG` for the full semantics:
 

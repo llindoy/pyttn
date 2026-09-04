@@ -16,14 +16,9 @@ from typing import Optional, Union
 class Observable:
     """A labelled quantity to be measured during a :class:`Simulation`.
 
-    Associates an operator (or ``None`` for a norm/overlap) with a label used when 
-    recording results. Evaluation is performed by :meth:`evaluate` using the states
-    supplied by the caller.
-
     :param label: Observable label
     :type label: str
-    :param op: Operator to evaluate, or ``None`` to measure a norm/overlap. A labelled ``lSOP``/
-        ``lCSOP`` is also accepted - :class:`Simulation` compiles it lazily to the cheapest form.
+    :param op: Operator to evaluate, or ``None`` to measure a norm/overlap. 
     :type op: site_operator, list[site_operator], product_operator, sop_operator, ms_sop_operator, lSOP, lCSOP, optional
     :param mode: Mode acted on by ``op`` when ``op`` is a single  :class:`site_operator`.
     :type mode: int, optional

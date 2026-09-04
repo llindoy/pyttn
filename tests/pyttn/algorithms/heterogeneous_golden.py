@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-"""Golden-data capture for the upcoming CUDA hetero-residency backend change.
+"""Golden-data capture for the upcoming CUDA heterogeneous-residency backend change.
 
 ``run_cases(backend)`` runs a fixed suite of small, deterministic ttn/ms_ttn
 algorithm runs (dmrg/tdvp, fixed and adaptive bond dimension, single-set and
@@ -39,8 +39,8 @@ was captured on: cuBLAS/cuSOLVER pick different kernels (and so different
 rounding) per GPU model, so a golden file is only meaningful on the model that
 produced it, and the comparison refuses to run against one from another.
 
-Run with ``python hetero_golden.py --backend cuda --out <path>.json`` to
-write a golden file.  Comparison lives in ``test_hetero_golden.py``.
+Run with ``python heterogeneous_golden.py --backend cuda --out <path>.json`` to
+write a golden file.  Comparison lives in ``test_heterogeneous_golden.py``.
 """
 
 import os

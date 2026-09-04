@@ -18,6 +18,7 @@
 #include "two_site_energy_variations.hpp"
 #include "../environment/sum_of_product_operator_env.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
+#include <linalg/backends/residency_types.hpp>
 
 namespace ttns
 {
@@ -52,6 +53,21 @@ namespace ttns
         vec_type m_rvec;
         mat_type m_trvec;
         mat_type m_trvec2;
+
+        /*
+         * The random trial vector is scratch in the residency sense: it is
+         * dead between expansions, and inside one it is filled on the device
+         * (the curand stream has to be the pure device one), published to the
+         * host mirror when the node is host placed, and read on the node's
+         * side.  Tagging it stops the tree wide allocation from voting on
+         * placement and from being paged in whole.  Re-applied at each use,
+         * exactly as arnoldi_iteration does for its Krylov buffer, so that a
+         * reallocation cannot shed the tag.
+         */
+        void mark_rvec_scratch() const
+        {
+            linalg::residency::mark_scratch<backend>(m_rvec);
+        }
 
         // add in a second set of indices
         linalg::vector<size_type> m_inds;
@@ -426,6 +442,7 @@ namespace ttns
 
                         // now we compute the singular value using the sparse functions
 
+                        mark_rvec_scratch();
                         CALL_AND_HANDLE(A2().generate_random_orthogonal(mode, buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
 
                         // now compute the eigenvectors using this
@@ -596,6 +613,7 @@ namespace ttns
                                         "Failed to construct the component of the two site energy acting on the lower site.");
 
                         // CALL_AND_HANDLE(m_twosite.generate_orthogonal_trial_vector(A1(), A1().nmodes(), rng, m_rvec), "Failed to generate othrogonal tensor.");
+                        mark_rvec_scratch();
                         CALL_AND_HANDLE(A1().generate_random_orthogonal(A1().nmodes(), buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
 
                         bool mconjm = false;

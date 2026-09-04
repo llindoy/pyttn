@@ -17,10 +17,7 @@ from .simulation import Simulation
 
 
 class Pipeline:
-    """Execute a sequence of simulation stages.
-
-    Each stage receives the final state of the previous stage. Stages are added via :meth:`add_stage`; the first stage is called with ``state=None``.
-    """
+    """Execute a sequence of simulation stages.  Each stage receives the final state of the previous stage."""
 
     def __init__(self):
         self._stages: List[Tuple[str, Callable[[object], Simulation], Optional[Callable[[object], object]]]] = []

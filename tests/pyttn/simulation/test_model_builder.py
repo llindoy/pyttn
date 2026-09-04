@@ -11,7 +11,7 @@ import pyttn
 from pyttn.simulation import Observable, TDVPSimulation
 from pyttn.simulation.model_builder import ModelBuilder, ModelBuilderBase, MultisetModelBuilder
 from pyttn.ttns.sop import OperatorBuilder, SystemInfo
-from pyttn.ttns.sop.multiset_promote import promote_to_multiset
+from pyttn.ttns.sop.multiset_conversion import convert_to_multiset
 from pyttn.ttns.ttns.topology_tree import TopoTree
 
 
@@ -168,7 +168,7 @@ def test_model_builder_dispatch_multiset_flag():
 
 def test_model_builder_dispatch_multiset_by_type():
     sysinfo, H = _spin_boson_labelled_model()
-    new_sysinfo, promoted = promote_to_multiset(H, sysinfo, "spin")
+    new_sysinfo, promoted = convert_to_multiset(H, sysinfo, "spin")
     builder = ModelBuilder(new_sysinfo, promoted)
     assert type(builder) is MultisetModelBuilder
 
@@ -181,14 +181,14 @@ def test_multiset_model_builder_requires_set_mode_for_plain_operator():
 
 def test_multiset_model_builder_rejects_set_mode_for_pre_promoted():
     sysinfo, H = _spin_boson_labelled_model()
-    new_sysinfo, promoted = promote_to_multiset(H, sysinfo, "spin")
+    new_sysinfo, promoted = convert_to_multiset(H, sysinfo, "spin")
     with pytest.raises(ValueError):
         MultisetModelBuilder(new_sysinfo, promoted).build(set_mode="spin", chi=8)
 
 
 def test_multiset_model_builder_pre_promoted_requires_set_mode_info():
     sysinfo, H = _spin_boson_labelled_model()
-    _, promoted = promote_to_multiset(H, sysinfo, "spin")
+    _, promoted = convert_to_multiset(H, sysinfo, "spin")
     bad_sysinfo = SystemInfo()
     bad_sysinfo["b0"] = pyttn.boson_mode(4)
     bad_sysinfo["b1"] = pyttn.boson_mode(4)
@@ -215,7 +215,7 @@ def test_multiset_model_builder_pre_promoted_matches_set_mode_path():
 
     result_a = MultisetModelBuilder(sysinfo, H).build(set_mode="spin", chi=16)
 
-    new_sysinfo, promoted = promote_to_multiset(H, sysinfo, "spin")
+    new_sysinfo, promoted = convert_to_multiset(H, sysinfo, "spin")
     result_b = MultisetModelBuilder(new_sysinfo, promoted).build(chi=16)
 
     assert result_a.nset == result_b.nset
@@ -225,7 +225,7 @@ def test_multiset_model_builder_pre_promoted_matches_set_mode_path():
 
 def test_multiset_model_builder_matches_plain_via_dynamics():
     """A one-body sop_operator applied via set_mode-based promotion must reproduce the same
-    physics as evaluating the equivalent plain (non-multiset) build, since promote_to_multiset
+    physics as evaluating the equivalent plain (non-multiset) build, since convert_to_multiset
     is exact - cross-check via TDVP dynamics on a non-trivial observable (<sx> of the spin,
     read out as a population difference across multiset slices)."""
     sysinfo, H = _spin_boson_labelled_model()

@@ -674,7 +674,7 @@ def test_same_backend_copy_follows_the_placement(dtype):
     stops propagating at the first copy - which is how a run that asked for a
     host placement ended up alternating between the two backends for the same
     buffers, and with it the same recurrence (see
-    tests/pyttn/algorithms/test_hetero_residency_cpp.py
+    tests/pyttn/algorithms/test_heterogeneous_residency_cpp.py
     ::test_shift_invert_all_host_matches_pure_device).
 
     So: a copy between two host-placed allocations stays on the host, copies the

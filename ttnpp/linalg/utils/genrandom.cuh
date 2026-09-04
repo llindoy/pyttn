@@ -225,15 +225,21 @@ namespace linalg
             return child;
         }
 
-        // curand writes straight into the array's device buffer, so the fill has
-        // to be declared to the residency registry: whatever the allocation's
-        // host mirror held is now stale.
+        // curand writes straight into the array's device buffer, whatever side
+        // the surrounding node update runs on - the placed run has to consume
+        // exactly the pure device random stream.  The fill is therefore
+        // declared to the residency registry as a device write and then, when
+        // the update is host scoped, the generated window is published to the
+        // host mirror so that the host reads which follow do not page the
+        // whole allocation in (see registry::publish_device_write).
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, cuda_backend>::value, void>::type>
         void fill_normal(ArrType &array)
         {
             using T = typename traits<ArrType>::device_value_type;
-            CALL_AND_RETHROW(residency::registry::acquire_write(array.buffer(), array.size() * sizeof(T), residency::side::device));
+            const std::size_t nbytes = array.size() * sizeof(T);
+            CALL_AND_RETHROW(residency::registry::acquire_write(array.buffer(), nbytes, residency::side::device));
             CALL_AND_HANDLE(m_ngenerated += generate_norm_vec<T>::generate(m_gen, array.buffer(), array.size()), "Failed to generate normal valued terms");
+            CALL_AND_RETHROW(residency::registry::publish_device_write(array.buffer(), nbytes));
         }
 
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, cuda_backend>::value, void>::type>
@@ -241,8 +247,10 @@ namespace linalg
         {
             initialise();
             using T = typename traits<ArrType>::device_value_type;
-            CALL_AND_RETHROW(residency::registry::acquire_write(array.buffer(), array.size() * sizeof(T), residency::side::device));
+            const std::size_t nbytes = array.size() * sizeof(T);
+            CALL_AND_RETHROW(residency::registry::acquire_write(array.buffer(), nbytes, residency::side::device));
             CALL_AND_HANDLE(m_ngenerated += generate_norm_vec<T>::generate(m_gen, array.buffer(), array.size()), "Failed to generate normal valued terms");
+            CALL_AND_RETHROW(residency::registry::publish_device_write(array.buffer(), nbytes));
         }
 
 
@@ -267,6 +275,9 @@ namespace linalg
                 m_ngenerated = 0;
                 m_active = true;
                 curand_safe_call(curandCreateGenerator(&m_gen, CURAND_RNG_PSEUDO_DEFAULT));
+                // pin the generator to m_seed so that seed() and derive() describe the
+                // stream a default constructed engine actually produces
+                curand_safe_call(curandSetPseudoRandomGeneratorSeed(m_gen, m_seed));
             }
         }
 
@@ -283,9 +294,9 @@ namespace linalg
 
     protected:
         curandGenerator_t m_gen;
-        bool m_active;
-        std::uint64_t m_ngenerated;
-        unsigned long long m_seed;
+        bool m_active = false;
+        std::uint64_t m_ngenerated = 0;
+        unsigned long long m_seed = 0;
     };
 
 } // namespace linalg

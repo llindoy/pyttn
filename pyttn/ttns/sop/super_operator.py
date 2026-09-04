@@ -60,9 +60,6 @@ class SuperOp:
 
             O_L = O ⊗ I
 
-        where ``O`` acts on the physical Hilbert-space modes and the identity acts on the remaining Liouville-space degrees of freedom. 
-        If an operator dictionary is supplied, a corresponding Liouville-space operator dictionary is constructed containingoperators acting on all modes appearing in ``lsys``.
-
         :param op: Operator acting on the Hilbert space
         :type op: lCSOP
         :param hsys: Hilbert-space system definition
@@ -118,10 +115,7 @@ class SuperOp:
         """
         Construct the right-acting superoperator. This embeds an operator into the Liouville space defined by ``lsys`` and represents the action
 
-            O_R = I ⊗ Oᵀ
-
-        where ``O`` acts on the physical Hilbert-space modes and the identity acts on the remaining Liouville-space degrees of freedom.  
-        If an operator dictionary is supplied, a corresponding Liouville-space operator dictionary is constructed containingoperators acting on all modes appearing in ``lsys``.
+            O_R = I ⊗ O^T
 
         :param op: Operator acting on the Hilbert space
         :type op: lCSOP
@@ -166,7 +160,6 @@ class SuperOp:
         rsop = op_tilde.compile(lprim_to_idx, nmodes=len(lprim_to_idx))
         rop = lCSOP(rsop, {v: k for k, v in lprim_to_idx.items()})
 
-        # Move generated transpose operators from Hilbert indices onto tilde indices.
         if opdict is not None:
             hidx_to_prim = { v: k for k, v in hprim_to_idx.items() }
             for label in raw_hdict.labels():
@@ -203,9 +196,6 @@ class SuperOp:
 
             O_C = O ⊗ I - I ⊗ Oᵀ
 
-        where ``O`` acts on the physical Hilbert-space modes and the identity acts on the remaining Liouville-space degrees of freedom.  
-        If an operator dictionary is supplied, a corresponding Liouville-space operator dictionary is constructed containingoperators acting on all modes appearing in ``lsys``.
-
         :param op: Operator acting on the Hilbert space
         :type op: lCSOP
         :param hsys: Hilbert-space system definition
@@ -234,9 +224,6 @@ class SuperOp:
         Construct the anticommutator superoperator. This embeds an operator into the Liouville space defined by ``lsys`` and represents the action
 
             O_C = O ⊗ I + I ⊗ Oᵀ
-
-        where ``O`` acts on the physical Hilbert-space modes and the identity acts on the remaining Liouville-space degrees of freedom.  
-        If an operator dictionary is supplied, a corresponding Liouville-space operator dictionary is constructed containingoperators acting on all modes appearing in ``lsys``.
 
         :param op: Operator acting on the Hilbert space
         :type op: lCSOP

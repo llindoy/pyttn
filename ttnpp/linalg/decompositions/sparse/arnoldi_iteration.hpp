@@ -16,12 +16,41 @@
 #define PYTTN_LINALG_DECOMPOSITIONS_SPARSE_ARNOLDI_ITERATION_HPP_
 
 #include <limits>
+#include <algorithm>
+#include <vector>
 
 #include "../../linalg_forward_decl.hpp"
 #include "../../algebra/algebra.hpp"
+#include <common/omp.hpp>
+#include <linalg/backends/residency_types.hpp>
+#ifdef PYTTN_PROFILE_SWEEP
+#include <chrono>
+#endif
 
 namespace linalg
 {
+#ifdef PYTTN_PROFILE_SWEEP
+    // Wall-clock split of the Krylov construction: operator applications versus the
+    // Gram-Schmidt orthogonalisation (BLAS-1 on the full vector).  Profiling only.
+    struct arnoldi_profile
+    {
+        double action_s = 0.0;
+        double orth_s = 0.0;
+        double reset_s = 0.0;   // arnoldi reset_zeros
+        double combine_s = 0.0; // expmv: x = Q^T y and the copy out
+        double small_s = 0.0;   // expmv: small dense eigen/exponential work
+        double setup_s = 0.0;   // multiset update buffer flatten + original copy
+        double unpack_s = 0.0;  // multiset restore_inactive + unpack
+        std::size_t nactions = 0;
+        std::size_t nexpmv = 0;
+        static arnoldi_profile &get()
+        {
+            static arnoldi_profile p;
+            return p;
+        }
+        void reset() { *this = arnoldi_profile(); }
+    };
+#endif
 
     template <typename T, typename backend>
     class arnoldi_iteration
@@ -61,6 +90,189 @@ namespace linalg
 
         // two quantities useful for setting the error estimate
         real_type m_beta;
+
+        /*
+         * Chunked BLAS-1 for the flat Krylov vectors (blas backend, m_nthreads > 1 only).
+         *
+         * The multiset update runs expmv on the flattened set vector, and while the operator
+         * applications inside it are parallelised over sets, the Gram-Schmidt sweep, the
+         * scaling of the new basis vector and the final Q^T y combination are level-1 passes
+         * over the whole flat vector on one thread (BLAS libraries do not thread level-1
+         * routines), so they bound the speed-up of a set-parallel run.  When the owner hands
+         * over its worker count these passes are split into m_nthreads contiguous chunks run
+         * through blas_backend::parallel_for, the per-element arithmetic is unchanged and the
+         * partial dot products are reduced in fixed chunk order, so a given thread count is
+         * deterministic and differs from the serial expression path only through the
+         * reduction order of the dot products.  With m_nthreads == 1 (the default, and always
+         * on the cuda backend) the expression path is used unchanged.
+         */
+        size_type m_nthreads = 1;
+
+        static constexpr bool chunked_blas1_available()
+        {
+#ifdef USE_OPENMP
+            return std::is_same<backend_type, blas_backend>::value;
+#else
+            return false;
+#endif
+        }
+        bool chunked() const { return chunked_blas1_available() && m_nthreads > 1; }
+
+        template <typename F>
+        void for_each_chunk(size_type n, F &&f) const
+        {
+            const size_type nchunks = std::min(m_nthreads, n);
+            const size_type chunk = (n + nchunks - 1) / nchunks;
+            blas_backend::parallel_for(nchunks, nchunks, size_type(0), size_type(1), [&](size_type c, size_type)
+                                       {
+                                           const size_type s = c * chunk;
+                                           const size_type e = std::min(n, s + chunk);
+                                           if (s < e) { f(c, s, e - s); }
+                                       });
+        }
+
+        using blas_int_type = typename traits<blas_backend>::int_type;
+
+        // conj(x) . y with the chunk partial sums reduced in chunk order
+        value_type chunked_conj_dot(size_type n, const value_type *x, const value_type *y) const
+        {
+            std::vector<value_type> partial(std::min(m_nthreads, n), value_type(0.0));
+            for_each_chunk(n, [&](size_type c, size_type s, size_type m)
+                           { partial[c] = backend_algebra<blas_backend>::dot(true, static_cast<blas_int_type>(m), x + s, blas_int_type(1), y + s, blas_int_type(1)); });
+            value_type ret(0.0);
+            for (const auto &p : partial) { ret += p; }
+            return ret;
+        }
+
+        // y = x / a
+        void chunked_divided_copy(size_type n, const value_type *x, real_type a, value_type *y) const
+        {
+            for_each_chunk(n, [&](size_type, size_type s, size_type m)
+                           {
+                               for (size_type k = s; k < s + m; ++k) { y[k] = x[k] / a; }
+                           });
+        }
+
+        // the raw pointers below only exist on the blas backend, so the bodies of these
+        // wrappers are compiled only there (the callers test chunked() first)
+        value_type *row(size_type i) { return m_Q.buffer() + i * m_Q.shape(1); }
+        const value_type *row(size_type i) const { return m_Q.buffer() + i * m_Q.shape(1); }
+        size_type flat_dim() const { return m_Q.shape(1); }
+
+        /*
+         * The chunked form of orthogonalise_w: w *= scale, then the modified Gram-Schmidt sweep
+         * against q_0..q_{i-1}, then ||w||, as ONE OpenMP region rather than one region per
+         * dot/axpy - the level-1 passes are tens of microseconds each at the flat sizes seen
+         * here, so per-region fork/join would otherwise be a large fraction of the cost.  Every
+         * thread owns a fixed contiguous chunk of w and of each q_j; only the dot-product
+         * reductions synchronise (barrier, then a single thread sums the partials in chunk order
+         * and publishes the Hessenberg entry).  Deflation is not supported on this path (it is
+         * only ever requested by the eigensolvers, which run with one thread).
+         */
+        real_type chunked_orthogonalise_w(size_type i, real_type scale)
+        {
+            if constexpr (chunked_blas1_available())
+            {
+                using std::sqrt;
+                using std::abs;
+                const size_type n = flat_dim();
+                const size_type nt = std::min(m_nthreads, n);
+                value_type *w = m_w.buffer();
+                std::vector<value_type> partial(nt, value_type(0.0));
+                value_type h(0.0);
+                real_type norm(0.0);
+
+                blas_backend::scoped_single_thread blas_guard;
+#pragma omp parallel num_threads(static_cast<int>(nt)) default(shared)
+                {
+                    // chunk the vector over the team actually granted (it may be smaller than nt,
+                    // e.g. inside an enclosing parallel region with nesting disabled) so that every
+                    // element is covered whatever the team size
+                    const size_type nteam = static_cast<size_type>(omp_get_num_threads());
+                    const size_type chunk = (n + nteam - 1) / nteam;
+                    const size_type c = static_cast<size_type>(omp_get_thread_num());
+                    const size_type s = std::min(n, c * chunk);
+                    const blas_int_type m = static_cast<blas_int_type>(std::min(n, s + chunk) - s);
+                    if (m > 0) { backend_algebra<blas_backend>::scal(m, value_type(scale), w + s, blas_int_type(1)); }
+                    for (size_type j = 0; j < i; ++j)
+                    {
+                        partial[c] = (m > 0 ? backend_algebra<blas_backend>::dot(true, m, row(j) + s, blas_int_type(1), w + s, blas_int_type(1)) : value_type(0.0));
+#pragma omp barrier
+#pragma omp single
+                        {
+                            h = value_type(0.0);
+                            for (const auto &p : partial) { h += p; }
+                            m_Hv(i - 1, j) = h;
+                            const real_type hij = abs(h);
+                            if (!std::isfinite(hij) || hij > overflow_threshold()) { m_overflowed = true; }
+                            else if (hij > m_hscale_finite) { m_hscale_finite = hij; }
+                            if (hij > m_hscale) { m_hscale = hij; }
+                        }
+                        // (implicit barrier after the single publishes h before anyone reads it)
+                        if (m > 0) { backend_algebra<blas_backend>::axpy(m, -h, row(j) + s, blas_int_type(1), w + s, blas_int_type(1)); }
+                    }
+                    partial[c] = (m > 0 ? backend_algebra<blas_backend>::dot(true, m, w + s, blas_int_type(1), w + s, blas_int_type(1)) : value_type(0.0));
+#pragma omp barrier
+#pragma omp single
+                    {
+                        value_type nrm2(0.0);
+                        for (const auto &p : partial) { nrm2 += p; }
+                        norm = sqrt(real(nrm2));
+                    }
+                }
+                return norm;
+            }
+            else
+            {
+                (void)i;
+                (void)scale;
+                return real_type(0.0);
+            }
+        }
+        // q_i = w / norm
+        void chunked_set_row_from_w(size_type i, real_type norm)
+        {
+            if constexpr (chunked_blas1_available()) { chunked_divided_copy(flat_dim(), m_w.buffer(), norm, row(i)); }
+        }
+        // beta = ||v||, q_0 = v / beta for a dense input vector v
+        template <typename vec_type>
+        void chunked_set_first_row(const vec_type &vec)
+        {
+            if constexpr (chunked_blas1_available())
+            {
+                using std::sqrt;
+                m_beta = sqrt(real(chunked_conj_dot(flat_dim(), vec.buffer(), vec.buffer())));
+                chunked_divided_copy(flat_dim(), vec.buffer(), m_beta, row(0));
+            }
+        }
+
+    public:
+        // number of threads used for the chunked level-1 passes over the Krylov vectors (blas backend only)
+        size_type nthreads() const { return m_nthreads; }
+        void set_nthreads(size_type n) { m_nthreads = (n < 1 ? 1 : n); }
+
+        // out = Q^T y over the current basis, chunked over the vector index; returns false (out untouched)
+        // when the chunked path is not in use so the caller falls back to the expression evaluation
+        template <typename P1, typename P2>
+        bool chunked_combine(P1 y, P2 out) const
+        {
+            if constexpr (chunked_blas1_available())
+            {
+                if (!chunked()) { return false; }
+                const size_type n = flat_dim();
+                const size_type k = m_Q.shape(0);
+                for_each_chunk(n, [&](size_type, size_type s, size_type m)
+                               {
+                                   for (size_type j = s; j < s + m; ++j) { out[j] = value_type(0.0); }
+                                   for (size_type i = 0; i < k; ++i)
+                                   {
+                                       backend_algebra<blas_backend>::axpy(static_cast<blas_int_type>(m), y[i], row(i) + s, blas_int_type(1), out + s, blas_int_type(1));
+                                   }
+                               });
+                return true;
+            }
+            else { return false; }
+        }
 
     public:
         arnoldi_iteration() : m_max_krylov_dim(0), m_max_dim(0), m_krylov_dim(0), m_dim(0), m_threshold(1e-14), m_hscale(0), m_beta(0) {}
@@ -156,10 +368,32 @@ namespace linalg
             CALL_AND_RETHROW(deallocate());
         }
 
+        /*
+         * The Krylov basis and the Gram-Schmidt working vector are SCRATCH:
+         * every partial_krylov_step resets and rebuilds them from the vector it
+         * was handed, and the result leaves through the caller's own buffer, so
+         * nothing reads what a previous node's iteration left in them.
+         *
+         * m_H and m_Hv are deliberately NOT marked: they are blas_backend
+         * matrices (the small Hessenberg representation is diagonalised on the
+         * host whatever the state's placement), so they are not device
+         * allocations and the registry knows nothing about them in the first
+         * place.
+         */
+        void mark_buffers_scratch() const
+        {
+            using namespace linalg::residency;
+            mark_scratch<backend_type>(m_Q);
+            mark_scratch<backend_type>(m_w);
+        }
+
         void reset_zeros()
         {
-            m_Q.fill_zeros();
-            m_w.fill_zeros();
+            mark_buffers_scratch();
+            // m_Q and m_w are not zeroed: every row of m_Q that is ever read is written first
+            // (q0 from the input vector, qi from m_w after the orthogonalisation) and m_w is
+            // overwritten by each operator application, so the fill was a full pass over the
+            // Krylov basis per expmv call with no effect on the result.
             m_H.fill_zeros();
             m_Hv.fill_zeros();
             m_beta = 0.0;
@@ -193,17 +427,25 @@ namespace linalg
                 using std::sqrt;
 
                 auto wp = m_w.reinterpret_shape(vec.shape());
+                const bool use_chunked = chunked();
                 size_t cur_krylov_dim = 0;
                 for (size_type i = istart; i <= iend && !iteration_completed_early; ++i)
                 {
                     cur_krylov_dim = i;
                     if (i == 0)
                     {
-                        auto q0 = m_Q[0];
-                        q0 = vec.reinterpret_shape(q0.size());
-                        real_type fnorm = sqrt(real(dot_product(conj(q0), q0)));
-                        m_beta = fnorm;
-                        q0 = q0 / fnorm;
+                        if (use_chunked)
+                        {
+                            chunked_set_first_row(vec);
+                        }
+                        else
+                        {
+                            auto q0 = m_Q[0];
+                            q0 = vec.reinterpret_shape(q0.size());
+                            real_type fnorm = sqrt(real(dot_product(conj(q0), q0)));
+                            m_beta = fnorm;
+                            q0 = q0 / fnorm;
+                        }
                     }
                     else
                     {
@@ -213,25 +455,16 @@ namespace linalg
                         auto rqp = qp.reinterpret_shape(vec.shape()); // get this object shaped correctly for apply the operator defined by args
 
                         // now apply the operator defined by args that is potentially scaled
+#ifdef PYTTN_PROFILE_SWEEP
+                        auto _t_act = std::chrono::high_resolution_clock::now();
+#endif
                         CALL_AND_HANDLE(compute_action(rqp, wp, std::forward<Args>(args)...), "Failed to compute the partial krylov subspace.  Failed to evaluate action on vector.");
-                        m_w *= scale; // and handle the scaling
-
-                        // now we orthogonalise this vector against the current krylov subspace
-                        for (size_type j = 0; j < i; ++j)
-                        {
-                            auto qj = m_Q[j];
-                            CALL_AND_HANDLE(m_Hv(i - 1, j) = dot_product(conj(qj), m_w), "Failed to compute the partial krylov subspace.  Failed to compute overlap necessary for modified Gram-Schmitd.");
-                            CALL_AND_HANDLE(m_w -= m_Hv(i - 1, j) * qj, "Failed to compute partial krylov subspace.  Failed to orthogonalise vector.");
-                            using std::abs;
-                            real_type hij = abs(m_Hv(i - 1, j));
-                            if (!std::isfinite(hij) || hij > overflow_threshold())
-                            {
-                                m_overflowed = true;
-                            }
-                            else if (hij > m_hscale_finite) { m_hscale_finite = hij; }
-                            if (hij > m_hscale) { m_hscale = hij; }
-                        }
-                        real_type norm = sqrt(real(dot_product(conj(m_w), m_w)));
+#ifdef PYTTN_PROFILE_SWEEP
+                        arnoldi_profile::get().action_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_act).count();
+                        ++arnoldi_profile::get().nactions;
+#endif
+                        real_type norm;
+                        CALL_AND_HANDLE(norm = orthogonalise_w(i, scale, use_chunked, []() {}, false), "Failed to compute the partial krylov subspace.  Failed to orthogonalise the new vector against the krylov subspace.");
                         if (!std::isfinite(norm) || norm > overflow_threshold())
                         {
                             m_overflowed = true;
@@ -251,6 +484,10 @@ namespace linalg
                         if (norm < m_threshold * (m_hscale > real_type(1) ? m_hscale : real_type(1)))
                         {
                             iteration_completed_early = true;
+                        }
+                        else if (use_chunked)
+                        {
+                            chunked_set_row_from_w(i, norm);
                         }
                         else
                         {
@@ -274,6 +511,54 @@ namespace linalg
         }
 
     protected:
+        // Scales the freshly computed w = A q_{i-1}, applies the caller's deflation of w when
+        // requested, orthogonalises it against q_0..q_{i-1} (modified Gram-Schmidt, recording
+        // the Hessenberg column and the running scale) and returns ||w||.  Shared by the plain
+        // and deflated Krylov steps; the chunked region is used when requested and no deflation
+        // is needed.
+        template <typename Deflate>
+        real_type orthogonalise_w(size_type i, real_type scale, bool use_chunked, Deflate &&deflate, bool deflation)
+        {
+            using std::sqrt;
+            using std::abs;
+#ifdef PYTTN_PROFILE_SWEEP
+            auto _t_orth = std::chrono::high_resolution_clock::now();
+#endif
+            real_type norm;
+            if (use_chunked && !deflation)
+            {
+                norm = chunked_orthogonalise_w(i, scale);
+            }
+            else
+            {
+                m_w *= scale;
+                if (deflation)
+                {
+                    CALL_AND_HANDLE(deflate(), "Deflation step failed.");
+                }
+
+                // now we orthogonalise this vector against the current krylov subspace
+                for (size_type j = 0; j < i; ++j)
+                {
+                    auto qj = m_Q[j];
+                    CALL_AND_HANDLE(m_Hv(i - 1, j) = dot_product(conj(qj), m_w), "Failed to compute the partial krylov subspace.  Failed to compute overlap necessary for modified Gram-Schmitd.");
+                    CALL_AND_HANDLE(m_w -= m_Hv(i - 1, j) * qj, "Failed to compute partial krylov subspace.  Failed to orthogonalise vector.");
+                    real_type hij = abs(m_Hv(i - 1, j));
+                    if (!std::isfinite(hij) || hij > overflow_threshold())
+                    {
+                        m_overflowed = true;
+                    }
+                    else if (hij > m_hscale_finite) { m_hscale_finite = hij; }
+                    if (hij > m_hscale) { m_hscale = hij; }
+                }
+                norm = sqrt(real(dot_product(conj(m_w), m_w)));
+            }
+#ifdef PYTTN_PROFILE_SWEEP
+            arnoldi_profile::get().orth_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_orth).count();
+#endif
+            return norm;
+        }
+
         template <typename x_type, typename vecs_type>
         void deflation_step(x_type &x, const vecs_type &vec, size_type vindex)
         {
@@ -302,6 +587,7 @@ namespace linalg
                 using std::sqrt;
 
                 auto wp = m_w.reinterpret_shape(vec.shape(1));
+                const bool use_chunked = chunked();
                 size_t cur_krylov_dim = 0;
                 for (size_type i = istart; i <= iend && !iteration_completed_early; ++i)
                 {
@@ -327,30 +613,17 @@ namespace linalg
                         auto rqp = qp.reinterpret_shape(vec.shape(1)); // get this object shaped correctly for apply the operator defined by args
 
                         // now apply the operator defined by args that is potentially scaled
+#ifdef PYTTN_PROFILE_SWEEP
+                        auto _t_act = std::chrono::high_resolution_clock::now();
+#endif
                         CALL_AND_HANDLE(compute_action(rqp, wp, std::forward<Args>(args)...), "Failed to compute the partial krylov subspace.  Failed to evaluate action on vector.");
-                        m_w *= scale; // and handle the scaling
-
-                        if (deflation)
-                        {
-                            CALL_AND_HANDLE(deflation_step(m_w, vec, vindex), "Deflation step failed.");
-                        }
-
-                        // now we orthogonalise this vector against the current krylov subspace
-                        for (size_type j = 0; j < i; ++j)
-                        {
-                            auto qj = m_Q[j];
-                            CALL_AND_HANDLE(m_Hv(i - 1, j) = dot_product(conj(qj), m_w), "Failed to compute the partial krylov subspace.  Failed to compute overlap necessary for modified Gram-Schmitd.");
-                            CALL_AND_HANDLE(m_w -= m_Hv(i - 1, j) * qj, "Failed to compute partial krylov subspace.  Failed to orthogonalise vector.");
-                            using std::abs;
-                            real_type hij = abs(m_Hv(i - 1, j));
-                            if (!std::isfinite(hij) || hij > overflow_threshold())
-                            {
-                                m_overflowed = true;
-                            }
-                            else if (hij > m_hscale_finite) { m_hscale_finite = hij; }
-                            if (hij > m_hscale) { m_hscale = hij; }
-                        }
-                        real_type norm = sqrt(real(dot_product(conj(m_w), m_w)));
+#ifdef PYTTN_PROFILE_SWEEP
+                        arnoldi_profile::get().action_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_act).count();
+                        ++arnoldi_profile::get().nactions;
+#endif
+                        real_type norm;
+                        CALL_AND_HANDLE(norm = orthogonalise_w(i, scale, use_chunked, [&]() { deflation_step(m_w, vec, vindex); }, deflation),
+                                        "Failed to compute the partial krylov subspace.  Failed to orthogonalise the new vector against the krylov subspace.");
                         if (!std::isfinite(norm) || norm > overflow_threshold())
                         {
                             m_overflowed = true;
@@ -370,6 +643,10 @@ namespace linalg
                         if (norm < m_threshold * (m_hscale > real_type(1) ? m_hscale : real_type(1)))
                         {
                             iteration_completed_early = true;
+                        }
+                        else if (use_chunked)
+                        {
+                            chunked_set_row_from_w(i, norm);
                         }
                         else
                         {
@@ -415,6 +692,7 @@ namespace linalg
             } // print an info message telling the user that the krylov subspace will be reshaped resized"
             // resize the m_Q vector
             CALL_AND_HANDLE(m_Q.resize(m_krylov_dim, maxsize), "Failed to compute the krylov subspace.  Failed to resize the arnoldi vectors.");
+            mark_buffers_scratch();
         }
 
     public:

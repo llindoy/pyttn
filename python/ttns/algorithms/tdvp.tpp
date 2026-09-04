@@ -170,13 +170,6 @@ void init_tdvp_adaptive(py::module &m, const std::string &label)
 }
 
 template <typename T, template <typename, typename> class ttn_class, typename backend>
-void init_tdvp_adaptive_diagonal(py::module &m, const std::string &label)
-{
-    using namespace ttns;
-    init_tdvp_adaptive_generic<T, ttn_class, backend, _adaptive_one_site_tdvp_diagonal>(m, label);
-}
-
-template <typename T, template <typename, typename> class ttn_class, typename backend>
 void init_tdvp_adaptive_ts_cost(py::module &m, const std::string &label)
 {
     using namespace ttns;

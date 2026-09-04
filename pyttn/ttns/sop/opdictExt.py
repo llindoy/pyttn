@@ -27,15 +27,10 @@ except ImportError:
 
 
 class OperatorDictionary(metaclass=ABCMeta):
-    def __new__(
-        cls,
-        *args,
-        dtype: Union[float, complex, np.float64, np.complex128] = np.complex128,
-    ) -> "OperatorDictionary":
-        """Factory function for constructing a user defined operator dictionary.
+    def __new__(cls,*args,dtype: Union[float, complex, np.float64, np.complex128] = np.complex128,) -> "OperatorDictionary":
+        """Function for constructing a user defined operator dictionary.
 
         :param *args: Arguments specifying how the dictionary is initialised. Valid options are:
-    
             - No arguments: construct an empty dictionary
             - n_modes (int): construct a dictionary with space for `n_modes` system modes
             - dict (dict_type): initialise from an existing dictionary mapping labels to operators
@@ -72,17 +67,17 @@ class OperatorDictionary(metaclass=ABCMeta):
 
     @abstractmethod
     def __copy__(self):
-        """Function implementing shallow copy of the operator dictionary object"""
+        """Copy the operator dictionary object"""
         pass
 
     @abstractmethod
     def __deepcopy__(self, memo):
-        """Function implementing deep copy of the operator dictionary object"""
+        """Deep copy of the operator dictionary object"""
         pass
 
     @abstractmethod
     def clear(self):
-        """Clear all internal storage used by the operator dictionary object"""
+        """Clear all internal storage """
         pass
 
     @abstractmethod

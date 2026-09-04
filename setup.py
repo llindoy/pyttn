@@ -19,9 +19,8 @@ __version__ = "0.1.0"
 # Available ADD ONs
 # alias -> (env var, submodule directory, top-level package, default)
 ADDONS = {
-    "oqs":      ("PYTTN_BUILD_OQS",      "addons/pyttn-oqs",      "pyttn_oqs",      True),
-#    "circuit":  ("PYTTN_BUILD_CIRCUIT",  "addons/pyttn-circuit",  "pyttn_circuit",  False),
-#    "molecule": ("PYTTN_BUILD_MOLECULE", "addons/pyttn-molecule", "pyttn_molecule", False),
+    "oqs":      ("PYTTN_BUILD_OQS",      "addons/pyttn-oqs",      "pyttn_oqs",      False),
+    "circuit":  ("PYTTN_BUILD_CIRCUIT",  "addons/pyttn-circuit",  "pyttn_circuit",  False),
 }
 
 
@@ -73,7 +72,7 @@ class CMakeExtension(Extension):
         self.rebuild = rebuild
 
         parallel_build=os.environ.get('PYTTN_PARALLELISE_COMPILATION')
-        parallel=4
+        parallel=16
         if parallel_build is not None:
             if parallel_build.isdecimal():
                 parallel = int(parallel_build)
@@ -109,9 +108,6 @@ class CMakeBuild(build_ext):
         extdir = ext_fullpath.parent.resolve()
         self.parallel = ext.parallel
 
-        # Using this requires trailing slash for auto-detection & inclusion of
-        # auxiliary "native" libs
-
         debug = int(os.environ.get("DEBUG", 0)) if self.debug is None else self.debug
         cfg = "Debug" if debug else "Release"
 
@@ -134,7 +130,7 @@ class CMakeBuild(build_ext):
 
         if ext.cuda:
             cmake_args.append("-DUSE_CUDA=ON")
-            print("building with OpenMP")
+            print("building with CUDA")
         else:
             cmake_args.append("-DUSE_CUDA=OFF")
 
@@ -207,8 +203,7 @@ class CMakeBuild(build_ext):
             ext_fullpath.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_module, ext_fullpath)
 
-# The information here can also be placed in setup.cfg - better separation of
-# logic and declaration, and simpler if you include description/version in a file.
+
 setup(
     name="pyttn",
     version=__version__,

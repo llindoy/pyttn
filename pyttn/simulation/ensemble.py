@@ -20,40 +20,22 @@ from .simulation import Simulation
 
 
 def _run_sample(sample_fn: Callable[[int], Simulation], index: int) -> Dict[str, np.ndarray]:
-    """Build and run one sample's :class:`Simulation`, returning only its results.
-
-    This is a module-level function (rather than an :class:`Ensemble` method) so that
-    it can be sent to a worker process by :class:`concurrent.futures.ProcessPoolExecutor`
-    without needing to pickle the :class:`Simulation`, state, or integrator objects
-    themselves - the state is built fresh inside the worker, and only the plain numpy
-    result arrays cross back over the process boundary.
-    """
+    """Build and run one sample's :class:`Simulation`, returning only its results."""
     sim = sample_fn(index)
     sim.run()
     return sim.results.as_dict()
 
 
 class Ensemble:
-    """Runs many independent :class:`Simulation` samples, optionally in parallel,
-    for algorithms that require sampling over multiple trajectories (e.g. METTS-style
-    thermal sampling).
+    """Runs many simulations in parallel.
 
-    Each sample is built entirely independently by ``sample_fn`` - its own state, its
-    own randomness derived from the sample index - mirroring how sampling algorithms
-    such as METTS actually work (every sample restores from the same checkpoint and
-    applies fresh randomness, rather than continuing a running trajectory).
-
-    :param sample_fn: Builds the :class:`Simulation` for sample ``index``; called
-        with a plain ``int`` in ``range(n_samples)``
+    :param sample_fn: Function for building simulation objects
     :type sample_fn: Callable[[int], Simulation]
     :param n_samples: The number of samples to run
     :type n_samples: int
-    :param n_workers: The number of worker processes to run samples in; 1 (default)
-        runs samples serially in the calling process
+    :param n_workers: The number of worker processes to run samples (Default: 1)
     :type n_workers: int, optional
-    :param aggregate: If given, applied to the list of per-sample results (each a
-        dict of numpy arrays, as returned by :meth:`ResultsBuffer.as_dict`) to
-        produce a single combined result, e.g. a sample average
+    :param aggregate: If given, applied to the list of per-sample results 
     :type aggregate: Callable[[list[dict[str, np.ndarray]]], Any], optional
     """
 
@@ -64,8 +46,7 @@ class Ensemble:
         self.aggregate = aggregate
 
     def run(self) -> Any:
-        """Run every sample, returning either the raw list of per-sample results, or
-        the output of ``aggregate`` applied to that list if one was given.
+        """Run every sample, returning either the raw list of results, or the aggregated result if requested.
 
         :return: The per-sample results, or their aggregate
         :rtype: list[dict[str, np.ndarray]] or Any

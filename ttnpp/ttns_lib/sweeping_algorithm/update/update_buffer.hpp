@@ -16,10 +16,11 @@
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_UPDATE_BUFFER_HPP_
 
 #include "../../ttn/ms_ttn.hpp"
-#include "../../ttn/multiset_action_selection.hpp"
+#include "../../ttn/multiset_helpers/multiset_action_selection.hpp"
 
 #ifdef CEREAL_LIBRARY_FOUND
 #include <cereal/types/vector.hpp>
+#include <linalg/backends/residency_types.hpp>
 #endif
 
 namespace ttns
@@ -61,6 +62,26 @@ protected:
         m_original.resize(size);
         CALL_AND_HANDLE(linalg::backend_algebra<backend>::copy(m_Abuf.buffer(), size, m_original.buffer()), "Failed to preserve the multiset update input.");
         m_resbuf.resize(size);
+        mark_buffers_scratch();
+    }
+
+    /*
+     * The flattened node the update evolves, the copy of it kept for the sets a
+     * selection does not touch, and the unpack targets are all SCRATCH: setup()
+     * re-flattens the current node into m_Abuf and re-takes m_original from it
+     * before every use, and the result leaves through ttn_type::unpack into the
+     * real node.  Nothing reads across a node boundary through them.  On the
+     * A100 this one buffer was the whole story of the multiset case: eight of
+     * its transfer sites, all of the same 1 MB allocation, moved 11.1 GB of the
+     * 19.1 GB a mixed holstein step moved.
+     */
+    void mark_buffers_scratch() const
+    {
+        using namespace linalg::residency;
+        mark_scratch<backend>(m_Abuf);
+        mark_scratch<backend>(m_original);
+        mark_scratch<backend>(m_resbuf);
+        mark_scratch_each<backend>(m_res);
     }
 
     void restore_inactive(const multiset_action_selection &selection)
@@ -116,6 +137,7 @@ protected:
         {
             m_res[i].reallocate(m_set_capacity[i]);
         }
+        mark_buffers_scratch();
     }
 
     void clear()

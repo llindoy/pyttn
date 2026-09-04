@@ -17,13 +17,13 @@
 before the C++ constructor sees them (it does not accept any of them) and
 applied afterwards as properties on the constructed cuda engine only; see
 ``pyttn/ttns/algorithms/_residency_kwargs.py`` for the shared logic and
-``test_hetero_residency_cpp.py`` for the underlying C++-bound properties these
+``test_heterogeneous_residency_cpp.py`` for the underlying C++-bound properties these
 kwargs sit on top of.
 
 This module tests the Python-level kwarg plumbing itself (defaults, the
 ``gpu_only`` convenience alias, conflicting values, blas validation, pickling)
 rather than the residency policy's numerical effect, which is already covered
-by ``test_hetero_residency_cpp.py``.
+by ``test_heterogeneous_residency_cpp.py``.
 """
 
 import os
@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend_utils import requires_cuda  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from hetero_golden import _seeded_ttn, _tfim  # noqa: E402
+from heterogeneous_golden import _seeded_ttn, _tfim  # noqa: E402
 
 from pyttn import (  # noqa: E402
     ShiftInvertDMRG,
@@ -212,7 +212,7 @@ def test_cuda_kwargs_pickle_roundtrip():
 def test_cuda_gpu_only_false_matches_default_dynamics():
     """TDVP(A, H, gpu_only=False) reproduces TDVP(A, H) energies over a few
     steps - the kwarg opts a placement policy in, not a different physical
-    result (see test_hetero_residency_cpp.py::test_all_host_matches_pure_cuda
+    result (see test_heterogeneous_residency_cpp.py::test_all_host_matches_pure_cuda
     for the analogous, more thorough C++-level check)."""
     from pyttn import matrix_element
 

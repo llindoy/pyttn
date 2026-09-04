@@ -40,15 +40,15 @@ namespace linalg
      * launching a kernel.  This file holds the small helper family that makes
      * such a branch a two line affair:
      *
-     *     const auto s = hetero::choose(out, in);
-     *     if (s == hetero::side::host)
+     *     const auto s = heterogeneous::choose(out, in);
+     *     if (s == heterogeneous::side::host)
      *     {
      *         // out: written, n elements; in: read, n elements
-     *         backend_algebra<blas_backend>::f(hetero::hwrite(out, nb), hetero::hread(in, nb), ...);
+     *         backend_algebra<blas_backend>::f(heterogeneous::hwrite(out, nb), heterogeneous::hread(in, nb), ...);
      *     }
      *     else
      *     {
-     *         hetero::dread(in, nb);  hetero::dwrite(out, nb);
+     *         heterogeneous::dread(in, nb);  heterogeneous::dwrite(out, nb);
      *         ... existing device code, unchanged ...
      *     }
      *
@@ -78,7 +78,7 @@ namespace linalg
      * batched and strided forms).  When in doubt use hrmw: it costs a transfer
      * that hwrite would have skipped, never a wrong answer.
      */
-    namespace hetero
+    namespace heterogeneous
     {
         using residency::preference;
         using residency::side;
@@ -204,8 +204,14 @@ namespace linalg
                 return side::device;
             }
             const void *operands[] = {out, static_cast<const void *>(ins)...};
-            bool all_registered = false;
             side s = side::device;
+            // inside a node update the side, and often the veto too, are known
+            // without touching the registry at all
+            if (residency::registry::scoped_choose(operands, sizeof...(Ptrs) + 1, s))
+            {
+                return s;
+            }
+            bool all_registered = false;
             CALL_AND_RETHROW(s = residency::registry::choose_n(operands, sizeof...(Ptrs) + 1, &all_registered));
             if (s == side::host && !all_registered)
             {
@@ -227,8 +233,12 @@ namespace linalg
             {
                 return side::device;
             }
-            bool all_registered = false;
             side s = side::device;
+            if (residency::registry::scoped_choose(operands, n, s))
+            {
+                return s;
+            }
+            bool all_registered = false;
             CALL_AND_RETHROW(s = residency::registry::choose_n(operands, n, &all_registered));
             if (s == side::host && !all_registered)
             {
@@ -258,7 +268,7 @@ namespace linalg
         {
             std::size_t avail = 0;
             void *m = nullptr;
-            CALL_AND_HANDLE(m = residency::registry::acquire_host_mirror(static_cast<const void *>(ptr), &avail), "Failed to acquire the host mirror of an operand.");
+            CALL_AND_HANDLE(m = residency::registry::acquire_host_mirror(static_cast<const void *>(ptr), &avail, nullptr, nullptr, nbytes), "Failed to acquire the host mirror of an operand.");
             ASSERT(m != nullptr, "Failed to run an operation on the host.  One of its operands does not belong to a registered device allocation.");
             return detail::mirror_of<const T>(m, avail, nbytes);
         }
@@ -369,6 +379,7 @@ namespace linalg
             template <typename T>
             static inline void heev(char jobz, char uplo, int n, T *A, int lda, T *W)
             {
+                residency::detail::trace_phase tp(residency::detail::phase::host_lapack);
                 using blas_alg = backend_algebra<blas_backend>;
                 T query(0);
                 CALL_AND_HANDLE(blas_alg::heev(jobz, uplo, n, A, lda, W, &query, -1), "Failed to query the host workspace size for heev.");
@@ -380,6 +391,7 @@ namespace linalg
             template <typename T>
             static inline void heev(char jobz, char uplo, int n, std::complex<T> *A, int lda, T *W)
             {
+                residency::detail::trace_phase tp(residency::detail::phase::host_lapack);
                 using blas_alg = backend_algebra<blas_backend>;
                 std::complex<T> query(0);
                 std::vector<T> rwork(static_cast<std::size_t>(3 * n > 1 ? 3 * n : 1));
@@ -392,6 +404,7 @@ namespace linalg
             template <typename T>
             static inline void gesvd(char jobu, char jobv, int m, int n, T *A, int lda, T *S, T *U, int ldu, T *VT, int ldvt)
             {
+                residency::detail::trace_phase tp(residency::detail::phase::host_lapack);
                 using blas_alg = backend_algebra<blas_backend>;
                 T query(0);
                 CALL_AND_HANDLE(blas_alg::gesvd(jobu, jobv, m, n, A, lda, S, U, ldu, VT, ldvt, &query, -1), "Failed to query the host workspace size for gesvd.");
@@ -403,6 +416,7 @@ namespace linalg
             template <typename T>
             static inline void gesvd(char jobu, char jobv, int m, int n, std::complex<T> *A, int lda, T *S, std::complex<T> *U, int ldu, std::complex<T> *VT, int ldvt)
             {
+                residency::detail::trace_phase tp(residency::detail::phase::host_lapack);
                 using blas_alg = backend_algebra<blas_backend>;
                 const int mn = (m < n ? m : n);
                 std::vector<T> rwork(static_cast<std::size_t>(5 * mn > 1 ? 5 * mn : 1));
@@ -414,7 +428,7 @@ namespace linalg
             }
         } // namespace lapack
 
-    } // namespace hetero
+    } // namespace heterogeneous
 } // namespace linalg
 
 #endif // PYTTN_LINALG_BACKENDS_CUDA_HOST_DISPATCH_CUH_//

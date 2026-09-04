@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <linalg/linalg.hpp>
+#include <linalg/backends/residency_types.hpp>
 
 namespace ttns
 {
@@ -112,6 +113,30 @@ namespace ttns
                 CALL_AND_HANDLE(res[i].reallocate(maxcapacity), "Failed to reszie temporary matrix.");
 
             }
+            mark_buffers_scratch();
+        }
+
+        /*
+         * Every buffer here is SCRATCH in the residency sense: each use resizes
+         * it and writes it before it reads it (res is even zero filled first),
+         * and nothing outside the contraction that filled it ever reads what it
+         * left behind - the results leave through the caller's own spf/mf
+         * blocks.  Telling the registry so is what stops a mixed placement
+         * paging these, the largest allocations in the run, across on every
+         * host/device alternation: measured on the A100, two of them accounted
+         * for 27.5 GB of the 29.9 GB a single mixed chi = 32 step moved.
+         */
+        void mark_buffers_scratch() const
+        {
+            using namespace linalg::residency;
+            mark_scratch_each<backend>(HA);
+            mark_scratch_each<backend>(temp);
+            mark_scratch_each<backend>(temp2);
+            mark_scratch_each<backend>(res);
+            mark_scratch_each<backend>(dense_coeff);
+            mark_scratch_each<backend>(dense_accum);
+            mark_scratch_each<backend>(dense_weight);
+            mark_scratch_each<backend>(dense_work);
         }
 
         void resize(size_t s1, size_t s2)
@@ -123,6 +148,7 @@ namespace ttns
                 CALL_AND_HANDLE(temp2[i].resize(s1, s2), "Failed to reszie temporary matrix.");
                 CALL_AND_HANDLE(res[i].resize(s1, s2), "Failed to reszie temporary matrix.");
             }
+            mark_buffers_scratch();
         }
 
         void reset_result_buffer(size_t tid, size_t nthread, size_t s1, size_t s2) const
@@ -132,6 +158,7 @@ namespace ttns
             {
                 CALL_AND_HANDLE(res[i+tid*nthread].resize(s1, s2), "Failed to reszie temporary matrix.");
                 res[i+tid*nthread].fill_zeros();
+                linalg::residency::mark_scratch<backend>(res[i+tid*nthread]);
             }
         }
 
@@ -142,6 +169,8 @@ namespace ttns
             {
                 CALL_AND_HANDLE(temp[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
                 CALL_AND_HANDLE(temp2[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
+                linalg::residency::mark_scratch<backend>(temp[i+tid*nthread]);
+                linalg::residency::mark_scratch<backend>(temp2[i+tid*nthread]);
             }
         }
 
@@ -153,6 +182,9 @@ namespace ttns
                 CALL_AND_HANDLE(HA[i+tid*nthread].resize(s1, s2), "Failed to resize working matrix.");
                 CALL_AND_HANDLE(temp[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
                 CALL_AND_HANDLE(temp2[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
+                linalg::residency::mark_scratch<backend>(HA[i+tid*nthread]);
+                linalg::residency::mark_scratch<backend>(temp[i+tid*nthread]);
+                linalg::residency::mark_scratch<backend>(temp2[i+tid*nthread]);
             }
         }
         void clear()

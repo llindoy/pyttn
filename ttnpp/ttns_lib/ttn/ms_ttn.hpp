@@ -21,9 +21,9 @@
 
 #include "ttn_nodes/ms_ttn_node.hpp"
 #include "ttn_nodes/ttn_node.hpp"
-#include "multiset_flat_layout.hpp"
-#include "multiset_action_selection.hpp"
-#include "multiset_execution_context.hpp"
+#include "multiset_helpers/multiset_flat_layout.hpp"
+#include "multiset_helpers/multiset_action_selection.hpp"
+#include "multiset_helpers/multiset_execution_context.hpp"
 
 #include "ttnbase.hpp"
 #include "ttn.hpp"

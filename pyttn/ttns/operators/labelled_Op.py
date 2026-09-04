@@ -24,19 +24,11 @@ __all__ = ["lOp"]
 class lOp:
     """A dense operator addressed by composite mode label rather than by leaf index.
 
-    :class:`~pyttn.Op` requires its indices in ascending order, which means the caller has to
-    know where each mode sits in the tree and permute the matrix to match.  This class lets the
-    operator be written in the order that is natural for it - a controlled gate with its control
-    first, say - and does that permutation when it is resolved against a mode ordering.
-
-    :param matrix: The dense matrix, indexed by a compressed multi-index over ``labels``, with
-        the **last** label varying fastest (numpy's ``kron`` convention).
+    :param matrix: The dense matrix, 
     :type matrix: numpy.ndarray
-    :param labels: The composite mode labels the operator acts on, in the order the matrix's
-        multi-index uses.
+    :param labels: The composite mode labels the operator acts on
     :type labels: list[str]
-    :param dims: The local dimension of each label.  If omitted these are taken from the
-        :class:`~pyttn.SystemInfo` at resolve time.
+    :param dims: The local dimension of each label
     :type dims: list[int], optional
     """
 
@@ -75,9 +67,7 @@ class lOp:
         return set(self._labels)
 
     def resolve(self, sysinf: SystemInfo, ordering: list, dtype=np.complex128, backend: str = "blas") -> Op:
-        """Resolve the labels against a mode ordering and return a concrete :class:`~pyttn.Op`.
-
-        A composite label's leaf index is its position in ``ordering``.
+        """Resolve the labels against a mode ordering
 
         :param sysinf: The system information, used for the local dimensions.
         :type sysinf: SystemInfo
@@ -106,10 +96,6 @@ class lOp:
 
         indices = [position[label] for label in self._labels]
 
-        # Permute the matrix's Kronecker factors into ascending index order.  Op enforces
-        # ascending indices but has no way to know the matrix was written in a different order,
-        # so skipping this would silently apply the gate with its legs swapped - a controlled
-        # gate would come out with control and target exchanged.
         order = sorted(range(len(indices)), key=lambda i: indices[i])
         n = len(indices)
         if order != list(range(n)):
@@ -120,13 +106,7 @@ class lOp:
         else:
             M = self._matrix
 
-        return Op(
-            np.ascontiguousarray(M, dtype=dtype),
-            [indices[i] for i in order],
-            [dims[i] for i in order],
-            dtype=dtype,
-            backend=backend,
-        )
+        return Op(np.ascontiguousarray(M, dtype=dtype),[indices[i] for i in order],[dims[i] for i in order],dtype=dtype,backend=backend,)
 
     def __repr__(self) -> str:
         return f"lOp(labels={self._labels}, dim={self._matrix.shape[0]})"

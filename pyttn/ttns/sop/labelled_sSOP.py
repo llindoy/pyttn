@@ -31,10 +31,7 @@ def _merge_labels(a, b):
     return site_map, idx_to_label
 
 class lSOP:
-    """A container for symbolic operator expressions with label metadata.
-
-    This class stores an operator expression together with a mapping from placeholder indices to user-defined site labels. It is used as an intermediate representation prior to compilation into a physical SOP.
-    """
+    """A container for symbolic operator expressions with label metadata."""
 
     def __init__(self, expr : OPBase, index_to_label : Dict[int, str]):
         """Initialise a labelled operator object.
@@ -48,7 +45,7 @@ class lSOP:
         self.index_to_label = index_to_label
 
     def sites(self) -> Set[str]:
-        """Return the set of site labels appearing in the operator.
+        """Return the site labels appearing in the operator.
 
         :return: The set of site labels
         :rtype: set[str]
@@ -81,9 +78,7 @@ class lSOP:
         return f"LabelledSOP({self._expr}, sites={self.sites()})"
 
     def to_sSOP(self, site_map : Dict[str, int]) -> sSOP:
-        """Construct a concrete sSOP with physical indices from the current lSOP object
-
-        This function replaces all placeholder indices in a labelled operator with the corresponding physical indices defined by `site_map`.
+        """Construct a sSOP with physical indices from the current lSOP object
 
         :param site_map: Mapping from site labels to physical mode indices
         :type site_map: dict[str, int]
@@ -111,9 +106,7 @@ class lSOP:
         return new_sop
 
     def to_SOP(self, site_map : Dict[str, int], nmodes: int) -> SOP:
-        """Construct a concrete SOP with physical indices from the current lSOP object
-
-        This function replaces all placeholder indices in a labelled operator with the corresponding physical indices defined by `site_map`.
+        """Construct a SOP with physical indices from the current lSOP object
 
         :param site_map: Mapping from site labels to physical mode indices
         :type site_map: dict[str, int]
@@ -143,23 +136,14 @@ class lSOP:
         return sop
 
     def compile(self, site_map: Dict[str, int], nmodes: Optional[int] = None, backend : str ="sop") -> Union[sSOP, SOP]:
-        """Compile the labelled operator into a concrete backend representation.
-
-        This method converts the symbolic operator expression stored in the lSOP object into a concrete operator with physical indices according to the provided site mapping. The output format is controlled by the `backend` argument.
-
-        Two backend representations are supported:
-
-        - "sop": Returns a compact SOP object. This is the recommended option for large systems due to its efficiency.
-        - "ssop": Returns a symbolic sSOP object.
+        """Compile the labelled operator into a backend representation.
 
         :param site_map: Mapping from site labels to physical mode indices
         :type site_map: dict[str, int]
         :param nmodes: The total number of modes in the system.
         :type nmodes: int, optional
-        :param backend: The backend representation to compile to. Supported
-                        options are "sop" and "ssop". Defaults to "sop".
+        :param backend: The backend representation to compile to. Options are "sop" and "ssop". (Default: "sop").
         :type backend: str, optional
-
         :return: The compiled operator in the requested backend format
         :rtype: SOP or sSOP
 
@@ -176,9 +160,7 @@ class lSOP:
             raise ValueError(f"Unknown backend '{backend}'")
 
     def jordan_wigner(self, ordering: list[str], sysinfo : SystemInfo, tol: float = 1e-15):
-        """Perform a Jordan-Wigner transform using a user-specified label ordering.
-
-        This method applies the Jordan-Wigner transformation according to a given ordering of site labels, then converts the result back into a labelled operator representation.
+        """Perform a Jordan-Wigner transform using a label ordering.
 
         :param ordering: List of site labels defining fermionic ordering
         :type ordering: list[str]
@@ -191,10 +173,8 @@ class lSOP:
         :rtype: lSOP
         """
 
-        # Build temporary label → index map
         jw_map = {label: i for i, label in enumerate(ordering)}
 
-        # Validate
         missing = self.sites() - set(ordering)
         if missing:
             raise ValueError(f"Missing labels in ordering: {missing}")
@@ -202,11 +182,8 @@ class lSOP:
         sys = sysinfo.build_flattened_modes(ordering)
         nmodes = sys.nmodes()
 
-        # Compile to SOP in JW index space
         sop = self.to_SOP(jw_map, nmodes)
-        # Apply JW transform
         sop = sop.jordan_wigner(sys, tol)
-        # Convert back to labelled representation
         index_to_label = {i: label for label, i in jw_map.items()}
         new_expr = sSOP()
 
@@ -219,7 +196,6 @@ class lSOP:
                 if idx not in index_to_label:
                     raise ValueError(f"Index {idx} not in JW mapping")
 
-                # reuse label index from original builder structure
                 new_op = sOP(op.op, idx, op.fermionic)
                 new_nbo.insert_back(new_op)
             new_expr +=  new_nbo
@@ -228,8 +204,7 @@ class lSOP:
 
 
     def to_lCSOP(self, ordering: Optional[list[str]] = None) -> "lCSOP":
-        """
-        Convert this symbolic labelled SOP (lSOP) into a compact labelled SOP (lCSOP) using a specified ordering of labels.
+        """Convert into a compact labelled SOP (lCSOP) using an ordering of labels.
 
         :param ordering: Ordered list of site labels
         :type ordering: list[str], optional
@@ -237,8 +212,6 @@ class lSOP:
         :return: Compiled labelled compact SOP
         :rtype: lCSOP
         """
-        # deferred import to avoid a module-level circular dependency between
-        # lSOP (this module) and lCSOP (.labelled_SOP), which construct each other.
         from .labelled_SOP import lCSOP
 
         if ordering is None:
@@ -258,10 +231,7 @@ class lSOP:
 
 
     def __add__(self, other : Union["lSOP", "lCSOP", int, float, complex, "coeff"]) -> "lSOP":
-        """
-        Add two labelled operator expressions, or add a scalar/coeff (a mode-free constant term).
-        The site-label mappings of both operators are merged and the underlying symbolic expressions are combined.
-        If ``other`` is an ``lCSOP`` object, it is first expanded into its symbolic representation.
+        """Add two labelled operator expressions, or add a scalar/coeff 
 
         :param other: Operator, scalar, or coeff to add
         :type other: lSOP, lCSOP, int, float, complex, or coeff
@@ -273,7 +243,6 @@ class lSOP:
             expr += other
             return lSOP(expr, self.index_to_label.copy())
 
-        # deferred import - see note in to_lCSOP()
         from .labelled_SOP import lCSOP
 
         if isinstance(other, lCSOP):
@@ -290,8 +259,7 @@ class lSOP:
         return lSOP(expr, idx_to_label)
 
     def __radd__(self, other : Union[int, float, complex, "coeff"]) -> "lSOP":
-        """
-        Add this labelled operator to a scalar/coeff (right-hand add).
+        """Add this labelled operator to a scalar/coeff .
 
         :param other: Scalar or coeff to add
         :type other: int, float, complex, or coeff
@@ -303,8 +271,7 @@ class lSOP:
         return NotImplemented
 
     def __iadd__(self, other : Union["lSOP", "lCSOP"]) -> "lSOP":
-        """
-        Add another labelled operator in-place.
+        """Add another labelled operator in-place.
 
         :param other: Operator to add
         :type other: lSOP or lCSOP
@@ -317,8 +284,7 @@ class lSOP:
         return self
 
     def __sub__(self, other : Union["lSOP", "lCSOP", int, float, complex, "coeff"]) -> "lSOP":
-        """
-        Subtract another labelled operator, or a scalar/coeff, from this operator.
+        """Subtract another labelled operator, or a scalar/coeff, from this operator.
 
         :param other: Operator, scalar, or coeff to subtract
         :type other: lSOP, lCSOP, int, float, complex, or coeff
@@ -332,8 +298,7 @@ class lSOP:
         return self + (-other)
 
     def __rsub__(self, other : Union[int, float, complex, "coeff"]) -> "lSOP":
-        """
-        Subtract this labelled operator from a scalar/coeff (right-hand subtract).
+        """Subtract this labelled operator from a scalar/coeff.
 
         :param other: Scalar or coeff to subtract this operator from
         :type other: int, float, complex, or coeff
@@ -345,8 +310,7 @@ class lSOP:
         return NotImplemented
 
     def __isub__(self, other : Union["lSOP", "lCSOP"]) -> "lSOP":
-        """
-        Subtract another labelled operator in-place.
+        """Subtract another labelled operator in place.
 
         :param other: Operator to add
         :type other: lSOP or lCSOP
@@ -356,8 +320,7 @@ class lSOP:
         return self.__iadd__(-other)
 
     def __neg__(self) -> "lSOP":
-        """
-        Return the additive inverse of the operator.
+        """Return (-1)*this operator.
 
         :return: Negated operator
         :rtype: lSOP
@@ -365,8 +328,7 @@ class lSOP:
         return self * (-1)
 
     def __mul__(self, other : Union[int, float, complex, "lSOP"]) -> "lSOP":
-        """
-        Multiply the operator by a scalar or another operator
+        """Multiply the operator by a scalar or operator
 
         :param other: Scalar or other operator multiplier
         :type other: int, float, complex, numpy scalar or lSOP
@@ -382,8 +344,7 @@ class lSOP:
         return NotImplemented
 
     def __rmul__(self, other :  Union[int, float, complex]) -> "lSOP":
-        """
-        Multiply the operator by a scalar from the left
+        """Multiply the operator by a scalar
 
         :param other: Scalar multiplier
         :type other: int, float, complex, or numpy scalar
@@ -396,8 +357,8 @@ class lSOP:
             return other @ self
 
     def __truediv__(self, other : Union[int, float, complex]) -> "lSOP":
-        """
-        Divide the operator by a scalar
+        """Divide the operator by a scalar
+
         :param other: Scalar multiplier
         :type other: int, float, complex, or numpy scalar
         :return: Scaled operator
@@ -408,8 +369,7 @@ class lSOP:
         return self * (1.0 / other)
 
     def __pow__(self, n: int) -> "lSOP":
-        """
-        Raise this operator to a positive integer power via repeated operator products.
+        """Raise this operator to a positive integer power.
 
         :param n: The (positive integer) power
         :type n: int
@@ -426,9 +386,7 @@ class lSOP:
         return result
 
     def __matmul__(self, other : "lSOP") -> "lSOP":
-        """
-        Form the operator product of two labelled operators.
-        The site-label mappings of both operators are merged
+        """Multiply two operators
 
         :param other: Operator to multiply with
         :type other: lSOP

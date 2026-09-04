@@ -37,24 +37,8 @@ except ImportError:
 from .ntreeExt import ntree
 from .topology_tree import TopoTree
 
-# Every accessor below is named to avoid colliding with ttn's own (int/path-indexed)
-# API (dim, node, at, ...) - these classes are real ttn subclasses (see module
-# docstring below), so any name clash would silently shadow existing behaviour
-# relied on elsewhere (matrix_element, tdvp, dmrg, ...).
-
-
 def _reflect_topology(state) -> ntree:
-    """Build a fresh ntree matching a live ttn's *current* structure - leaf values are
-    physical dimensions, non-leaf values are current bond dimensions (hrank) to their
-    parent (the same convention ``ttn``'s own topology ntrees use everywhere else).
-
-    Structure (is_leaf/children) is read via the node-wrapper API (``node``/``child``);
-    tensor dims are read via ``at(path)`` instead of chaining ``.data()`` off a node-wrapper
-    result - pybind11 does not keep a node-wrapper's underlying reference valid once the
-    wrapper itself is garbage collected, which a chained ``node(...).data()`` call triggers
-    immediately (no other reference survives the expression) - reading dims via a fresh
-    ``at(path)`` call every time sidesteps this entirely.
-    """
+    """Build a fresh ntree matching a ttn's current structure"""
 
     def value_at(path, is_leaf):
         d = state.at(path)
@@ -77,8 +61,7 @@ def _reflect_topology(state) -> ntree:
 
 
 def _bump_capacity(topology_tree: ntree, max_chi: Union[int, dict], skip_paths: Optional[set] = None) -> ntree:
-    """Deep copy of ``topology_tree`` with every non-leaf value raised to at least
-    ``max_chi`` (uniform int) or ``max_chi[path]`` (a ``{path: chi}`` dict, path as a tuple)."""
+    """Deep copy of topology_tree with every non-leaf value raised at maxchi"""
     skip_paths = skip_paths or set()
     new_tree = ntree(topology_tree)
     for node in new_tree.dfs():
@@ -96,39 +79,18 @@ def _bump_capacity(topology_tree: ntree, max_chi: Union[int, dict], skip_paths: 
 
 
 class _ViewMixin:
-    """Adds topology-aware, label-based accessors on top of a concrete ttn subclass.
-
-    Mixed into :class:`TTNViewComplex`/:class:`TTNViewReal` (and their cuda
-    counterparts) - see :class:`TTNView` for the user-facing factory.
-    """
+    """Adds topology-aware, label-based accessors on top of a ttn subclass."""
 
     def __init__(self, *args, topology: Optional[TopoTree] = None, **kwargs):
         super().__init__(*args, **kwargs)
         if topology is not None and self.nmodes() != len(topology.leaf_order()):
             raise ValueError(f"state/topology mismatch: state has {self.nmodes()} modes but topology has {len(topology.leaf_order())} leaves.")
-        # Stored *unreconciled* - reconciliation is done lazily by the `topology` property
-        # below, not eagerly here. Two independent reasons: (1) ttn construction
-        # unconditionally collapses single-child internal nodes (e.g. a "basis rotation"
-        # node with exactly one child - a completely standard mlmctdh_tree(...,
-        # basis_nodes_dims) shape), regardless of collapse_bond_matrices, which would
-        # desync a topology recorded at construction time; (2) merely *traversing* the tree
-        # structure via node(0)/child(i) - even read-only, even with no .data() access at
-        # all - has been observed to silently break ttn.norm() on a non-orthogonalised tree
-        # afterwards (a subtree/orthogonality-cache side effect in the C++ layer, not
-        # something under our control) - so this traversal must not happen on every
-        # construction (e.g. every result of `a @ b`, every copy/deepcopy) "just in case"
-        # label-based access is later needed; only do it once something here actually asks
-        # for the labelling.
         self._raw_topology = topology
         self._reconciled_topology: Optional[TopoTree] = None
 
     @property
     def topology(self) -> Optional[TopoTree]:
-        """The :class:`TopoTree` describing this state's current tree structure, labelled.
-
-        Reconciled (and cached) against the live tree structure on first access - see the
-        note in ``__init__`` for why this must be lazy rather than eager.
-        """
+        """The :class:`TopoTree` describing this state's current tree structure, labelled."""
         if self._raw_topology is None:
             return None
         if self._reconciled_topology is None:
@@ -158,9 +120,6 @@ class _ViewMixin:
         return self.dim(self.mode_index(label))
 
     def __copy__(self):
-        # the inherited ttn_complex/ttn_real __copy__ (if any) always reconstructs the
-        # *registered* base type, silently dropping the Python subclass and .topology -
-        # go through the copy constructor via type(self) instead to preserve both.
         return type(self)(self, topology=self.topology)
 
     def __deepcopy__(self, memo):
@@ -183,42 +142,26 @@ class _ViewMixin:
         self.at(self.leaf_path(label)).set_matrix(value)
 
     def __rmatmul__(self, op):
-        # the inherited ttn_complex/ttn_real __rmatmul__ constructs its *result* as a
-        # plain, unregistered instance of the base type (it has no notion of the Python
-        # subclass) - re-wrap it so `result = op @ view` still carries .topology/leaf_*.
         result = super().__rmatmul__(op)
         return type(self)(result, topology=self.topology)
 
     def __imatmul__(self, op):
-        # despite being the augmented-assignment operator, the inherited __imatmul__ does
-        # not mutate self in place either - it returns a new, plain-base-type instance that
-        # Python then rebinds the variable to (`view @= op` is `view = view.__imatmul__(op)`)
-        # - re-wrap for the same reason as __rmatmul__ above.
         result = super().__imatmul__(op)
         return type(self)(result, topology=self.topology)
 
     def set_max_bond_dimension(self, max_chi: Union[int, dict], skip_paths: Optional[set] = None) -> None:
-        """Increase the maximum bond dimension (capacity) of internal bonds, preserving all
-        currently-set tensor data (and the current orthogonality centre, if any).
+        """Increase the maximum bond dimension (capacity) of internal bonds, preserving all tensor data.
 
-        Bond dimensions are never *decreased* below their current value; leaves' physical
-        dimensions are never changed. Since ``ttn`` has no way to grow capacity in place
-        (:meth:`resize` always clears the tensor network first), this snapshots every
-        tensor, rebuilds the tree with the enlarged capacity, then restores the snapshot -
-        entirely on the Python side, no C++ changes needed.
-
-        :param max_chi: Either a single int (uniform target for every internal bond) or a
-            dict mapping a node path (tuple of child indices from the root) to its own
-            target capacity.
-        :param skip_paths: Paths to leave untouched (only meaningful when ``max_chi`` is an int).
+        :param max_chi: Maximum bond dimension
+        :type max_chi: int or dict (in which case only select bonds are modified)
+        :param skip_paths: Paths to leave untouched.
+        :type skip_paths: set[tuple[int]], optional 
         """
         current_topology = _reflect_topology(self)
 
         snapshot = {}
 
         def collect(n, path):
-            # tensor data read via at(path), not chained off the node-wrapper `n` - see
-            # _reflect_topology's docstring for why.
             d = self.at(path)
             snapshot[tuple(path)] = np.array(d.as_matrix(), copy=True)
             n_children = len(n)
@@ -232,10 +175,7 @@ class _ViewMixin:
         new_capacity = _bump_capacity(current_topology, max_chi, skip_paths)
 
         ortho = self.orthogonality_centre() if self.has_orthogonality_centre() else None
-        # collapse_bond_matrices=False: current_topology/new_capacity already exactly
-        # describe the (possibly mirrored-branch, e.g. ttndo) live structure - the default
-        # collapsing pass can restructure identical sibling branches asymmetrically, which
-        # would desync it from `snapshot`.
+
         self.resize(current_topology, new_capacity, purification=self.is_purification(), ttndo=self.is_ttndo(), collapse_bond_matrices=False)
 
         for path, mat in snapshot.items():
@@ -249,7 +189,7 @@ class _ViewMixin:
 
 
 class _TTNDOMixin(_ViewMixin):
-    """Adds standard/tilde-branch accessors for a ttn constructed with ``ttndo=True``."""
+    """Adds standard/tilde-branch accessors for a ttn"""
 
     def __init__(self, *args, topology: Optional[TopoTree] = None, **kwargs):
         super().__init__(*args, topology=topology, **kwargs)
@@ -345,14 +285,7 @@ def _dispatch(concrete_complex, concrete_real, concrete_complex_cuda, concrete_r
 
 
 class TTNView(metaclass=abc.ABCMeta):
-    """A :class:`~pyttn.ttn` (real ``ttn_complex``/``ttn_real`` subclass, not a separate
-    proxy object) that additionally carries the :class:`TopoTree` used to build it, giving
-    label-based (rather than raw flat-index/path) access to its nodes.
-
-    Because the returned object genuinely *is* a ``ttn``, it can be passed directly to
-    everywhere a ``ttn`` is expected - :func:`pyttn.matrix_element`, :func:`pyttn.sop_operator`,
-    :func:`pyttn.tdvp`, :func:`pyttn.dmrg`, etc. - exactly like a plain ``ttn``.
-    """
+    """A ttn subclass adding index support."""
 
     @abc.abstractmethod
     def __init__(self):
@@ -361,27 +294,17 @@ class TTNView(metaclass=abc.ABCMeta):
     def __new__(cls, *args, topology: Optional[TopoTree] = None, dtype=np.complex128, backend: str = "blas", **kwargs) -> "TTNView":
         """Factory function for constructing a topology-aware tree tensor network state.
 
-        :param `*args`: Forwarded to the underlying :class:`ttn` constructor (e.g. an
-            ``(ntree, ntree)`` topology/capacity pair, an existing ``ttn`` to copy, ...).
-        :param topology: The :class:`TopoTree` used to build ``args`` (enables the
-            label-based accessors: :attr:`leaf_labels`, :meth:`leaf_tensor`, ...).
+        :param `*args`: For ttn constructor
+        :param topology: topology used to build tree
         :param dtype: The dtype to use.  (Default: np.complex128)
-        :param backend: The computational backend to use.  (Default: "blas")
-        :param `**kwargs`: Additional keyword arguments forwarded to the :class:`ttn` constructor.
+        :param backend: The backend to use.  (Default: "blas")
+        :param `**kwargs`: Additional keyword arguments forwarded to the ttn construct constructor.
         """
         return _dispatch(TTNViewComplex, TTNViewReal if _real_ttn_import else None, TTNViewComplexCuda if _cuda_import else None, TTNViewRealCuda if (_cuda_import and _real_ttn_import) else None, args, dtype, backend, dict(kwargs, topology=topology))
 
     @classmethod
     def construct(cls, topology: TopoTree, capacity: Optional[TopoTree] = None, dtype=np.complex128, **kwargs) -> "TTNView":
-        """Construct a new (zero-initialised) topology-aware state from a :class:`TopoTree`.
-
-        Defaults to ``collapse_bond_matrices=False`` (override via ``kwargs`` if you want the
-        default ``ttn`` collapsing behaviour) - unlike a bare ``ttn``, every accessor here
-        (``leaf_tensor``, ``leaf_path``, ``set_max_bond_dimension``, ...) depends on the live
-        tree's structure matching ``topology`` exactly; the default collapsing pass can merge
-        away now-redundant internal (e.g. bond-truncation) nodes for a low-entanglement state,
-        silently desyncing the two - and for a fresh, all-zero state, *every* internal node
-        looks redundant, so this would trigger essentially always.
+        """Construct a new state from a TopoTree.
 
         :param topology: Topology (and, if ``capacity`` is omitted, capacity too).
         :param capacity: Optional separate maximum-bond-dimension topology.
@@ -393,11 +316,7 @@ class TTNView(metaclass=abc.ABCMeta):
 
 
 class TTNDOView(TTNView):
-    """A :class:`TTNView` over a TTNDO (``state.is_ttndo()``) - a root joining two mirrored
-    "standard"/"tilde" branches - adding accessors that map between the two branches directly
-    via :meth:`ttn.ttndo_tilde_index` (robust to any tilde-label naming convention, since it
-    goes via the underlying leaf-index mapping rather than string matching).
-    """
+    """A Tree Tensor Network Density Operator"""
 
     def __new__(cls, *args, topology: Optional[TopoTree] = None, dtype=np.complex128, backend: str = "blas", **kwargs) -> "TTNDOView":
         return _dispatch(TTNDOViewComplex, TTNDOViewReal if _real_ttn_import else None, TTNDOViewComplexCuda if _cuda_import else None, TTNDOViewRealCuda if (_cuda_import and _real_ttn_import) else None, args, dtype, backend, dict(kwargs, topology=topology))

@@ -10,18 +10,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-"""Regression tests for the upcoming CUDA hetero-residency backend change.
+"""Regression tests for the upcoming CUDA heterogeneous-residency backend change.
 
 Two independent checks:
 
 - ``test_matches_golden_bit_identical``: the cuda backend, run *today*
-  (before the residency change), must reproduce ``data/hetero_golden_cuda.json``
+  (before the residency change), must reproduce ``data/heterogeneous_golden_cuda.json``
   exactly (string-for-string on every hex-encoded scalar).  This file is not
   shipped/generated automatically - it is captured once, ahead of the
   residency change, via::
 
-      OMP_NUM_THREADS=1 python tests/pyttn/algorithms/hetero_golden.py \\
-          --backend cuda --out tests/pyttn/algorithms/data/hetero_golden_cuda.json
+      OMP_NUM_THREADS=1 python tests/pyttn/algorithms/heterogeneous_golden.py \\
+          --backend cuda --out tests/pyttn/algorithms/data/heterogeneous_golden_cuda.json
 
   and re-captured only if a change is deliberately meant to alter cuda
   results (e.g. a real bugfix).  If it is absent, these tests skip with a
@@ -50,9 +50,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend_utils import requires_cuda  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from hetero_golden import _CASES, gpu_name  # noqa: E402
+from heterogeneous_golden import _CASES, gpu_name  # noqa: E402
 
-_GOLDEN_PATH = Path(__file__).resolve().parent / "data" / "hetero_golden_cuda.json"
+_GOLDEN_PATH = Path(__file__).resolve().parent / "data" / "heterogeneous_golden_cuda.json"
 
 _CASE_NAMES = sorted(_CASES)
 
@@ -68,7 +68,7 @@ def _load_golden():
     if not _GOLDEN_PATH.exists():
         pytest.skip(
             f"{_GOLDEN_PATH} not found - generate it first with "
-            f"`OMP_NUM_THREADS=1 python tests/pyttn/algorithms/hetero_golden.py "
+            f"`OMP_NUM_THREADS=1 python tests/pyttn/algorithms/heterogeneous_golden.py "
             f"--backend cuda --out {_GOLDEN_PATH}` on a cuda-enabled build."
         )
     with open(_GOLDEN_PATH) as f:
@@ -140,4 +140,4 @@ def test_cpu_matches_cuda_sanity(case_name):
 def test_case_set_is_nonempty():
     """A vacuous case set (e.g. everything accidentally filtered out above)
     would make every other test in this file trivially pass by skipping."""
-    assert _CASE_NAMES, "hetero_golden._CASES is empty"
+    assert _CASE_NAMES, "heterogeneous_golden._CASES is empty"

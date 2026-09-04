@@ -16,6 +16,9 @@
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_TDVP_ENGINE_HPP_
 
 #include <cstdlib>
+#ifdef PYTTN_PROFILE_SWEEP
+#include <chrono>
+#endif
 #include <iostream>
 #include <common/omp.hpp>
 #include <string_view>
@@ -413,6 +416,10 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
         const expmv_type &expmv() const { return m_expmv; }
         expmv_type &expmv() { return m_expmv; }
 
+        // The flat multiset expmv orthogonalises on one thread between the set-parallel operator
+        // applications; hand it the set-parallel worker count so those passes are chunked too.
+        void set_krylov_nthreads(size_type n) { m_expmv.set_nthreads(n); }
+
         const bool &use_time_dependent_hamiltonian() const { return m_use_time_dependent_hamiltonian; }
         bool &use_time_dependent_hamiltonian() { return m_use_time_dependent_hamiltonian; }
 
@@ -529,7 +536,13 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
             try
             {
                 size_type nevals = 0;
+#ifdef PYTTN_PROFILE_SWEEP
+                auto _t_setup = std::chrono::high_resolution_clock::now();
+#endif
                 mbuf.setup(A());
+#ifdef PYTTN_PROFILE_SWEEP
+                linalg::arnoldi_profile::get().setup_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_setup).count();
+#endif
 
                 const auto *selection = A().empty() ? nullptr : A()[0].active_selection();
                 if (!A.is_leaf())
@@ -554,8 +567,14 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
                     expmvdiag_emit("leaf", m_expmv.current_order(), nevals, mbuf.A().size());
                     env.cel.unset_pointer();
                 }
+#ifdef PYTTN_PROFILE_SWEEP
+                auto _t_unpack = std::chrono::high_resolution_clock::now();
+#endif
                 if (selection) mbuf.restore_inactive(*selection);
                 ttn_type::unpack(mbuf.A(), A());
+#ifdef PYTTN_PROFILE_SWEEP
+                linalg::arnoldi_profile::get().unpack_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_unpack).count();
+#endif
                 return nevals;
             }
             catch (const common::invalid_value &ex)
@@ -579,14 +598,26 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
 #endif
             try
             {
+#ifdef PYTTN_PROFILE_SWEEP
+                auto _t_setup = std::chrono::high_resolution_clock::now();
+#endif
                 mbuf.setup(r);
+#ifdef PYTTN_PROFILE_SWEEP
+                linalg::arnoldi_profile::get().setup_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_setup).count();
+#endif
 
                 env.fha.set_pointer(&(r));
                 if (selection) env.fha.bind_selection(*selection);
                 CALL_AND_HANDLE(m_expmv(mbuf.A(), -m_dt / real_type(2.0), m_coeff, env.fha, h, op, env.buffer()), "Failed to time evolve the r matrix backwards in time.");
                 env.fha.unset_pointer();
+#ifdef PYTTN_PROFILE_SWEEP
+                auto _t_unpack = std::chrono::high_resolution_clock::now();
+#endif
                 if (selection) mbuf.restore_inactive(*selection);
                 ttn_type::unpack(mbuf.A(), r);
+#ifdef PYTTN_PROFILE_SWEEP
+                linalg::arnoldi_profile::get().unpack_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_unpack).count();
+#endif
             }
             catch (const common::invalid_value &ex)
             {

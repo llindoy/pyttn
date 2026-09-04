@@ -28,11 +28,7 @@ from .multiset_build import finalise_multiset_build, resolve_and_promote
 
 
 class ModelBuilderBase(metaclass=abc.ABCMeta):
-    """Shared base for ModelBuilder/MultisetModelBuilder, dispatching between them.
-
-    Dispatch (on construction) picks `MultisetModelBuilder` if `system_generator` is already an
-    `ms_lCSOP`/`ms_lSOP`, or if `multiset=True` is passed explicitly; otherwise `ModelBuilder`.
-    """
+    """Base class for dispatching single and multiset Models."""
 
     is_multiset: ClassVar[bool] = False
 
@@ -44,8 +40,7 @@ class ModelBuilderBase(metaclass=abc.ABCMeta):
             concrete = cls
         instance = super().__new__(concrete)
         if not isinstance(instance, cls):
-            # concrete is a sibling of cls (not a subclass), so type.__call__ won't invoke
-            # __init__ automatically (it only does so when isinstance(instance, cls)) - call it here.
+
             instance.__init__(system_info, system_generator, multiset=multiset, **kwargs)
         return instance
 
@@ -55,15 +50,15 @@ class ModelBuilderBase(metaclass=abc.ABCMeta):
 
 
 class ModelBuilder(ModelBuilderBase):
-    """Builds a topology, system_modes, and compiled generator for a closed (bath-free) system.
-
-    The closed-system analogue of :class:`~pyttn.oqs.method_builder.MethodBuilder`, producing
-    the same :class:`~pyttn.simulation.build_result.BuildResult` shape.
-    """
+    """"""
 
     def __init__(self, system_info: SystemInfo, system_generator: Union[lSOP, lCSOP], *, multiset: Optional[bool] = None):
-        """:param system_info: The system's degrees of freedom
+        """Builds a topology, system_modes, and compiled generator for a closed (bath-free) system.
+            
+        :param system_info: The system's degrees of freedom    
         :param system_generator: Labelled operator (Hamiltonian) describing the system
+        :param multiset: Whether to use a multiset builder
+        :type multiset: bool, optional
         """
         self.system_info = system_info
         self.system_generator = system_generator if isinstance(system_generator, lCSOP) else system_generator.to_lCSOP()
@@ -138,27 +133,16 @@ class ModelBuilder(ModelBuilderBase):
 
 
 class MultisetModelBuilder(ModelBuilderBase):
-    """Builds a multiset (ms_ttn-compatible) topology/system_modes/generator for a closed system.
-
-    `system_generator` is either an already-promoted `ms_lCSOP`/`ms_lSOP` (`system_info` must then
-    be the matching remaining-modes SystemInfo, i.e. the one returned by a prior
-    `SystemInfo.extract_mode`/`promote_to_multiset` call - `set_mode` is not used in this case), or
-    a plain `lCSOP`/`lSOP` not yet promoted, in which case `build()` requires `set_mode` (there is
-    no bath/system split to default a promoted mode from, unlike the OQS multiset builders). A
-    not-yet-promoted `lSOP` is compiled to `lCSOP` here (matching `ModelBuilder`'s own
-    unconditional coercion) rather than passed through - `promote_to_multiset`'s `lSOP` path
-    accumulates into a symbolic `multiset_sSOP`, where a bare-scalar contribution (e.g. a pure
-    electronic hop with no remaining-mode operator) becomes an explicit zero-factor term instead
-    of folding into the compiled form's `Eshift`, which the compiled `multiset_sop_operator` does
-    not handle correctly at scale.
+    """Builds a multiset (ms_ttn-compatible) topology/system_modes/generator
     """
 
     is_multiset = True
 
     def __init__(self, system_info: SystemInfo, system_generator: Union[lSOP, lCSOP, ms_lSOP, ms_lCSOP], *, multiset: Optional[bool] = None, promote_sysinfo: Optional[SystemInfo] = None):
-        """:param system_info: The system's degrees of freedom (remaining-modes SystemInfo if system_generator is already promoted)
+        """
+        :param system_info: The system's degrees of freedom (remaining-modes SystemInfo if system_generator is already promoted)
         :param system_generator: Labelled operator (Hamiltonian), promoted or not
-        :param promote_sysinfo: The SystemInfo originally passed to promote_to_multiset, if system_generator is already promoted and this is known
+        :param promote_sysinfo: The SystemInfo originally passed to convert_to_multiset, if system_generator is already promoted and this is known
         :type promote_sysinfo: SystemInfo, optional
         """
         self._pre_promoted = isinstance(system_generator, (ms_lCSOP, ms_lSOP))
@@ -171,32 +155,24 @@ class MultisetModelBuilder(ModelBuilderBase):
     def build(self, set_mode: Union[str, int, None] = None, chi: int = 32, lhd: Optional[int] = None, opdict=None, jordan_wigner_ordering: Optional[Union[list, str]] = None, jordan_wigner_tol: float = 1e-15, backend: str = "blas", topology: Optional[TopoTree] = None, **tree_kwargs) -> BuildResult:
         """Build a multiset-form BuildResult.
 
-        :param set_mode: Mode to promote to the set index (label or positional index into
-            system_info's composite labels), required unless system_generator is already an
-            ms_lCSOP/ms_lSOP
+        :param set_mode: Mode to become set index
         :type set_mode: str | int, optional
         :param chi: Fixed bond dimension for the remaining-mode tree. (Default: 32)
         :type chi: int, optional
-        :param lhd: Maximum leaf local Hilbert-space dimension after clustering
+        :param lhd: Maximum local Hilbert-space dimension after clustering
         :type lhd: int, optional
-        :param opdict: Optional operator dictionary used when densifying the promoted mode's block
-        :param jordan_wigner_ordering: Fermionic ordering to apply before promotion, or "tree" to
-            reuse system_info's canonical composite-label order (no real tree exists yet at this point)
+        :param opdict: Optional operator dictionary
+        :param jordan_wigner_ordering: Fermionic ordering
         :type jordan_wigner_ordering: list[str] | str, optional
-        :param backend: Compute backend, recorded on the returned BuildResult. (Default: "blas")
+        :param backend: Compute backend (Default: "blas")
         :type backend: str, optional
-        :param topology: User-supplied topology over the remaining (post-promotion) modes,
-            proposed automatically if omitted - its leaves must be labelled with the remaining
-            modes' composite labels (i.e. every composite label except the one promoted to the
-            set index)
+        :param topology: User-supplied topology over all (non-set) modes, proposed automatically if omitted
         :type topology: TopoTree, optional
         :param `**tree_kwargs`: Additional keyword arguments forwarded to the remaining-mode topology proposal
         :return: The multiset BuildResult
         :rtype: BuildResult
 
-        :raises ValueError: If set_mode is given when system_generator is already promoted, if
-            set_mode is missing when it is not, or if system_info lacks set_mode_info in the
-            already-promoted case
+        :raises ValueError: If set_mode and system_generator are inconsisten
         """
         if self._pre_promoted:
             if set_mode is not None:

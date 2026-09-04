@@ -20,6 +20,7 @@
 #include <vector>
 #include <deque>
 #include <type_traits>
+#include <algorithm>
 
 #include <linalg/linalg.hpp>
 #include <common/exception_handling.hpp>
@@ -711,11 +712,20 @@ namespace ttns
         // one does not silently perturb the other.
         size_type m_nworkers;
 
+        // residency band handed to the als sweep (eval_mode::als only): a node
+        // with at least m_gpu_threshold elements is placed on the device, one
+        // with fewer than m_gpu_return_threshold on the host, and each node's
+        // local update then runs on its side (see sweeping_algorithm).  Zero,
+        // the default, leaves the sweep on the device, registry-free.  The
+        // zipup/cbc/exact passes are not sweeps and ignore it.
+        size_type m_gpu_threshold;
+        size_type m_gpu_return_threshold;
+
     public:
-        ttnExpression() : m_size(0), m_eval(eval_mode::exact), m_nsweeps(1), m_tol(0), m_nbond(0), m_als_guess(eval_mode::none), m_full_contraction(false), m_nthreads(1), m_nworkers(1) {}
+        ttnExpression() : m_size(0), m_eval(eval_mode::exact), m_nsweeps(1), m_tol(0), m_nbond(0), m_als_guess(eval_mode::none), m_full_contraction(false), m_nthreads(1), m_nworkers(1), m_gpu_threshold(0), m_gpu_return_threshold(size_type(1) << 14) {}
 
         ttnExpression(const ttnExpression &other)
-            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads), m_nworkers(other.m_nworkers)
+            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads), m_nworkers(other.m_nworkers), m_gpu_threshold(other.m_gpu_threshold), m_gpu_return_threshold(other.m_gpu_return_threshold)
         {
             // m_workers is deliberately not copied: it is scratch, rebuilt lazily
             // by ensure_workers() on the next evaluation (exactly as the single
@@ -742,6 +752,8 @@ namespace ttns
                 m_full_contraction = other.m_full_contraction;
                 m_nthreads = other.m_nthreads;
                 m_nworkers = other.m_nworkers;
+                m_gpu_threshold = other.m_gpu_threshold;
+                m_gpu_return_threshold = other.m_gpu_return_threshold;
                 // m_workers left as-is / rebuilt lazily; it is pure scratch.
                 for (auto &&term : other.m_terms)
                 {
@@ -941,6 +953,12 @@ namespace ttns
         // which drives the pairwise term-reduction dispatch.
         size_type &nworkers() { return m_nworkers; }
         const size_type &nworkers() const { return m_nworkers; }
+
+        // Residency band for the als sweep, in node tensor elements (0 = device only).
+        size_type &gpu_threshold() { return m_gpu_threshold; }
+        const size_type &gpu_threshold() const { return m_gpu_threshold; }
+        size_type &gpu_return_threshold() { return m_gpu_return_threshold; }
+        const size_type &gpu_return_threshold() const { return m_gpu_return_threshold; }
 
         // expressions are generically time independent for ALS
         bool is_time_dependent() const { return false; }
@@ -1600,6 +1618,11 @@ namespace ttns
                     evaluate_expression_cbc(r);
                 }
                 als<T, backend> sweep(r, *this);
+                sweep.gpu_threshold(m_gpu_threshold);
+                if (m_gpu_threshold != 0)
+                {
+                    sweep.gpu_return_threshold(std::min(m_gpu_return_threshold, m_gpu_threshold));
+                }
                 for (size_type i = 0; i < m_nsweeps; ++i)
                 {
                     CALL_AND_HANDLE(sweep(r, *this), "Failed to perform ALS sweep.");

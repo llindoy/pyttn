@@ -22,7 +22,7 @@ from .topology_proposal import propose_topology_from_graph
 
 
 def propose_topology_for_generator(system_info: SystemInfo, system_generator: lCSOP, tree_generator: Callable = generate_spanning_tree, cluster_max_lhd: Optional[int] = None, disconnected_strategy: str = "weak_link", degree: int = 1, bridge_weight: Optional[float] = None, **tree_kwargs) -> TopoTree:
-    """Propose a tree topology for a labelled generator, by building a weighted interaction graph and constructing a tree from it.
+    """Propose a tree topology for a generator.
 
     :param system_info: System information describing the modes system_generator acts on
     :type system_info: SystemInfo
@@ -33,12 +33,12 @@ def propose_topology_for_generator(system_info: SystemInfo, system_generator: lC
     :param cluster_max_lhd: Cluster composite modes so no leaf exceeds this local Hilbert-space dimension.
     :type cluster_max_lhd: int, optional
     :param disconnected_strategy: How to handle a disconnected interaction graph
-    :type disconnected_strategy: {"weak_link", "join"}, optional
+    :type disconnected_strategy: "weak_link" or "join", optional
     :param degree: Degree of tree used when joining disconnected subgraphs
     :type degree: int, optional
-    :param bridge_weight: Edge weight used to bridge components when ``disconnected_strategy="weak_link"``
+    :param bridge_weight: Edge weight used to bridge components
     :type bridge_weight: float, optional
-    :param `**tree_kwargs`: Additional keyword arguments forwarded to ``tree_generator``
+    :param `**tree_kwargs`: Additional keyword arguments forwarded to tree_generator
     :return: A labelled topology tree covering the system composite modes
     :rtype: TopoTree
     """

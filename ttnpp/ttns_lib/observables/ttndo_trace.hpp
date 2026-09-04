@@ -39,6 +39,13 @@ namespace ttns
         using op_base = ops::primitive<T, backend>;
         using state_type = ttn<T, backend>;
 
+        // per-thread work buffer index, clamped so that a single-thread engine may be called from
+        // inside a caller's own parallel region (see matrix_element_engine::thread_slot)
+        static inline size_type thread_slot(const triad_type &buffers)
+        {
+            return std::min(static_cast<size_type>(omp_get_thread_num()), static_cast<size_type>(buffers.size() - 1));
+        }
+
     protected:
         tree<observable_node_data<T, backend>> m_matel;
         matrix_element_buffer<T, backend> m_buf;
@@ -219,7 +226,7 @@ namespace ttns
             }
             ASSERT(op->size() == s.dimen(), "The dimension of the operator must be the same as the dimension of the primitive dimensions of the ttn node.");
             CALL_AND_HANDLE(res()[r].resize(s.hrank(), t.hrank()), "Failed to resize matel object.");
-            size_type ti = omp_get_thread_num();
+            size_type ti = thread_slot(temp);
             auto &HA = temp[ti];
             CALL_AND_HANDLE(op->apply(s.as_matrix(), HA), "Failed to evaluate the action of the operator on the standard-branch leaf.");
             CALL_AND_HANDLE(res()[r] = linalg::trans(HA) * t.as_matrix(), "Failed to apply the leaf node contraction.");
@@ -231,7 +238,7 @@ namespace ttns
             CALL_AND_HANDLE(res()[r].resize(s.hrank(), t.hrank()), "Failed to resize matel object.");
 
             using kpo = kronecker_product_operator_mel<T, backend>;
-            size_type ti = omp_get_thread_num();
+            size_type ti = thread_slot(temp);
             if (s.dims() == t.dims())
             {
                 CALL_AND_HANDLE(kpo::apply(res, r, t, temp[ti], HA[ti]), "Failed to apply kronecker product operator.");

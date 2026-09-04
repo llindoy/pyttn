@@ -30,20 +30,9 @@ def _build_product_operator(h, system_modes, opdict, backend: str, dtype):
         return product_operator(h, system_modes, opdict, backend=backend, dtype=dtype)
     return product_operator(h, system_modes, backend=backend, dtype=dtype)
 
-
+#to do add multiset generalisation.
 def build_operator(op, system_modes, site_map: Optional[Dict[str, int]] = None, nmodes: Optional[int] = None, A=None, opdict=None, backend: str = "blas", dtype=np.complex128):
-    """Build the cheapest operator representation for an operator specification.
-
-    Picks the least expensive of site_operator (single mode, unit coefficient), product_operator
-    (single term, no tree required), or sop_operator (a genuine multi-term sum, requires a tree A):
-
-    - Already built, None, or unrecognised (e.g. a list[site_operator]): returned unchanged
-    - A labelled lSOP/lCSOP: compiled first (via site_map/nmodes), then dispatched as below
-    - A compiled SOP with no terms (pure Eshift): a product_operator wrapping that coefficient
-    - A compiled SOP with one term: a site_operator if unit-coefficient single factor, else a product_operator
-    - A compiled SOP with more than one term: a sop_operator against A (raises if A is not given)
-    - A raw sOP: a site_operator
-    - A raw sPOP/sNBO: a product_operator
+    """Build the cheapest (depending on whether it can be treated as a site_operator, product_operator, or sop_operator) representation for an operator.
 
     :param op: The operator specification to build
     :param system_modes: The system's system_modes object
@@ -71,13 +60,10 @@ def build_operator(op, system_modes, site_map: Optional[Dict[str, int]] = None, 
     if isinstance(op, SOP):
         nterms = op.nterms()
         if nterms == 0:
-            # a "pure scalar" operator (only Eshift, no mode-dependent terms at all) -
-            # represented as a coeff-only (empty sPOP) product_operator, which
-            # matrix_element correctly reduces to coeff * <psi|psi> (the overlap/norm
-            # evaluation branch), with no tree ('A') required.
             nbo = sNBO()
             nbo.coeff = op.Eshift
             return _build_product_operator(nbo, system_modes, opdict, backend, dtype)
+        
         if nterms == 1:
             term, coeff = next(iter(op))
             local_opdict = opdict if opdict is not None else op.get_operator_dictionary()
@@ -101,7 +87,4 @@ def build_operator(op, system_modes, site_map: Optional[Dict[str, int]] = None, 
     if isinstance(op, (sPOP, sNBO)):
         return _build_product_operator(op, system_modes, opdict, backend, dtype)
 
-    # Anything else (a list[site_operator], a ms_sop_operator, ...) is assumed to
-    # already be a usable operator specification - passed straight through, since
-    # building it is not this function's concern.
     return op

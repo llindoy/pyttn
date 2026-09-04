@@ -26,8 +26,7 @@ class InteractionGraph:
         self.edges = {}
 
     def add_node(self, label):
-        """
-        Add a node for a composite mode if it doesn't already exist.
+        """Add a node for a composite mode if it doesn't already exist.
         
         :param label: The composite mode label
         :type label: str
@@ -36,8 +35,7 @@ class InteractionGraph:
             self.nodes[label] = {"terms": []}
 
     def add_edge(self, u, v):
-        """
-        Add an edge between two composite modes if it doesn't already exist.
+        """Add an edge between two composite modes if it doesn't already exist.
 
         :param u: The first composite mode label
         :type u: str
@@ -52,8 +50,7 @@ class InteractionGraph:
         return key
     
     def weight_matrix(self) -> tuple[list[str], np.ndarray]:
-        """
-        Return the adjacency matrix of the graph with edge weights.
+        """Return the adjacency matrix of the graph with edge weights.
 
         :returns: A tuple containing the list of node labels and the corresponding weight matrix
         :rtype: tuple[list[str], np.ndarray]
@@ -94,15 +91,7 @@ class InteractionGraph:
         return [list(e - {u})[0] for e in self.edges if u in e]
 
 def hypergraph_to_graph(H, scaling: str = "uniform", store_term_data: bool = False,):
-   
-    """
-    Project an interaction hypergraph to an interaction graph.
-
-    Nodes correspond to composite modes.
-    Edges connect composites that appear together in a hyperedge.
-
-    Edge weights are obtained by distributing hyperedge weights
-    according to the chosen scaling scheme.
+    """Project an interaction hypergraph to an interaction graph.
 
     :param H: The interaction hypergraph
     :type H: InteractionHypergraph
@@ -155,13 +144,7 @@ def hypergraph_to_graph(H, scaling: str = "uniform", store_term_data: bool = Fal
 
 
 def build_interaction_graph(op: lCSOP, sysinfo : SystemInfo, store_term_data : bool = False, scaling: str = "uniform") -> InteractionGraph:
-    """
-    Build an interaction graph from an lCSOP and SystemInfo.
-
-    Nodes correspond to composite modes.
-    Edges connect composites that appear in the same term.
-
-    Edge weights = sum |coeff|^2 over contributing terms.
+    """Build an interaction graph from an lCSOP and SystemInfo.
 
     :param op: The lCSOP operator
     :type op: lCSOP
@@ -177,9 +160,6 @@ def build_interaction_graph(op: lCSOP, sysinfo : SystemInfo, store_term_data : b
 
     G = InteractionGraph()
 
-    # ensure every composite mode gets a node, even ones with no operator acting on them at
-    # all (interaction_terms only yields modes that actually appear in some term) - otherwise
-    # such a mode is silently dropped from the graph/topology entirely.
     for c in sysinfo.composite_labels():
         G.add_node(c)
 

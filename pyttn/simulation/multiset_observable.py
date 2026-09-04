@@ -17,22 +17,19 @@ from typing import Union
 from .build_result import BuildResult
 from ..ttns.sop.labelled_SOP import lCSOP
 from ..ttns.sop.labelled_sSOP import lSOP
-from ..ttns.sop.multiset_promote import promote_to_multiset
+from ..ttns.sop.multiset_conversion import convert_to_multiset
 from ..ttns.sop.super_operator import SuperOp
 from ..ttns.operators.build import build_operator
 
 
 def multiset_observable(result: BuildResult, op: Union[lSOP, lCSOP], opdict=None):
-    """Promote an observable through the same multiset promotion a BuildResult's generator went through.
-
-    For Liouville-family builds, op is first embedded as a left-multiplication superoperator
-    (so Tr[op*rho] comes out correct); for Hilbert-space builds it is promoted unchanged.
+    """Convert an observable to a multiset observable
 
     :param result: A multiset BuildResult to promote op for
     :type result: BuildResult
     :param op: The observable, labelled over the same primitive labels as result's own system
     :type op: lSOP | lCSOP
-    :param opdict: Optional operator dictionary forwarded to SuperOp.left/promote_to_multiset
+    :param opdict: Optional operator dictionary forwarded to SuperOp.left/convert_to_multiset
     :return: The promoted multiset operator, ready for :func:`multiset_matrix_element`
     :rtype: multiset_SOP | ms_lCSOP
     """
@@ -44,16 +41,10 @@ def multiset_observable(result: BuildResult, op: Union[lSOP, lCSOP], opdict=None
     if result.hilbert_sysinfo is not None:
         op, _ = SuperOp.left(op, result.hilbert_sysinfo, result.promote_sysinfo, opdict)
 
-    # promote_to_multiset's lSOP path accumulates into a symbolic multiset_sSOP, where a
-    # bare-scalar contribution (e.g. a pure off-diagonal set-index coupling with no remaining-mode
-    # operator, such as a promoted sx-like observable) becomes an explicit zero-factor term rather
-    # than folding into the compiled form's Eshift - which a downstream compiled
-    # multiset_sop_operator cannot handle. Coercing to lCSOP here (matching
-    # MultisetModelBuilder.__init__'s own coercion for the generator) avoids that path entirely.
     if not isinstance(op, lCSOP):
         op = op.to_lCSOP()
 
-    _, promoted = promote_to_multiset(op, result.promote_sysinfo, result.set_mode_info[0], opdict=opdict)
+    _, promoted = convert_to_multiset(op, result.promote_sysinfo, result.set_mode_info[0], opdict=opdict)
     return promoted
 
 

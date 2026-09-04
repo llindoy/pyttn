@@ -21,7 +21,7 @@ from .tree_cut_metrics import bond_dimension_inputs, compute_tree_cut_metrics, p
 
 
 def collapse_bond_dimensions(tree):
-    """Deep copy of ``tree`` with every non-leaf bond dimension set to 1."""
+    """Copy of ``tree`` with every internal bond dimension set to 1."""
     collapsed = ntree(tree)
     for node in collapsed.dfs():
         if not node.is_leaf():
@@ -30,8 +30,7 @@ def collapse_bond_dimensions(tree):
 
 
 def set_system_node_values(topology: TopoTree, sysinfo: SystemInfo, bond_dims: dict, key: str, skip_paths: Optional[set] = None) -> None:
-    """Write proposed bond dimensions (``bond_dims[path][key]``) onto ``topology``'s internal
-    nodes, and each leaf's local Hilbert-space dimension (from ``sysinfo``), in place."""
+    """Write proposed bond dimensions onto ``topology``'s internal nodes"""
     skip_paths = skip_paths or set()
     leaf_paths = topology.leaf_paths()
     path_to_label = {tuple(p): lx for lx, p in leaf_paths.items()}
@@ -49,9 +48,7 @@ def set_system_node_values(topology: TopoTree, sysinfo: SystemInfo, bond_dims: d
 
 
 def apply_fixed_bond_dimension(topology: TopoTree, sysinfo: SystemInfo, chi: int) -> None:
-    """Write a single fixed bond dimension chi onto every internal node of topology, and each
-    leaf's local Hilbert-space dimension, in place - then sanitise back to a valid TTN structure.
-    """
+    """Write a single fixed bond dimension chi onto every internal node of topology"""
     leaf_paths = topology.leaf_paths()
     path_to_label = {tuple(p): lx for lx, p in leaf_paths.items()}
     for node in topology.tree.dfs():
@@ -66,15 +63,8 @@ def apply_fixed_bond_dimension(topology: TopoTree, sysinfo: SystemInfo, chi: int
 
 
 def propose_and_apply_bond_dimensions(topology: TopoTree, capacity: TopoTree, sysinfo: SystemInfo, H, site_map: Dict[str, int], min_chi: int, max_chi: int, pinned_min: Optional[set] = None, pinned_max: Optional[set] = None) -> None:
-    """Propose and apply bond dimensions to ``topology``/``capacity`` in place, then sanitise.
+    """Propose and apply bond dimensions to ``topology``/``capacity`` then sanitise"""
 
-    ``pinned_min``/``pinned_max`` (paths already present on ``topology``/``capacity``, e.g.
-    from a caller-pinned subtree) are left untouched by the proposal.
-    """
-    # bond_dimension_inputs/compute_tree_cut_metrics key physical leaves by the raw
-    # `.value` on each tree leaf, which is overloaded elsewhere (e.g. local Hilbert
-    # space dimension) - reassigned to fresh unique indices here, then leaves get
-    # their real local dimension back via set_system_node_values below.
     index_to_label = {idx: label for label, idx in site_map.items()}
     full_graph = build_interaction_graph(lCSOP(H, index_to_label), sysinfo)
 
@@ -87,7 +77,5 @@ def propose_and_apply_bond_dimensions(topology: TopoTree, capacity: TopoTree, sy
     set_system_node_values(topology, sysinfo, bond_dims, "min_chi", skip_paths=pinned_min)
     set_system_node_values(capacity, sysinfo, bond_dims, "max_chi", skip_paths=pinned_max)
 
-    # bond dimensions were proposed per-cut independently, so clamp them
-    # back down to a valid TTN structure.
     ntreeBuilder.sanitise(topology.tree)
     ntreeBuilder.sanitise(capacity.tree)

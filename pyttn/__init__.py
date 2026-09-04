@@ -18,7 +18,7 @@ except PackageNotFoundError:  # running from a source tree with no install
     __version__ = "0.1.0"
 
 # The add-on alias finder must be in place before anything else is imported, so
-# that `pyttn.oqs` / `pyttn.circuit` / `pyttn.molecule` resolve to the
+# that `pyttn.oqs` / `pyttn.circuit` resolve to the
 # pyttn_<name> distributions (see pyttn/_addons.py).
 from . import _addons as _addons  # noqa: E402,I001
 
@@ -48,8 +48,6 @@ from .ttns import (  # noqa: I001,E402
     sine_dvr,
     coeff,
     combine,
-    compress_ttno,
-    ttno_compress_report,
     to_dense_ttno,
     to_sparse_ttno,
     combine_systems,
@@ -67,7 +65,6 @@ from .ttns import (  # noqa: I001,E402
     symbolic_transpose,
     generate_hierarchical_clustering_tree,
     generate_spanning_tree,
-    generate_spectral_tree,
     generic_mode,
     is_ms_ttn,
     is_ttn,
@@ -180,6 +177,7 @@ from pyttn.ttnpp import (  # noqa: E402
     get_blas_num_threads,
     set_internal_dispatch_num_threads,
     get_internal_dispatch_num_threads,
+    get_openmp_num_threads,
 )
 
 # pyttn.oqs ships with pyttn by default, so bind it eagerly: `from pyttn import
@@ -195,6 +193,7 @@ __all__: list[str] = [
     "get_blas_num_threads",
     "set_internal_dispatch_num_threads",
     "get_internal_dispatch_num_threads",
+    "get_openmp_num_threads",
     "set_logging_level",
     "set_logger",
     "get_logger",
@@ -245,8 +244,6 @@ __all__: list[str] = [
     "ttn_to_sop_options",
     "ttn_to_sop_report",
     "combine",
-    "compress_ttno",
-    "ttno_compress_report",
     "to_dense_ttno",
     "to_sparse_ttno",
     "ms_combine",
@@ -303,7 +300,6 @@ __all__: list[str] = [
     "set_dims",
     "generate_spanning_tree",
     "generate_hierarchical_clustering_tree",
-    "generate_spectral_tree",
     "convert_nx_to_subtree",
     "convert_nx_to_tree",
     "ttn",
@@ -360,8 +356,8 @@ __all__ += [name for name in _addons.installed() if name not in __all__]
 def __getattr__(name: str):
     """Resolve the add-on subpackages lazily on first attribute access.
 
-    ``pyttn.circuit`` and ``pyttn.molecule`` are optional and comparatively
-    heavy, so ``import pyttn`` does not import them; PEP 562 defers them to first
+    ``pyttn.circuit`` is optional and comparatively
+    heavy, so ``import pyttn`` does not import it; PEP 562 defers it to first
     use.  An absent add-on raises :class:`ModuleNotFoundError` naming the
     distribution and how to obtain it, rather than a bare AttributeError.
     """

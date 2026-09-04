@@ -24,7 +24,7 @@
 #include "../../core/matrix_element_buffer.hpp"
 #include "../../core/single_particle_operator.hpp"
 #include "../../core/mean_field_operator.hpp"
-#include "../../ttn/multiset_action_selection.hpp"
+#include "../../ttn/multiset_helpers/multiset_action_selection.hpp"
 
 #include "sop_environment_traits.hpp"
 

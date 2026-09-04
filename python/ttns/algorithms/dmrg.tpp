@@ -135,12 +135,6 @@ void init_dmrg_adaptive(py::module &m, const std::string &label)
     init_dmrg_adaptive_generic<T, ttn_class, backend, _adaptive_one_site_dmrg>(m, label);
 }
 
-template <typename T, template <typename, typename> class ttn_class, typename backend>
-void init_dmrg_adaptive_diagonal(py::module &m, const std::string &label)
-{
-    using namespace ttns;
-    init_dmrg_adaptive_generic<T, ttn_class, backend, _adaptive_one_site_dmrg_diagonal>(m, label);
-}
 
 #endif
 

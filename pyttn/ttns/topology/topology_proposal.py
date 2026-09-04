@@ -22,7 +22,7 @@ from .spanning_tree import generate_spanning_tree
 
 
 def connected_components(W: np.ndarray) -> List[List[int]]:
-    """Return the connected components of a weight matrix (nonzero entries treated as edges), as lists of node indices, ordered by their smallest member.
+    """Return the connected components of a weight matrix as lists of node indices, ordered by their smallest term.
 
     :param W: Symmetric weight matrix
     :type W: np.ndarray
@@ -54,8 +54,6 @@ def connected_components(W: np.ndarray) -> List[List[int]]:
 def bridge_disconnected_components(W: np.ndarray, components: List[List[int]], bridge_weight: Optional[float] = None) -> np.ndarray:
     """Connect disconnected components of a weight matrix. 
     
-    Adds weak bridge edges between connected components so that a single spanning tree can be built.
-
     :param W: Symmetric weight matrix
     :type W: np.ndarray
     :param components: Connected components of ``W``.
@@ -91,16 +89,11 @@ def build_topology_tree(weights: np.ndarray, labels: List[str], tree_generator: 
     :rtype: TopoTree
     """
     if len(labels) == 1:
-        # a single node has no edges to build a spanning tree from;
-        # convert_nx_to_tree returns an empty tree in this case, so we construct
-        # the trivial one-leaf tree directly instead.
         return TopoTree(ntree("0"), list(labels))
 
     nx_tree, root_ind = tree_generator(weights, **tree_kwargs)
     tree, leaf_indices = convert_nx_to_tree(nx_tree, root_ind)
 
-    # leaf_indices[original_index] = position in dfs leaf order; invert it so that we can
-    # relabel the dfs-ordered leaves with their original node labels.
     dfs_original_index = [0] * len(leaf_indices)
     for original_index, position in enumerate(leaf_indices):
         dfs_original_index[position] = original_index
@@ -121,11 +114,6 @@ def _fill_backbone_children(dest_node, skeleton_node, subtree_root_iter) -> None
 
 def join_disconnected_components(components: List[List[int]], weights: np.ndarray, labels: List[str], tree_generator: Callable, degree: int = 1, **tree_kwargs) -> TopoTree:
     """Build a topology for a disconnected interaction graph.
-
-    Constructs an independent subtree for each connected component and joins the
-    resulting subtrees with a balanced ``degree``-ary backbone. This preserves the
-    internal structure of each component without introducing artificial
-    cross-component edges.
 
     :param components: The connected components of ``weights``
     :type components: list[list[int]]
@@ -152,9 +140,6 @@ def join_disconnected_components(components: List[List[int]], weights: np.ndarra
 
     n = len(subtrees)
 
-    # the backbone's own bond dimensions are meaningless placeholders (chi=1) -
-    # every node's real value is proposed later from the fully-assembled tree
-    # (see MethodBuilder.build), exactly like a bath's attachment placeholder.
     if degree == 1:
         skeleton = ntreeBuilder.mps_tree([1] * n, 1)
     else:
@@ -171,8 +156,6 @@ def join_disconnected_components(components: List[List[int]], weights: np.ndarra
 def propose_topology_from_graph(graph: InteractionGraph, tree_generator: Callable = generate_spanning_tree, disconnected_strategy: str = "join", degree: int = 1, bridge_weight: Optional[float] = None, **tree_kwargs) -> TopoTree:
     """Build a topology tree from an interaction graph.
 
-    If the graph is disconnected, components are either connected with weak bridge edges (``"weak_link"``) or converted into independent subtrees and joined by a ``degree``-ary backbone (``"join"``).
-
     :param graph: Interaction Graph
     :type graph: InteractionGraph
     :param tree_generator: Function used to construct a tree from a weight matrix.
@@ -181,9 +164,7 @@ def propose_topology_from_graph(graph: InteractionGraph, tree_generator: Callabl
     :type disconnected_strategy: {"weak_link", "join"}, optional
     :param degree: Backbone degree used when ``disconnected_strategy="join"``
     :type degree: int, optional
-    :param bridge_weight: Edge weight used to bridge components when
-        ``disconnected_strategy="weak_link"``, defaults to a small fraction of the
-        smallest existing edge weight (or 1.0 if there are none)
+    :param bridge_weight: Edge weight used to bridge components when using weak link strategy
     :type bridge_weight: float, optional
     :param `**tree_kwargs`: Additional keyword arguments forwarded to ``tree_generator``
     :return: A labelled topology tree covering every node of ``graph``
@@ -211,14 +192,7 @@ def propose_topology_from_graph(graph: InteractionGraph, tree_generator: Callabl
 
 
 def _insert_leaf_bond_nodes(tree: ntree) -> None:
-    """Give every leaf its own dedicated (truncatable) bond node to its parent.
-
-    Without this, a leaf attached directly to a hub shared with siblings (e.g.
-    a literal star interaction graph) has no node of its own whose value can
-    be proposed independently of its full local dimension - see
-    :meth:`TopoTree.insert_subtree`'s leaf-promotion branch for the same
-    "push the old value into a fresh child" pattern.
-    """
+    """Give every leaf its own dedicated bond node to its parent."""
     if tree.nleaves() <= 1:
         return
     for path in tree.leaf_indices():

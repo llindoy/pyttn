@@ -21,8 +21,6 @@ from .interaction_graph import InteractionGraph
 def compute_tree_cut_metrics(tree : ntree, M: np.ndarray, local_dims: list[int]):
     """Compute cut metrics for every node in an ntree.
 
-    The cut associated with a node corresponds to the partition induced by removing the edge connecting the node to its parent.  The returned metrics are indexed by the ntree path of each node.
-
     :param tree: The ntree object
     :type tree: ntree
     :param M: Dense interaction matrix
@@ -44,7 +42,6 @@ def compute_tree_cut_metrics(tree : ntree, M: np.ndarray, local_dims: list[int])
 
     metrics = {}
     for node in tree.dfs():
-        # Physical modes contained in subtree
         sites = np.array(sorted(node.at(ind).value for ind in node.leaf_indices()),dtype=int,)
         nleaves = len(sites)
         subtree_log2_lhd = float(np.sum(np.log2(np.asarray(local_dims)[sites])))
@@ -134,12 +131,7 @@ def propose_bond_dimensions(metrics: dict, min_chi: int = 8, max_chi: int = 64):
 
 
 def bond_dimension_inputs(topology: TopoTree, sysinfo: SystemInfo, graph: InteractionGraph) -> Tuple[np.ndarray, List[int]]:
-    """Build inputs for :func:`compute_tree_cut_metrics` from a topology tree.
-
-    Returns the interaction matrix and local Hilbert-space dimensions indexed by
-    the current leaves of ``topology``. Composite-mode leaves use dimensions and
-    interaction weights from ``sysinfo`` and ``graph``; all other leaves are
-    assigned dimension 1 and zero interaction weight.
+    """Build inputs for cut metrics from a topology tree.
 
     :param topology: The topology tree to build cut-metric inputs for
     :type topology: TopoTree

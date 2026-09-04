@@ -28,7 +28,7 @@ What these tests pin:
 * ``gpu_threshold = 0`` is not merely equivalent to the old behaviour, it never
   touches the registry at all (``residency_host_state_count()`` is unmoved by a
   whole run), which is what makes it bit-for-bit the pre-residency path.  The
-  golden-data comparison of that claim lives in ``test_hetero_golden.py``.
+  golden-data comparison of that claim lives in ``test_heterogeneous_golden.py``.
 * Running every node on the host reproduces the pure-device run - energies,
   populations and, for the adaptive cases, the whole ``max_bond`` trajectory.
 * A threshold in the middle of the node-size distribution, so that nodes sit on
@@ -40,6 +40,12 @@ What these tests pin:
   node to the device.
 * The multi-stream case, where a device to host copy issued on one stream has
   to be ordered after a kernel that ran on another.
+* Both sweep families on both state types: the one-site and energy-variance
+  adaptive DMRG as well as tdvp, for ``ttn`` and ``ms_ttn``, all-host and mixed.
+* What runs AFTER a heterogeneous sweep on the state it placed - matrix
+  elements and the ttnExpression engines (exact, zipup, cbc, als) - is correct
+  and agrees with the pure-device sequence, even though those paths open no
+  side_scope of their own and run under the registry's unscoped operand rules.
 """
 
 import gc
@@ -61,13 +67,14 @@ from backend_utils import max_bond as _ttn_max_bond  # noqa: E402
 from backend_utils import requires_cuda  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from hetero_golden import (  # noqa: E402
+from heterogeneous_golden import (  # noqa: E402
     _boson_chain,
     _holstein_ring,
     _ms_deterministic_state,
     _seeded_ttn,
     _site_observables,
     _tfim,
+    _tfim_time_dependent,
     node_element_counts,
 )
 
@@ -86,7 +93,7 @@ ALL_HOST = 2**62
 #: Agreement demanded between two placements of the same run.  The arithmetic
 #: is genuinely different (host LAPACK/BLAS against cuBLAS/cuSOLVER), so this
 #: is a numerical-agreement bound, not a bit-identity one; bit identity is only
-#: claimed for gpu_threshold = 0, and is checked in test_hetero_golden.py.
+#: claimed for gpu_threshold = 0, and is checked in test_heterogeneous_golden.py.
 TOL = 1e-10
 
 #: The population traces of the ADAPTIVE cases are held to a looser bound.
@@ -94,7 +101,7 @@ TOL = 1e-10
 #: its steps and feeds the result into the expansion, so the two placements
 #: separate slowly even when they make identical expansion decisions: measured
 #: at 2.1e-10 for ttn_tdvp_adaptive over the five steps below.  1e-8 is the same
-#: bound hetero_golden's own cpu-vs-cuda sanity check uses.  The energy trace and
+#: bound heterogeneous_golden's own cpu-vs-cuda sanity check uses.  The energy trace and
 #: the whole max_bond trajectory are still held to TOL / to equality for every
 #: case, which is what would catch a genuinely misplaced operation.
 ADAPTIVE_POP_TOL = 1e-8
@@ -174,6 +181,58 @@ def _case_ms_ttn_tdvp_adaptive(configure=None, nstep=5):
     return _run(A, op, None, sweep, nstep, lambda a: int(a.maximum_bond_dimension()))
 
 
+def _case_ttn_dmrg_adaptive(configure=None, nstep=5):
+    # the adaptive tdvp case's system and tree, driven by the energy-variance
+    # DMRG instead: a different local update (eigensolve, not exponential) and
+    # a different expansion trigger, on the same placement machinery
+    N, dim = 6, 3
+    chi0, chi = 4, 16
+    topo = ntreeBuilder.mlmctdh_tree([dim] * N, 2, chi0)
+    capacity = ntreeBuilder.mlmctdh_tree([dim] * N, 2, chi)
+    A = _seeded_ttn(topo, "cuda", capacity=capacity, seed=5)
+    sysinf, H = _boson_chain(N, dim=dim)
+    h = sop_operator(H, A, sysinf)
+    obs = _site_observables(A, sysinf, N, "n", [0, N // 2, N - 1])
+    sweep = dmrg(A, h, expansion="subspace", krylov_dim=8, subspace_krylov_dim=6, subspace_neigs=3)
+    sweep.spawning_threshold = 1e-6
+    sweep.minimum_unoccupied = 0
+    if configure is not None:
+        configure(sweep)
+    return _run(A, h, obs, sweep, nstep, _ttn_max_bond)
+
+
+def _case_ms_ttn_dmrg_adaptive(configure=None, nstep=5):
+    nset, nbose = 3, 3
+    chi0, chi = 2, 8
+    modes, H = _holstein_ring(nset, nbose)
+    topo = ntreeBuilder.mlmctdh_tree([nbose] * nset, 2, chi0)
+    capacity = ntreeBuilder.mlmctdh_tree([nbose] * nset, 2, chi)
+    A = _ms_deterministic_state(nset, nbose, topo, "cuda", capacity=capacity)
+    op = ms_sop_operator(H, A, modes)
+    sweep = dmrg(A, op, expansion="subspace", krylov_dim=8, subspace_krylov_dim=6, subspace_neigs=3)
+    sweep.spawning_threshold = 1e-8
+    sweep.minimum_unoccupied = 0
+    if configure is not None:
+        configure(sweep)
+    return _run(A, op, None, sweep, nstep, lambda a: int(a.maximum_bond_dimension()))
+
+
+def _case_ttn_tdvp_time_dependent(configure=None, nstep=8):
+    N, chi = 10, 8
+    topo = ntreeBuilder.mps_tree([2] * N, chi)
+    A = _seeded_ttn(topo, "cuda", seed=999)
+    sysinf, H = _tfim_time_dependent(N)
+    h = sop_operator(H, A, sysinf)
+    obs = _site_observables(A, sysinf, N, "sz", [0, N // 2, N - 1])
+    sweep = tdvp(A, h, krylov_dim=8)
+    sweep.dt = 0.05
+    sweep.coefficient = -1.0j
+    sweep.freeze_saturated_nodes = True
+    if configure is not None:
+        configure(sweep)
+    return _run(A, h, obs, sweep, nstep, _ttn_max_bond)
+
+
 def _run(A, op, obs, sweep, nstep, bond_of):
     """Step the algorithm, recording the trace the comparisons are made on."""
     mel = matrix_element(A, nbuffers=1)
@@ -193,10 +252,56 @@ def _run(A, op, obs, sweep, nstep, bond_of):
 
 _CASES = {
     "ttn_dmrg": _case_ttn_dmrg,
+    "ttn_dmrg_adaptive": _case_ttn_dmrg_adaptive,
     "ttn_tdvp_adaptive": _case_ttn_tdvp_adaptive,
+    "ttn_tdvp_time_dependent": _case_ttn_tdvp_time_dependent,
     "ms_ttn_dmrg": _case_ms_ttn_dmrg,
+    "ms_ttn_dmrg_adaptive": _case_ms_ttn_dmrg_adaptive,
     "ms_ttn_tdvp_adaptive": _case_ms_ttn_tdvp_adaptive,
 }
+
+#: For the mixed-threshold tests: how to build a BLAS probe of each adaptive
+#: case's initial state, so that its node sizes can be measured without touching
+#: the state the run itself uses (see test_mixed_threshold_matches_pure_cuda),
+#: and the number of set tensors the policy sums per node.
+_ADAPTIVE_PROBES = {
+    "ttn_dmrg_adaptive": (
+        lambda: _seeded_ttn(
+            ntreeBuilder.mlmctdh_tree([3] * 6, 2, 4), "blas", capacity=ntreeBuilder.mlmctdh_tree([3] * 6, 2, 16), seed=5
+        ),
+        1,
+    ),
+    "ms_ttn_dmrg_adaptive": (
+        lambda: _ms_deterministic_state(
+            3, 3, ntreeBuilder.mlmctdh_tree([3] * 3, 2, 2), "blas", capacity=ntreeBuilder.mlmctdh_tree([3] * 3, 2, 8)
+        ),
+        3,
+    ),
+    "ms_ttn_tdvp_adaptive": (
+        lambda: _ms_deterministic_state(
+            3, 3, ntreeBuilder.mlmctdh_tree([3] * 3, 2, 2), "blas", capacity=ntreeBuilder.mlmctdh_tree([3] * 3, 2, 8)
+        ),
+        3,
+    ),
+}
+
+
+def _straddling_threshold(case_name):
+    """A (gpu_threshold, gpu_return_threshold, nnodes) triple for an adaptive
+    case such that its smallest nodes start on the host and every other node on
+    the device.  The policy sums a multiset node's sets, so the per-set counts
+    node_element_counts returns are summed the same way here."""
+    probe, nset = _ADAPTIVE_PROBES[case_name]
+    per_set = node_element_counts(probe())
+    assert len(per_set) % nset == 0
+    sizes = sorted(sum(per_set[i : i + nset]) for i in range(0, len(per_set), nset))
+    threshold = int(min(n for n in sizes if n > sizes[0]))
+    assert sizes[0] < threshold <= sizes[-1], f"{case_name}: the nodes do not straddle {threshold}: {sizes}"
+    # the return threshold must sit strictly above the smallest nodes, or they
+    # land in the hysteresis band and are left on the device - a pure device
+    # run that would agree with the reference trivially
+    ret = min(threshold, max(sizes[0] + 1, threshold // 2))
+    return threshold, ret, len(sizes)
 
 
 def _set_threshold(value, ret=None):
@@ -239,7 +344,7 @@ def test_default_thresholds_and_setter_rules():
 
     # the C++ defaults.  Heterogeneous placement is opt in, so a fresh object
     # is device only; the golden data depends on that not having changed
-    # silently (test_hetero_golden.py asks for 0 explicitly for that reason)
+    # silently (test_heterogeneous_golden.py asks for 0 explicitly for that reason)
     assert sweep.gpu_threshold == 0
     assert sweep.gpu_return_threshold == 2**14
     assert sweep.gpu_only()
@@ -427,6 +532,77 @@ def test_mixed_threshold_matches_pure_cuda():
           f"syncs={stats['n_syncs']} device_nodes={mixed['device_nodes']} boundary_edges={mixed['boundary_edges']}")
 
 
+@requires_cuda
+@pytest.mark.parametrize("case_name", ["ttn_dmrg_adaptive", "ms_ttn_dmrg_adaptive", "ms_ttn_tdvp_adaptive"])
+def test_mixed_threshold_adaptive_matches_pure_cuda(case_name):
+    """As test_mixed_threshold_matches_pure_cuda, for the other adaptive
+    engines: the energy-variance DMRG (ttn and ms_ttn) and the multiset
+    adaptive tdvp.  The DMRG local update is an eigensolve rather than an
+    exponential and its expansion is triggered from a converging rather than a
+    propagating state, and the multiset engines place a node's sets together
+    and evaluate the cross-set variance metric - all on the same side_scope
+    machinery, which is what is being checked here."""
+    threshold, ret, nnodes = _straddling_threshold(case_name)
+    case = _CASES[case_name]
+
+    cuda = _residency_module()
+    device = case(configure=_set_threshold(0))
+    cuda.residency_reset_stats()
+    mixed = case(configure=_set_threshold(threshold, ret=ret))
+    stats = cuda.residency_stats()
+
+    _assert_traces_agree(device, mixed, f"{case_name}: mixed threshold {threshold} vs pure cuda", pop_tol=ADAPTIVE_POP_TOL)
+
+    summary = (f"{case_name} mixed threshold {threshold}/{ret}: h2d={stats['bytes_h2d']} d2h={stats['bytes_d2h']} "
+               f"syncs={stats['n_syncs']} scratch_crossings={stats['scratch_crossings']} "
+               f"device_nodes={mixed['device_nodes']}/{nnodes} boundary_edges={mixed['boundary_edges']}")
+    print(summary)
+    assert stats["bytes_h2d"] > 0, f"a mixed placement moved nothing to the device: {summary}"
+    assert stats["bytes_d2h"] > 0, f"a mixed placement moved nothing to the host: {summary}"
+    assert max(mixed["boundary_edges"]) > 0, f"a mixed placement produced no host/device boundary: {summary}"
+    assert max(mixed["device_nodes"]) > 0, f"a mixed placement left no node on the device: {summary}"
+    assert min(mixed["device_nodes"]) < nnodes, f"a mixed placement left no node on the host: {summary}"
+
+
+@requires_cuda
+def test_time_dependent_mixed_threshold_matches_pure_cuda():
+    """As test_mixed_threshold_matches_pure_cuda, but for a genuinely
+    time-dependent Hamiltonian coefficient (see _tfim_time_dependent): the
+    engine re-evaluates h.update(...) on every step, which is a different
+    code path from the static-coefficient cases above and needs its own
+    check that a split placement does not disturb it."""
+    # the node sizes of an N=10, chi=8 mps tree: 2*8*8=128 for every interior
+    # node, 2*8=16 at the two ends - measured on a throwaway state built
+    # exactly like the one the run will use (see test_mixed_threshold_matches_
+    # pure_cuda for why this is done on a separate blas probe)
+    N, chi = 10, 8
+    topo = ntreeBuilder.mps_tree([2] * N, chi)
+    probe = _seeded_ttn(topo, "blas", seed=999)
+    sizes = sorted(node_element_counts(probe))
+    del probe
+
+    # the ends (16) sit below gpu_return_threshold and start on the host; the
+    # interior (128) sits at or above gpu_threshold and starts on the device
+    threshold, ret = 100, 50
+    assert sizes[0] < ret < threshold <= sizes[-1], f"the case's nodes do not straddle {ret}/{threshold}: {sizes}"
+
+    cuda = _residency_module()
+    device = _case_ttn_tdvp_time_dependent(configure=_set_threshold(0))
+    cuda.residency_reset_stats()
+    mixed = _case_ttn_tdvp_time_dependent(configure=_set_threshold(threshold, ret=ret))
+    stats = cuda.residency_stats()
+
+    _assert_traces_agree(device, mixed, f"time-dependent mixed threshold {threshold} vs pure cuda")
+
+    assert stats["bytes_h2d"] > 0, "a mixed placement moved nothing to the device"
+    assert stats["bytes_d2h"] > 0, "a mixed placement moved nothing to the host"
+    assert max(mixed["boundary_edges"]) > 0, "a mixed placement produced no host/device boundary"
+    assert max(mixed["device_nodes"]) > 0, "a mixed placement left no node on the device"
+    assert min(mixed["device_nodes"]) < len(sizes), "a mixed placement left no node on the host"
+    print(f"time-dependent mixed threshold {threshold}/{ret}: h2d={stats['bytes_h2d']} d2h={stats['bytes_d2h']} "
+          f"syncs={stats['n_syncs']} device_nodes={mixed['device_nodes']} boundary_edges={mixed['boundary_edges']}")
+
+
 # ---------------------------------------------------------------------------
 # 4. a preference must survive the reallocation an expansion performs
 # ---------------------------------------------------------------------------
@@ -493,7 +669,7 @@ _STREAM_SCRIPT = textwrap.dedent(
 
     sys.path.insert(0, os.path.dirname(testdir))
     sys.path.insert(0, testdir)
-    from hetero_golden import _seeded_ttn, _tfim, _site_observables
+    from heterogeneous_golden import _seeded_ttn, _tfim, _site_observables
     from pyttn import matrix_element, ntreeBuilder, sop_operator, tdvp
 
     N, chi = 8, 8
@@ -550,3 +726,188 @@ def test_multiple_streams_match_single_stream():
         assert a.shape == b.shape, f"{key}: different shapes between 1 and 4 streams"
         dev = float(np.max(np.abs(a - b))) if a.size else 0.0
         assert dev < TOL, f"{key}: max|1 stream - 4 streams| = {dev:.3e} exceeds {TOL:.0e}"
+
+
+# ---------------------------------------------------------------------------
+# 6. evaluation OUTSIDE a sweep, on a state a heterogeneous sweep has placed
+# ---------------------------------------------------------------------------
+#
+# A node's allocation keeps the preference the sweep gave it after the sweep
+# returns, so anything that then touches the state - matrix_element, the
+# ttnExpression engines (exact / zipup / cbc) - runs against host-preferred
+# allocations under the registry's UNSCOPED operand rules: nothing opens a
+# side_scope, and each operation lands wherever choose() sends it.  That is not
+# the one-side-per-node-update model the sweeps use (giving those engines their
+# own policy is the P5 follow-on); what is pinned here is only that it is
+# CORRECT, and its transfer cost is reported rather than bounded.
+#
+# The als engine IS a sweep, and the expression forwards its own
+# gpu_threshold / gpu_return_threshold to it: given the same band as the
+# preceding sweep, every node update is host scoped and the fit must make no
+# scratch crossing at all, exactly like the sweep before it.
+
+
+def _expression_modes():
+    import pyttn.ttnpp as tp
+
+    m = tp.eval_mode
+    # nbond is lossless and tol 0 throughout, so every mode reproduces the exact
+    # result and the placements can be compared tightly
+    return [("exact", m.exact), ("zipup", m.zipup), ("cbc", m.cbc), ("als", m.als)]
+
+
+def _configure_expression(expr, mode, threshold):
+    import pyttn.ttnpp as tp
+
+    expr.mode = mode
+    expr.nbond = 1000
+    expr.tol = 0.0
+    if mode == tp.eval_mode.als:
+        # the warm start is evaluated separately (see _evaluate_expression) so
+        # the fit itself is the only thing the als counters see
+        expr.als_guess = tp.eval_mode.none
+        expr.nsweeps = 2
+        # the als sweep takes the band the preceding sweep used (0 = device
+        # only), so the fit is placed the same way as the state it fits
+        expr.gpu_threshold = threshold
+        if threshold:
+            expr.gpu_return_threshold = threshold
+
+
+def _evaluate_expression(build, mode, threshold, cuda):
+    """Evaluate the expression `build()` in `mode` and return the result with
+    the registry counters accumulated by the evaluation alone.  For als the
+    zipup warm start is produced by its own (unscoped, P5) evaluation first
+    and handed to the fit as the trial, so the counters cover only the sweep."""
+    import pyttn.ttnpp as tp
+
+    if mode == tp.eval_mode.als:
+        guess = build()
+        _configure_expression(guess, tp.eval_mode.zipup, threshold)
+        C = guess.evaluate()
+        expr = build()
+        _configure_expression(expr, mode, threshold)
+        cuda.residency_reset_stats()
+        expr.evaluate(C)
+    else:
+        expr = build()
+        _configure_expression(expr, mode, threshold)
+        cuda.residency_reset_stats()
+        C = expr.evaluate()
+    return C, cuda.residency_stats()
+
+
+def _ttn_expressions_after_sweep(threshold, nstep=3):
+    """DMRG-sweep a ttn under `threshold`, then evaluate h*A + c*A in every
+    mode and measure each result against A, itself and h.  Returns the
+    per-mode measurements plus the registry's counters over the evaluations."""
+    import pyttn.ttnpp as tp
+
+    cuda = _residency_module()
+    N, chi = 8, 8
+    topo = ntreeBuilder.mps_tree([2] * N, chi)
+    A = _seeded_ttn(topo, "cuda", seed=3)
+    sysinf, H = _tfim(N)
+    h = sop_operator(H, A, sysinf)
+    sweep = dmrg(A, h, krylov_dim=8)
+    _set_threshold(threshold, ret=threshold if threshold else None)(sweep)
+    for _ in range(nstep):
+        sweep.step(A, h)
+
+    c = 0.3 - 0.2j
+    mel = matrix_element(A, nbuffers=1)
+    # the value every mode has to reproduce, from matrix_element alone
+    reference = complex(mel(h, A, A)) + c * complex(mel(A, A))
+
+    def build():
+        expr = tp.cuda.ttnExpression_complex()
+        expr += tp.cuda.sop_ttn_contraction_complex(h, A)
+        expr += tp.cuda.ttn_scal_op_complex(A, c)
+        return expr
+
+    out = {"reference": reference, "modes": {}, "stats": {}, "mel_stats": {}}
+    for name, mode in _expression_modes():
+        C, out["stats"][name] = _evaluate_expression(build, mode, threshold, cuda)
+        cuda.residency_reset_stats()
+        out["modes"][name] = [complex(mel(A, C)), complex(mel(C, C)), complex(mel(h, C))]
+        out["mel_stats"][name] = cuda.residency_stats()
+    return out
+
+
+def _ms_ttn_expressions_after_sweep(threshold, nstep=3):
+    """The multiset counterpart: op*A + c*A through msttnExpression after a
+    multiset DMRG sweep placed A."""
+    import pyttn.ttnpp as tp
+
+    cuda = _residency_module()
+    nset, nbose, chi = 3, 3, 4
+    modes, H = _holstein_ring(nset, nbose)
+    topo = ntreeBuilder.mps_tree([nbose] * nset, chi)
+    A = _ms_deterministic_state(nset, nbose, topo, "cuda")
+    op = ms_sop_operator(H, A, modes)
+    sweep = dmrg(A, op, krylov_dim=8)
+    _set_threshold(threshold, ret=threshold if threshold else None)(sweep)
+    for _ in range(nstep):
+        sweep.step(A, op)
+
+    c = 0.3 - 0.2j
+    mel = matrix_element(A, nbuffers=1)
+    reference = complex(mel(op, A, A)) + c * complex(mel(A, A))
+
+    def build():
+        expr = tp.cuda.msttnExpression_complex()
+        expr += tp.cuda.ms_sop_ttn_contraction_term_complex(op, A)
+        expr += tp.cuda.ms_ttn_scal_op_complex(A, c)
+        return expr
+
+    out = {"reference": reference, "modes": {}, "stats": {}, "mel_stats": {}}
+    for name, mode in _expression_modes():
+        C, out["stats"][name] = _evaluate_expression(build, mode, threshold, cuda)
+        cuda.residency_reset_stats()
+        out["modes"][name] = [complex(mel(A, C)), complex(mel(C, C)), complex(mel(op, C))]
+        out["mel_stats"][name] = cuda.residency_stats()
+    return out
+
+
+_EXPRESSION_RUNS = {"ttn": _ttn_expressions_after_sweep, "ms_ttn": _ms_ttn_expressions_after_sweep}
+
+#: The ALS fit is iterative, and its warm start and sweeps see the two
+#: placements' rounding differences a few more times than the direct modes do.
+ALS_TOL = 1e-8
+
+
+@requires_cuda
+@pytest.mark.parametrize("kind", sorted(_EXPRESSION_RUNS))
+def test_expressions_after_host_sweep_match_pure_cuda(kind):
+    run = _EXPRESSION_RUNS[kind]
+    cuda = _residency_module()
+
+    gc.collect()
+    before = cuda.residency_host_state_count()
+    device = run(0)
+    # the threshold-0 sequence - sweep, matrix elements, all four engines - is
+    # a pure device run and keeps the registry untouched
+    assert cuda.residency_host_state_count() == before, f"{kind}: a gpu_threshold = 0 sequence created host residency state"
+    host = run(ALL_HOST)
+
+    for name, _ in _expression_modes():
+        d = np.asarray(device["modes"][name])
+        p = np.asarray(host["modes"][name])
+        tol = ALS_TOL if name == "als" else TOL
+        # each engine is right on both placements, measured against the
+        # matrix_element reference for <A|hA + cA>
+        assert abs(d[0] - device["reference"]) < 1e-8, f"{kind}/{name} pure cuda: {d[0]} vs {device['reference']}"
+        assert abs(p[0] - host["reference"]) < 1e-8, f"{kind}/{name} host-placed: {p[0]} vs {host['reference']}"
+        # and the two placements agree on everything measured
+        dev = float(np.max(np.abs(d - p)))
+        assert dev < tol, f"{kind}/{name}: host-placed vs pure cuda differ by {dev:.3e} (> {tol:.0e})"
+        s, m = host["stats"][name], host["mel_stats"][name]
+        # the evaluation's own counters, then the (unscoped, P5) matrix
+        # elements taken on its result
+        print(f"{kind}/{name} after an all-host sweep: h2d={s['bytes_h2d']} d2h={s['bytes_d2h']} "
+              f"syncs={s['n_syncs']} scratch_crossings={s['scratch_crossings']} | matrix_element: "
+              f"h2d={m['bytes_h2d']} d2h={m['bytes_d2h']} scratch_crossings={m['scratch_crossings']}")
+        if name == "als":
+            # the fit ran under the same all-host band as the sweep: every node
+            # update host scoped, so no scratch buffer ever changed side
+            assert s["scratch_crossings"] == 0, f"{kind}/als: {s['scratch_crossings']} scratch crossings in an all-host als fit"

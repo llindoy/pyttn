@@ -26,7 +26,7 @@
 #include "observable_node.hpp"
 #include "multiset_sop_env_node.hpp"
 #include "kronecker_product_operator_helper.hpp"
-#include "../ttn/multiset_action_selection.hpp"
+#include "../ttn/multiset_helpers/multiset_action_selection.hpp"
 #include <common/work_dispatcher.hpp>
 
 namespace ttns

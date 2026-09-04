@@ -16,14 +16,7 @@ from pyttn.ttnpp import primitive_mode_data, mode_data, system_modes
 CompositeInput = Union[primitive_mode_data, Dict[str, primitive_mode_data]]
 
 class SystemInfo:
-    """A container for defining composite and primitive mode structure.
-
-    This class stores a mapping from composite mode labels to collections of
-    primitive modes. It supports flexible input formats and performs automatic
-    normalisation into a consistent internal representation.
-
-    Composite modes may be defined incrementally using dictionary-style access.
-    """
+    """A container for defining composite and primitive mode structure."""
 
     def __init__(self, initial : Optional[Dict[str, CompositeInput]] = None):
         """Initialise the labelled system.
@@ -33,9 +26,6 @@ class SystemInfo:
         """
 
         self._data: Dict[str, Dict[str, primitive_mode_data]] = {}
-        # set when this SystemInfo is the result of extract_mode(): (label, primitive-dict) of
-        # the composite mode that was pulled out to become a multiset "set" index. None for an
-        # ordinary (non-promoted) SystemInfo.
         self.set_mode_info: Optional[Tuple[str, Dict[str, primitive_mode_data]]] = None
         if initial is not None:
             for k, v in initial.items():
@@ -51,11 +41,9 @@ class SystemInfo:
         :type value: CompositeInput
         """
 
-        # single primitive
         if isinstance(value, primitive_mode_data):
             self._data[key] = {f"{key}": value}
 
-        # explicit dict
         elif isinstance(value, dict):
             normalised = {}
             for p_label, p_mode in value.items():
@@ -113,11 +101,6 @@ class SystemInfo:
     def as_dict(self) -> Dict[str, Dict[str, primitive_mode_data]]:
         """Return a copy of the internal representation.
 
-        The returned structure is:
-
-            {composite_label:
-                {primitive_label: primitive_mode_data}}
-
         :return: Normalised mapping
         :rtype: dict
         """
@@ -142,14 +125,9 @@ class SystemInfo:
         return sum(len(v) for v in self._data.values())
     
     def fermionic_primitive_labels(self, composites: Optional[List[str]] = None) -> List[str]:
-        """Return every primitive label whose mode is fermionic, across the given
-        composites (or every composite, if omitted). Useful for assembling the
-        ``parity_labels`` argument of :func:`~.super_operator.build_global_parity`/
-        :meth:`~.super_operator.SuperOp.right` - that operator needs the *full, global*
-        list of fermionic primitives in the problem, not just the ones a particular
-        operator happens to touch.
+        """Return the label of all primitive fermionic modes
 
-        :param composites: Which composites to search (Default: all composites)
+        :param composites: Which composites to search 
         :type composites: Optional[List[str]]
         :return: Fermionic primitive labels
         :rtype: List[str]
@@ -159,12 +137,10 @@ class SystemInfo:
 
 
     def lhd(self, composite: str) -> int:
-        """
-        Return the local Hilbert space dimension of a composite mode.
+        """Return the local Hilbert space dimension of a composite mode.
 
         :param composite: Composite mode label
         :type composite: str
-
         :returns: Local Hilbert space dimension
         :rtype: int
         """
@@ -177,12 +153,10 @@ class SystemInfo:
         return d
 
     def local_dim(self, label : str) -> int:
-        """
-        Return a  the local Hilbert space dimension of a composite mode
+        """Return the local Hilbert space dimension of a composite mode
 
         :param label: Composite mode label
         :type label:str
-
         :returns: Local Hilbert space dimension
         :rtype: int
         """
@@ -194,12 +168,10 @@ class SystemInfo:
         return d
 
     def local_dims(self, labels: list[str]) -> list[int]:
-        """
-        Return a list of the local Hilbert space dimension of each composite mode in the order specified in labels
+        """Return a list of the local Hilbert space dimension of each composite mode in the order specified in labels
 
         :param labels: Composite mode labels
         :type labels: list[str]
-
         :returns: Local Hilbert space dimensions
         :rtype: list[int]
         """
@@ -236,7 +208,6 @@ class SystemInfo:
 
         :param primitive_ordering: Ordered list of primitive labels
         :type primitive_ordering: list[str]
-
         :return: system_modes object
         :rtype: system_modes
         """
@@ -258,7 +229,6 @@ class SystemInfo:
 
         :param ordering: Ordered list of composite labels
         :type ordering: list[str]
-
         :return: Dictionary containing system_modes and mappings
         :rtype: dict
         """
@@ -309,12 +279,10 @@ class SystemInfo:
         return { "system_modes": sys, "primitive_labels": primitive_labels, "primitive_label_to_index": primitive_label_to_index, "labels_to_prim_indices": label_to_prim_indices}
     
     def group_modes(self, groups: Dict[str, List[str]]) -> "SystemInfo":
-        """
-        Construct a new SystemInfo by regrouping primitive modes.
+        """Construct a new SystemInfo by regrouping primitive modes.
 
         :param groups: Mapping from new composite labels to lists of primitive labels
         :type groups: dict[str, list[str]]
-
         :return: New SystemInfo with regrouped composite modes
         :rtype: SystemInfo
         """
@@ -361,14 +329,12 @@ class SystemInfo:
         return new_sys
 
     def extract_mode(self, label: str) -> "SystemInfo":
-        """Remove a composite mode, returning a new SystemInfo that records what was removed via its set_mode_info attribute.
+        """Remove a composite mode, returning a new SystemInfo.  Used for building multiset operators.
 
         :param label: Composite label to remove
         :type label: str
-        :returns: A new SystemInfo without ``label``, with ``set_mode_info`` set to
-            ``(label, primitive_dict)`` for the removed mode
+        :returns: A new SystemInfo without ``label``
         :rtype: SystemInfo
-
         :raises ValueError: If ``label`` is not a known composite mode
         """
         if label not in self._data:
@@ -380,17 +346,9 @@ class SystemInfo:
         return new_sys
 
     def liouville_space(self, grouping : str = "paired", suffix : str = "~") -> "SystemInfo":
-        """
-        Construct the Liouville-space doubled system.
+        """Construct the Liouville-space doubled system.
 
-        Each primitive mode ``p`` is duplicated to create a corresponding tilde mode ``p{tilde_suffix}``.
-
-        Supported grouping schemes are:
-
-        - ``"none"``: physical and tilde modes are separate composites
-        - ``"paired"``: physical and tilde modes are grouped together
-
-        :param grouping: Liouville-space grouping scheme
+        :param grouping: Liouville-space grouping scheme ("none" or "paired")
         :type grouping: str
         :param tilde_suffix: Suffix appended to tilde-mode labels
         :type tilde_suffix: str
@@ -401,51 +359,35 @@ class SystemInfo:
         if grouping == "paired":
             for comp_label, prim_dict in self._data.items():
                 new_comp = {}
-                # physical primitives first
                 for p_label, p_mode in prim_dict.items():
                     new_comp[p_label] = p_mode
-                # tilde primitives second
+
                 for p_label, p_mode in prim_dict.items():
                     new_comp[f"{p_label}{suffix}"] = p_mode
                 new_sys[comp_label] = new_comp
             return new_sys
+        
         elif grouping == "none":
             for comp_label, prim_dict in self._data.items():
-                # original composite
                 new_sys[comp_label] = dict(prim_dict)
-                # tilde composite
                 new_sys[f"{comp_label}{suffix}"] = {f"{p_label}{suffix}": p_mode for p_label, p_mode in prim_dict.items()}
             return new_sys
         raise ValueError( f"Unknown grouping '{grouping}'. " "Supported values are 'paired' and 'none'.")
 
 
 def site_label(i : int, N : int, prefix="p") -> str:
-    """
-    Generate a zero-padded primitive label for index i in a system of size N.
-
-    Example:
-        i=3, N=10 : "p3"
-        i=3, N=100 : "p03"
-    """
+    """Generate a zero padded primitive label for index i in a system of size N."""
     width = len(str(N - 1))
     return f"{prefix}{i:0{width}d}"
 
 def site_labels(N: int, prefix="p") -> list[str]:
-    """
-    Generate zero-padded primitive labels.
-
-    Example:
-        N=4 : ["p0","p1","p2","p3"]
-        N=12 : ["p00","p01",...,"p11"]
-    """
+    """Generate zero-padded primitive labels."""
     width = len(str(N - 1))
     return [f"{prefix}{i:0{width}d}" for i in range(N)]
 
 
 def group_consecutive_labels(labels: list[str], K: int, prefix="G"):
-    """
-    Group labels into consecutive chunks of size K.
-    """
+    """Group labels into consecutive chunks of size K."""
     groups = {}
     for idx, i in enumerate(range(0, len(labels), K)):
         groups[f"{prefix}{idx}"] = labels[i:i+K]

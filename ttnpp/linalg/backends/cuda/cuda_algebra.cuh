@@ -307,14 +307,14 @@ public:
             // the answer is reduced to a host bool - so a is offered to
             // choose() as the operand whose preference decides.
             const std::size_t nb = static_cast<std::size_t>(N) * sizeof(T);
-            if (hetero::choose(a, b) == hetero::side::host)
+            if (heterogeneous::choose(a, b) == heterogeneous::side::host)
             {
                 bool res = false;
-                CALL_AND_HANDLE(res = backend_algebra<blas_backend>::is_equal(hetero::hread(a, nb), hetero::hread(b, nb), N), "Host is_equal call failed.");
+                CALL_AND_HANDLE(res = backend_algebra<blas_backend>::is_equal(heterogeneous::hread(a, nb), heterogeneous::hread(b, nb), N), "Host is_equal call failed.");
                 return res;
             }
-            hetero::dread(a, nb);
-            hetero::dread(b, nb);
+            heterogeneous::dread(a, nb);
+            heterogeneous::dread(b, nb);
 
             // Everything here is issued on the current stream: the compare kernel used to be
             // launched on the null stream, which is only correct by accident when the
@@ -353,27 +353,27 @@ public:
             // X: read, span (N-1)*INCX+1.  Y: written, span (N-1)*INCY+1;
             // strided (INCY != 1) means the bytes it steps over stay live, so
             // it is acquired read-modify-write.
-            const std::size_t xb = hetero::span(N, INCX) * sizeof(T);
-            const std::size_t yb = hetero::span(N, INCY) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            const std::size_t xb = heterogeneous::span(N, INCX) * sizeof(T);
+            const std::size_t yb = heterogeneous::span(N, INCY) * sizeof(T);
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(Y, X) == hetero::side::host)
+                if (heterogeneous::choose(Y, X) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hX = hetero::hread(X, xb);
-                    auto *hY = (INCY == 1 ? hetero::hwrite(Y, yb) : hetero::hrmw(Y, yb));
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::vector_scalar_product(N, hetero::hval(A), hX, INCX, hY, INCY), "Host vector_scalar_product call failed.");
+                    const auto *hX = heterogeneous::hread(X, xb);
+                    auto *hY = (INCY == 1 ? heterogeneous::hwrite(Y, yb) : heterogeneous::hrmw(Y, yb));
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::vector_scalar_product(N, heterogeneous::hval(A), hX, INCX, hY, INCY), "Host vector_scalar_product call failed.");
                     return;
                 }
             }
-            hetero::dread(X, xb);
+            heterogeneous::dread(X, xb);
             if (INCY == 1)
             {
-                hetero::dwrite(Y, yb);
+                heterogeneous::dwrite(Y, yb);
             }
             else
             {
-                hetero::drmw(Y, yb);
+                heterogeneous::drmw(Y, yb);
             }
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((N + nthreads - 1) / nthreads);
@@ -387,17 +387,17 @@ public:
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend vector_scalar_product call failed.  The cuda environment has not yet been initialised.");
             // X: read, span (N-1)*INCX+1.  The result is a host scalar, so
             // there is no output allocation and X decides the side.
-            const std::size_t xb = hetero::span(N, INCX) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            const std::size_t xb = heterogeneous::span(N, INCX) * sizeof(T);
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(X) == hetero::side::host)
+                if (heterogeneous::choose(X) == heterogeneous::side::host)
                 {
                     T res;
-                    CALL_AND_HANDLE(res = hetero::dval(backend_algebra<blas_backend>::trace(N, hetero::hread(X, xb), INCX)), "Host trace call failed.");
+                    CALL_AND_HANDLE(res = heterogeneous::dval(backend_algebra<blas_backend>::trace(N, heterogeneous::hread(X, xb), INCX)), "Host trace call failed.");
                     return res;
                 }
             }
-            hetero::dread(X, xb);
+            heterogeneous::dread(X, xb);
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((N + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -426,21 +426,21 @@ public:
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend axpy call failed.  The cuda environment has not yet been initialised.");
             // X: read, span (N-1)*INCX+1.  Y: read+write (Y += A*X), span
             // (N-1)*INCY+1.
-            const std::size_t xb = hetero::span(N, INCX) * sizeof(T);
-            const std::size_t yb = hetero::span(N, INCY) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            const std::size_t xb = heterogeneous::span(N, INCX) * sizeof(T);
+            const std::size_t yb = heterogeneous::span(N, INCY) * sizeof(T);
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(Y, X) == hetero::side::host)
+                if (heterogeneous::choose(Y, X) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hX = hetero::hread(X, xb);
-                    auto *hY = hetero::hrmw(Y, yb);
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::axpy(N, hetero::hval(A), hX, INCX, hY, INCY), "Host axpy call failed.");
+                    const auto *hX = heterogeneous::hread(X, xb);
+                    auto *hY = heterogeneous::hrmw(Y, yb);
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::axpy(N, heterogeneous::hval(A), hX, INCX, hY, INCY), "Host axpy call failed.");
                     return;
                 }
             }
-            hetero::dread(X, xb);
-            hetero::drmw(Y, yb);
+            heterogeneous::dread(X, xb);
+            heterogeneous::drmw(Y, yb);
             CALL_AND_HANDLE(cublas::axpy(hCublas(), N, &A, X, INCX, Y, INCY), "axpy call failed using cuda_backend.");
         }
 
@@ -449,16 +449,16 @@ public:
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend Scal call failed.  The cuda environment has not yet been initialised.");
             // X: read+write (X *= A), span (N-1)*INCX+1.
-            const std::size_t xb = hetero::span(N, INCX) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            const std::size_t xb = heterogeneous::span(N, INCX) * sizeof(T);
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(X) == hetero::side::host)
+                if (heterogeneous::choose(X) == heterogeneous::side::host)
                 {
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::scal(N, hetero::hval(A), hetero::hrmw(X, xb), INCX), "Host scal call failed.");
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::scal(N, heterogeneous::hval(A), heterogeneous::hrmw(X, xb), INCX), "Host scal call failed.");
                     return;
                 }
             }
-            hetero::drmw(X, xb);
+            heterogeneous::drmw(X, xb);
             CALL_AND_HANDLE(cublas::scal(hCublas(), N, &A, X, INCX), "Scal call failed using cuda_backend.");
         }
 
@@ -468,19 +468,19 @@ public:
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend dot call failed.  The cuda environment has not yet been initialised.");
             // X, Y: both read only, spans (N-1)*INC{X,Y}+1; the result is a
             // host scalar, so X is the operand offered to choose() as output.
-            const std::size_t xb = hetero::span(N, INCX) * sizeof(T);
-            const std::size_t yb = hetero::span(N, INCY) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            const std::size_t xb = heterogeneous::span(N, INCX) * sizeof(T);
+            const std::size_t yb = heterogeneous::span(N, INCY) * sizeof(T);
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(X, Y) == hetero::side::host)
+                if (heterogeneous::choose(X, Y) == heterogeneous::side::host)
                 {
                     T res;
-                    CALL_AND_HANDLE(res = hetero::dval(backend_algebra<blas_backend>::dot(conj, N, hetero::hread(X, xb), INCX, hetero::hread(Y, yb), INCY)), "Host dot call failed.");
+                    CALL_AND_HANDLE(res = heterogeneous::dval(backend_algebra<blas_backend>::dot(conj, N, heterogeneous::hread(X, xb), INCX, heterogeneous::hread(Y, yb), INCY)), "Host dot call failed.");
                     return res;
                 }
             }
-            hetero::dread(X, xb);
-            hetero::dread(Y, yb);
+            heterogeneous::dread(X, xb);
+            heterogeneous::dread(Y, yb);
             CALL_AND_HANDLE(return cublas::dot(hCublas(), conj, N, X, INCX, Y, INCY), "Failed to compute dot product using cuda backend.");
         }
 
@@ -500,30 +500,30 @@ public:
             const bool trans_a = (trans == transform_type::t || trans == transform_type::h);
             const std::size_t xlen = (trans_a ? static_cast<std::size_t>(m) : static_cast<std::size_t>(n));
             const std::size_t ylen = (trans_a ? static_cast<std::size_t>(n) : static_cast<std::size_t>(m));
-            const std::size_t xb = hetero::span(xlen, incx) * sizeof(T);
-            const std::size_t yb = hetero::span(ylen, incy) * sizeof(T);
+            const std::size_t xb = heterogeneous::span(xlen, incx) * sizeof(T);
+            const std::size_t yb = heterogeneous::span(ylen, incy) * sizeof(T);
             const bool y_rmw = (beta != T(0)) || (incy != 1);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(y, A, x) == hetero::side::host)
+                if (heterogeneous::choose(y, A, x) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hA = hetero::hread(A, ab);
-                    const auto *hx = hetero::hread(x, xb);
-                    auto *hy = (y_rmw ? hetero::hrmw(y, yb) : hetero::hwrite(y, yb));
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::gemv(hetero::hop(trans), m, n, hetero::hval(alpha), hA, lda, hx, incx, hetero::hval(beta), hy, incy), "Host gemv call failed.");
+                    const auto *hA = heterogeneous::hread(A, ab);
+                    const auto *hx = heterogeneous::hread(x, xb);
+                    auto *hy = (y_rmw ? heterogeneous::hrmw(y, yb) : heterogeneous::hwrite(y, yb));
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::gemv(heterogeneous::hop(trans), m, n, heterogeneous::hval(alpha), hA, lda, hx, incx, heterogeneous::hval(beta), hy, incy), "Host gemv call failed.");
                     return;
                 }
             }
-            hetero::dread(A, ab);
-            hetero::dread(x, xb);
+            heterogeneous::dread(A, ab);
+            heterogeneous::dread(x, xb);
             if (y_rmw)
             {
-                hetero::drmw(y, yb);
+                heterogeneous::drmw(y, yb);
             }
             else
             {
-                hetero::dwrite(y, yb);
+                heterogeneous::dwrite(y, yb);
             }
             CALL_AND_HANDLE(cublas::gemv(hCublas(), map_op(trans), m, n, &alpha, A, lda, x, incx, &beta, y, incy), "Failed to compute general matrix vector product using cuda backend.");
         }
@@ -554,27 +554,27 @@ public:
             const std::size_t ab = static_cast<std::size_t>(LDA) * static_cast<std::size_t>(trans_a ? M : K) * sizeof(T);
             const std::size_t bb = static_cast<std::size_t>(LDB) * static_cast<std::size_t>(trans_b ? K : N) * sizeof(T);
             const std::size_t cb = static_cast<std::size_t>(LDC) * static_cast<std::size_t>(N) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(C, A, B) == hetero::side::host)
+                if (heterogeneous::choose(C, A, B) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hA = hetero::hread(A, ab);
-                    const auto *hB = hetero::hread(B, bb);
-                    auto *hC = (BETA != T(0) ? hetero::hrmw(C, cb) : hetero::hwrite(C, cb));
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::gemm(hetero::hop(TRANSA), hetero::hop(TRANSB), M, N, K, hetero::hval(ALPHA), hA, LDA, hB, LDB, hetero::hval(BETA), hC, LDC), "Host gemm call failed.");
+                    const auto *hA = heterogeneous::hread(A, ab);
+                    const auto *hB = heterogeneous::hread(B, bb);
+                    auto *hC = (BETA != T(0) ? heterogeneous::hrmw(C, cb) : heterogeneous::hwrite(C, cb));
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::gemm(heterogeneous::hop(TRANSA), heterogeneous::hop(TRANSB), M, N, K, heterogeneous::hval(ALPHA), hA, LDA, hB, LDB, heterogeneous::hval(BETA), hC, LDC), "Host gemm call failed.");
                     return;
                 }
             }
-            hetero::dread(A, ab);
-            hetero::dread(B, bb);
+            heterogeneous::dread(A, ab);
+            heterogeneous::dread(B, bb);
             if (BETA != T(0))
             {
-                hetero::drmw(C, cb);
+                heterogeneous::drmw(C, cb);
             }
             else
             {
-                hetero::dwrite(C, cb);
+                heterogeneous::dwrite(C, cb);
             }
             if (N == 1 && TRANSB != transform_type::h && TRANSB != transform_type::c)
             {
@@ -618,21 +618,21 @@ public:
             const std::size_t ab = (bc * static_cast<std::size_t>(strideA) + static_cast<std::size_t>(lda) * static_cast<std::size_t>(trans_a ? m : k)) * sizeof(T);
             const std::size_t bb = (bc * static_cast<std::size_t>(strideB) + static_cast<std::size_t>(ldb) * static_cast<std::size_t>(trans_b ? k : n)) * sizeof(T);
             const std::size_t cb = (bc * static_cast<std::size_t>(strideC) + static_cast<std::size_t>(ldc) * static_cast<std::size_t>(n)) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(C, A, B) == hetero::side::host)
+                if (heterogeneous::choose(C, A, B) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hA = hetero::hread(A, ab);
-                    const auto *hB = hetero::hread(B, bb);
-                    auto *hC = hetero::hrmw(C, cb);
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::batched_gemm(hetero::hop(opA), hetero::hop(opB), m, n, k, hetero::hval(alpha), hA, lda, static_cast<std::size_t>(strideA), hB, ldb, static_cast<std::size_t>(strideB), hetero::hval(beta), hC, ldc, static_cast<std::size_t>(strideC), static_cast<std::size_t>(batchCount)), "Host batched_gemm call failed.");
+                    const auto *hA = heterogeneous::hread(A, ab);
+                    const auto *hB = heterogeneous::hread(B, bb);
+                    auto *hC = heterogeneous::hrmw(C, cb);
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::batched_gemm(heterogeneous::hop(opA), heterogeneous::hop(opB), m, n, k, heterogeneous::hval(alpha), hA, lda, static_cast<std::size_t>(strideA), hB, ldb, static_cast<std::size_t>(strideB), heterogeneous::hval(beta), hC, ldc, static_cast<std::size_t>(strideC), static_cast<std::size_t>(batchCount)), "Host batched_gemm call failed.");
                     return;
                 }
             }
-            hetero::dread(A, ab);
-            hetero::dread(B, bb);
-            hetero::drmw(C, cb);
+            heterogeneous::dread(A, ab);
+            heterogeneous::dread(B, bb);
+            heterogeneous::drmw(C, cb);
             CALL_AND_HANDLE(cublas::batched_gemm(hCublas(), map_op(opA), map_op(opB), m, n, k, &alpha, A, lda, strideA, B, ldb, strideB, &beta, C, ldc, strideC, batchCount), "Failed to cublas strided batched gemm");
         }
 
@@ -661,15 +661,15 @@ public:
                 const std::size_t ab = (nb * static_cast<std::size_t>(strideA) + static_cast<std::size_t>(lda) * static_cast<std::size_t>(trans_a ? m : k)) * sizeof(T);
                 const std::size_t bb = (nb * static_cast<std::size_t>(strideB) + static_cast<std::size_t>(ldb) * static_cast<std::size_t>(trans_b ? k : n)) * sizeof(T);
                 const std::size_t rb = static_cast<std::size_t>(ldc) * static_cast<std::size_t>(n) * sizeof(T);
-                if constexpr (hetero::is_host_value<T>::value)
+                if constexpr (heterogeneous::is_host_value<T>::value)
                 {
-                    if (hetero::choose(res, A, B) == hetero::side::host)
+                    if (heterogeneous::choose(res, A, B) == heterogeneous::side::host)
                     {
                         // reads resolved before the write; see host_dispatch.cuh
-                        const auto *hA = hetero::hread(A, ab);
-                        const auto *hB = hetero::hread(B, bb);
-                        auto *hres = (beta != T(0) ? hetero::hrmw(res, rb) : hetero::hwrite(res, rb));
-                        CALL_AND_HANDLE(backend_algebra<blas_backend>::outer_contract(hetero::hop(opA), hetero::hop(opB), m, n, k, hetero::hval(alpha), hA, lda, static_cast<std::size_t>(strideA), hB, ldb, static_cast<std::size_t>(strideB), hetero::hval(beta), static_cast<typename hetero::host_type<T> *>(nullptr), ldc, static_cast<std::size_t>(strideC), static_cast<std::size_t>(batchCount), hres), "Host outer_contract call failed.");
+                        const auto *hA = heterogeneous::hread(A, ab);
+                        const auto *hB = heterogeneous::hread(B, bb);
+                        auto *hres = (beta != T(0) ? heterogeneous::hrmw(res, rb) : heterogeneous::hwrite(res, rb));
+                        CALL_AND_HANDLE(backend_algebra<blas_backend>::outer_contract(heterogeneous::hop(opA), heterogeneous::hop(opB), m, n, k, heterogeneous::hval(alpha), hA, lda, static_cast<std::size_t>(strideA), hB, ldb, static_cast<std::size_t>(strideB), heterogeneous::hval(beta), static_cast<typename heterogeneous::host_type<T> *>(nullptr), ldc, static_cast<std::size_t>(strideC), static_cast<std::size_t>(batchCount), hres), "Host outer_contract call failed.");
                         return;
                     }
                 }
@@ -679,8 +679,8 @@ public:
             CALL_AND_HANDLE(batched_gemm(opA, opB, m, n, k, alpha, A, lda, strideA, B, ldb, strideB, b, C, ldc, strideC, batchCount), "Failed to compute contraction of outer indices of two rank three tensors.  Failed to compute the contraction over the last index.");
 
             // first we check that the backend has a large enough vector of ones to perform the final contraction using gemv.  If it isn't then we will throw an exception - as we don't want these routines to break thread safety.
-            CALL_AND_HANDLE(cuda_internals::allocate_ones<T>(batchCount), "Failed to allocate ones array.");
-            auto &_ones = std::get<cuda_internals::ones_indexer<T>::index()>(cuda_internals::cuda_ones::ones());
+            const T *ones = nullptr;
+            CALL_AND_HANDLE(ones = cuda_internals::allocate_ones<T>(batchCount), "Failed to allocate ones array.");
 
             // now we set up the gemv call to contract over k.  To do this we do C_{ij} = \sum_k A_{kij} v_k where v_k = 1.  This can be
             // performed using a gemv call.
@@ -691,7 +691,7 @@ public:
             int_type mv = m * n;
             int_type nv = batchCount;
             int_type ldav = mv;
-            CALL_AND_HANDLE(gemv(op, mv, nv, a, C, ldav, std::get<0>(_ones), incx, beta, res, incy), "Failed to compute contraction of outer indices of two rank three tensor.  Failed to compute the contraction over the first index.");
+            CALL_AND_HANDLE(gemv(op, mv, nv, a, C, ldav, ones, incx, beta, res, incy), "Failed to compute contraction of outer indices of two rank three tensor.  Failed to compute the contraction over the first index.");
         }
 
     public:
@@ -705,31 +705,31 @@ public:
             // entries (the tail m..n is zero filled by both backends), span
             // (n-1)*incy+1; read as well when beta is nonzero or the stride
             // steps over live elements.
-            const std::size_t ab = hetero::span(m, inca) * sizeof(T2);
-            const std::size_t xb = hetero::span(m, incx) * sizeof(T3);
-            const std::size_t yb = hetero::span(n, incy) * sizeof(T5);
+            const std::size_t ab = heterogeneous::span(m, inca) * sizeof(T2);
+            const std::size_t xb = heterogeneous::span(m, incx) * sizeof(T3);
+            const std::size_t yb = heterogeneous::span(n, incy) * sizeof(T5);
             const bool y_rmw = (beta != T4(0)) || (incy != 1);
-            if constexpr (hetero::is_host_value<T1>::value && hetero::is_host_value<T2>::value && hetero::is_host_value<T3>::value && hetero::is_host_value<T4>::value && hetero::is_host_value<T5>::value)
+            if constexpr (heterogeneous::is_host_value<T1>::value && heterogeneous::is_host_value<T2>::value && heterogeneous::is_host_value<T3>::value && heterogeneous::is_host_value<T4>::value && heterogeneous::is_host_value<T5>::value)
             {
-                if (hetero::choose(Y, A, X) == hetero::side::host)
+                if (heterogeneous::choose(Y, A, X) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hA = hetero::hread(A, ab);
-                    const auto *hX = hetero::hread(X, xb);
-                    auto *hY = (y_rmw ? hetero::hrmw(Y, yb) : hetero::hwrite(Y, yb));
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::dgmv(conjA, conjB, m, n, hetero::hval(alpha), hA, inca, hX, incx, hetero::hval(beta), hY, incy), "Host dgmv call failed.");
+                    const auto *hA = heterogeneous::hread(A, ab);
+                    const auto *hX = heterogeneous::hread(X, xb);
+                    auto *hY = (y_rmw ? heterogeneous::hrmw(Y, yb) : heterogeneous::hwrite(Y, yb));
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::dgmv(conjA, conjB, m, n, heterogeneous::hval(alpha), hA, inca, hX, incx, heterogeneous::hval(beta), hY, incy), "Host dgmv call failed.");
                     return;
                 }
             }
-            hetero::dread(A, ab);
-            hetero::dread(X, xb);
+            heterogeneous::dread(A, ab);
+            heterogeneous::dread(X, xb);
             if (y_rmw)
             {
-                hetero::drmw(Y, yb);
+                heterogeneous::drmw(Y, yb);
             }
             else
             {
-                hetero::dwrite(Y, yb);
+                heterogeneous::dwrite(Y, yb);
             }
             dgmv_kernel_selector(conjA, conjB, m, n, alpha, A, inca, X, incx, beta, Y, incy);
         }
@@ -746,24 +746,24 @@ public:
             // ldc*max(m,n).  All three are upper bounds on the true span, which
             // is what the registry wants: it moves whole allocations and clamps
             // an extent that runs past the end of one.
-            const std::size_t ab = hetero::span((m > k ? m : k), inca) * sizeof(T2);
+            const std::size_t ab = heterogeneous::span((m > k ? m : k), inca) * sizeof(T2);
             const std::size_t bb = static_cast<std::size_t>(ldb) * static_cast<std::size_t>(n > k ? n : k) * sizeof(T3);
             const std::size_t cb = static_cast<std::size_t>(ldc) * static_cast<std::size_t>(m > n ? m : n) * sizeof(T5);
-            if constexpr (hetero::is_host_value<T1>::value && hetero::is_host_value<T2>::value && hetero::is_host_value<T3>::value && hetero::is_host_value<T4>::value && hetero::is_host_value<T5>::value)
+            if constexpr (heterogeneous::is_host_value<T1>::value && heterogeneous::is_host_value<T2>::value && heterogeneous::is_host_value<T3>::value && heterogeneous::is_host_value<T4>::value && heterogeneous::is_host_value<T5>::value)
             {
-                if (hetero::choose(C, A, B) == hetero::side::host)
+                if (heterogeneous::choose(C, A, B) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hA = hetero::hread(A, ab);
-                    const auto *hB = hetero::hread(B, bb);
-                    auto *hC = hetero::hrmw(C, cb);
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::dgmm(sparse_left, hetero::hop(opA), hetero::hop(opB), m, n, k, hetero::hval(alpha), hA, inca, hB, ldb, hetero::hval(beta), hC, ldc), "Host dgmm call failed.");
+                    const auto *hA = heterogeneous::hread(A, ab);
+                    const auto *hB = heterogeneous::hread(B, bb);
+                    auto *hC = heterogeneous::hrmw(C, cb);
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::dgmm(sparse_left, heterogeneous::hop(opA), heterogeneous::hop(opB), m, n, k, heterogeneous::hval(alpha), hA, inca, hB, ldb, heterogeneous::hval(beta), hC, ldc), "Host dgmm call failed.");
                     return;
                 }
             }
-            hetero::dread(A, ab);
-            hetero::dread(B, bb);
-            hetero::drmw(C, cb);
+            heterogeneous::dread(A, ab);
+            heterogeneous::dread(B, bb);
+            heterogeneous::drmw(C, cb);
             dgmm_kernel_parameter_selector(sparse_left, opA, opB, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc);
         }
 
@@ -818,37 +818,37 @@ public:
             const std::size_t ab = static_cast<std::size_t>(nnz) * sizeof(T);
             const std::size_t rb = (static_cast<std::size_t>(m) + 1) * sizeof(int);
             const std::size_t ib = static_cast<std::size_t>(nnz) * sizeof(int);
-            const std::size_t xb = hetero::span(xlen, incx) * sizeof(T);
-            const std::size_t yb = hetero::span(ylen, incy) * sizeof(T);
+            const std::size_t xb = heterogeneous::span(xlen, incx) * sizeof(T);
+            const std::size_t yb = heterogeneous::span(ylen, incy) * sizeof(T);
             const bool y_rmw = (beta != T(0)) || (incy != 1);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
                 // every opA is dispatchable: backend_algebra<blas_backend>::csrmv
                 // now covers the transposed operators too, through its
                 // csrmv_transposed scatter loop
-                if (hetero::choose(Y, A, rowptr, colind, X) == hetero::side::host)
+                if (heterogeneous::choose(Y, A, rowptr, colind, X) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hA = hetero::hread(A, ab);
-                    const auto *hrow = hetero::hread(rowptr, rb);
-                    const auto *hcol = hetero::hread(colind, ib);
-                    const auto *hX = hetero::hread(X, xb);
-                    auto *hY = (y_rmw ? hetero::hrmw(Y, yb) : hetero::hwrite(Y, yb));
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::csrmv(hetero::hop(opA), conjB, m, n, nnz, hetero::hval(alpha), hA, hrow, hcol, hX, incx, hetero::hval(beta), hY, incy), "Host csrmv call failed.");
+                    const auto *hA = heterogeneous::hread(A, ab);
+                    const auto *hrow = heterogeneous::hread(rowptr, rb);
+                    const auto *hcol = heterogeneous::hread(colind, ib);
+                    const auto *hX = heterogeneous::hread(X, xb);
+                    auto *hY = (y_rmw ? heterogeneous::hrmw(Y, yb) : heterogeneous::hwrite(Y, yb));
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::csrmv(heterogeneous::hop(opA), conjB, m, n, nnz, heterogeneous::hval(alpha), hA, hrow, hcol, hX, incx, heterogeneous::hval(beta), hY, incy), "Host csrmv call failed.");
                     return true;
                 }
             }
-            hetero::dread(A, ab);
-            hetero::dread(rowptr, rb);
-            hetero::dread(colind, ib);
-            hetero::dread(X, xb);
+            heterogeneous::dread(A, ab);
+            heterogeneous::dread(rowptr, rb);
+            heterogeneous::dread(colind, ib);
+            heterogeneous::dread(X, xb);
             if (y_rmw)
             {
-                hetero::drmw(Y, yb);
+                heterogeneous::drmw(Y, yb);
             }
             else
             {
-                hetero::dwrite(Y, yb);
+                heterogeneous::dwrite(Y, yb);
             }
             return false;
         }
@@ -868,25 +868,25 @@ public:
                 const std::size_t ib = static_cast<std::size_t>(nnz) * sizeof(int);
                 const std::size_t bb = static_cast<std::size_t>(ldb) * static_cast<std::size_t>(n > k ? n : k) * sizeof(T);
                 const std::size_t cb = static_cast<std::size_t>(ldc) * static_cast<std::size_t>(m) * sizeof(T);
-                if constexpr (hetero::is_host_value<T>::value)
+                if constexpr (heterogeneous::is_host_value<T>::value)
                 {
-                    if (hetero::choose(C, A, rowptr, colind, B) == hetero::side::host)
+                    if (heterogeneous::choose(C, A, rowptr, colind, B) == heterogeneous::side::host)
                     {
                         // reads resolved before the write; see host_dispatch.cuh
-                        const auto *hA = hetero::hread(A, ab);
-                        const auto *hrow = hetero::hread(rowptr, rb);
-                        const auto *hcol = hetero::hread(colind, ib);
-                        const auto *hB = hetero::hread(B, bb);
-                        auto *hC = hetero::hrmw(C, cb);
-                        CALL_AND_HANDLE(backend_algebra<blas_backend>::csrmm(opres, hetero::hop(opA), hetero::hop(opB), m, n, k, nnz, hetero::hval(alpha), hA, hrow, hcol, hB, ldb, hetero::hval(beta), hC, ldc), "Host csrmm call failed.");
+                        const auto *hA = heterogeneous::hread(A, ab);
+                        const auto *hrow = heterogeneous::hread(rowptr, rb);
+                        const auto *hcol = heterogeneous::hread(colind, ib);
+                        const auto *hB = heterogeneous::hread(B, bb);
+                        auto *hC = heterogeneous::hrmw(C, cb);
+                        CALL_AND_HANDLE(backend_algebra<blas_backend>::csrmm(opres, heterogeneous::hop(opA), heterogeneous::hop(opB), m, n, k, nnz, heterogeneous::hval(alpha), hA, hrow, hcol, hB, ldb, heterogeneous::hval(beta), hC, ldc), "Host csrmm call failed.");
                         return;
                     }
                 }
-                hetero::dread(A, ab);
-                hetero::dread(rowptr, rb);
-                hetero::dread(colind, ib);
-                hetero::dread(B, bb);
-                hetero::drmw(C, cb);
+                heterogeneous::dread(A, ab);
+                heterogeneous::dread(rowptr, rb);
+                heterogeneous::dread(colind, ib);
+                heterogeneous::dread(B, bb);
+                heterogeneous::drmw(C, cb);
             }
 
             auto _opA = map_sp_op(opA);
@@ -905,16 +905,16 @@ public:
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend complex_conjugate call failed.  The cuda environment has not yet been initialised.");
             // X: read, size elements.  Y: written, size elements.
             const std::size_t nb = static_cast<std::size_t>(size) * sizeof(cuda::std::complex<T>);
-            if (hetero::choose(Y, X) == hetero::side::host)
+            if (heterogeneous::choose(Y, X) == heterogeneous::side::host)
             {
                 // reads resolved before the write; see host_dispatch.cuh
-                const auto *hX = hetero::hread(X, nb);
-                auto *hY = hetero::hwrite(Y, nb);
+                const auto *hX = heterogeneous::hread(X, nb);
+                auto *hY = heterogeneous::hwrite(Y, nb);
                 CALL_AND_HANDLE(backend_algebra<blas_backend>::complex_conjugate(size, hX, hY), "Host complex_conjugate call failed.");
                 return;
             }
-            hetero::dread(X, nb);
-            hetero::dwrite(Y, nb);
+            heterogeneous::dread(X, nb);
+            heterogeneous::dwrite(Y, nb);
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((size + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -945,6 +945,39 @@ public:
          * once something in the run is host resident; the caller's fast path is
          * a single relaxed atomic load.
          */
+        /*
+         * The contiguous host evaluation of an elementwise expression tree.
+         *
+         * Kept in its own function so that the loop the vectoriser sees has a
+         * compile time unit stride and a single, statically known accumulation
+         * mode.  MODE 0 assigns, 1 adds, 2 subtracts, matching the three
+         * evaluate_*_expression_tree entry points.
+         */
+        static constexpr size_type host_evaluate_parallel_min = 4096;
+
+        template <int MODE, typename H, typename expr>
+        static inline void host_evaluate(H *hres, size_type n, const expr &he)
+        {
+#ifdef USE_OPENMP
+#pragma omp parallel for schedule(static) if (n >= host_evaluate_parallel_min)
+#endif
+            for (size_type i = 0; i < n; ++i)
+            {
+                if constexpr (MODE == 0)
+                {
+                    hres[i] = heterogeneous::hval(he[i]);
+                }
+                else if constexpr (MODE == 1)
+                {
+                    hres[i] += heterogeneous::hval(he[i]);
+                }
+                else
+                {
+                    hres[i] -= heterogeneous::hval(he[i]);
+                }
+            }
+        }
+
         template <int MODE, typename T, typename expr>
         static inline bool dispatch_expression_tree(T *res, size_type n, size_type stride, const expr &e)
         {
@@ -956,60 +989,139 @@ public:
             const void *operands[max_operands];
             std::size_t nops = 0;
             operands[nops++] = static_cast<const void *>(res);
-            bool foreign = false;
+            /*
+             * The leaves are collected and NOT individually resolved.
+             *
+             * A registry::find() per leaf was one lock acquisition per leaf on
+             * top of choose_n's own, and this is the hottest registry caller in
+             * a host placed run - roughly four leaves times 145 000 evaluations
+             * a step, measured.  choose_n already reports whether every operand
+             * resolved, in the operand scan it has to make anyway, so the
+             * "a leaf with no host mirror pins the evaluation to the device"
+             * guard costs nothing extra.
+             */
             visit_expression_leaves(e, [&](const void *p)
                                     {
-                if (p == nullptr || residency::registry::find(p) == nullptr)
-                {
-                    // a leaf with no host mirror pins the evaluation to the device
-                    foreign = true;
-                }
                 if (nops < max_operands)
                 {
                     operands[nops++] = p;
                 } });
 
-            const std::size_t rb = hetero::span(n, stride) * sizeof(T);
+            const std::size_t rb = heterogeneous::span(n, stride) * sizeof(T);
             const bool res_rmw = (MODE != 0) || (stride != 1);
 
-            if (!foreign && residency::registry::choose_n(operands, nops) == residency::side::host)
+            residency::side chosen = residency::side::device;
+            bool all_registered = false;
+            if (residency::registry::scoped_choose(operands, nops, chosen))
             {
-                // the remap resolves every leaf on the host, and it is a
-                // statement of its own, so all the reads have landed before
-                // the output is acquired for writing - which matters when a
-                // leaf shares the output's allocation, since a prefix write
-                // would otherwise declare that allocation host valid without
-                // its contents ever having been paged in
-                const expr he = remap_expression(e, [](auto *p)
-                                                 { return hetero::hread_raw(p, std::size_t(0)); });
-                auto *hres = (res_rmw ? hetero::hrmw(res, rb) : hetero::hwrite(res, rb));
-                for (size_type i = 0; i < n; ++i)
+                // scoped_choose only answers host when every operand resolved
+                all_registered = true;
+            }
+            else
+            {
+                chosen = residency::registry::choose_n(operands, nops, &all_registered);
+            }
+
+            if (all_registered && chosen == residency::side::host)
+            {
+                residency::detail::trace_phase tp(residency::detail::phase::host_expression);
+                /*
+                 * Every leaf and the output are resolved in ONE registry lock.
+                 *
+                 * A lock per leaf plus one for the output is most of the cost
+                 * of a small evaluation - a 40 element expression at chi = 4 is
+                 * almost all call overhead - and the batch keeps the ordering
+                 * the per-operand helpers document: the reads land before the
+                 * output is acquired for writing, which matters when a leaf
+                 * shares the output's allocation, since a prefix write would
+                 * otherwise declare that allocation host valid without its
+                 * contents ever having been paged in.
+                 *
+                 * A pointer the batch cannot resolve leaves everything
+                 * untouched and falls through to the device path below, exactly
+                 * as a vetoed choose() would.
+                 */
+                void *leaf_mirrors[residency::registry::host_batch_max];
+                void *res_mirror = nullptr;
+                const std::size_t nleaves = nops - 1;
+                if (residency::registry::acquire_host_batch(operands + 1, nleaves, leaf_mirrors,
+                                                            operands[0], rb, res_rmw, &res_mirror))
                 {
-                    if constexpr (MODE == 0)
+                    const expr he = remap_expression(e, [&](auto *p)
+                                                     {
+                        using ret_type = decltype(heterogeneous::hread_raw(p, std::size_t(0)));
+                        for (std::size_t i = 0; i < nleaves; ++i)
+                        {
+                            if (operands[i + 1] == static_cast<const void *>(p))
+                            {
+                                return reinterpret_cast<ret_type>(leaf_mirrors[i]);
+                            }
+                        }
+                        // a leaf past max_operands, which the collection above
+                        // truncated: resolve it on its own
+                        return heterogeneous::hread_raw(p, std::size_t(0)); });
+                    auto *hres = reinterpret_cast<heterogeneous::host_type<T> *>(res_mirror);
+                    if (residency::detail::trace_enabled().load(std::memory_order_relaxed))
                     {
-                        hres[i * stride] = hetero::hval(he[i]);
+                        residency::detail::trace_activity().host_expr_elements += static_cast<std::uint64_t>(n);
                     }
-                    else if constexpr (MODE == 1)
+                    /*
+                     * Unit stride is split out, and it is not a micro
+                     * optimisation.
+                     *
+                     * With the stride a run time value the compiler has to emit
+                     * a scalar, non vectorised, non unrollable loop with a
+                     * multiply per element: measured on the A100 at ~3.5 ns per
+                     * complex element, which made this branch 59 % of an all
+                     * host chi = 32 sbm step.  Every expression the sweeping
+                     * algorithms evaluate through evaluate_expression_tree has
+                     * stride 1; hoisting that case into its own loop gives the
+                     * vectoriser the contiguous store it needs, and the strided
+                     * form below stays for the (rare) callers that really are
+                     * strided.
+                     *
+                     * The parallel form is guarded on a size at which the
+                     * fork/join is worth it.  Nested parallelism is off by
+                     * default, so this runs serially when the sweep has already
+                     * parallelised over operator terms or sets and in parallel
+                     * when it has not, which is the same discipline the rest of
+                     * the host path follows.
+                     */
+                    if (stride == 1)
                     {
-                        hres[i * stride] += hetero::hval(he[i]);
+                        host_evaluate<MODE>(hres, n, he);
                     }
                     else
                     {
-                        hres[i * stride] -= hetero::hval(he[i]);
+                        for (size_type i = 0; i < n; ++i)
+                        {
+                            if constexpr (MODE == 0)
+                            {
+                                hres[i * stride] = heterogeneous::hval(he[i]);
+                            }
+                            else if constexpr (MODE == 1)
+                            {
+                                hres[i * stride] += heterogeneous::hval(he[i]);
+                            }
+                            else
+                            {
+                                hres[i * stride] -= heterogeneous::hval(he[i]);
+                            }
+                        }
                     }
+                    return true;
                 }
-                return true;
             }
 
             visit_expression_leaves(e, [](const void *p)
                                     { CALL_AND_HANDLE(residency::registry::acquire_read(p, 0, residency::side::device), "Failed to resolve the residency of an expression tree leaf."); });
             if (res_rmw)
             {
-                hetero::drmw(res, rb);
+                heterogeneous::drmw(res, rb);
             }
             else
             {
-                hetero::dwrite(res, rb);
+                heterogeneous::dwrite(res, rb);
             }
             return false;
         }
@@ -1116,19 +1228,19 @@ public:
             // form geam supports, since the second operand is untransposed and
             // aliases C - and any beta can be dispatched to either side.
             const std::size_t nb = static_cast<std::size_t>(m) * static_cast<std::size_t>(n) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(out, in) == hetero::side::host)
+                if (heterogeneous::choose(out, in) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hin = hetero::hread(in, nb);
-                    auto *hout = (beta != T(0) ? hetero::hrmw(out, nb) : hetero::hwrite(out, nb));
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::transpose(conj, m, n, hetero::hval(alpha), hin, hetero::hval(beta), hout), "Host transpose call failed.");
+                    const auto *hin = heterogeneous::hread(in, nb);
+                    auto *hout = (beta != T(0) ? heterogeneous::hrmw(out, nb) : heterogeneous::hwrite(out, nb));
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::transpose(conj, m, n, heterogeneous::hval(alpha), hin, heterogeneous::hval(beta), hout), "Host transpose call failed.");
                     return;
                 }
             }
-            hetero::dread(in, nb);
-            hetero::drmw(out, nb);
+            heterogeneous::dread(in, nb);
+            heterogeneous::drmw(out, nb);
             transform_type op = conj ? transform_type::h : transform_type::t;
             CALL_AND_HANDLE(cublas::geam(hCublas(), map_op(op), map_op(transform_type::n), m, n, &alpha, in, n, &beta, out, m, out, m), "Failed to evaluate cuda_backend::transpose.  Error when calling geam.");
         }
@@ -1153,19 +1265,19 @@ public:
             // the two backends agree for every batch count and every beta, so
             // the whole operation is dispatchable.
             const std::size_t nb = static_cast<std::size_t>(m) * static_cast<std::size_t>(n) * static_cast<std::size_t>(batchCount) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(out, in) == hetero::side::host)
+                if (heterogeneous::choose(out, in) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hin = hetero::hread(in, nb);
-                    auto *hout = (beta != T(0) ? hetero::hrmw(out, nb) : hetero::hwrite(out, nb));
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::batched_transpose(conj, m, n, hetero::hval(alpha), hin, hetero::hval(beta), hout, batchCount), "Host batched_transpose call failed.");
+                    const auto *hin = heterogeneous::hread(in, nb);
+                    auto *hout = (beta != T(0) ? heterogeneous::hrmw(out, nb) : heterogeneous::hwrite(out, nb));
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::batched_transpose(conj, m, n, heterogeneous::hval(alpha), hin, heterogeneous::hval(beta), hout, batchCount), "Host batched_transpose call failed.");
                     return;
                 }
             }
-            hetero::dread(in, nb);
-            hetero::drmw(out, nb);
+            heterogeneous::dread(in, nb);
+            heterogeneous::drmw(out, nb);
             transform_type op = conj ? transform_type::h : transform_type::t;
 
             size_type skip = m * n;
@@ -1213,16 +1325,16 @@ public:
             //
             // src: read, n elements.  dest: written, n elements.
             const std::size_t nb = static_cast<std::size_t>(n) * sizeof(T);
-            if (hetero::choose(dest, src) == hetero::side::host)
+            if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
             {
                 // reads resolved before the write; see host_dispatch.cuh
-                const auto *hsrc = hetero::hread(src, nb);
-                auto *hdest = hetero::hwrite(dest, nb);
+                const auto *hsrc = heterogeneous::hread(src, nb);
+                auto *hdest = heterogeneous::hwrite(dest, nb);
                 CALL_AND_HANDLE(backend_algebra<blas_backend>::copy(hsrc, n, hdest), "Host copy call failed.");
                 return;
             }
-            hetero::dread(src, nb);
-            hetero::dwrite(dest, nb);
+            heterogeneous::dread(src, nb);
+            heterogeneous::dwrite(dest, nb);
             CALL_AND_HANDLE(cuda_safe_call((cudaMemcpyAsync(dest, src, n * sizeof(T), cudaMemcpyDeviceToDevice, hCuda()))), "Failed to copy memory buffer from one buffer to another.  cudaMemcpyAsync call failed.");
         }
 
@@ -1235,16 +1347,16 @@ public:
             // skips per slice stay live, so it is acquired read-modify-write.
             const std::size_t sb = static_cast<std::size_t>(n1) * static_cast<std::size_t>(n2) * static_cast<std::size_t>(n3) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(n1) * static_cast<std::size_t>(n4) * static_cast<std::size_t>(n3) * sizeof(T);
-            if (hetero::choose(dest, src) == hetero::side::host)
+            if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
             {
                 // reads resolved before the write; see host_dispatch.cuh
-                const auto *hsrc = hetero::hread(src, sb);
-                auto *hdest = hetero::hrmw(dest, db_);
+                const auto *hsrc = heterogeneous::hread(src, sb);
+                auto *hdest = heterogeneous::hrmw(dest, db_);
                 CALL_AND_HANDLE(backend_algebra<blas_backend>::rank_3_strided_copy(hsrc, n1, n2, n3, hdest, n4), "Host rank_3_strided_copy call failed.");
                 return;
             }
-            hetero::dread(src, sb);
-            hetero::drmw(dest, db_);
+            heterogeneous::dread(src, sb);
+            heterogeneous::drmw(dest, db_);
             size_t Bx = 32;
             size_t By = 4;
             size_t Bz = 1;
@@ -1263,16 +1375,16 @@ public:
             // stays live, so read-modify-write.
             const std::size_t sb = static_cast<std::size_t>(n1) * static_cast<std::size_t>(iadd) * static_cast<std::size_t>(n3) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(n1) * static_cast<std::size_t>(n4) * static_cast<std::size_t>(n3) * sizeof(T);
-            if (hetero::choose(dest, src) == hetero::side::host)
+            if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
             {
                 // reads resolved before the write; see host_dispatch.cuh
-                const auto *hsrc = hetero::hread(src, sb);
-                auto *hdest = hetero::hrmw(dest, db_);
+                const auto *hsrc = heterogeneous::hread(src, sb);
+                auto *hdest = heterogeneous::hrmw(dest, db_);
                 CALL_AND_HANDLE(backend_algebra<blas_backend>::rank_3_strided_append(hsrc, n1, n2, n3, iadd, hdest, n4), "Host rank_3_strided_append call failed.");
                 return;
             }
-            hetero::dread(src, sb);
-            hetero::drmw(dest, db_);
+            heterogeneous::dread(src, sb);
+            heterogeneous::drmw(dest, db_);
             size_t Bx = 32;
             size_t By = 4;
             size_t Bz = 1;
@@ -1293,14 +1405,14 @@ public:
             // src: read, n elements.  dest: written for beta == 0, read+write
             // (dest = beta*dest + src) otherwise; n elements either way.
             const std::size_t nb = static_cast<std::size_t>(n) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(dest, src) == hetero::side::host)
+                if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hsrc = hetero::hread(src, nb);
-                    auto *hdest = (beta == T(0) ? hetero::hwrite(dest, nb) : hetero::hrmw(dest, nb));
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::assign(hsrc, n, hdest, hetero::hval(beta)), "Host assign call failed.");
+                    const auto *hsrc = heterogeneous::hread(src, nb);
+                    auto *hdest = (beta == T(0) ? heterogeneous::hwrite(dest, nb) : heterogeneous::hrmw(dest, nb));
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::assign(hsrc, n, hdest, heterogeneous::hval(beta)), "Host assign call failed.");
                     return;
                 }
             }
@@ -1316,8 +1428,8 @@ public:
                     // scal() resolves dest's residency itself
                     CALL_AND_RETHROW(scal(static_cast<int_type>(n), beta, dest, 1));
                 }
-                hetero::dread(src, nb);
-                hetero::drmw(dest, nb);
+                heterogeneous::dread(src, nb);
+                heterogeneous::drmw(dest, nb);
                 size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
                 dim3 dg((n + nthreads - 1) / nthreads);
                 dim3 db(nthreads);
@@ -1331,19 +1443,19 @@ public:
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
             // src: read, n elements.  dest: read+write (dest += src), n elements.
             const std::size_t nb = static_cast<std::size_t>(n) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(dest, src) == hetero::side::host)
+                if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hsrc = hetero::hread(src, nb);
-                    auto *hdest = hetero::hrmw(dest, nb);
+                    const auto *hsrc = heterogeneous::hread(src, nb);
+                    auto *hdest = heterogeneous::hrmw(dest, nb);
                     CALL_AND_HANDLE(backend_algebra<blas_backend>::addition_assign(hsrc, n, hdest), "Host addition_assign call failed.");
                     return;
                 }
             }
-            hetero::dread(src, nb);
-            hetero::drmw(dest, nb);
+            heterogeneous::dread(src, nb);
+            heterogeneous::drmw(dest, nb);
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1357,19 +1469,19 @@ public:
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
             // src: read, n elements.  dest: read+write (dest -= src), n elements.
             const std::size_t nb = static_cast<std::size_t>(n) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(dest, src) == hetero::side::host)
+                if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hsrc = hetero::hread(src, nb);
-                    auto *hdest = hetero::hrmw(dest, nb);
+                    const auto *hsrc = heterogeneous::hread(src, nb);
+                    auto *hdest = heterogeneous::hrmw(dest, nb);
                     CALL_AND_HANDLE(backend_algebra<blas_backend>::subtraction_assign(hsrc, n, hdest), "Host subtraction_assign call failed.");
                     return;
                 }
             }
-            hetero::dread(src, nb);
-            hetero::drmw(dest, nb);
+            heterogeneous::dread(src, nb);
+            heterogeneous::drmw(dest, nb);
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1383,16 +1495,16 @@ public:
             // src: read, n reals.  dest: written, n complex.
             const std::size_t sb = static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(n) * sizeof(cuda::std::complex<T>);
-            if (hetero::choose(dest, src) == hetero::side::host)
+            if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
             {
                 // reads resolved before the write; see host_dispatch.cuh
-                const auto *hsrc = hetero::hread(src, sb);
-                auto *hdest = hetero::hwrite(dest, db_);
+                const auto *hsrc = heterogeneous::hread(src, sb);
+                auto *hdest = heterogeneous::hwrite(dest, db_);
                 CALL_AND_HANDLE(backend_algebra<blas_backend>::copy_real_to_complex(hsrc, n, hdest), "Host copy_real_to_complex call failed.");
                 return;
             }
-            hetero::dread(src, sb);
-            hetero::dwrite(dest, db_);
+            heterogeneous::dread(src, sb);
+            heterogeneous::dwrite(dest, db_);
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1406,16 +1518,16 @@ public:
             // src: read, n reals.  dest: read+write (dest += src), n complex.
             const std::size_t sb = static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(n) * sizeof(cuda::std::complex<T>);
-            if (hetero::choose(dest, src) == hetero::side::host)
+            if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
             {
                 // reads resolved before the write; see host_dispatch.cuh
-                const auto *hsrc = hetero::hread(src, sb);
-                auto *hdest = hetero::hrmw(dest, db_);
+                const auto *hsrc = heterogeneous::hread(src, sb);
+                auto *hdest = heterogeneous::hrmw(dest, db_);
                 CALL_AND_HANDLE(backend_algebra<blas_backend>::addition_assign_real_to_complex(hsrc, n, hdest), "Host addition_assign_real_to_complex call failed.");
                 return;
             }
-            hetero::dread(src, sb);
-            hetero::drmw(dest, db_);
+            heterogeneous::dread(src, sb);
+            heterogeneous::drmw(dest, db_);
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1435,16 +1547,16 @@ public:
             // src: read, n reals.  dest: read+write (dest -= src), n complex.
             const std::size_t sb = static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(n) * sizeof(cuda::std::complex<T>);
-            if (hetero::choose(dest, src) == hetero::side::host)
+            if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
             {
                 // reads resolved before the write; see host_dispatch.cuh
-                const auto *hsrc = hetero::hread(src, sb);
-                auto *hdest = hetero::hrmw(dest, db_);
+                const auto *hsrc = heterogeneous::hread(src, sb);
+                auto *hdest = heterogeneous::hrmw(dest, db_);
                 CALL_AND_HANDLE(backend_algebra<blas_backend>::subtraction_assign_real_to_complex(hsrc, n, hdest), "Host subtraction_assign_real_to_complex call failed.");
                 return;
             }
-            hetero::dread(src, sb);
-            hetero::drmw(dest, db_);
+            heterogeneous::dread(src, sb);
+            heterogeneous::drmw(dest, db_);
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1476,16 +1588,16 @@ public:
             // block over an m1*ldb span, so read-modify-write.
             const std::size_t sb = static_cast<std::size_t>(m1) * static_cast<std::size_t>(lda) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(m1) * static_cast<std::size_t>(ldb) * sizeof(T);
-            if (hetero::choose(dest, src) == hetero::side::host)
+            if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
             {
                 // reads resolved before the write; see host_dispatch.cuh
-                const auto *hsrc = hetero::hread(src, sb);
-                auto *hdest = hetero::hrmw(dest, db_);
+                const auto *hsrc = heterogeneous::hread(src, sb);
+                auto *hdest = heterogeneous::hrmw(dest, db_);
                 CALL_AND_HANDLE(backend_algebra<blas_backend>::copy_matrix_subblock(m1, n1, hsrc, lda, hdest, ldb), "Host copy_matrix_subblock call failed.");
                 return;
             }
-            hetero::dread(src, sb);
-            hetero::drmw(dest, db_);
+            heterogeneous::dread(src, sb);
+            heterogeneous::drmw(dest, db_);
             CALL_AND_HANDLE(cuda_safe_call((cudaMemcpy2DAsync(dest, ldb * sizeof(T), src, lda * sizeof(T), n1 * sizeof(T), m1, cudaMemcpyDeviceToDevice, hCuda()))), "Failed to copy memory buffer from one buffer to another.  cudaMemcpy2DAsync call failed.");
         }
 
@@ -1498,13 +1610,13 @@ public:
             // the host analogue is std::fill_n over the mirror, which is what
             // the blas backend's callers use directly.
             const std::size_t nb = static_cast<std::size_t>(n) * sizeof(T);
-            if (hetero::choose(dest) == hetero::side::host)
+            if (heterogeneous::choose(dest) == heterogeneous::side::host)
             {
-                auto *hdest = hetero::hwrite(dest, nb);
-                CALL_AND_HANDLE(std::fill_n(hdest, n, hetero::hval(val)), "Host fill_n call failed.");
+                auto *hdest = heterogeneous::hwrite(dest, nb);
+                CALL_AND_HANDLE(std::fill_n(hdest, n, heterogeneous::hval(val)), "Host fill_n call failed.");
                 return;
             }
-            hetero::dwrite(dest, nb);
+            heterogeneous::dwrite(dest, nb);
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1527,8 +1639,8 @@ public:
             // functor on the host would therefore dereference device memory.
             // The fill stays on the device and its inputs are made device
             // resident here.
-            hetero::dwrite(res, static_cast<std::size_t>(m) * sizeof(T));
-            hetero::dread_pointer_args(args...);
+            heterogeneous::dwrite(res, static_cast<std::size_t>(m) * sizeof(T));
+            heterogeneous::dread_pointer_args(args...);
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((m + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1540,8 +1652,8 @@ public:
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend func_fill_2 operation failed.  The cuda environment has not yet been initialised.");
             // res: written, m*n elements.  DEVICE ONLY - see func_fill_1.
-            hetero::dwrite(res, static_cast<std::size_t>(m) * static_cast<std::size_t>(n) * sizeof(T));
-            hetero::dread_pointer_args(args...);
+            heterogeneous::dwrite(res, static_cast<std::size_t>(m) * static_cast<std::size_t>(n) * sizeof(T));
+            heterogeneous::dread_pointer_args(args...);
             dim3 dg, db;
             size_type mnt = cuda_backend::environment().maximum_threads_per_block();
             size_type mnx = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
@@ -1576,8 +1688,8 @@ public:
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend func_fill_3 operation failed.  The cuda environment has not yet been initialised.");
             // res: written, m*n*o elements.  DEVICE ONLY - see func_fill_1.
-            hetero::dwrite(res, static_cast<std::size_t>(m) * static_cast<std::size_t>(n) * static_cast<std::size_t>(o) * sizeof(T));
-            hetero::dread_pointer_args(args...);
+            heterogeneous::dwrite(res, static_cast<std::size_t>(m) * static_cast<std::size_t>(n) * static_cast<std::size_t>(o) * sizeof(T));
+            heterogeneous::dread_pointer_args(args...);
             dim3 dg, db;
             size_type mnt = cuda_backend::environment().maximum_threads_per_block();
             size_type mnx = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
@@ -1648,16 +1760,16 @@ public:
             // backends - so it is a full write of its window.
             const std::size_t sb = static_cast<std::size_t>(m) * static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(m2) * static_cast<std::size_t>(n2) * sizeof(T);
-            if (hetero::choose(dest, src) == hetero::side::host)
+            if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
             {
                 // reads resolved before the write; see host_dispatch.cuh
-                const auto *hsrc = hetero::hread(src, sb);
-                auto *hdest = hetero::hwrite(dest, db_);
+                const auto *hsrc = heterogeneous::hread(src, sb);
+                auto *hdest = heterogeneous::hwrite(dest, db_);
                 CALL_AND_HANDLE(backend_algebra<blas_backend>::fill_matrix_block(hsrc, m, n, hdest, m2, n2), "Host fill_matrix_block call failed.");
                 return;
             }
-            hetero::dread(src, sb);
-            hetero::dwrite(dest, db_);
+            heterogeneous::dread(src, sb);
+            heterogeneous::dwrite(dest, db_);
             dim3 dg, db;
             size_type mnt = cuda_backend::environment().maximum_threads_per_block();
             size_type mnx = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
@@ -1705,16 +1817,16 @@ public:
                     sn *= static_cast<std::size_t>(src_dims[k]);
                     dn *= static_cast<std::size_t>(dest_dims[k]);
                 }
-                if (hetero::choose(dest, src) == hetero::side::host)
+                if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hsrc = hetero::hread(src, sn * sizeof(T));
-                    auto *hdest = hetero::hrmw(dest, dn * sizeof(T));
+                    const auto *hsrc = heterogeneous::hread(src, sn * sizeof(T));
+                    auto *hdest = heterogeneous::hrmw(dest, dn * sizeof(T));
                     CALL_AND_HANDLE(backend_algebra<blas_backend>::set_tensor_block(hsrc, src_dims, hdest, dest_dims, skip), "Host set_tensor_block call failed.");
                     return;
                 }
-                hetero::dread(src, sn * sizeof(T));
-                hetero::drmw(dest, dn * sizeof(T));
+                heterogeneous::dread(src, sn * sizeof(T));
+                heterogeneous::drmw(dest, dn * sizeof(T));
             }
 
             std::array<size_type, D> dest_stride;
@@ -1776,16 +1888,16 @@ public:
                     sn *= static_cast<std::size_t>(src_dims[k]);
                     dn *= static_cast<std::size_t>(dest_dims[k]);
                 }
-                if (hetero::choose(dest, src) == hetero::side::host)
+                if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
                 {
                     // reads resolved before the write; see host_dispatch.cuh
-                    const auto *hsrc = hetero::hread(src, sn * sizeof(T));
-                    auto *hdest = hetero::hrmw(dest, dn * sizeof(T));
+                    const auto *hsrc = heterogeneous::hread(src, sn * sizeof(T));
+                    auto *hdest = heterogeneous::hrmw(dest, dn * sizeof(T));
                     CALL_AND_HANDLE(backend_algebra<blas_backend>::set_tensor_block(hsrc, src_dims, hdest, dest_dims, skip, D), "Host set_tensor_block call failed.");
                     return;
                 }
-                hetero::dread(src, sn * sizeof(T));
-                hetero::drmw(dest, dn * sizeof(T));
+                heterogeneous::dread(src, sn * sizeof(T));
+                heterogeneous::drmw(dest, dn * sizeof(T));
             }
 
             std::vector<size_type> dest_stride(D, 1);
@@ -1848,19 +1960,19 @@ public:
                 last += (Ai_cols > 0 ? Ai_cols - 1 : 0) * dest_stride[N];
                 const std::size_t bvb = (last + 1) * sizeof(T);
                 const std::size_t aib = nelem * sizeof(T);
-                if constexpr (hetero::is_host_value<T>::value)
+                if constexpr (heterogeneous::is_host_value<T>::value)
                 {
-                    if (hetero::choose(Bv, Ai) == hetero::side::host)
+                    if (heterogeneous::choose(Bv, Ai) == heterogeneous::side::host)
                     {
                         // reads resolved before the write; see host_dispatch.cuh
-                        const auto *hAi = hetero::hread(Ai, aib);
-                        auto *hBv = hetero::hrmw(Bv, bvb);
-                        CALL_AND_HANDLE(backend_algebra<blas_backend>::scatter_accumulate_block(hetero::hval(lcoeff), coeff_index, hAi, Ai_rows, Ai_cols, hBv, Adims, dest_stride), "Host scatter_accumulate_block call failed.");
+                        const auto *hAi = heterogeneous::hread(Ai, aib);
+                        auto *hBv = heterogeneous::hrmw(Bv, bvb);
+                        CALL_AND_HANDLE(backend_algebra<blas_backend>::scatter_accumulate_block(heterogeneous::hval(lcoeff), coeff_index, hAi, Ai_rows, Ai_cols, hBv, Adims, dest_stride), "Host scatter_accumulate_block call failed.");
                         return;
                     }
                 }
-                hetero::dread(Ai, aib);
-                hetero::drmw(Bv, bvb);
+                heterogeneous::dread(Ai, aib);
+                heterogeneous::drmw(Bv, bvb);
             }
 
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
@@ -1920,21 +2032,21 @@ public:
                 const std::size_t bvb = (last + 1) * sizeof(T);
                 const std::size_t aib = static_cast<std::size_t>(Ai_rows) * static_cast<std::size_t>(Ai_cols) * sizeof(T);
                 const std::size_t wb = static_cast<std::size_t>(nrows) * static_cast<std::size_t>(dw) * sizeof(T);
-                if constexpr (hetero::is_host_value<T>::value)
+                if constexpr (heterogeneous::is_host_value<T>::value)
                 {
-                    if (hetero::choose(Bv, Ai, w) == hetero::side::host)
+                    if (heterogeneous::choose(Bv, Ai, w) == heterogeneous::side::host)
                     {
                         // reads resolved before the write; see host_dispatch.cuh
-                        const auto *hAi = hetero::hread(Ai, aib);
-                        const auto *hw = hetero::hread(w, wb);
-                        auto *hBv = hetero::hrmw(Bv, bvb);
-                        CALL_AND_HANDLE(backend_algebra<blas_backend>::scatter_accumulate_dense_block(hetero::hval(rcoeff), base0, hAi, Ai_rows, Ai_cols, hw, nrows, dw, hBv, Adims, dense_dims, dest_stride), "Host scatter_accumulate_dense_block call failed.");
+                        const auto *hAi = heterogeneous::hread(Ai, aib);
+                        const auto *hw = heterogeneous::hread(w, wb);
+                        auto *hBv = heterogeneous::hrmw(Bv, bvb);
+                        CALL_AND_HANDLE(backend_algebra<blas_backend>::scatter_accumulate_dense_block(heterogeneous::hval(rcoeff), base0, hAi, Ai_rows, Ai_cols, hw, nrows, dw, hBv, Adims, dense_dims, dest_stride), "Host scatter_accumulate_dense_block call failed.");
                         return;
                     }
                 }
-                hetero::dread(Ai, aib);
-                hetero::dread(w, wb);
-                hetero::drmw(Bv, bvb);
+                heterogeneous::dread(Ai, aib);
+                heterogeneous::dread(w, wb);
+                heterogeneous::drmw(Bv, bvb);
             }
 
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
@@ -1967,15 +2079,15 @@ public:
             // indices.  Both are filled from the host side tuple vector, so the
             // host path is simply the blas entry point applied to the mirrors -
             // no staging buffer and no transfer at all.
-            using host_value = remove_cvref_t<hetero::host_type<U>>;
+            using host_value = remove_cvref_t<heterogeneous::host_type<U>>;
             if constexpr (std::is_same<host_value, T>::value && std::is_same<index_type, typename traits<blas_backend>::index_type>::value)
             {
                 const std::size_t vb = coo.size() * sizeof(U);
                 const std::size_t cb = coo.size() * sizeof(index_type);
-                if (hetero::choose(vals, colinds) == hetero::side::host)
+                if (heterogeneous::choose(vals, colinds) == heterogeneous::side::host)
                 {
-                    auto *hvals = hetero::hwrite(vals, vb);
-                    auto *hcolinds = hetero::hwrite(colinds, cb);
+                    auto *hvals = heterogeneous::hwrite(vals, vb);
+                    auto *hcolinds = heterogeneous::hwrite(colinds, cb);
                     CALL_AND_HANDLE(backend_algebra<blas_backend>::transfer_coo_tuple_to_csr(coo, hvals, hcolinds), "Host transfer_coo_tuple_to_csr call failed.");
                     return;
                 }
@@ -2023,29 +2135,29 @@ public:
             // The host path does not reuse `work`: its length came from a
             // cuSOLVER buffer size query and means nothing to LAPACK, which is
             // asked for its own optimal length instead (see
-            // hetero::lapack::heev).  `work` is therefore left untouched -
+            // heterogeneous::lapack::heev).  `work` is therefore left untouched -
             // scratch whose contents nothing reads across the call - and
             // devinfo's mirror is set to zero, since the blas heev reports a
             // failure by raising rather than through info.
             const std::size_t ab = static_cast<std::size_t>(lda) * static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t wb = static_cast<std::size_t>(n) * sizeof(typename get_real_type<T>::type);
             const std::size_t kb = static_cast<std::size_t>(lwork) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(A, W, devinfo) == hetero::side::host)
+                if (heterogeneous::choose(A, W, devinfo) == heterogeneous::side::host)
                 {
-                    auto *hA = hetero::hrmw(A, ab);
-                    auto *hW = hetero::hwrite(W, wb);
-                    int *hinfo = hetero::hwrite(devinfo, sizeof(int));
-                    CALL_AND_HANDLE(hetero::lapack::heev((jobz == eig_mode::vectors ? 'V' : 'N'), (uplo == fill_mode::upper ? 'U' : 'L'), n, hA, lda, hW), "Host heev call failed.");
+                    auto *hA = heterogeneous::hrmw(A, ab);
+                    auto *hW = heterogeneous::hwrite(W, wb);
+                    int *hinfo = heterogeneous::hwrite(devinfo, sizeof(int));
+                    CALL_AND_HANDLE(heterogeneous::lapack::heev((jobz == eig_mode::vectors ? 'V' : 'N'), (uplo == fill_mode::upper ? 'U' : 'L'), n, hA, lda, hW), "Host heev call failed.");
                     hinfo[0] = 0;
                     return;
                 }
             }
-            hetero::drmw(A, ab);
-            hetero::dwrite(W, wb);
-            hetero::drmw(work, kb);
-            hetero::dwrite(devinfo, sizeof(int));
+            heterogeneous::drmw(A, ab);
+            heterogeneous::dwrite(W, wb);
+            heterogeneous::drmw(work, kb);
+            heterogeneous::dwrite(devinfo, sizeof(int));
             CALL_AND_HANDLE(cusolver::heev(hCusolver(), map_eig_mode(jobz), map_fill(uplo), n, A, lda, W, work, lwork, devinfo), "cuda backend heev call failed.  Error when calling heev.");
         }
         // A size query: it reads no data on either side and so needs no
@@ -2070,24 +2182,24 @@ public:
             // raises rather than reporting through info.
             const std::size_t ab = static_cast<std::size_t>(lda) * static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t pb = static_cast<std::size_t>(m < n ? m : n) * sizeof(int);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(A, ipiv, devinfo) == hetero::side::host)
+                if (heterogeneous::choose(A, ipiv, devinfo) == heterogeneous::side::host)
                 {
-                    auto *hA = hetero::hrmw(A, ab);
-                    int *hipiv = hetero::hwrite(ipiv, pb);
-                    int *hinfo = hetero::hwrite(devinfo, sizeof(int));
+                    auto *hA = heterogeneous::hrmw(A, ab);
+                    int *hipiv = heterogeneous::hwrite(ipiv, pb);
+                    int *hinfo = heterogeneous::hwrite(devinfo, sizeof(int));
                     CALL_AND_HANDLE(backend_algebra<blas_backend>::getrf(m, n, hA, lda, hipiv), "Host getrf call failed.");
                     hinfo[0] = 0;
                     return;
                 }
             }
-            hetero::drmw(A, ab);
-            hetero::dwrite(ipiv, pb);
+            heterogeneous::drmw(A, ab);
+            heterogeneous::dwrite(ipiv, pb);
             // scratch of unknown length; the write covers the allocation from
             // its base, which is all acquire_write needs to know
-            hetero::dwrite(work, 0);
-            hetero::dwrite(devinfo, sizeof(int));
+            heterogeneous::dwrite(work, 0);
+            heterogeneous::dwrite(devinfo, sizeof(int));
             CALL_AND_HANDLE(cusolver::getrf(hCusolver(), m, n, A, lda, work, ipiv, devinfo), "cuda backend getrf call failed.  Error when calling getrf.");
         }
 
@@ -2117,7 +2229,7 @@ public:
             // singular_value_decomposition_cuda.cuh's values-only path, which
             // passes &VT and &U with jobu == jobv == 'N').  Such a pointer
             // belongs to no registered allocation, so leaving it in the operand
-            // set would have hetero::choose veto the dispatch for an operand
+            // set would have heterogeneous::choose veto the dispatch for an operand
             // the call never reads or writes.  It is therefore excluded from
             // both the choice and the acquires, and a local stands in for it in
             // the LAPACK call.  Anything other than 'N' stays conservative: an
@@ -2132,7 +2244,7 @@ public:
             const std::size_t sb = static_cast<std::size_t>(m < n ? m : n) * sizeof(typename get_real_type<T>::type);
             const std::size_t ub = static_cast<std::size_t>(ldu) * static_cast<std::size_t>(m) * sizeof(T);
             const std::size_t vb = static_cast<std::size_t>(ldvt) * static_cast<std::size_t>(n) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
                 const void *operands[5];
                 std::size_t nops = 0;
@@ -2148,37 +2260,37 @@ public:
                 }
                 operands[nops++] = static_cast<const void *>(devinfo);
 
-                if (hetero::choose_list(operands, nops) == hetero::side::host)
+                if (heterogeneous::choose_list(operands, nops) == heterogeneous::side::host)
                 {
-                    using host_value = remove_cvref_t<hetero::host_type<T>>;
+                    using host_value = remove_cvref_t<heterogeneous::host_type<T>>;
                     host_value u_unused{};
                     host_value vt_unused{};
                     // every operand whose contents matter first, then the pure
                     // writes; read-modify-write for U / VT because the job
                     // codes decide how much of them is written
-                    auto *hA = hetero::hrmw(A, ab);
-                    host_value *hU = (uses_u ? hetero::hrmw(U, ub) : &u_unused);
-                    host_value *hVT = (uses_vt ? hetero::hrmw(VT, vb) : &vt_unused);
-                    auto *hS = hetero::hwrite(S, sb);
-                    int *hinfo = hetero::hwrite(devinfo, sizeof(int));
-                    CALL_AND_HANDLE(hetero::lapack::gesvd(jobu, jobv, m, n, hA, lda, hS, hU, ldu, hVT, ldvt), "Host gesvd call failed.");
+                    auto *hA = heterogeneous::hrmw(A, ab);
+                    host_value *hU = (uses_u ? heterogeneous::hrmw(U, ub) : &u_unused);
+                    host_value *hVT = (uses_vt ? heterogeneous::hrmw(VT, vb) : &vt_unused);
+                    auto *hS = heterogeneous::hwrite(S, sb);
+                    int *hinfo = heterogeneous::hwrite(devinfo, sizeof(int));
+                    CALL_AND_HANDLE(heterogeneous::lapack::gesvd(jobu, jobv, m, n, hA, lda, hS, hU, ldu, hVT, ldvt), "Host gesvd call failed.");
                     hinfo[0] = 0;
                     return;
                 }
             }
-            hetero::drmw(A, ab);
-            hetero::dwrite(S, sb);
+            heterogeneous::drmw(A, ab);
+            heterogeneous::dwrite(S, sb);
             if (uses_u)
             {
-                hetero::drmw(U, ub);
+                heterogeneous::drmw(U, ub);
             }
             if (uses_vt)
             {
-                hetero::drmw(VT, vb);
+                heterogeneous::drmw(VT, vb);
             }
-            hetero::dwrite(work, 0);
-            hetero::dwrite(rwork, 0);
-            hetero::dwrite(devinfo, sizeof(int));
+            heterogeneous::dwrite(work, 0);
+            heterogeneous::dwrite(rwork, 0);
+            heterogeneous::dwrite(devinfo, sizeof(int));
             CALL_AND_HANDLE(cusolver::gesvd(hCusolver(), jobu, jobv, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, rwork, devinfo), "cuda backend gesvd call failed.  Error when calling gesvd.");
         }
 
@@ -2215,7 +2327,7 @@ public:
             //
             // cusolverDn's Jacobi SVD returns V, where LAPACK's gesvd returns
             // V^H, so the host path has to conjugate transpose the factor that
-            // hetero::lapack::gesvd produces before it lands in this routine's
+            // heterogeneous::lapack::gesvd produces before it lands in this routine's
             // VT (really V) buffer.  econ selects the thin (jobu/jobvt = 'S')
             // or full ('A') factorisation; jobz == no_vectors asks for the
             // singular values alone.  The gesvdj tolerance / sweep limit in
@@ -2227,26 +2339,26 @@ public:
             const std::size_t sb = static_cast<std::size_t>(kmn) * sizeof(typename get_real_type<T>::type);
             const std::size_t ub = static_cast<std::size_t>(ldu) * static_cast<std::size_t>(m) * sizeof(T);
             const std::size_t vb = static_cast<std::size_t>(ldvt) * static_cast<std::size_t>(n) * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
                 const bool want_vectors = (jobz == eig_mode::vectors);
-                if (hetero::choose(A, S, U, VT, devinfo) == hetero::side::host)
+                if (heterogeneous::choose(A, S, U, VT, devinfo) == heterogeneous::side::host)
                 {
-                    using host_value = remove_cvref_t<hetero::host_type<T>>;
+                    using host_value = remove_cvref_t<heterogeneous::host_type<T>>;
                     ASSERT(econ == 0 || econ == 1, "cuda backend gesvdj host dispatch failed.  Only econ 0 and 1 are implemented.");
 
                     // reads resolved before the writes; see host_dispatch.cuh
-                    auto *hA = hetero::hrmw(A, ab);
-                    auto *hU = hetero::hrmw(U, ub);
-                    auto *hV = hetero::hrmw(VT, vb);
-                    auto *hS = hetero::hwrite(S, sb);
-                    int *hinfo = hetero::hwrite(devinfo, sizeof(int));
+                    auto *hA = heterogeneous::hrmw(A, ab);
+                    auto *hU = heterogeneous::hrmw(U, ub);
+                    auto *hV = heterogeneous::hrmw(VT, vb);
+                    auto *hS = heterogeneous::hwrite(S, sb);
+                    int *hinfo = heterogeneous::hwrite(devinfo, sizeof(int));
 
                     if (!want_vectors)
                     {
                         host_value u_unused{};
                         host_value vt_unused{};
-                        CALL_AND_HANDLE(hetero::lapack::gesvd('N', 'N', m, n, hA, lda, hS, &u_unused, 1, &vt_unused, 1), "Host gesvdj call failed.");
+                        CALL_AND_HANDLE(heterogeneous::lapack::gesvd('N', 'N', m, n, hA, lda, hS, &u_unused, 1, &vt_unused, 1), "Host gesvdj call failed.");
                     }
                     else
                     {
@@ -2255,12 +2367,12 @@ public:
                         // caller's buffer wants V, an n x kv block of leading
                         // dimension ldvt, so it is staged and transposed
                         std::vector<host_value> vt_tmp(static_cast<std::size_t>(kv) * static_cast<std::size_t>(n));
-                        CALL_AND_HANDLE(hetero::lapack::gesvd(job, job, m, n, hA, lda, hS, hU, ldu, vt_tmp.data(), kv), "Host gesvdj call failed.");
+                        CALL_AND_HANDLE(heterogeneous::lapack::gesvd(job, job, m, n, hA, lda, hS, hU, ldu, vt_tmp.data(), kv), "Host gesvdj call failed.");
                         for (int_type j = 0; j < kv; ++j)
                         {
                             for (int_type i = 0; i < n; ++i)
                             {
-                                hV[static_cast<std::size_t>(i) + static_cast<std::size_t>(j) * static_cast<std::size_t>(ldvt)] = hetero::conj_value(vt_tmp[static_cast<std::size_t>(j) + static_cast<std::size_t>(i) * static_cast<std::size_t>(kv)]);
+                                hV[static_cast<std::size_t>(i) + static_cast<std::size_t>(j) * static_cast<std::size_t>(ldvt)] = heterogeneous::conj_value(vt_tmp[static_cast<std::size_t>(j) + static_cast<std::size_t>(i) * static_cast<std::size_t>(kv)]);
                             }
                         }
                     }
@@ -2268,12 +2380,12 @@ public:
                     return;
                 }
             }
-            hetero::drmw(A, ab);
-            hetero::dwrite(S, sb);
-            hetero::drmw(U, ub);
-            hetero::drmw(VT, vb);
-            hetero::dwrite(work, static_cast<std::size_t>(lwork) * sizeof(T));
-            hetero::dwrite(devinfo, sizeof(int));
+            heterogeneous::drmw(A, ab);
+            heterogeneous::dwrite(S, sb);
+            heterogeneous::drmw(U, ub);
+            heterogeneous::drmw(VT, vb);
+            heterogeneous::dwrite(work, static_cast<std::size_t>(lwork) * sizeof(T));
+            heterogeneous::dwrite(devinfo, sizeof(int));
             CALL_AND_HANDLE(cusolver::gesvdj(hCusolver(), map_eig_mode(jobz), econ, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, devinfo, static_cast<gesvdjInfo_t>(params)), "cuda backend gesvd call failed.  Error when calling gesvd.");
         }
     public:
@@ -2301,19 +2413,19 @@ public:
             {
                 const std::size_t nel = (dimsA.size() == 0 ? 0 : static_cast<std::size_t>(_strideA[0]) * static_cast<std::size_t>(dimsA[0]));
                 const std::size_t nb = nel * sizeof(T);
-                if constexpr (hetero::is_host_value<T>::value)
+                if constexpr (heterogeneous::is_host_value<T>::value)
                 {
-                    if (hetero::choose(out, in) == hetero::side::host)
+                    if (heterogeneous::choose(out, in) == heterogeneous::side::host)
                     {
                         // reads resolved before the write; see host_dispatch.cuh
-                        const auto *hin = hetero::hread(in, nb);
-                        auto *hout = hetero::hwrite(out, nb);
+                        const auto *hin = heterogeneous::hread(in, nb);
+                        auto *hout = heterogeneous::hwrite(out, nb);
                         CALL_AND_HANDLE(backend_algebra<blas_backend>::tensor_transpose(hin, dimsA, _strideA, hout, dimsB, _strideB, inds), "Host tensor_transpose call failed.");
                         return;
                     }
                 }
-                hetero::dread(in, nb);
-                hetero::dwrite(out, nb);
+                heterogeneous::dread(in, nb);
+                heterogeneous::dwrite(out, nb);
             }
             CALL_AND_HANDLE(cutensor::transpose<T>(hCutensor(), hCuda(), in, extentA, strideA, out, extentB, strideB, inds), "Failed to compute tensor transpose.")
         }
@@ -2328,21 +2440,21 @@ public:
             // side.  d_result / d_temp below are cub's own cudaMalloc scratch,
             // untracked by the registry and reached only on the device path.
             const std::size_t nb = N * sizeof(T);
-            if constexpr (hetero::is_host_value<T>::value)
+            if constexpr (heterogeneous::is_host_value<T>::value)
             {
-                if (hetero::choose(red) == hetero::side::host)
+                if (heterogeneous::choose(red) == heterogeneous::side::host)
                 {
-                    const auto *hred = hetero::hread(red, nb);
-                    using host_value = remove_cvref_t<hetero::host_type<T>>;
+                    const auto *hred = heterogeneous::hread(red, nb);
+                    using host_value = remove_cvref_t<heterogeneous::host_type<T>>;
                     host_value acc(1.0);
                     for (size_t i = 0; i < N; ++i)
                     {
                         acc *= hred[i];
                     }
-                    return hetero::dval(acc);
+                    return heterogeneous::dval(acc);
                 }
             }
-            hetero::dread(red, nb);
+            heterogeneous::dread(red, nb);
 
             T* d_result;
             cuda_safe_call(cudaMalloc(&d_result, sizeof(T)));

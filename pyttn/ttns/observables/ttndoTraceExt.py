@@ -27,25 +27,12 @@ except ImportError:
 
 
 class TTNDOTrace(metaclass=ABCMeta):
-    """A class defining the general interface for the pybind11 wrappers generated for the ttndo_trace object.  These wrapper classes are
-    :class:`ttndo_trace_complex` and :class:`ttndo_trace_real` (with the real variant only present if the pybind11 wrapper has been built with
-    support for real valued TTNs).  A ttndo_trace object evaluates Tr[rho] (or Tr[O rho] for a single-mode operator O) for a ttn constructed
-    with ttndo=True - a root joining two mirrored "standard"/"tilde" subtrees.  There is no separate trace state needed, unlike the "paired"
-    Liouville-space representation."""
+    """A class for evaluating Tr[rho] (or Tr[O rho]) from a ttndo."""
 
-    def __new__(
-        cls,
-        *args,
-        dtype: Optional[Union[float, complex, np.float64, np.complex128]] = np.complex128,
-        backend: str = 'blas',
-        **kwargs,
-    ) -> "TTNDOTrace":
-        """A factory method for constructing an object used for evaluating Tr[rho] (or Tr[O rho]) from a ttndo. If this function is passed a
-        ttndo ttn object it uses this to construct a TTNDOTrace suitable for evaluating traces of this class.  Otherwise this constructs an
-        empty TTNDOTrace object with the required dtype.
+    def __new__( cls, *args, dtype: Optional[Union[float, complex, np.float64, np.complex128]] = np.complex128, backend: str = 'blas', **kwargs,) -> "TTNDOTrace":
+        """A factory method for constructing an object used for evaluating Tr[rho] (or Tr[O rho]) from a ttndo. 
 
         :param `*args`: A variable length list of arguments. Valid options are
-
             - none - in this case we call the default constructor to construct an empty ttndo_trace object.
             - **A** (:class:`ttn`) - A ttn (constructed with ``ttndo=True``) defining the topology and size of buffers needed.
 

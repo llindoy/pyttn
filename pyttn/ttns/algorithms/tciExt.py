@@ -67,30 +67,10 @@ def _tci_blas(prototype, f, **kwargs):
 
 
 class TCI(metaclass=ABCMeta):
-    """The base class for tree cross interpolation implementations.
+    """The base class for tree cross interpolation implementations: maps f(i_1,...,i_d) -> value to TTN"""
 
-    Given a black-box function f(i_1,...,i_d) -> value (one integer index per
-    leaf of a TTN topology), adaptively constructs a ttn approximating the
-    corresponding tensor, using the tree generalisation of maxvol-based
-    tensor cross interpolation, with pivots selected by rank-revealing LU
-    (prrLU) subject to a tolerance and/or a maximum bond dimension.
-    """
-
-    def __new__(
-        cls,
-        prototype: ttn,
-        f: Callable[[List[int]], Union[float, complex]],
-        tol: float = 1e-10,
-        nbond: int = 0,
-        max_sweeps: int = 20,
-        n_random_pivots: int = 4,
-        nesting_sweeps: int = 2,
-        search: "pivot_strategy" = pivot_strategy.rook,
-        max_superblock_size: int = 0,
-        cache: bool = True,
-        seed: int = 0,
-    ) -> "TCI":
-        """A factory method for constructing a tree_cross_interpolation object bound to prototype's backend and dtype.
+    def __new__( cls, prototype: ttn, f: Callable[[List[int]], Union[float, complex]], tol: float = 1e-10, nbond: int = 0, max_sweeps: int = 20, n_random_pivots: int = 4, nesting_sweeps: int = 2, search: "pivot_strategy" = pivot_strategy.rook, max_superblock_size: int = 0, cache: bool = True, seed: int = 0,) -> "TCI":
+        """A factory method for constructing a tree_cross_interpolation object.
 
         :param prototype: A Tree Tensor Network with the desired topology and leaf dimensions. Its bond dimensions are irrelevant - they are resized freely as the sweep discovers ranks (a topology built with ntreeBuilder.mps_tree/mlmctdh_tree at chi=1 is a natural choice).
         :type prototype: ttn
@@ -100,7 +80,7 @@ class TCI(metaclass=ABCMeta):
         :type tol: float, optional
         :param nbond: Hard cap on the bond dimension of any edge; 0 = unlimited. (Default: 0)
         :type nbond: int, optional
-        :param max_sweeps: Number of enrichment+nesting sweeps performed by run(). (Default: 20)
+        :param max_sweeps: Number of sweeps performed by run(). (Default: 20)
         :type max_sweeps: int, optional
         :param n_random_pivots: Number of random pivot proposals added to each side of every edge's superblock on each sweep of run(). (Default: 4)
         :type n_random_pivots: int, optional
@@ -256,16 +236,7 @@ def _ms_tci_dtype(f) -> "type":
 
 
 class MSTCI(metaclass=ABCMeta):
-    """Multiset tree cross interpolation: applies :class:`TCI` independently per set index
-    (VECTOR mode) or per set pair (MATRIX mode) - every set/set-pair gets its own fully
-    independent :class:`TCI` sweep, reused entirely, not reimplemented.
-
-    The mode is auto-detected from ``f``'s own signature (2 parameters -> VECTOR mode
-    ``f(i, multi_index)``, one independent fit per set index, assembled into an
-    :class:`~pyttn.ms_ttn`; 3 parameters -> MATRIX mode ``f(i, j, multi_index)``, one
-    independent fit per set PAIR - e.g. a diabatic coupling matrix V_ij(x) - assembled into
-    an :class:`ms_ttn_matrix`), unless overridden via ``mode``.
-    """
+    """Multiset tree cross interpolation"""
 
     def __new__(
         cls,

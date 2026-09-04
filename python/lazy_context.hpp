@@ -19,22 +19,12 @@
 
 namespace python_bindings
 {
-    // Depth counter (not a bool) so that nested `with pyttn.lazy():` blocks compose correctly -
-    // entering decrements back to a still-active outer scope rather than deactivating it. This is
-    // the single source of truth for whether ttn/ms_ttn's `+`/`-`/`*`/`@` operators (bound directly
-    // in ttn.tpp/ms_ttn.tpp) build a lazy expression or eagerly evaluate - previously this state
-    // lived in a Python contextvars.ContextVar and the operators themselves were monkey-patched on
-    // after module load; both now live here instead. thread_local means concurrent Python threads
-    // are correctly isolated from one another, but unlike contextvars.ContextVar this does NOT
-    // automatically follow asyncio task/coroutine boundaries within a single OS thread.
     inline thread_local int g_lazy_depth = 0;
 
     inline void enter_lazy() { ++g_lazy_depth; }
     inline void leave_lazy() { --g_lazy_depth; }
     inline bool is_lazy_active() { return g_lazy_depth > 0; }
 
-    // Bind exactly once, on the top-level module - this state is backend/dtype-agnostic, unlike
-    // the templated ttn/ms_ttn bindings that each include this header.
     inline void bind_lazy_context(pybind11::module &m)
     {
         m.def("_lazy_enter", &enter_lazy);

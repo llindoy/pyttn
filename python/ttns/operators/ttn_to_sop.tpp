@@ -92,113 +92,6 @@ inline void initialise_ms_ttn_to_sop_report(py::module &m)
              { return "ms_ttn_to_sop_report(total_terms=" + std::to_string(r.total_terms) + ", total_terms_dropped=" + std::to_string(r.total_terms_dropped) + ")"; });
 }
 
-// ttno_compress_report is a plain (non-templated) struct - register it once.
-inline void initialise_ttno_compress_report(py::module &m)
-{
-    using namespace ttns;
-    py::class_<ttno_compress_report>(m, "ttno_compress_report", "Reports what a compress_ttno() rounding did to the operator's bond dimensions, and how much weight it discarded.")
-        .def(py::init<>())
-        .def_readonly("max_bond_before", &ttno_compress_report::max_bond_before, "Largest operator bond dimension before rounding.")
-        .def_readonly("max_bond_after", &ttno_compress_report::max_bond_after, "Largest operator bond dimension after rounding.")
-        .def_readonly("total_bond_before", &ttno_compress_report::total_bond_before, "Sum of every operator bond dimension before rounding.")
-        .def_readonly("total_bond_after", &ttno_compress_report::total_bond_after, "Sum of every operator bond dimension after rounding.")
-        .def_readonly("max_discarded_weight", &ttno_compress_report::max_discarded_weight,
-                      "Largest relative discarded weight, sqrt(sum of discarded singular values squared)/(largest singular value), over the root-to-leaf half of the sweep.  "
-                      "The rest of the tree is isometric there, so this is the exact relative Hilbert-Schmidt error each bond's truncation introduced.")
-        .def_readonly("max_zip_discarded_weight", &ttno_compress_report::max_zip_discarded_weight,
-                      "The same measure over the leaf-to-root half, which sees only each subtree's own singular values and so indicates rather than bounds the error.  "
-                      "It stays zero unless zip_tol is raised above its default of 0.")
-        .def("__repr__", [](const ttno_compress_report &r)
-             { return "ttno_compress_report(max_bond_before=" + std::to_string(r.max_bond_before) + ", max_bond_after=" + std::to_string(r.max_bond_after) + ", total_bond_before=" + std::to_string(r.total_bond_before) + ", total_bond_after=" + std::to_string(r.total_bond_after) + ", max_discarded_weight=" + std::to_string(r.max_discarded_weight) + ", max_zip_discarded_weight=" + std::to_string(r.max_zip_discarded_weight) + ")"; });
-}
-
-// compress_ttno() and the compressing combine() overload.  Blas-only, for the same reason
-// ttn_to_sop() is: the rounding sweep reads the operator's cores out element by element on the
-// host.
-template <typename T, typename backend>
-void init_ttno_compress(py::module &m)
-{
-    using namespace ttns;
-
-    using real_type = typename linalg::get_real_type<T>::type;
-    using sop_type = sop_operator<T, backend>;
-
-    auto make_options = [](real_type tol, std::size_t nbond, bool dense, real_type zip_tol)
-    {
-        ttno_compress_options<T> opt;
-        opt.tol = tol;
-        opt.nbond = nbond;
-        opt.dense = dense;
-        opt.zip_tol = zip_tol;
-        return opt;
-    };
-
-    m.def(
-        "compress_ttno", [make_options](const sop_type &A, real_type tol, std::size_t nbond, bool dense, real_type zip_tol, ttno_compress_report *report)
-        { return compress_ttno(A, make_options(tol, nbond, dense, zip_tol), report); },
-        py::arg("A"), py::arg("tol") = real_type(0.0), py::arg("nbond") = std::size_t(0), py::arg("dense") = true,
-        py::arg("zip_tol") = real_type(0.0), py::arg("report") = py::none(),
-        R"mydelim(
-          SVD rounding of a sum-of-products operator.
-
-          combine() concatenates term lists, so summing N operators adds their bond dimensions
-          with no recompression at all.  This rounds the resulting TTNO back down with the
-          standard two-half tree sweep - leaf-to-root orthogonalisation, then a root-to-leaf SVD
-          truncation in which every bond is truncated with the rest of the tree isometric, so
-          the discarded singular values are the exact Hilbert-Schmidt error.  Sparse, dense and
-          mixed operators are all accepted, and the result is an ordinary sop_operator that
-          dmrg/tdvp/matrix_element and a further combine() consume directly.
-
-          Rounding cannot preserve time-dependent coefficients, so a time-dependent operator is
-          rejected rather than silently frozen at t = 0.  Eshift is carried through unchanged.
-          Hermiticity is not structurally guaranteed after a truncation, though the error it
-          picks up is of the order of the discarded weight.
-
-          :param A: The operator to round.
-          :type A: sop_operator_complex
-          :param tol: Singular value cut on every bond, relative to that bond's largest singular value.  0 (default) applies no tolerance based cut, leaving an exact (lossless) rank reduction.
-          :type tol: float, optional
-          :param nbond: Hard cap on every operator bond dimension.  0 (default) = uncapped.
-          :type nbond: int, optional
-          :param dense: When True (default) the result stores every branch core in a dense section, which is how it is cheapest to contract.  False expands those back into sparse sum-of-products terms, which is what combine() needs to add the result to another operator that already carries a dense section.
-          :type dense: bool, optional
-          :param zip_tol: Tolerance for the leaf-to-root half of the sweep, which orthogonalises every node towards the root.  That half sees only each subtree's own singular values, so any cut it makes is one-directional in a way the root-to-leaf half's is not; it therefore defaults to 0, an exact reduction to each subtree's numerical rank, leaving the root-to-leaf half as the only place a truncation decision is taken.  Raising it shrinks the intermediates on very large sums at the cost of exactly that bias.
-          :type zip_tol: float, optional
-          :param report: Optional report object, filled with the before/after bond dimensions and the discarded weights.
-          :type report: ttno_compress_report, optional
-          :returns: The rounded operator.
-          :rtype: sop_operator_complex
-          )mydelim");
-
-    m.def(
-        "combine", [make_options](const sop_type &A, const sop_type &B, real_type tol, std::size_t nbond, bool dense, real_type zip_tol, ttno_compress_report *report)
-        { return combine(A, B, make_options(tol, nbond, dense, zip_tol), report); },
-        py::arg("A"), py::arg("B"), py::arg("tol"), py::arg("nbond") = std::size_t(0), py::arg("dense") = true,
-        py::arg("zip_tol") = real_type(0.0), py::arg("report") = py::none(),
-        R"mydelim(
-          combine(A, B) followed by compress_ttno(), which is how a long sum is accumulated
-          without the bond dimension growing additively at every step.  Either operand may carry
-          a dense section - combine() alone cannot fuse two of them, so one is expanded first.
-
-          :param A: The first operand.
-          :type A: sop_operator_complex
-          :param B: The second operand.
-          :type B: sop_operator_complex
-          :param tol: Singular value cut on every bond, relative to that bond's largest singular value.
-          :type tol: float
-          :param nbond: Hard cap on every operator bond dimension.  0 (default) = uncapped.
-          :type nbond: int, optional
-          :param dense: Representation of the result.  See compress_ttno().
-          :type dense: bool, optional
-          :param zip_tol: Tolerance for the leaf-to-root half of the rounding sweep.  See compress_ttno().
-          :type zip_tol: float, optional
-          :param report: Optional report object.
-          :type report: ttno_compress_report, optional
-          :returns: A new operator representing A + B, rounded.
-          :rtype: sop_operator_complex
-          )mydelim");
-}
-
 // The backend-generic half of the ttn->sop surface: everything that acts on an already
 // built sop_operator/multiset_sop_operator rather than on a ttn.  Registered for every
 // backend.  ttn_to_sop()/ms_ttn_to_sop() themselves live in init_ttn_to_sop_from_ttn
@@ -211,9 +104,6 @@ void init_ttn_to_sop_materialise(py::module &m)
     using sop_type = sop_operator<T, backend>;
     using ms_sop_type = multiset_sop_operator<T, backend>;
     (void)sizeof(sop_type);
-
-    // a lambda, not &combine<T, backend>: ttno_compress.hpp adds a compressing overload of
-    // combine(), so the bare template-id no longer names a single function
     m.def(
         "combine", [](const sop_type &A, const sop_type &B)
         { return combine(A, B); },
@@ -381,16 +271,13 @@ void initialise_ttn_to_sop_types(py::module &m)
 
     initialise_ttn_to_sop_report(m);
     initialise_ms_ttn_to_sop_report(m);
-    initialise_ttno_compress_report(m);
 
 #ifdef BUILD_REAL_TTN
     init_ttn_to_sop_from_ttn<real_type, backend>(m, "real");
     init_ttn_to_sop_materialise<real_type, backend>(m);
-    init_ttno_compress<real_type, backend>(m);
 #endif
     init_ttn_to_sop_from_ttn<complex_type, backend>(m, "complex");
     init_ttn_to_sop_materialise<complex_type, backend>(m);
-    init_ttno_compress<complex_type, backend>(m);
 }
 
 // The cuda counterpart.  The report and options classes are backend-independent C++ types,

@@ -16,7 +16,7 @@
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SUBSPACE_EXPANSION_MULTISET_TWO_SITE_ENERGY_VARIATIONS_HPP_
 
 #include "two_site_energy_variations.hpp"
-#include "../../ttn/multiset_action_selection.hpp"
+#include "../../ttn/multiset_helpers/multiset_action_selection.hpp"
 #include <common/work_dispatcher.hpp>
 
 namespace ttns
@@ -51,7 +51,7 @@ namespace ttns
 
     public:
         // Total number of two-site-variance terms contributing to set index `row`
-        static inline size_type get_nterms(const multiset_sttn_node_data<T, backend> &h, size_type row, bool include_cross_set, const ms_env_type &hprim, const multiset_action_selection *selection = nullptr)
+        static inline size_type get_nterms(const multiset_sttn_node_data<T, backend> &h, size_type row, const ms_env_type &hprim, const multiset_action_selection *selection = nullptr)
         {
             size_type nterms = 0;
             for (size_type ci = 0; ci < h[row].size(); ++ci)
@@ -61,7 +61,7 @@ namespace ttns
                 {
                     nterms += single_set::get_nterms(h[row][ci]);
                 }
-                else if (include_cross_set)
+                else
                 {
                     if (selection != nullptr && !selection->input_active(col)) continue;
                     nterms += h[row][ci].nterms();
@@ -74,7 +74,7 @@ namespace ttns
             return nterms;
         }
 
-        static inline void set_indices(const multiset_sttn_node_data<T, backend> &h, size_type row, bool include_cross_set, linalg::vector<size_type> &hinds, linalg::vector<size_type> &cis, linalg::vector<T> &coeffs, const ms_env_type &hprim, const multiset_action_selection *selection = nullptr)
+        static inline void set_indices(const multiset_sttn_node_data<T, backend> &h, size_type row, linalg::vector<size_type> &hinds, linalg::vector<size_type> &cis, linalg::vector<T> &coeffs, const ms_env_type &hprim, const multiset_action_selection *selection = nullptr)
         {
             size_type off = 0;
             for (size_type ci = 0; ci < h[row].size(); ++ci)
@@ -94,7 +94,7 @@ namespace ttns
                         }
                     }
                 }
-                else if (include_cross_set)
+                else 
                 {
                     if (selection != nullptr && !selection->input_active(col)) continue;
                     for (size_type ind = 0; ind < hb.nterms(); ++ind)
@@ -175,11 +175,7 @@ namespace ttns
                             const auto &nd = hcinf.dense_tensor();
                             const auto &dims = hcinf.dense_child_dims();
                             const size_type nrows = nd.shape(0);
-                            // The coefficients are used as scalars weighting a backend-resident
-                            // accumulation, so one explicit host sync of the small dense block
-                            // serves both backends.  from_host() must be called rather than
-                            // relying on the lazy sync inside operator(), which fires only once
-                            // per object lifetime and would otherwise return stale values.
+
                             nd.from_host();
                             std::vector<std::array<size_type, 2>> spinds;
                             for (size_type flat = 0; flat < nrows; ++flat)
@@ -241,18 +237,6 @@ namespace ttns
                         }
                     }
 
-
-                    // Insert the source slice's bond matrix.  With the orthogonality centre
-                    // factored onto this bond, both site tensors and every environment
-                    // contraction are isometric, so rset[col] is the sole carrier of slice
-                    // col's amplitude and of its bond occupation structure: inserting it makes
-                    // each term H acting on the actual slice (the multiset analogue of the
-                    // single-set rmat step).  Without it every slice enters at unit norm with
-                    // a uniformly occupied bond, regardless of its weight.  For a source set
-                    // whose decomposition did not run this sweep (a frozen set under an action
-                    // selection) rset[col] is stale: fall back to the slice's scalar
-                    // amplitude - a frozen slice is static, so its weight is exact even though
-                    // its current bond structure is unavailable.
                     if (src_r_valid.empty() || src_r_valid[col])
                     {
                         CALL_AND_HANDLE(temp[ti] = res[r] * rset[col], "Failed to apply the source-set bond matrix.");

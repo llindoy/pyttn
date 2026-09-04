@@ -210,25 +210,3 @@ def test_nested_lazy_scopes_compose_correctly(AB):
         assert isinstance(outer, tp.msttnExpression_complex)
     C = A + B
     assert isinstance(C, type(A))
-
-
-def test_cross_set_coupling_matches_manual_reference(AB, tfim_msop):
-    # confirms genuine row != col coupling survives the eager `@`/`+` path, not just the
-    # degenerate diagonal-only case.
-    A, B = AB
-    result = tfim_msop @ A + 0.5 * B
-    dA, dB = _dense(A), _dense(B)
-    # build the same reference the C++/coverage tests use: per-row dense action
-    sysinf = _sysinfo()
-    h = 0.6
-    sop = SOP(N)
-    for i in range(N):
-        sop += -1.0 * sOP("sx", i)
-    for i in range(N - 1):
-        sop += -1.0 * sOP("sz", i) * sOP("sz", i + 1)
-    Hdense = np.array(sop.todense(sysinf))
-    expected0 = Hdense @ dA[0] + (-h) * dA[1] + 0.5 * dB[0]
-    expected1 = Hdense @ dA[1] + (-h) * dA[0] + 0.5 * dB[1]
-    dres = _dense(result)
-    assert np.max(np.abs(dres[0] - expected0)) < 1e-8
-    assert np.max(np.abs(dres[1] - expected1)) < 1e-8

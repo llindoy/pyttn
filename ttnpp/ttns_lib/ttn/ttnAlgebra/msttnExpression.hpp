@@ -174,10 +174,10 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
         using real_type = typename linalg::get_real_type<T>::type;
 
-        msttnExpression() : m_size(0), m_eval(eval_mode::exact), m_nsweeps(1), m_tol(0), m_nbond(0), m_als_guess(eval_mode::none), m_full_contraction(false), m_nthreads(1) {}
+        msttnExpression() : m_size(0), m_eval(eval_mode::exact), m_nsweeps(1), m_tol(0), m_nbond(0), m_als_guess(eval_mode::none), m_full_contraction(false), m_nthreads(1), m_gpu_threshold(0), m_gpu_return_threshold(size_type(1) << 14) {}
 
         msttnExpression(const msttnExpression &other)
-            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads)
+            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads), m_gpu_threshold(other.m_gpu_threshold), m_gpu_return_threshold(other.m_gpu_return_threshold)
         {
             for (auto &&term : other.m_terms)
             {
@@ -199,6 +199,8 @@ namespace ttns
                 m_als_guess = other.m_als_guess;
                 m_full_contraction = other.m_full_contraction;
                 m_nthreads = other.m_nthreads;
+                m_gpu_threshold = other.m_gpu_threshold;
+                m_gpu_return_threshold = other.m_gpu_return_threshold;
                 for (auto &&term : other.m_terms)
                 {
                     m_terms.push_back(term->clone());
@@ -347,6 +349,8 @@ namespace ttns
                     expr.als_guess() = m_als_guess;
                     expr.tol() = m_tol;
                     expr.nbond() = m_nbond;
+                    expr.gpu_threshold() = m_gpu_threshold;
+                    expr.gpu_return_threshold() = m_gpu_return_threshold;
 
                     ttn<T, backend> trial;
                     if (m_als_guess == eval_mode::none)
@@ -380,6 +384,12 @@ namespace ttns
         const eval_mode &als_guess() const { return m_als_guess; }
         eval_mode &als_guess() { return m_als_guess; }
 
+        // Residency band for the per row als sweeps, in node tensor elements (0 = device only).
+        const size_type &gpu_threshold() const { return m_gpu_threshold; }
+        size_type &gpu_threshold() { return m_gpu_threshold; }
+        const size_type &gpu_return_threshold() const { return m_gpu_return_threshold; }
+        size_type &gpu_return_threshold() { return m_gpu_return_threshold; }
+
         bool &full_contraction() { return m_full_contraction; }
         const bool &full_contraction() const { return m_full_contraction; }
 
@@ -394,6 +404,8 @@ namespace ttns
         real_type m_tol;
         size_type m_nbond;
         eval_mode m_als_guess;
+        size_type m_gpu_threshold;
+        size_type m_gpu_return_threshold;
         bool m_full_contraction;
         size_type m_nthreads;
     };

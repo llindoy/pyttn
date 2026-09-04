@@ -26,17 +26,7 @@ from ..ttns.ttns.topology_tree import TopoTree
 
 @dataclass
 class LiouvilleBuild:
-    """Result of :func:`promote_to_liouville`.
-
-    ``representation="ttndo"`` has no ``trace_state`` (Tr[rho] is computed by
-    contracting the state's standard/tilde subtrees directly - see
-    :func:`pyttn.ttndo_trace` - there is no rank-1 state to overlap against).
-    Constructing the actual :class:`~pyttn.ttn` from ``topology``/``capacity``
-    must use :attr:`ttn_kwargs` - for ``"ttndo"`` this is not optional: the
-    default ``collapse_bond_matrices=True`` can asymmetrically restructure the
-    two (otherwise identical) standard/tilde branches, breaking the mirror
-    structure the representation depends on.
-    """
+    """Result of promoting to Liouville Space"""
 
     generator: object
     system_info: SystemInfo
@@ -50,15 +40,13 @@ class LiouvilleBuild:
 
     @property
     def ttn_kwargs(self) -> dict:
-        """Keyword arguments required when constructing ``ttn(topology.tree, capacity.tree, **ttn_kwargs)``."""
         if self.representation == "ttndo":
             return {"ttndo": True, "collapse_bond_matrices": False}
         return {}
 
 
 def _mirror_topology(topology: TopoTree, capacity: TopoTree, suffix: str = "~") -> tuple:
-    """Build the doubled ("standard"+"tilde") topology/capacity a TTNDO needs:
-    a fresh root with two structurally identical branches attached below it."""
+    """Build the doubled ("standard"+"tilde") topology/capacity a TTNDO needs"""
     combined_tree = ntree("1")
     combined_tree.root().insert(topology.tree.root())
     combined_tree.root().insert(topology.tree.root())
@@ -72,11 +60,7 @@ def _mirror_topology(topology: TopoTree, capacity: TopoTree, suffix: str = "~") 
 
 
 def promote_to_liouville(topology: TopoTree, capacity: TopoTree, generator: lCSOP, system_info: SystemInfo, min_chi: int, max_chi: int, representation: str = "paired", opdict=None, pinned_min: Optional[set] = None, pinned_max: Optional[set] = None, backend: str = "blas") -> LiouvilleBuild:
-    """Promote a Hilbert-space (topology, generator, system_info) triple to a Liouville-space representation.
-
-    This is purely a tensor-network/superoperator construction - it has no notion
-    of open quantum systems, baths, or any OQS-specific bookkeeping; it applies
-    equally to a bare closed-system Hamiltonian problem.
+    """Promote a Hilbert-space (topology, generator, system_info) to a Liouville-space representation.
 
     :param topology: The Hilbert-space system's proposed minimum-bond-dimension topology.
     :param capacity: The Hilbert-space system's proposed maximum-bond-dimension topology (same shape as ``topology``).
@@ -84,9 +68,8 @@ def promote_to_liouville(topology: TopoTree, capacity: TopoTree, generator: lCSO
     :param system_info: The Hilbert-space system's :class:`SystemInfo`.
     :param min_chi: Minimum bond dimension used when re-proposing bond dimensions on the promoted problem.
     :param max_chi: Maximum bond dimension used when re-proposing bond dimensions on the promoted problem.
-    :param representation: ``"paired"`` (tilde primitive folded into each composite - same tree, squared leaf
-        dimensions, cheap rank-1 trace state) or ``"ttndo"`` (mirrored standard/tilde subtrees under a fresh
-        root - leaves keep their ordinary dimension, no trace state; see :func:`pyttn.ttndo_trace`).
+    :param representation: How to represent in Liouville spaec
+    :type representation: "paired" or "ttndo"
     :param opdict: Optional labelled operator dictionary forwarded to :meth:`SuperOp.commutator`.
     :param pinned_min: Paths (into ``topology``) whose bond dimension should not be overwritten by the
         proposal - e.g. a caller-pinned bath subtree. ``"paired"`` only (raises if given with ``"ttndo"``,
@@ -99,20 +82,15 @@ def promote_to_liouville(topology: TopoTree, capacity: TopoTree, generator: lCSO
     if representation == "ttndo" and (pinned_min or pinned_max):
         raise ValueError("pinned_min/pinned_max are not supported with representation='ttndo'.")
 
-    # SuperOp.commutator applies system_info's own canonical primitive order
-    # directly to the compiled expression (it only remaps labels, not
-    # indices) - recompile onto that order first.
-    canonical = system_info.build_system_modes(system_info.composite_labels())
-    canonical_site_map = canonical["primitive_label_to_index"]
-    H_canonical = generator.compile(canonical_site_map, len(canonical_site_map))
-    H_labelled_canonical = lCSOP(H_canonical, {v: k for k, v in canonical_site_map.items()})
+    reference = system_info.build_system_modes(system_info.composite_labels())
+    reference_site_map = reference["primitive_label_to_index"]
+    H_reference = generator.compile(reference_site_map, len(reference_site_map))
+    H_labelled_reference = lCSOP(H_reference, {v: k for k, v in reference_site_map.items()})
 
     lsys = system_info.liouville_space(grouping="paired" if representation == "paired" else "none", suffix="~")
-    generator_labelled, _ = SuperOp.commutator(H_labelled_canonical, system_info, lsys, opdict)
+    generator_labelled, _ = SuperOp.commutator(H_labelled_reference, system_info, lsys, opdict)
 
     if representation == "paired":
-        # recompile onto the SAME (Hilbert-derived) tree's leaf order - leaf
-        # and bond dimensions come out Liouville-paired automatically.
         promoted_topology, promoted_capacity = topology, capacity
 
         ordering = promoted_topology.leaf_order()
@@ -123,15 +101,7 @@ def promote_to_liouville(topology: TopoTree, capacity: TopoTree, generator: lCSO
 
         propose_and_apply_bond_dimensions(promoted_topology, promoted_capacity, lsys, H_final, site_map, min_chi, max_chi, pinned_min=pinned_min, pinned_max=pinned_max)
     else:
-        # Propose bond dimensions ONCE on the original (un-doubled) topology,
-        # using the un-promoted problem's own interaction graph (the same
-        # coupling graph SuperOp.commutator preserves onto both branches),
-        # then mirror the now-dimensioned tree. A generic bond-dimension
-        # proposal run directly on the doubled tree could pick slightly
-        # different cuts for the two (otherwise identical) branches -
-        # mirroring after proposing guarantees the two stay exact structural
-        # mirrors, which ttndo_trace's contraction requires.
-        propose_and_apply_bond_dimensions(topology, capacity, system_info, H_canonical, canonical_site_map, min_chi, max_chi)
+        propose_and_apply_bond_dimensions(topology, capacity, system_info, H_reference, reference_site_map, min_chi, max_chi)
         promoted_topology, promoted_capacity = _mirror_topology(topology, capacity)
 
         ordering = promoted_topology.leaf_order()
@@ -143,8 +113,6 @@ def promote_to_liouville(topology: TopoTree, capacity: TopoTree, generator: lCSO
     trace_state = None
     if representation == "paired":
         trace_topology = TopoTree(collapse_bond_dimensions(promoted_topology.tree), list(promoted_topology.leaf_labels))
-        # identity in the *original* (pre-promotion) Hilbert space, flattened -
-        # lsys.local_dim would give the squared (paired) leaf dimension.
         product = [np.identity(system_info.local_dim(label), dtype=np.complex128).flatten() for label in trace_topology.leaf_order()]
         trace_state = ttn(trace_topology.tree, dtype=np.complex128, backend=backend)
         trace_state.set_product(product)

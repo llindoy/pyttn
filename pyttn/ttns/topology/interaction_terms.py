@@ -16,6 +16,7 @@ from ..sop.system_information import SystemInfo
 from ..sop.labelled_SOP import lCSOP
 
 def interaction_terms(op: lCSOP,sysinfo: SystemInfo):
+    #get the interaction terms out of a lCSOP object
     prim_to_comp = {}
 
     for comp_label, prims in sysinfo.items():

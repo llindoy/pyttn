@@ -76,18 +76,6 @@ __all__ = [
     "ms_sop_ttn_contraction_term",
 ]
 
-# ---------------------------------------------------------------------------------------------
-# Pure-Python documentation/dispatch wrappers for ttnExpression_*/ttn_scal_op_*/
-# sop_ttn_contraction_* (the ttnAlgebra lazy-evaluation types), following exactly the same
-# pattern already used for ttn/msttn (see ttnExt.py): each class here is a `metaclass=ABCMeta`
-# factory whose `__new__` dispatches to the real, per-dtype/backend pybind11 class and is never
-# itself instantiated - it exists purely so Sphinx autodoc and IDE static analysis see real,
-# fully-documented signatures instead of pybind11's own generic ones, and so isinstance()/type
-# hints have a single stable name to refer to across dtype/backend. eval_mode is a plain,
-# non-backend-templated enum (registered once) and is simply re-exported as-is.
-# ---------------------------------------------------------------------------------------------
-
-
 def _dispatch(cls_complex, cls_real, *args, dtype=np.complex128, **kwargs):
     if dtype == np.complex128 or dtype is complex or cls_real is None:
         return cls_complex(*args, **kwargs)
@@ -107,35 +95,18 @@ def _resolve(cls_complex, cls_real, cls_complex_cuda, cls_real_cuda, *args, dtyp
 
 
 class ttnExpression(metaclass=ABCMeta):
-    """A lazy, deferred sum of scaled ttn/operator-applied-to-ttn terms.
-
-    Built up via ``+=``/``-=`` (accepting a :class:`ttn_scal_op`, a :class:`sop_ttn_contraction`,
-    a plain :class:`~pyttn.ttn`, or another :class:`ttnExpression`), or via the ordinary ``+``/
-    ``-``/``*``/``@`` operators on a :class:`~pyttn.ttn` object (see :class:`pyttn.lazy` for how
-    those operators pick between eager and lazy evaluation in Python). Nothing is actually
-    computed until :meth:`evaluate` is called.
-
-    :Example:
-
-    >>> expr = pyttn.ttnpp.ttnExpression_complex()
-    >>> expr += pyttn.ttnpp.sop_ttn_contraction_complex(op, A)
-    >>> expr += pyttn.ttnpp.ttn_scal_op_complex(B, 0.5)
-    >>> expr.mode = pyttn.ttnpp.eval_mode.zipup
-    >>> expr.nbond = 16
-    >>> C = expr.evaluate()
-    """
+    """A lazy, deferred sum of scaled ttn/operator-applied-to-ttn terms."""
 
     def __new__(cls, *args, dtype=np.complex128, backend: str = "blas", **kwargs) -> "ttnExpression":
         """Factory function for constructing a ttnExpression object.
 
-        :param `*args`: Variable length list of arguments - either none (an empty expression) or
-            a single :class:`ttnExpression` to copy-construct from.
+        :param `*args`: Variable length list of arguments
         :param dtype: The dtype to use.  (Default: np.complex128)
         :type dtype: {np.float64, np.complex128}, optional
-        :param backend: The computational backend to use.  (Default: "blas")
+        :param backend: The backend to use.  (Default: "blas")
         :type backend: {"blas", "cuda"}, optional
-        :param `**kwargs`: Additional keyword arguments forwarded to the underlying constructor.
-        :return: The (initially empty, unless copy-constructed) lazy expression.
+        :param `**kwargs`: Additional keyword arguments forwarded to the constructor.
+        :return: The lazy expression.
         :rtype: ttnExpression
         """
         return _resolve(
@@ -161,7 +132,7 @@ class ttnExpression(metaclass=ABCMeta):
     @property
     @abstractmethod
     def nsweeps(self) -> int:
-        """The number of ALS sweeps to perform when :attr:`mode` is ``eval_mode.als``.
+        """The number of ALS sweeps to perform.
         (Default: 1)
 
         :type: int
@@ -171,8 +142,7 @@ class ttnExpression(metaclass=ABCMeta):
     @property
     @abstractmethod
     def tol(self) -> float:
-        """The singular value truncation tolerance used when :attr:`mode` is ``eval_mode.zipup``
-        (and, if :attr:`als_guess` is True, for the ALS warm start).
+        """The singular value truncation tolerance used for zipup or ALS warm start
 
         :type: float
         """
@@ -181,8 +151,7 @@ class ttnExpression(metaclass=ABCMeta):
     @property
     @abstractmethod
     def nbond(self) -> int:
-        """The maximum bond dimension used when :attr:`mode` is ``eval_mode.zipup`` (and, if
-        :attr:`als_guess` is True, for the ALS warm start).
+        """The maximum bond dimension used for zipup or als warm start
 
         :type: int
         """
@@ -191,7 +160,7 @@ class ttnExpression(metaclass=ABCMeta):
     @property
     @abstractmethod
     def als_guess(self) -> eval_mode:
-        """When :attr:`mode` is ``eval_mode.als``: the evaluation mode to use for the ALS warm start.
+        """The mode used to construct als warm start
 
         :type: pyttn.ttnpp.eval_mode
         """        
@@ -200,12 +169,7 @@ class ttnExpression(metaclass=ABCMeta):
     @property
     @abstractmethod
     def full_contraction(self) -> bool:
-        """When :attr:`mode` is ``eval_mode.zipup`` or ``eval_mode.cbc``: if False (default), more
-        than 2 simultaneous terms are combined via pairwise (binary-tree) reduction instead of one
-        node-level merge across every term at once - this keeps every intermediate tensor bounded
-        by :attr:`nbond` regardless of how many terms there are, instead of scaling combinatorially
-        with term count. If True, reproduces the original "combine every term at once" behaviour
-        unconditionally.
+        """Whether or not to attempt a full evaluation of the single contraction
 
         :type: bool
         """
@@ -214,9 +178,7 @@ class ttnExpression(metaclass=ABCMeta):
     @property
     @abstractmethod
     def nthreads(self) -> int:
-        """Degree of parallelism for the independent per-pair evaluations within one level of
-        pairwise reduction (irrelevant when :attr:`full_contraction` is True, or when there are 2
-        or fewer terms). (Default: 1, fully serial)
+        """Degree of parallelism for pairwise reductions
 
         :type: int
         """
@@ -224,22 +186,18 @@ class ttnExpression(metaclass=ABCMeta):
 
     @abstractmethod
     def evaluate(self, r=None):
-        """Evaluates this expression, using the mode/nsweeps/tol/nbond/als_guess
-        settings currently held on this object.
+        """Evaluates this expression
 
-        :param r: The ttn (or ms_ttn slice) to evaluate into. If omitted, a new ttn is
-            constructed and returned instead.
+        :param r: The ttn (or ms_ttn slice) to evaluate into (if None returns new)
         :type r: ttn, optional
-        :return: The evaluated ttn - only returned when ``r`` is omitted (otherwise ``r`` itself
-            is mutated in place).
+        :return: When r is None, The evaluated ttn 
         :rtype: ttn, optional
         """
         pass
 
     @abstractmethod
     def __iadd__(self, other):
-        """Adds a term (:class:`ttn_scal_op`, :class:`sop_ttn_contraction`, a plain
-        :class:`~pyttn.ttn`, or another :class:`ttnExpression`) into this expression in place.
+        """Adds a term to the expression
 
         :param other: The term to add.
         :return: self
@@ -249,7 +207,7 @@ class ttnExpression(metaclass=ABCMeta):
 
     @abstractmethod
     def __isub__(self, other):
-        """As :meth:`__iadd__`, but subtracting (negating) the given term.
+        """Subtracts a term from the expression
 
         :param other: The term to subtract.
         :return: self
@@ -259,7 +217,7 @@ class ttnExpression(metaclass=ABCMeta):
 
     @abstractmethod
     def backend(self) -> str:
-        """Returns the computational backend this expression uses.
+        """Returns the backend this expression uses.
 
         :return: The backend label.
         :rtype: {"blas", "cuda"}
@@ -268,7 +226,7 @@ class ttnExpression(metaclass=ABCMeta):
 
 
 class ttn_scal_op(metaclass=ABCMeta):
-    """A single scaled-ttn term (``coeff * A``) usable as a term in a :class:`ttnExpression`."""
+    """A single scaled-ttn term (``coeff * A``)."""
 
     def __new__(cls, A, coeff=1.0, dtype=np.complex128, backend: str = "blas") -> "ttn_scal_op":
         """Factory function for constructing a ttn_scal_op term.
@@ -278,7 +236,7 @@ class ttn_scal_op(metaclass=ABCMeta):
         :param coeff: The scalar coefficient. (Default: 1.0)
         :param dtype: The dtype to use.  (Default: np.complex128)
         :type dtype: {np.float64, np.complex128}, optional
-        :param backend: The computational backend to use.  (Default: "blas")
+        :param backend: The  backend to use.  (Default: "blas")
         :type backend: {"blas", "cuda"}, optional
         :return: The scaled-ttn term.
         :rtype: ttn_scal_op
@@ -296,7 +254,7 @@ class ttn_scal_op(metaclass=ABCMeta):
 
     @abstractmethod
     def backend(self) -> str:
-        """Returns the computational backend this term uses.
+        """Returns the backend this term uses.
 
         :return: The backend label.
         :rtype: {"blas", "cuda"}
@@ -305,7 +263,7 @@ class ttn_scal_op(metaclass=ABCMeta):
 
 
 class sop_ttn_contraction(metaclass=ABCMeta):
-    """A single ``coeff * op @ A`` contraction term usable as a term in a :class:`ttnExpression`."""
+    """A single ``coeff * op @ A`` contraction term."""
 
     def __new__(cls, op, A, coeff=1.0, dtype=np.complex128, backend: str = "blas") -> "sop_ttn_contraction":
         """Factory function for constructing a sop_ttn_contraction term.
@@ -317,7 +275,7 @@ class sop_ttn_contraction(metaclass=ABCMeta):
         :param coeff: The scalar coefficient. (Default: 1.0)
         :param dtype: The dtype to use.  (Default: np.complex128)
         :type dtype: {np.float64, np.complex128}, optional
-        :param backend: The computational backend to use.  (Default: "blas")
+        :param backend: The  backend to use.  (Default: "blas")
         :type backend: {"blas", "cuda"}, optional
         :return: The operator-contraction term.
         :rtype: sop_ttn_contraction
@@ -336,7 +294,7 @@ class sop_ttn_contraction(metaclass=ABCMeta):
 
     @abstractmethod
     def backend(self) -> str:
-        """Returns the computational backend this term uses.
+        """Returns the backend this term uses.
 
         :return: The backend label.
         :rtype: {"blas", "cuda"}
@@ -362,31 +320,7 @@ if _cuda_import:
 
 
 class msttnExpression(metaclass=ABCMeta):
-    """A lazy, deferred sum of scaled ms_ttn/operator-applied-to-ms_ttn terms - the whole-ms_ttn
-    analogue of :class:`ttnExpression`.
-
-    Built up via ``+=``/``-=`` (accepting a :class:`ms_ttn_scal_op`, a
-    :class:`ms_sop_ttn_contraction_term`, a plain :class:`~pyttn.msttn`, or another
-    :class:`msttnExpression`), or via the ordinary ``+``/``-``/``*``/``@`` operators on a
-    :class:`~pyttn.msttn` object (see :class:`pyttn.lazy`). Genuine cross-set (row != col)
-    operator coupling from any :class:`ms_sop_ttn_contraction_term` is fully supported - each
-    output row/set is evaluated independently, but a row's own terms may reference any input
-    set(s).
-
-    Like :class:`ttnExpression`, :meth:`evaluate` can be called with no argument: the output
-    ms_ttn's nset/topology is inferred from this expression's own first term (every term already
-    carries a reference to a concrete ms_ttn), mirroring plain ``ttnExpression``'s own no-arg
-    convenience exactly.
-
-    :Example:
-
-    >>> expr = pyttn.ttnpp.msttnExpression_complex()
-    >>> expr += pyttn.ttnpp.ms_sop_ttn_contraction_term_complex(msop, A)
-    >>> expr += pyttn.ttnpp.ms_ttn_scal_op_complex(B, 0.5)
-    >>> expr.mode = pyttn.ttnpp.eval_mode.zipup
-    >>> expr.nbond = 16
-    >>> C = expr.evaluate()
-    """
+    """A lazy expression working on multiset TTN objects"""
 
     def __new__(cls, *args, dtype=np.complex128, backend: str = "blas", **kwargs) -> "msttnExpression":
         """Factory function for constructing a msttnExpression object.
@@ -415,7 +349,7 @@ class msttnExpression(metaclass=ABCMeta):
     @property
     @abstractmethod
     def mode(self):
-        """The evaluation mode used by :meth:`evaluate`.
+        """The evaluation mode used .
 
         :type: pyttn.ttnpp.eval_mode
         """
@@ -424,8 +358,7 @@ class msttnExpression(metaclass=ABCMeta):
     @property
     @abstractmethod
     def nsweeps(self) -> int:
-        """The number of ALS sweeps to perform (per row) when :attr:`mode` is ``eval_mode.als``.
-        (Default: 1)
+        """The number of ALS sweeps to perform. (Default: 1)
 
         :type: int
         """
@@ -434,9 +367,7 @@ class msttnExpression(metaclass=ABCMeta):
     @property
     @abstractmethod
     def tol(self) -> float:
-        """The singular value truncation tolerance used when :attr:`mode` is ``eval_mode.zipup``
-        or ``eval_mode.cbc`` (and, if :attr:`als_guess` is not eval_mode::none, for the ALS warm
-        start).
+        """The singular value truncation tolerance used
 
         :type: float
         """
@@ -445,8 +376,7 @@ class msttnExpression(metaclass=ABCMeta):
     @property
     @abstractmethod
     def nbond(self) -> int:
-        """The maximum bond dimension used when :attr:`mode` is ``eval_mode.zipup`` or
-        ``eval_mode.cbc`` (and, if :attr:`als_guess` is not eval_mode::none, for the ALS warm start).
+        """The maximum bond dimension used .
 
         :type: int
         """
@@ -455,7 +385,7 @@ class msttnExpression(metaclass=ABCMeta):
     @property
     @abstractmethod
     def als_guess(self) -> eval_mode:
-        """When :attr:`mode` is ``eval_mode.als``: the evaluation mode to use for the ALS warm start.
+        """The evaluation mode to use for the ALS warm start.
 
         :type: pyttn.ttnpp.eval_mode
         """
@@ -465,12 +395,7 @@ class msttnExpression(metaclass=ABCMeta):
     @property
     @abstractmethod
     def full_contraction(self) -> bool:
-        """When :attr:`mode` is ``eval_mode.zipup`` or ``eval_mode.cbc``: if False (default), a
-        row with more than 2 simultaneous terms is combined via pairwise (binary-tree) reduction
-        instead of one node-level merge across every term at once - this keeps every intermediate
-        tensor bounded by :attr:`nbond` regardless of how many terms couple into that row, instead
-        of scaling combinatorially with term count. If True, reproduces the original "combine
-        every term at once" behaviour unconditionally.
+        """Whether or not to evaluate the expression in a single pass
 
         :type: bool
         """
@@ -479,9 +404,7 @@ class msttnExpression(metaclass=ABCMeta):
     @property
     @abstractmethod
     def nthreads(self) -> int:
-        """Degree of parallelism for the independent per-pair evaluations within one level of
-        pairwise reduction (irrelevant when :attr:`full_contraction` is True, or when a row has 2
-        or fewer simultaneous terms). (Default: 1, fully serial)
+        """Number of threads to use when evaluating the expression using a binary tree approach (Default: 1, fully serial)
 
         :type: int
         """
@@ -489,28 +412,18 @@ class msttnExpression(metaclass=ABCMeta):
 
     @abstractmethod
     def evaluate(self, r=None):
-        """Evaluates this expression, using the mode/nsweeps/tol/nbond/als_guess
-        settings currently held on this object.
+        """Evaluates this expression,
 
-        :param r: The ms_ttn to evaluate into. If omitted, a new ms_ttn is constructed (matching
-            the nset/topology of this expression's own first term, mirroring
-            :meth:`ttnExpression.evaluate`'s own no-arg convenience) and returned instead. If
-            given but its own nset/topology don't already match, it is reconstructed the same
-            way - except under ``eval_mode.als`` with :attr:`als_guess` eval_mode::node, where
-            ``r`` is treated as the caller's own trial and a mismatch raises rather than
-            reconstructing it. (Default: None)
+        :param r: The ms_ttn to evaluate into. (Default: None)
         :type r: msttn, optional
-        :return: The evaluated ms_ttn - only returned when ``r`` is omitted (otherwise ``r``
-            itself is mutated in place).
+        :return: If r is None, The evaluated ms_ttn.
         :rtype: msttn, optional
         """
         pass
 
     @abstractmethod
     def __iadd__(self, other):
-        """Adds a term (:class:`ms_ttn_scal_op`, :class:`ms_sop_ttn_contraction_term`, a plain
-        :class:`~pyttn.msttn`, or another :class:`msttnExpression`) into this expression in
-        place.
+        """Adds a term to the expressoin
 
         :param other: The term to add.
         :return: self
@@ -520,7 +433,7 @@ class msttnExpression(metaclass=ABCMeta):
 
     @abstractmethod
     def __isub__(self, other):
-        """As :meth:`__iadd__`, but subtracting (negating) the given term.
+        """Subtract a term from the expression
 
         :param other: The term to subtract.
         :return: self
@@ -530,7 +443,7 @@ class msttnExpression(metaclass=ABCMeta):
 
     @abstractmethod
     def backend(self) -> str:
-        """Returns the computational backend this expression uses.
+        """Returns the backend this expression uses.
 
         :return: The backend label.
         :rtype: {"blas", "cuda"}
@@ -539,8 +452,7 @@ class msttnExpression(metaclass=ABCMeta):
 
 
 class ms_ttn_scal_op(metaclass=ABCMeta):
-    """A single scaled-ms_ttn term (``coeff * A``) usable as a term in a
-    :class:`msttnExpression` - the whole-ms_ttn analogue of :class:`ttn_scal_op`."""
+    """A single scaled-ms_ttn term (``coeff * A``) """
 
     def __new__(cls, A, coeff=1.0, dtype=np.complex128, backend: str = "blas") -> "ms_ttn_scal_op":
         """Factory function for constructing a ms_ttn_scal_op term.
@@ -550,7 +462,7 @@ class ms_ttn_scal_op(metaclass=ABCMeta):
         :param coeff: The scalar coefficient. (Default: 1.0)
         :param dtype: The dtype to use.  (Default: np.complex128)
         :type dtype: {np.float64, np.complex128}, optional
-        :param backend: The computational backend to use.  (Default: "blas")
+        :param backend: The backend to use.  (Default: "blas")
         :type backend: {"blas", "cuda"}, optional
         :return: The scaled-ms_ttn term.
         :rtype: ms_ttn_scal_op
@@ -568,7 +480,7 @@ class ms_ttn_scal_op(metaclass=ABCMeta):
 
     @abstractmethod
     def backend(self) -> str:
-        """Returns the computational backend this term uses.
+        """Returns the backend this term uses.
 
         :return: The backend label.
         :rtype: {"blas", "cuda"}
@@ -577,11 +489,7 @@ class ms_ttn_scal_op(metaclass=ABCMeta):
 
 
 class ms_sop_ttn_contraction_term(metaclass=ABCMeta):
-    """A single ``coeff * multiset_sop_operator @ A`` contraction term, with genuine cross-set
-    (row != col) operator coupling, usable as a term in a :class:`msttnExpression` - the
-    whole-ms_ttn analogue of :class:`sop_ttn_contraction`. A separate class from (but
-    structurally mirroring) the standalone :class:`~pyttn.ttnpp.ms_sop_ttn_contraction_complex`,
-    which remains available unchanged for evaluating a single such term directly."""
+    """A single ``coeff * multiset_sop_operator @ A`` contraction term"""
 
     def __new__(cls, op, A, coeff=1.0, dtype=np.complex128, backend: str = "blas") -> "ms_sop_ttn_contraction_term":
         """Factory function for constructing a ms_sop_ttn_contraction_term.
@@ -593,7 +501,7 @@ class ms_sop_ttn_contraction_term(metaclass=ABCMeta):
         :param coeff: The scalar coefficient. (Default: 1.0)
         :param dtype: The dtype to use.  (Default: np.complex128)
         :type dtype: {np.float64, np.complex128}, optional
-        :param backend: The computational backend to use.  (Default: "blas")
+        :param backend: The backend to use.  (Default: "blas")
         :type backend: {"blas", "cuda"}, optional
         :return: The operator-contraction term.
         :rtype: ms_sop_ttn_contraction_term
@@ -612,7 +520,7 @@ class ms_sop_ttn_contraction_term(metaclass=ABCMeta):
 
     @abstractmethod
     def backend(self) -> str:
-        """Returns the computational backend this term uses.
+        """Returns the backend this term uses.
 
         :return: The backend label.
         :rtype: {"blas", "cuda"}

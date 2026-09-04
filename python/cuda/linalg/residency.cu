@@ -37,11 +37,15 @@ namespace
         {
             return linalg::residency::preference::device;
         }
+        if (p == "either")
+        {
+            return linalg::residency::preference::either;
+        }
         if (p == "none")
         {
             return linalg::residency::preference::none;
         }
-        throw std::runtime_error("Invalid residency preference.  Expected one of \"host\", \"device\", \"none\".");
+        throw std::runtime_error("Invalid residency preference.  Expected one of \"host\", \"device\", \"either\", \"none\".");
     }
 
     std::string preference_name(linalg::residency::preference p)
@@ -52,6 +56,8 @@ namespace
             return "host";
         case linalg::residency::preference::device:
             return "device";
+        case linalg::residency::preference::either:
+            return "either";
         default:
             return "none";
         }
@@ -127,7 +133,7 @@ namespace
         // the host spelling of a scalar in the device spelling the backend
         // entry points take
         auto dv = [](const T &v)
-        { return linalg::hetero::dval(v); };
+        { return linalg::heterogeneous::dval(v); };
 
         // out(n x m) = alpha * op(in)(n x m) + beta * out, with in m x n
         m.def(
@@ -221,6 +227,12 @@ void initialise_residency_cuda(py::module &m)
     using complex_type = std::complex<pyttn_real_type>;
     using linalg::cuda_backend;
 
+    // PYTTN_RESIDENCY_SEGV=1 installs a fatal-signal handler that prints the
+    // registry's symbolised backtrace.  There is no gdb on the GPU nodes and
+    // systemd swallows the core, so without it a crash inside a sweep reports
+    // nothing at all.
+    static_cast<void>(linalg::residency::detail::install_fatal_handler_if_asked());
+
     bind_for<linalg::tensor<pyttn_real_type, 1, cuda_backend>>(m);
     bind_for<linalg::tensor<pyttn_real_type, 2, cuda_backend>>(m);
     bind_for<linalg::tensor<pyttn_real_type, 3, cuda_backend>>(m);
@@ -241,10 +253,14 @@ void initialise_residency_cuda(py::module &m)
             r["bytes_h2d"] = s.bytes_h2d;
             r["bytes_d2h"] = s.bytes_d2h;
             r["n_syncs"] = s.n_syncs;
+            r["scratch_crossings"] = s.scratch_crossings;
+            r["scoped_fast"] = s.scoped_fast;
+            r["host_fast"] = s.host_fast;
             return r; },
         R"mydelim(
         :returns: The cumulative host <-> device transfer counters of the residency registry,
-            as a dict with the keys "bytes_h2d", "bytes_d2h" and "n_syncs".
+            as a dict with the keys "bytes_h2d", "bytes_d2h", "n_syncs", "scratch_crossings",
+            "scoped_fast" and "host_fast".
         :rtype: dict
         )mydelim");
 
@@ -278,6 +294,59 @@ void initialise_residency_cuda(py::module &m)
         :returns: The number of allocations that are currently host valid or carry a dispatch
             preference.  Zero means every backend operation takes its device fast path.
         :rtype: int
+        )mydelim");
+
+    m.def(
+        "residency_install_fatal_handler", []()
+        { linalg::residency::registry::install_fatal_handler(); }, R"mydelim(
+        Install a handler for SIGSEGV/SIGABRT/SIGBUS/SIGFPE that prints a symbolised backtrace
+        to stderr before re-raising with the default disposition.  Also installable for a whole
+        process with PYTTN_RESIDENCY_SEGV=1.
+        )mydelim");
+
+    m.def(
+        "residency_trace", [](bool enable)
+        { linalg::residency::registry::set_trace(enable); },
+        py::arg("enable"), R"mydelim(
+        Enable or disable the diagnostic residency trace: the per call site histogram of
+        registry transfers, the choose() reason counts and the registry activity counters.
+        Also settable for a whole process with the PYTTN_RESIDENCY_TRACE environment variable.
+
+        :param enable: Whether to trace
+        :type enable: bool
+        )mydelim");
+
+    m.def(
+        "residency_trace_enabled", []()
+        { return linalg::residency::registry::trace(); }, R"mydelim(
+        :returns: Whether the diagnostic residency trace is currently on.
+        :rtype: bool
+        )mydelim");
+
+    m.def(
+        "residency_trace_dump", [](int top, int frames)
+        { linalg::residency::registry::trace_dump(top, frames); },
+        py::arg("top") = 25, py::arg("frames") = 12, R"mydelim(
+        Print the accumulated residency trace to stderr.
+
+        :param top: How many call sites to print, by bytes and again by transfer count
+        :type top: int
+        :param frames: How many stack frames of each call site to print
+        :type frames: int
+        )mydelim");
+
+    m.def(
+        "residency_trace_reset", []()
+        { linalg::residency::registry::trace_reset(); }, R"mydelim(
+        Discard the accumulated residency trace.
+        )mydelim");
+
+    m.def(
+        "residency_trace_mark_step", []()
+        { linalg::residency::registry::trace_mark_step(); }, R"mydelim(
+        Tell the residency trace that one timed step has completed, so that the counts it
+        aggregates (the epoch bumps in particular) can be reported per step.  A no-op while
+        the trace is off.
         )mydelim");
 
     m.def(

@@ -174,6 +174,7 @@ namespace python_bindings
                     const auto p = o.node_preference(A, id);
                     if (p == linalg::residency::preference::host) { return std::string("host"); }
                     if (p == linalg::residency::preference::device) { return std::string("device"); }
+                    if (p == linalg::residency::preference::either) { return std::string("either"); }
                     return std::string("none"); },
                 py::arg(), py::arg(), "The standing residency preference of node `id` of A, as one of \"host\", \"device\" or \"none\".");
 
@@ -185,8 +186,11 @@ namespace python_bindings
                     r["bytes_h2d"] = s.bytes_h2d;
                     r["bytes_d2h"] = s.bytes_d2h;
                     r["n_syncs"] = s.n_syncs;
+                    r["scratch_crossings"] = s.scratch_crossings;
+                    r["scoped_fast"] = s.scoped_fast;
+                    r["host_fast"] = s.host_fast;
                     return r; },
-                "The residency registry's cumulative host <-> device transfer counters (process wide, not per object), as a dict with the keys \"bytes_h2d\", \"bytes_d2h\" and \"n_syncs\".");
+                "The residency registry's cumulative host <-> device transfer counters (process wide, not per object), as a dict with the keys \"bytes_h2d\", \"bytes_d2h\", \"n_syncs\", \"scratch_crossings\", \"scoped_fast\" and \"host_fast\".");
 
             cls.def(
                 "reset_residency_stats", [](Alg &o)

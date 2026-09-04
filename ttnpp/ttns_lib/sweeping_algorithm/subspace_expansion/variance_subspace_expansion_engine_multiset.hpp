@@ -26,7 +26,7 @@
 namespace ttns
 {
     // Shared implementation for both multiset variance-subspace-expansion 
-    template <typename T, typename backend, bool include_cross_set_coupling>
+    template <typename T, typename backend>
     class ms_variance_subspace_expansion_impl
     {
     public:
@@ -65,7 +65,7 @@ namespace ttns
         };
 
     protected:
-        ms_subspace_expansion<T, backend, include_cross_set_coupling> m_ss_expand;
+        ms_subspace_expansion<T, backend> m_ss_expand;
         eigensolver_type m_eigensolver;
         real_type m_subspace_weighting_factor = real_type(1.0);
         size_type m_eigensolver_max_capacity = 0;
@@ -198,7 +198,7 @@ namespace ttns
         orthogonality::truncation_mode &truncation_mode() { return m_ss_expand.truncation_mode(); }
         const orthogonality::truncation_mode &truncation_mode() const { return m_ss_expand.truncation_mode(); }
 
-        const ms_subspace_expansion<T, backend, include_cross_set_coupling> &subspace_expander() const { return m_ss_expand; }
+        const ms_subspace_expansion<T, backend> &subspace_expander() const { return m_ss_expand; }
 
     public:
         bool subspace_expansion_down(hnode &A1, hnode &A2, bond_matrix_type &r, population_matrix_type &S, env_node_type &h, const env_type &op, environment_type &env, linalg::random_engine<backend> &rng)
@@ -254,24 +254,13 @@ namespace ttns
 
     // Full two site energy variance
     template <typename T, typename backend>
-    class variance_subspace_expansion<T, backend, ms_ttn, sop_environment> : public ms_variance_subspace_expansion_impl<T, backend, true>
+    class variance_subspace_expansion<T, backend, ms_ttn, sop_environment> : public ms_variance_subspace_expansion_impl<T, backend>
     {
     public:
-        using base_type = ms_variance_subspace_expansion_impl<T, backend, true>;
+        using base_type = ms_variance_subspace_expansion_impl<T, backend>;
         using base_type::base_type;
         using typename base_type::parameter_list;
         static constexpr std::string_view class_info{"subspace:"};
-    };
-
-    // Diagonal-only variant - ignores cross-set Hamiltonian coupling in the two-site energy variance metric
-    template <typename T, typename backend>
-    class variance_subspace_expansion_diagonal<T, backend, ms_ttn, sop_environment> : public ms_variance_subspace_expansion_impl<T, backend, false>
-    {
-    public:
-        using base_type = ms_variance_subspace_expansion_impl<T, backend, false>;
-        using base_type::base_type;
-        using typename base_type::parameter_list;
-        static constexpr std::string_view class_info{"subspace_diagonal:"};
     };
 
 } // namespace ttns

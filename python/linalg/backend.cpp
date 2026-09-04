@@ -14,6 +14,7 @@
 
 #include "backend.hpp"
 #include <linalg/linalg.hpp>
+#include <common/omp.hpp>
 #include <sstream>
 
 void initialise_blas_backend(py::module &m)
@@ -103,6 +104,18 @@ void initialise_blas_thread_control(py::module &m)
         utility routines.  Independent of get_blas_num_threads().
 
         :returns: The current internal dispatch width (Default: 1)
+        :rtype: int
+        )mydelim");
+
+    m.def("get_openmp_num_threads", []()
+          { return static_cast<size_type>(omp_get_max_threads()); }, R"mydelim(
+        Get the number of threads an OpenMP parallel region opened by pyTTN
+        would use (the OpenMP maximum thread count, so ``OMP_NUM_THREADS`` or
+        ``omp_set_num_threads``).  This is the default ``set_var_num_threads``
+        of a multiset sweep on the blas backend.  Returns 1 when pyTTN was
+        built without OpenMP.
+
+        :returns: The OpenMP maximum thread count
         :rtype: int
         )mydelim");
 }

@@ -21,8 +21,7 @@ from .SOPExt import SOP
 def liouville_space_superoperator(
     Op : SOP, sys : system_modes, optype: str, opdict: Optional[OperatorDictionary]=None, Lopdict: Optional[OperatorDictionary]=None, coeff : Union[float, complex]=1.0
 ) -> SOP:
-    """
-    Construct a Liouville-space superoperator from a Hilbert-space operator.
+    """Construct a Liouville-space superoperator from a Hilbert-space operator.
 
     The type of superoperator is determined by `optype`:
     "L"/"l" -> left action (O\\rho),
@@ -55,30 +54,22 @@ def liouville_space_superoperator(
 
     if optype == "-":
         if isinstance(opdict, OperatorDictionary):
-            liouville_space.commutator_superoperator(
-                Op, sys, opdict, Lop, Lopdict, coeff=coeff
-            )
+            liouville_space.commutator_superoperator(Op, sys, opdict, Lop, Lopdict, coeff=coeff)
         else:
             liouville_space.commutator_superoperator(Op, sys, Lop, coeff=coeff)
     elif optype == "+":
         if isinstance(opdict, OperatorDictionary):
-            liouville_space.anticommutator_superoperator(
-                Op, sys, opdict, Lop, Lopdict, coeff=coeff
-            )
+            liouville_space.anticommutator_superoperator(Op, sys, opdict, Lop, Lopdict, coeff=coeff)
         else:
             liouville_space.commutator_superoperator(Op, sys, Lop, coeff=coeff)
     elif optype == "L" or optype == "l":
         if isinstance(opdict, OperatorDictionary):
-            liouville_space.left_superoperator(
-                Op, sys, opdict, Lop, Lopdict, coeff=coeff
-            )
+            liouville_space.left_superoperator(Op, sys, opdict, Lop, Lopdict, coeff=coeff)
         else:
             liouville_space.left_superoperator(Op, sys, Lop, coeff=coeff)
     elif optype == "R" or optype == "r":
         if isinstance(opdict, OperatorDictionary):
-            liouville_space.right_superoperator(
-                Op, sys, opdict, Lop, Lopdict, coeff=coeff
-            )
+            liouville_space.right_superoperator(Op, sys, opdict, Lop, Lopdict, coeff=coeff)
         else:
             liouville_space.right_superoperator(Op, sys, Lop, coeff=coeff)
     else:

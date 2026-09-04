@@ -112,22 +112,6 @@ for a multiset network.
 .. autofunction:: pyttn.ttns.combine
 .. autofunction:: pyttn.ttns.ms_combine
 
-Rounding a summed operator
---------------------------
-
-:func:`~pyttn.ttns.combine` concatenates term lists, so summing N operators adds their bond
-dimensions with no recompression at all - and on a Hamiltonian assembled from a few hundred
-low-rank summands it is that additive bond, not the term count, that dominates the sweep cost.
-:func:`~pyttn.ttns.compress_ttno` rounds it back down with an SVD sweep, to a tolerance or a hard
-bond cap.  :func:`~pyttn.ttns.combine` also takes those arguments directly, so a long sum can be
-accumulated without the bond growing additively at every step.
-
-.. autofunction:: pyttn.ttns.compress_ttno
-
-.. autoclass:: pyttn.ttns.ttno_compress_report
-   :members:
-   :undoc-members:
-
 Aliases
 -------
 .. autoclass:: pyttn.ttns.site_operator

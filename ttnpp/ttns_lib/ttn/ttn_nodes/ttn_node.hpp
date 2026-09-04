@@ -27,8 +27,8 @@
 #include <limits>
 #include <type_traits>
 #include <memory>
-#include "../multiset_action_selection.hpp"
-#include "../multiset_execution_context.hpp"
+#include "../multiset_helpers/multiset_action_selection.hpp"
+#include "../multiset_helpers/multiset_execution_context.hpp"
 
 namespace ttns
 {

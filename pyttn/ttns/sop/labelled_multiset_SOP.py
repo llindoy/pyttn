@@ -18,10 +18,7 @@ from .system_information import SystemInfo
 
 
 class ms_lCSOP:
-    """A matrix of :class:`lCSOP` operators sharing a common set of remaining-mode labels -
-    the labelled analogue of :class:`multiset_SOP` at the compiled level. The label set (and
-    nmodes) is fixed at construction and cannot grow via :meth:`__setitem__`.
-    """
+    """A multiset version of the lCSOP object."""
 
     def __init__(self, nset: int, nmodes: int, index_to_label: Optional[Dict[int, str]] = None):
         """Initialise an empty labelled compiled multiset operator container.
@@ -30,8 +27,7 @@ class ms_lCSOP:
         :type nset: int
         :param nmodes: The (fixed) number of remaining modes every block acts on
         :type nmodes: int
-        :param index_to_label: Mapping from mode indices to site labels - this defines the
-            complete label set every block may reference
+        :param index_to_label: Mapping from mode indices to site labels 
         :type index_to_label: dict[int, str], optional
         """
         self._nset = nset
@@ -57,7 +53,7 @@ class ms_lCSOP:
         return self._nmodes
 
     def sites(self) -> Set[str]:
-        """Return the set of (remaining-mode) site labels known to this container.
+        """Return the set of site labels known to this container.
 
         :return: The set of site labels
         :rtype: set[str]
@@ -70,8 +66,7 @@ class ms_lCSOP:
             raise IndexError(f"multiset index {key} out of bounds for nset={self._nset}")
 
     def __getitem__(self, key: Tuple[int, int]) -> lCSOP:
-        """Return the lCSOP associated with a specific set index, wrapping an empty (identity)
-        block if it is not yet populated. Returns a copy - mutating it does not affect this container.
+        """Return the lCSOP associated with a specific set index.
 
         :param key: The set index to access
         :type key: tuple[int, int]
@@ -99,21 +94,15 @@ class ms_lCSOP:
             raise TypeError(f"ms_lCSOP block must be an lCSOP, got {type(value)}")
         missing = value.sites() - self.sites()
         if missing:
-            raise ValueError(
-                f"ms_lCSOP block introduces new labels {missing} - this container's label set "
-                "(and nmodes) is fixed at construction, unlike ms_lSOP; pass a complete "
-                "index_to_label upfront."
-            )
+            raise ValueError(f"ms_lCSOP block introduces new labels {missing}")
         self._blocks[key] = value.to_SOP(self._label_to_index, self._nmodes)
 
     def compile(self, site_map: Optional[Dict[str, int]] = None, nmodes: Optional[int] = None) -> multiset_SOP:
-        """Compile every populated block into a concrete :class:`multiset_SOP`.
+        """Compile every populated block into a :class:`multiset_SOP`.
 
-        :param site_map: Mapping from site labels to physical mode indices (Default: this
-            container's own label<->index map)
+        :param site_map: Mapping from site labels to physical mode indices 
         :type site_map: dict[str, int], optional
-        :param nmodes: The total number of (remaining) modes in the system (Default:
-            this container's own fixed ``nmodes``)
+        :param nmodes: The total number of modes in the system
         :type nmodes: int, optional
         :return: The compiled multiset operator
         :rtype: multiset_SOP
@@ -131,17 +120,14 @@ class ms_lCSOP:
     def todense(self, sysinfo: SystemInfo, remaining_ordering: Optional[List[str]] = None,
                 opdict=None, tol: float = 1e-15, reshape: bool = False):
         """
-        Convert the multiset operator to a dense matrix representation, with the set index as
-        the leading (outer, more-significant) index of both the row and column.
+        Convert the multiset operator to a dense matrix representation.
 
-        :param sysinfo: SystemInfo describing the (shared) remaining-mode universe (e.g. the
-            reduced SystemInfo returned by :func:`~.multiset_promote.promote_to_multiset`)
+        :param sysinfo: SystemInfo describing the modes
         :type sysinfo: SystemInfo
         :param remaining_ordering: Ordering of remaining-mode labels to compile against
-            (Default: this container's own labels, sorted by index)
         :type remaining_ordering: list[str], optional
         :param opdict: Operator dictionary defining site operators, defaults to None
-        :param tol: unused placeholder for interface symmetry with :func:`promote_to_multiset`
+        :param tol: unused placeholder for interface symmetry with :func:`convert_to_multiset`
         :type tol: float, optional
         :param reshape: If True, return the un-flattened (nset, D, nset, D) tensor
         :type reshape: bool, optional

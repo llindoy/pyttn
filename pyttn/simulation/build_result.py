@@ -21,7 +21,7 @@ from ..ttns.ttns.topology_tree import TopoTree
 
 @dataclass
 class BuildResult:
-    """Output of building a system (OQS or closed) for one method: generator + topology + supporting data.
+    """Output of building a system for one method: generator + topology + supporting data.
 
     :param generator: The compiled Hamiltonian/Liouvillian
     :param system_modes: The system's modes

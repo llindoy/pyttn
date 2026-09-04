@@ -19,17 +19,14 @@ from .system_information import SystemInfo
 
 
 class ms_lSOP:
-    """A matrix of :class:`lSOP` operators sharing a common set of remaining-mode labels -
-    the labelled analogue of :class:`multiset_SOP` at the symbolic (uncompiled) level.
-    """
+    """Multiset version of the lSOP object."""
 
     def __init__(self, nset: int, index_to_label: Optional[Dict[int, str]] = None):
         """Initialise an empty labelled multiset operator container.
 
-        :param nset: The number of set values (the size of the matrix of lSOP blocks)
+        :param nset: The number of set values 
         :type nset: int
         :param index_to_label: Initial mapping from placeholder indices to site labels
-            (may be grown later - see :meth:`__setitem__`)
         :type index_to_label: dict[int, str], optional
         """
         self._nset = nset
@@ -47,7 +44,7 @@ class ms_lSOP:
         return self._nset
 
     def sites(self) -> Set[str]:
-        """Return the set of (remaining-mode) site labels appearing across all blocks.
+        """Return the set of site labels appearing across all blocks.
 
         :return: The set of site labels
         :rtype: set[str]
@@ -55,7 +52,7 @@ class ms_lSOP:
         return set(self.index_to_label.values())
 
     def _register_labels(self, labels: Set[str]):
-        """Grow the shared label<->index map with any newly-seen labels."""
+        """Add new labels to the label<->index map."""
         for label in labels:
             if label not in self._label_to_index:
                 idx = self._next_index
@@ -69,8 +66,7 @@ class ms_lSOP:
             raise IndexError(f"multiset index {key} out of bounds for nset={self._nset}")
 
     def __getitem__(self, key: Tuple[int, int]) -> lSOP:
-        """Return the lSOP associated with a specific set index, wrapping an empty (identity)
-        block if it is not yet populated. Returns a copy - mutating it does not affect this container.
+        """Return the lSOP associated with a specific set index.
 
         :param key: The set index to access
         :type key: tuple[int, int]
@@ -82,8 +78,7 @@ class ms_lSOP:
         return lSOP(expr, dict(self.index_to_label))
 
     def __setitem__(self, key: Tuple[int, int], value: lSOP):
-        """Set the lSOP associated with a specific set index, re-keying it through this
-        container's shared label<->index map (growing the map with any newly-seen labels).
+        """Set the lSOP associated with a specific set index.
 
         :param key: The set index to edit
         :type key: tuple[int, int]
@@ -98,15 +93,13 @@ class ms_lSOP:
 
     def compile(self, site_map: Optional[Dict[str, int]] = None, nmodes: Optional[int] = None,
                 backend: str = "sop") -> Union[multiset_SOP, multiset_sSOP]:
-        """Compile every populated block into a concrete backend representation.
+        """Compile every populated block into a  backend representation.
 
-        :param site_map: Mapping from site labels to physical mode indices (Default: this
-            container's own label<->index map, sorted by index)
+        :param site_map: Mapping from site labels to physical mode indices 
         :type site_map: dict[str, int], optional
-        :param nmodes: The total number of (remaining) modes in the system (Default:
-            ``len(site_map)``)
+        :param nmodes: The total number of  modes in the system 
         :type nmodes: int, optional
-        :param backend: "sop" (compact, default) or "ssop" (symbolic)
+        :param backend: "sop" or "ssop"
         :type backend: str, optional
         :return: The compiled multiset operator
         :rtype: multiset_SOP or multiset_sSOP
@@ -128,24 +121,19 @@ class ms_lSOP:
             return result
         raise ValueError(f"Unknown backend '{backend}'")
 
-    def todense(self, sysinfo: SystemInfo, remaining_ordering: Optional[List[str]] = None,
-                opdict=None, tol: float = 1e-15, reshape: bool = False):
-        """
-        Convert the multiset operator to a dense matrix representation, with the set index as
-        the leading (outer, more-significant) index of both the row and column.
+    def todense(self, sysinfo: SystemInfo, remaining_ordering: Optional[List[str]] = None, opdict=None, tol: float = 1e-15, reshape: bool = False):
+        """Convert the multiset operator to a dense matrix representation
 
-        :param sysinfo: SystemInfo describing the (shared) remaining-mode universe (e.g. the
-            reduced SystemInfo returned by :func:`~.multiset_promote.promote_to_multiset`)
+        :param sysinfo: SystemInfo describing the remaining modes
         :type sysinfo: SystemInfo
-        :param remaining_ordering: Ordering of remaining-mode labels to compile against
-            (Default: this container's own labels, sorted by index)
+        :param remaining_ordering: Ordering of the other modes
         :type remaining_ordering: list[str], optional
         :param opdict: Operator dictionary defining site operators, defaults to None
-        :param tol: unused placeholder for interface symmetry with :func:`promote_to_multiset`
+        :param tol: unused placeholder 
         :type tol: float, optional
-        :param reshape: If True, return the un-flattened (nset, D, nset, D) tensor
+        :param reshape:  whether or not to unflatten tensor
         :type reshape: bool, optional
-        :return: Dense matrix (or tensor, if reshape=True) representation of the operator
+        :return: Dense matrix representation of the operator
         :rtype: numpy.ndarray
         """
         ordering = remaining_ordering if remaining_ordering is not None else [

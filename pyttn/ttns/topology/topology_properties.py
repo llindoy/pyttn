@@ -28,17 +28,7 @@ def __get_value(chi, level):
         return chi
 
 
-def __setup_bond_properties_internal(
-    node,
-    chi,
-    dims,
-    level,
-    chi_local_transform,
-    node_list,
-    nindex,
-    update_leaves=True,
-    update_internal_nodes=True,
-):
+def __setup_bond_properties_internal(node,chi,dims,level,chi_local_transform,node_list,nindex,update_leaves=True,update_internal_nodes=True,):
     if node.is_leaf():
         if update_leaves:
             if isinstance(dims, (list, np.ndarray)):
@@ -65,17 +55,7 @@ def __setup_bond_properties_internal(
     node_list.append(nindex)
 
     for i in range(node.size()):
-        __setup_bond_properties_internal(
-            node.at(i),
-            chi,
-            dims,
-            level + 1,
-            chi_local_transform,
-            node_list,
-            nindex + [i],
-            update_leaves=update_leaves,
-            update_internal_nodes=update_internal_nodes,
-        )
+        __setup_bond_properties_internal(node.at(i),chi,dims,level + 1,chi_local_transform,node_list,nindex + [i],update_leaves=update_leaves,update_internal_nodes=update_internal_nodes,)
 
 
 def __update_interior_nodes(root, chi, node_list):
@@ -93,23 +73,15 @@ def set_dims(root: Union[ntree, ntreeNode], dims: Union[int, list[int], np.ndarr
     """Set the the local hilbert space dimension in the topology tree (or in a subtree with root defined by the node root).
 
     :param root: The topology tree (or subtree) for which properties are to be set.
-
-       * If root is a ntree we will edit the properties of all nodes in the entire tree.
-       * If root is a ntreeNode we will edit the properties of all nodes in the subtree that root is the root of.
-
     :type root: ntree or ntreeNode
     :param dims: The local Hilbert space dimensions of each mode
     :type dims: int, list, np.ndarray
     """
     node_list = []
     if isinstance(root, ntree):
-        __setup_bond_properties_internal(
-            root(), None, dims, 0, None, node_list, [], update_internal_nodes=False
-        )
+        __setup_bond_properties_internal(root(), None, dims, 0, None, node_list, [], update_internal_nodes=False)
     elif isinstance(root, ntreeNode):
-        __setup_bond_properties_internal(
-            root, None, dims, 0, None, node_list, [], update_internal_nodes=False
-        )
+        __setup_bond_properties_internal(root, None, dims, 0, None, node_list, [], update_internal_nodes=False)
     else:
         raise RuntimeError("Invalid root type for setup bond properties")
 
@@ -125,10 +97,6 @@ def set_bond_dimensions(
     This function will set the bond dimension and dimensionality of the local Hilbert space isometry.
 
     :param root: The topology tree (or subtree) for which properties are to be set.
-
-       * If root is a ntree we will edit the properties of all nodes in the entire tree.
-       * If root is a ntreeNode we will edit the properties of all nodes in the subtree that root is the root of.
-
     :type root: ntree or ntreeNode
     :param chi: The bond dimension information to be set for internal nodes of the tree.  The manner in whichthe bond dimensions are set depends on the type passed to chi.
 
@@ -149,26 +117,13 @@ def set_bond_dimensions(
     """
     node_list = []
     if isinstance(root, ntree):
-        __setup_bond_properties_internal(
-            root(),
-            chi,
-            None,
-            0,
-            chi_local_transform,
-            node_list,
-            [],
-            update_leaves=False,
-        )
+        __setup_bond_properties_internal( root(), chi, None, 0, chi_local_transform, node_list, [], update_leaves=False, )
     elif isinstance(root, ntreeNode):
-        __setup_bond_properties_internal(
-            root, chi, None, 0, chi_local_transform, node_list, [], update_leaves=False
-        )
+        __setup_bond_properties_internal(root, chi, None, 0, chi_local_transform, node_list, [], update_leaves=False)
     else:
         raise RuntimeError("Invalid root type for setup bond properties")
 
     if isinstance(chi, BondDimensionSetter):
-        # if chi is derived from a BondDimensionSetter object, then we want to iterate over the
-        # tree in reverse order and update all of the interior nodes bond dimensions using this function
         if isinstance(root, ntree):
             __update_interior_nodes(root(), chi, node_list)
         elif isinstance(root, ntreeNode):
@@ -188,10 +143,6 @@ def set_topology_properties(
     of the local Hilbert space isometry.
 
     :param root: The topology tree (or subtree) for which properties are to be set.
-
-       * If root is a ntree we will edit the properties of all nodes in the entire tree.
-       * If root is a ntreeNode we will edit the properties of all nodes in the subtree that root is the root of.
-
     :type root: ntree or ntreeNode
     :param chi: The bond dimension information to be set for internal nodes of the tree.  The manner in whichthe bond dimensions are set depends on the type passed to chi.
 
@@ -236,12 +187,7 @@ def set_topology_properties(
 def build_bond_dimension_trees(tree: ntree, local_dims: list[int], bond_dims: dict) -> tuple[ntree, ntree]:
     """
     Construct minimum- and maximum-bond-dimension trees.
-
-    The supplied topology tree is copied twice. Local basis
-    transformation nodes are inserted automatically using
-    ntreeBuilder.insert_basis_nodes. Interior nodes are then
-    assigned the proposed minimum and maximum bond dimensions.
-
+    
     :param tree: Input topology tree
     :type tree: ntree
     :param local_dims: Local Hilbert space dimensions indexed by physical-mode label

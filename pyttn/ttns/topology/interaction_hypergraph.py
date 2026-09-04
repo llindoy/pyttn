@@ -33,8 +33,7 @@ class InteractionHypergraph:
             self.nodes[label] = {"terms": []}
 
     def add_hyperedge(self, nodes):
-        """ 
-        Add a hyperedge connecting a set of modes if it doesn't already exist.
+        """ Add a hyperedge connecting a set of modes if it doesn't already exist.
 
         :param nodes: The mode labels forming the hyperedge
         :type nodes: iterable[str]
@@ -48,8 +47,7 @@ class InteractionHypergraph:
         return key
 
     def get_hyperedge(self, nodes):
-        """
-        Return the hyperedge data for a given set of nodes.
+        """Return the hyperedge data for a given set of nodes.
 
         :param nodes: The mode labels forming the hyperedge
         :type nodes: iterable[str]
@@ -60,8 +58,7 @@ class InteractionHypergraph:
         return self.hyperedges.get(frozenset(nodes))
 
     def edges(self):
-        """
-        Return the list of hyperedges with their weights.
+        """Return the list of hyperedges with their weights.
 
         :returns: A list of (node_set, weight) pairs
         :rtype: list[tuple[set[str], float]]
@@ -69,8 +66,7 @@ class InteractionHypergraph:
         return [(set(nodes), data["weight"]) for nodes, data in self.hyperedges.items()]
 
     def node_labels(self):
-        """
-        Return the sorted list of node labels.
+        """Return the sorted list of node labels.
 
         :returns: List of node labels
         :rtype: list[str]
@@ -86,11 +82,6 @@ def build_interaction_hypergraph(
 ) -> InteractionHypergraph:
     """
     Build an interaction hypergraph from an lCSOP and SystemInfo.
-
-    Nodes correspond to composite modes.
-    Hyperedges connect all composite modes that appear in the same term.
-
-    Hyperedge weights = sum |coeff|^2 over contributing terms.
 
     :param op: The lCSOP operator
     :type op: lCSOP

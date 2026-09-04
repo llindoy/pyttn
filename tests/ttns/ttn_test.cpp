@@ -6,7 +6,7 @@
 
 #include <ttns_lib/ttn/tree/ntree_builder.hpp>
 #include <ttns_lib/ttn/ttn.hpp>
-#include <ttns_lib/ttn/multiset_action_selection.hpp>
+#include <ttns_lib/ttn/multiset_helpers/multiset_action_selection.hpp>
 
 ttns::ntree<size_t> generate_topology(size_t nsys, const std::vector<size_t>& nmodes, size_t nspf, size_t nspfl, size_t nbranch)
 {

@@ -732,6 +732,21 @@ namespace ttns
                         }
                         else
                         {
+                            // A diagonal block's constant contributes Eshift * <psi_i|psi_i>.  When the
+                            // state is orthogonalised at the root the identity contraction is skipped
+                            // and accum_root takes that overlap to be one - true for a normalised single
+                            // set state, but a root orthogonalised multiset state normalises the TOTAL
+                            // state, so each slice carries its own weight ||psi_i||^2, which is just the
+                            // norm of the root tensor's slice (the same quantity the constant-only path
+                            // above evaluates).
+                            T Eweight = Eshift;
+                            if (!compute_identity && psi.nset() > 1 && std::abs(Eshift) > 1e-14)
+                            {
+                                CALL_AND_HANDLE(this->compute_norm_internal(psi, true, set_index, 0), "Failed to compute norm of diagonal term.");
+                                T val(0);
+                                CALL_AND_HANDLE(val += std::real(gather_result(m_matel[0]()[0])), "Failed to return result.");
+                                Eweight = Eshift * val;
+                            }
 
                             for (size_t i = 0; i < psi.size(); ++i)
                             {
@@ -742,7 +757,7 @@ namespace ttns
                                 CALL_AND_HANDLE(spo::evaluate(sop, h, psi[ind], psi[ind], set_index, nr, m_matel[ind], m_buf, compute_identity), "Failed to compute expectation value.");
                             }
                             const auto &hr = sop.contraction_info().root()();
-                            CALL_AND_HANDLE(retval += accum_root(hr, set_index, nr, Eshift, !compute_identity), "Failed to return result.");
+                            CALL_AND_HANDLE(retval += accum_root(hr, set_index, nr, Eweight, !compute_identity), "Failed to return result.");
                         }
                     }
                 }

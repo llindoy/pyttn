@@ -16,8 +16,8 @@
 
 # add-on packages vendored as git submodules under addons/ (see setup.py ADDONS)
 !/.gitmodules
-!addons
-!addons/*
+addons
+addons/*
 !tox.ini
 !MANIFEST.in
 

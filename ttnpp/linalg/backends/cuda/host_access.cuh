@@ -363,7 +363,7 @@ namespace linalg
             const residency::record *rec = nullptr;
             std::uint64_t serial = 0;
             void *mirror = nullptr;
-            CALL_AND_HANDLE(mirror = residency::registry::acquire_host_mirror(static_cast<const void *>(buffer), &avail, &rec, &serial), "Failed to acquire the host mirror of a device buffer.");
+            CALL_AND_HANDLE(mirror = residency::registry::acquire_host_mirror(static_cast<const void *>(buffer), &avail, &rec, &serial, totsize * sizeof(T)), "Failed to acquire the host mirror of a device buffer.");
             if (mirror == nullptr)
             {
                 return false;

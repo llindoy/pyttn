@@ -11,20 +11,6 @@
 # limitations under the License
 
 """Add-on packages exposed as ``pyttn.<name>`` subpackages.
-
-The open quantum system, quantum circuit and molecular layers of pyTTN live in
-their own distributions (``pyttn-oqs``, ``pyttn-circuit``, ``pyttn-molecule``),
-each installing a *top-level* package ``pyttn_<name>``.  They are top-level rather
-than real subpackages so that two distributions never claim ownership of files
-inside ``pyttn/`` - an add-on can be installed standalone against an existing
-pyttn, or bundled into the pyttn build through the ``addons/`` submodules and the
-``PYTTN_BUILD_<NAME>`` flags in ``setup.py``.
-
-Users still write ``import pyttn.oqs`` / ``pyttn.circuit`` / ``pyttn.molecule``.
-This module installs a :data:`sys.meta_path` finder that resolves
-``pyttn.<name>[.<sub>...]`` to the already-imported ``pyttn_<name>[.<sub>...]``
-module *object* - the same object, not a re-execution - so module-level caches,
-registries and ``isinstance`` checks agree between the two spellings.
 """
 
 import importlib
@@ -33,17 +19,12 @@ import sys
 from importlib.machinery import ModuleSpec
 from types import ModuleType
 
-#: alias -> top-level package of the distribution that provides it.
+#: alias to top-level package of the distribution that provides it.
 REGISTRY: dict[str, str] = {
     "oqs": "pyttn_oqs",
     "circuit": "pyttn_circuit",
-    "molecule": "pyttn_molecule",
 }
 
-#: Entry point group through which third-party add-ons can register further
-#: aliases (``[project.entry-points."pyttn.addons"] myaddon = "pyttn_myaddon"``).
-#: The bundled three do not rely on this: a fixed registry means ``import pyttn``
-#: never pays for a metadata scan, and resolves from a bare source checkout.
 _ENTRY_POINT_GROUP = "pyttn.addons"
 
 #: How to obtain each bundled add-on, quoted back at the user on failure.
@@ -56,10 +37,6 @@ _HINT: dict[str, str] = {
     "circuit": (
         "`pip install 'pyttn[circuit]'`, or `pip install pyttn-circuit`, or "
         "rebuild pyttn with PYTTN_BUILD_CIRCUIT=1."
-    ),
-    "molecule": (
-        "`pip install 'pyttn[molecule]'`, or `pip install pyttn-molecule`, or "
-        "rebuild pyttn with PYTTN_BUILD_MOLECULE=1."
     ),
 }
 
@@ -100,16 +77,9 @@ class _AliasLoader:
         self._original_spec = original_spec
 
     def create_module(self, spec: ModuleSpec) -> ModuleType:
-        # Hand back the module already in sys.modules under its real name.  This
-        # is what guarantees `pyttn.circuit is pyttn_circuit`.
         return self._target
 
     def exec_module(self, module: ModuleType) -> None:
-        # Nothing to execute - but importlib's _init_module_attrs has just
-        # overwritten module.__spec__ with the alias spec (unlike __name__,
-        # __loader__, __package__ and __path__, which it leaves alone when set).
-        # Left that way importlib.reload() would silently become a no-op, since
-        # it re-resolves through __spec__.name.  Put the real spec back.
         if self._original_spec is not None:
             module.__spec__ = self._original_spec
 
@@ -135,22 +105,15 @@ class AddonAliasFinder:
             return None
 
         if tail:
-            # Only alias below a package we aliased ourselves.  If pyttn.<alias> is a
-            # real subpackage its submodules are not ours.
             if sys.modules.get(_PREFIX + alias) is not sys.modules.get(dist):
                 return None
         elif self._real_subpackage_exists(fullname, path, target):
-            # A genuine pyttn/<alias> directory (or an editable-install mapping)
-            # must always win; the alias is only ever a fallback.
             return None
 
         real = f"{dist}.{tail}" if tail else dist
         try:
             module = importlib.import_module(real)
         except ModuleNotFoundError as exc:
-            # The add-on itself is absent -> no spec, so the caller gets a normal
-            # ModuleNotFoundError for the aliased name.  A missing *dependency* of
-            # an installed add-on must not be swallowed.
             if exc.name == real or (exc.name or "").startswith(dist):
                 return None
             raise
@@ -163,9 +126,6 @@ class AddonAliasFinder:
             is_package=is_pkg,
         )
         if is_pkg:
-            # module_from_spec keeps the target's existing __path__ (the real
-            # on-disk location) whatever is recorded here; this is for
-            # introspection of the alias spec only.
             spec.submodule_search_locations = module.__path__
         return spec
 
@@ -198,13 +158,6 @@ _FINDER: AddonAliasFinder | None = None
 def install_finder() -> AddonAliasFinder:
     """Put the alias finder at the front of :data:`sys.meta_path` (idempotent).
 
-    It has to run before the path finder: once ``pyttn.oqs`` *is* the
-    ``pyttn_oqs`` module object, the path finder would happily resolve
-    ``pyttn.oqs.heom`` from that module's real ``__path__`` and execute a second,
-    distinct copy of ``pyttn_oqs.heom`` (duplicate classes, broken isinstance).
-    A real ``pyttn/<alias>`` subpackage still wins at the top level because
-    :meth:`AddonAliasFinder.find_spec` asks the other finders first.
-
     :returns: The installed finder.
     :rtype: AddonAliasFinder
     """
@@ -217,8 +170,6 @@ def install_finder() -> AddonAliasFinder:
 
 def available(alias: str) -> bool:
     """Whether the add-on providing ``pyttn.<alias>`` can be imported.
-
-    Does not import it.
 
     :param alias: The add-on name, e.g. ``"oqs"``.
     :type alias: str

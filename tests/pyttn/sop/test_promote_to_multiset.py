@@ -5,7 +5,7 @@ from pyttn.ttns.sop import (
     operator,
     op,
     fop,
-    promote_to_multiset,
+    convert_to_multiset,
     SystemInfo,
 )
 from pyttn.ttnpp import tls_mode
@@ -72,7 +72,7 @@ def _reference_dense_and_perm(sysinfo, mode_label):
 
 @pytest.mark.parametrize("scenario", list(SCENARIOS.keys()))
 @pytest.mark.parametrize("kind", ["SOP", "sSOP", "lSOP", "lCSOP"])
-def test_promote_to_multiset_dense_reshape(scenario, kind):
+def test_convert_to_multiset_dense_reshape(scenario, kind):
     sysinfo, mode_label = _make_sysinfo(scenario)
     expected, idx = _reference_dense_and_perm(sysinfo, mode_label)
 
@@ -86,7 +86,7 @@ def test_promote_to_multiset_dense_reshape(scenario, kind):
     elif kind == "lCSOP":
         op_variant = Hl.to_lCSOP(LABELS)
 
-    new_sysinfo, promoted = promote_to_multiset(op_variant, sysinfo, mode_label)
+    new_sysinfo, promoted = convert_to_multiset(op_variant, sysinfo, mode_label)
 
     assert mode_label not in new_sysinfo
     assert new_sysinfo.set_mode_info[0] == mode_label
@@ -115,7 +115,7 @@ def _prime_and_evaluate(A, h, nset):
 
 
 @pytest.mark.parametrize("scenario", list(SCENARIOS.keys()))
-def test_promote_to_multiset_matrix_element(scenario):
+def test_convert_to_multiset_matrix_element(scenario):
     sysinfo, mode_label = _make_sysinfo(scenario)
     built = sysinfo.build_system_modes(sysinfo.composite_labels())
     idx = built["primitive_label_to_index"]
@@ -129,7 +129,7 @@ def test_promote_to_multiset_matrix_element(scenario):
     full_sys = sysinfo.build_flattened_modes(ordered_primitive_labels)
 
     H_full = H_labelled().to_SOP(idx, N)
-    new_sysinfo, promoted = promote_to_multiset(H_full, sysinfo, mode_label)
+    new_sysinfo, promoted = convert_to_multiset(H_full, sysinfo, mode_label)
     remaining_sys = new_sysinfo.build_system_modes(new_sysinfo.composite_labels())["system_modes"]
 
     designated_raw = built["labels_to_prim_indices"][mode_label]
@@ -167,7 +167,7 @@ def _prime_full_and_evaluate(A, h):
     return mel(h, A)
 
 
-def test_promote_to_multiset_rejects_fermionic_factors():
+def test_convert_to_multiset_rejects_fermionic_factors():
     sysinfo = _base_sysinfo()
 
     @operator
@@ -175,4 +175,4 @@ def test_promote_to_multiset_rejects_fermionic_factors():
         return fop("n", "p0") * op("sz", "p1")
 
     with pytest.raises(NotImplementedError):
-        promote_to_multiset(H_fermi(), sysinfo, "p0")
+        convert_to_multiset(H_fermi(), sysinfo, "p0")

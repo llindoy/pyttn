@@ -11,11 +11,10 @@
 # limitations under the License
 
 from abc import ABCMeta, abstractmethod
-from typing import Union
+from typing import Union, Optional
 
 from pyttn.ttnpp import (
     adaptive_one_site_tdvp_complex,
-    multiset_adaptive_diagonal_one_site_tdvp_complex,
     multiset_adaptive_one_site_tdvp_complex,
     multiset_one_site_tdvp_complex,
     one_site_tdvp_complex,
@@ -24,6 +23,7 @@ from pyttn.ttns.algorithms._residency_kwargs import (
     apply_residency_kwargs,
     pop_residency_kwargs,
 )
+from pyttn.ttns.algorithms._thread_kwargs import resolve_set_var_num_threads
 from pyttn.ttns.operators.mssopOperatorExt import ms_sop_operator
 from pyttn.ttns.operators.sopOperatorExt import sop_operator
 from pyttn.ttns.ttns.msttnExt import ms_ttn
@@ -38,9 +38,6 @@ try:
     from pyttn.ttnpp.cuda import adaptive_one_site_tdvp_complex as adaptive_one_site_tdvp_complex_cuda
     from pyttn.ttnpp.cuda import (
         multiset_adaptive_one_site_tdvp_complex as multiset_adaptive_one_site_tdvp_complex_cuda,
-    )
-    from pyttn.ttnpp.cuda import (
-        multiset_adaptive_diagonal_one_site_tdvp_complex as multiset_adaptive_diagonal_one_site_tdvp_complex_cuda,
     )
 
     _cuda_import = True
@@ -69,6 +66,7 @@ def _one_site_tdvp_cuda(A, H, **kwargs):
 
 def _one_site_tdvp(A, H, **kwargs):
     residency = pop_residency_kwargs(A.backend(), kwargs)
+    resolve_set_var_num_threads(A, kwargs)
     if A.backend() == "blas" and H.backend() == "blas":
         obj = _one_site_tdvp_blas(A, H, **kwargs)
     elif A.backend() == "cuda" and H.backend() == "cuda":
@@ -78,23 +76,15 @@ def _one_site_tdvp(A, H, **kwargs):
     return apply_residency_kwargs(obj, residency)
 
 
-def _subspace_tdvp_blas(A, H, cross_set_coupling: bool = True, **kwargs):
+def _subspace_tdvp_blas(A, H, **kwargs):
     freeze_kwargs = {name: kwargs.pop(name) for name in (
         "freeze_sets", "freeze_weight_relative_tolerance", "freeze_weight_absolute_tolerance",
         "freeze_predicted_relative_tolerance", "freeze_predicted_absolute_tolerance",
-        "freeze_safety_factor", "freeze_estimator_actions",
-        # buffer veto depth over the Hamiltonian's set-coupling graph.  Bound in
-        # C++ but previously not forwarded from here, so it could not be set
-        # from python at all; 0 disables the graph-based veto entirely, which is
-        # what a Hamiltonian with all-to-all set coupling needs.
-        "freeze_buffer_distance") if name in kwargs}
+        "freeze_safety_factor", "freeze_estimator_actions", "freeze_buffer_distance") if name in kwargs}
     if isinstance(A, ttn) and isinstance(H, sop_operator):
         obj = adaptive_one_site_tdvp_complex(A, H, **kwargs)
     elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        if cross_set_coupling:
-            obj = multiset_adaptive_one_site_tdvp_complex(A, H, **kwargs)
-        else:
-            obj = multiset_adaptive_diagonal_one_site_tdvp_complex(A, H, **kwargs)
+        obj = multiset_adaptive_one_site_tdvp_complex(A, H, **kwargs)
     else:
         raise RuntimeError("Invalid inputs for one site tdvp")
     if isinstance(A, ms_ttn):
@@ -103,23 +93,15 @@ def _subspace_tdvp_blas(A, H, cross_set_coupling: bool = True, **kwargs):
     return obj
 
 
-def _subspace_tdvp_cuda(A, H, cross_set_coupling: bool = True, **kwargs):
+def _subspace_tdvp_cuda(A, H, **kwargs):
     freeze_kwargs = {name: kwargs.pop(name) for name in (
         "freeze_sets", "freeze_weight_relative_tolerance", "freeze_weight_absolute_tolerance",
         "freeze_predicted_relative_tolerance", "freeze_predicted_absolute_tolerance",
-        "freeze_safety_factor", "freeze_estimator_actions",
-        # buffer veto depth over the Hamiltonian's set-coupling graph.  Bound in
-        # C++ but previously not forwarded from here, so it could not be set
-        # from python at all; 0 disables the graph-based veto entirely, which is
-        # what a Hamiltonian with all-to-all set coupling needs.
-        "freeze_buffer_distance") if name in kwargs}
+        "freeze_safety_factor", "freeze_estimator_actions","freeze_buffer_distance") if name in kwargs}
     if isinstance(A, ttn) and isinstance(H, sop_operator):
         obj = adaptive_one_site_tdvp_complex_cuda(A, H, **kwargs)
     elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        if cross_set_coupling:
-            obj = multiset_adaptive_one_site_tdvp_complex_cuda(A, H, **kwargs)
-        else:
-            obj = multiset_adaptive_diagonal_one_site_tdvp_complex_cuda(A, H, **kwargs)
+        obj = multiset_adaptive_one_site_tdvp_complex_cuda(A, H, **kwargs)
     else:
         raise RuntimeError("Invalid inputs for one site tdvp")
     if isinstance(A, ms_ttn):
@@ -128,12 +110,13 @@ def _subspace_tdvp_cuda(A, H, cross_set_coupling: bool = True, **kwargs):
     return obj
 
 
-def _subspace_tdvp(A, H, cross_set_coupling: bool = True, **kwargs):
+def _subspace_tdvp(A, H, **kwargs):
     residency = pop_residency_kwargs(A.backend(), kwargs)
+    resolve_set_var_num_threads(A, kwargs)
     if A.backend() == "blas":
-        obj = _subspace_tdvp_blas(A, H, cross_set_coupling=cross_set_coupling, **kwargs)
+        obj = _subspace_tdvp_blas(A, H, **kwargs)
     elif _cuda_import and A.backend() == "cuda":
-        obj = _subspace_tdvp_cuda(A, H, cross_set_coupling=cross_set_coupling, **kwargs)
+        obj = _subspace_tdvp_cuda(A, H, **kwargs)
     else:
         raise RuntimeError("Backend not recognised.")
     return apply_residency_kwargs(obj, residency)
@@ -165,8 +148,7 @@ class TDVP(metaclass=ABCMeta):
             - **nstep** (int, optional): The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
             - **subspace_krylov_dim** (int, optional): Only when expansion="subspace". The subspace expansion based krylov subspace dimension. This is only used if expansion="subspace". (Default: 6)
             - **subspace_neigs** (int, optional): Only when expansion="subspace".The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
-            - **set_var_num_threads** (int, optional): The number of openmp threads to be used by the solver for parallelising over the set variable. (Default: 1)
-            - **cross_set_coupling** (bool, optional): Only when expansion="subspace" and A is a multiset TTN. Whether the two-site energy variance metric used to determine bond expansion includes cross-set Hamiltonian coupling (True), or restricts the metric to each set's own diagonal block (False). Ignored for single-set TTNs. (Default: True)
+            - **set_var_num_threads** (int, optional): The number of openmp threads to be used by the solver for parallelising over the set variable.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
             - **gpu_threshold** (int, optional): cuda backend only. The number of tensor elements at or above which a node is placed on the GPU. 0 disables the heterogeneous residency policy entirely, running every operation on the device exactly as if this kwarg did not exist: heterogeneous placement is opt-in. Popped from `**kwargs` and applied to the constructed engine's `gpu_threshold` property after construction, since the C++ constructor does not accept it. (Default: 0)
             - **gpu_return_threshold** (int, optional): cuda backend only. The number of tensor elements below which a node is placed on the host. Set only when explicitly given; otherwise the C++ default (16384) is left untouched. (Default: None, i.e. unset)
             - **gpu_only** (bool, optional): A convenience alias for the two thresholds above. `True` is equivalent to `gpu_threshold=0` (the residency policy off); passing it together with an explicit nonzero `gpu_threshold` raises `ValueError`. `False` opts into the planned heterogeneous band (`gpu_threshold=1<<15`, `gpu_return_threshold=1<<14`) unless `gpu_threshold` is already nonzero. On the blas backend, which has no residency policy (a single memory space), `gpu_only=True`/`gpu_threshold=0` are accepted and silently ignored (so a script can flip `backend=` without editing its kwargs), while `gpu_only=False` or a nonzero `gpu_threshold` raise `ValueError`. (Default: None)
@@ -306,7 +288,7 @@ class OneSiteTDVP(TDVP):
         H: Union[sop_operator, ms_sop_operator],
         krylov_dim: int = 16,
         num_threads: int = 1,
-        set_var_num_threads: int = 1,
+        set_var_num_threads: Optional[int] = None,
         nstep: int = 1
     ) -> "OneSiteTDVP":
         """A factory method for constructing an object used for performing single set tdvp calculations
@@ -319,7 +301,7 @@ class OneSiteTDVP(TDVP):
         :type krylov_dim: int, optional
         :param num_threads: The number of openmp threads to be used by the solver for parallelising over the Hamiltonian sum. (Default: 1)
         :type num_threads: int, optional
-        :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable. (Default: 1)
+        :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
         :type set_var_num_threads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
@@ -339,7 +321,7 @@ class OneSiteTDVP(TDVP):
         H: Union[sop_operator, ms_sop_operator],
         krylov_dim: int = 16,
         num_threads: int = 1,
-        set_var_num_threads: int = 1,
+        set_var_num_threads: Optional[int] = None,
         nstep: int = 1,
     ) -> "OneSiteTDVP":
         """Initialise the internal buffers of the tdvp object needed to perform tdvp on a Tree Tensor Network A, with Hamiltonian H.
@@ -402,7 +384,6 @@ class SubspaceExpansionTDVP(TDVP):
         subspace_neigs: int = 2,
         num_threads: int = 1,
         nstep: int = 1,
-        cross_set_coupling: bool = True,
         freeze_sets: bool = False,
         freeze_weight_relative_tolerance: float = 0.0,
         freeze_weight_absolute_tolerance: float = 0.0,
@@ -427,8 +408,6 @@ class SubspaceExpansionTDVP(TDVP):
         :type num_threads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
-        :param cross_set_coupling: Only used when A is a multiset TTN. Whether the two-site energy variance metric includes cross-set Hamiltonian coupling (True), or is restricted to each set's own diagonal block (False). Ignored for single-set TTNs. (Default: True)
-        :type cross_set_coupling: bool, optional
 
         :returns: The tdvp evaluation object
         :rtype: SubspaceExpansionTDVP
@@ -446,7 +425,6 @@ class SubspaceExpansionTDVP(TDVP):
             subspace_neigs=subspace_neigs,
             num_threads=num_threads,
             nstep=nstep,
-            cross_set_coupling=cross_set_coupling,
             freeze_sets=freeze_sets,
             freeze_weight_relative_tolerance=freeze_weight_relative_tolerance,
             freeze_weight_absolute_tolerance=freeze_weight_absolute_tolerance,
@@ -465,7 +443,6 @@ class SubspaceExpansionTDVP(TDVP):
         subspace_neigs: int = 2,
         num_threads: int = 1,
         nstep: int = 1,
-        cross_set_coupling: bool = True,
         freeze_sets: bool = False,
         freeze_weight_relative_tolerance: float = 0.0,
         freeze_weight_absolute_tolerance: float = 0.0,
@@ -490,8 +467,6 @@ class SubspaceExpansionTDVP(TDVP):
         :type num_threads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
-        :param cross_set_coupling: Only used when A is a multiset TTN. Whether the two-site energy variance metric includes cross-set Hamiltonian coupling (True), or is restricted to each set's own diagonal block (False). Ignored for single-set TTNs. (Default: True)
-        :type cross_set_coupling: bool, optional
         """
 
     @property
@@ -547,10 +522,8 @@ class SubspaceExpansionTDVP(TDVP):
 
 SubspaceExpansionTDVP.register(adaptive_one_site_tdvp_complex)
 SubspaceExpansionTDVP.register(multiset_adaptive_one_site_tdvp_complex)
-SubspaceExpansionTDVP.register(multiset_adaptive_diagonal_one_site_tdvp_complex)
 if _cuda_import:
     SubspaceExpansionTDVP.register(adaptive_one_site_tdvp_complex_cuda)
     SubspaceExpansionTDVP.register(multiset_adaptive_one_site_tdvp_complex_cuda)
-    SubspaceExpansionTDVP.register(multiset_adaptive_diagonal_one_site_tdvp_complex_cuda)
 
 tdvp = TDVP

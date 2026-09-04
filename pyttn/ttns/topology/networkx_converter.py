@@ -24,20 +24,15 @@ def convert_nx_to_subtree(
 
     :param tree: The networkx graph object representing the topology tree.  This
     :type tree: nx.Graph
-    :param root: The ntreeNode object that will be used as the root node to attach the
-         current subtree to
+    :param root: The ntreeNode object that will be used as the root node to attach the current subtree to
     :type root: ntreeNode
-    :param root_ind: The index in the tree object that should be connected to root,
-         defaults to 0
+    :param root_ind: The index in the tree object that should be connected to root, defaults to 0
     :type root_ind: int, optional
-    :return: An array containing the index of the physical modes found at each
-         leaf index
+    :return: An array containing the index of the physical modes found at each leaf index
     :rtype: list[int]
     """
     if not nx.is_tree(tree):
-        message = "Failed to convert networkx graph to subtree. \
-            The input graph is not a tree."
-        raise RuntimeError(message)
+        raise RuntimeError("Failed to convert networkx graph to subtree. The input graph is not a tree.")
 
     root_skip = root.size()
     node_dict = {root_ind: [root_skip]}
@@ -75,17 +70,13 @@ def convert_nx_to_tree(tree: nx.Graph, root_ind: int = 0) -> tuple[ntree, list[i
 
     :param tree: The networkx graph object representing the topology tree.  This
     :type tree: nx.Graph
-    :param root_ind: The index in the tree object that should be connected to root,
-         defaults to 0
+    :param root_ind: The index in the tree object that should be connected to root, defaults to 0
     :type root_ind: int, optional
-    :return: An array containing the index of the physical modes found at
-        each leaf index
+    :return: An array containing the index of the physical modes found at each leaf index
     :rtype: list[int]
     """
     if not nx.is_tree(tree):
-        message="Failed to convert networkx graph to subtree. \
-            The input graph is not a tree."
-        raise RuntimeError(message)
+        raise RuntimeError("Failed to convert networkx graph to subtree. The input graph is not a tree.")
 
     edges = list(nx.dfs_edges(tree, source=root_ind))
     if len(edges) == 0:
@@ -104,7 +95,6 @@ def convert_nx_to_tree(tree: nx.Graph, root_ind: int = 0) -> tuple[ntree, list[i
 
         node_dict[edge[1]] = node_dict[edge[0]] + [edge_counter[edge[0]]]
         res().at(node_dict[edge[0]]).insert(edge[1])
-
 
     # construct an array where each element corresponds to a leaf of the tree and
     # stores the physical mode it corresponds to.

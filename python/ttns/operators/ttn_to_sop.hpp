@@ -22,7 +22,6 @@
 #include <ttns_lib/operators/ttn_to_sop.hpp>
 #include <ttns_lib/operators/ms_ttn_to_sop.hpp>
 #include <ttns_lib/operators/sop_operator_algebra.hpp>
-#include <ttns_lib/operators/ttno_compress.hpp>
 #include <ttns_lib/operators/multiset_sop_operator_algebra.hpp>
 #include "../../utils.hpp"
 

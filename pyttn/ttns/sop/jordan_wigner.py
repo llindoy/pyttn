@@ -16,7 +16,7 @@ from .system_information import SystemInfo
 
 
 def resolve_jordan_wigner_ordering(jordan_wigner_ordering, tree_leaf_order: List[str], sysinfo: Optional[SystemInfo] = None) -> List[str]:
-    """Resolve a jordan_wigner_ordering argument (explicit list, or "tree") into a primitive mode fermionic ordering.
+    """Resolve a jordan_wigner_ordering argument into a primitive mode fermionic ordering.
 
     :param jordan_wigner_ordering: An explicit list of primitive labels, or "tree" to reuse a topology's own leaf order
     :param tree_leaf_order: A topology's leaf label order, used when jordan_wigner_ordering="tree"
@@ -32,11 +32,6 @@ def resolve_jordan_wigner_ordering(jordan_wigner_ordering, tree_leaf_order: List
     if jordan_wigner_ordering is None:
         raise ValueError("This model has fermionic content; jordan_wigner_ordering=[...] must be supplied (or 'tree' to reuse the topology's own leaf order). Automatic ordering estimation is not yet implemented - pass jordan_wigner_ordering='auto' to see the reserved error for that path.")
     if jordan_wigner_ordering == "tree":
-        # A tree leaf's label may be a composite housing several primitives sharing
-        # one physical leaf - a Liouville-promoted composite gains a "~" tilde
-        # primitive alongside its original, and a multi-primitive bath composite
-        # (e.g. pseudomode's i1/i2 pair) houses several sub-primitives - either way,
-        # every primitive needs its own JW position, in the composite's own order.
         ordering = []
         for label in tree_leaf_order:
             if sysinfo is not None and label in sysinfo:

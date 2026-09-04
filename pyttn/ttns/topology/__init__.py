@@ -14,7 +14,6 @@ from .bond_setter import NodeSumSetter, NodeIncrementSetter
 from .topology_properties import set_topology_properties, set_bond_dimensions, set_dims, build_bond_dimension_trees
 from .spanning_tree import generate_spanning_tree
 from .hierarchical_clustering import generate_hierarchical_clustering_tree
-from .spectral_tree import generate_spectral_tree
 from .networkx_converter import convert_nx_to_subtree, convert_nx_to_tree
 from .interaction_hypergraph import InteractionHypergraph, build_interaction_hypergraph
 from .interaction_graph import InteractionGraph, build_interaction_graph, hypergraph_to_graph
@@ -37,7 +36,6 @@ __all__ = [
     "set_dims",
     "generate_spanning_tree",
     "generate_hierarchical_clustering_tree",
-    "generate_spectral_tree",
     "convert_nx_to_subtree",
     "convert_nx_to_tree",
     "InteractionGraph",

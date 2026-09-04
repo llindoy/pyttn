@@ -23,8 +23,6 @@ from .algorithms import (
 from .observables import CorrelationMeasures, matrix_element, MatrixElement, rdm, ttndo_trace, TTNDOTrace
 from .operators import (
     combine,
-    compress_ttno,
-    ttno_compress_report,
     to_dense_ttno,
     to_sparse_ttno,
     ms_sop_operator,
@@ -108,7 +106,6 @@ from .topology import (
     convert_nx_to_subtree,
     convert_nx_to_tree,
     generate_hierarchical_clustering_tree,
-    generate_spectral_tree,
     generate_spanning_tree,
     set_bond_dimensions,
     set_dims,
@@ -173,8 +170,6 @@ __all__: list[str] = [
     "ttn_to_sop_options",
     "ttn_to_sop_report",
     "combine",
-    "compress_ttno",
-    "ttno_compress_report",
     "to_dense_ttno",
     "to_sparse_ttno",
     "ms_combine",
@@ -260,7 +255,6 @@ __all__: list[str] = [
     "set_dims",
     "generate_spanning_tree",
     "generate_hierarchical_clustering_tree",
-    "generate_spectral_tree",
     "convert_nx_to_subtree",
     "convert_nx_to_tree",
     "ttn",

@@ -18,25 +18,12 @@ from pyttn.ttnpp import system_modes
 
 from .opdictExt import OperatorDictionary
 from .sSOPExt import OPBase
-
-# Fermionic operator labels recognised by the backend fermion dictionary,
-# split by whether they change the local parity (see ttnpp.fermion_operator).
-_FERMI_ODD_LABELS = frozenset(
-    {"c", "a", "f", "cdag", "adag", "fdag", "cd", "ad", "fd"}
-)
-_FERMI_EVEN_LABELS = frozenset(
-    {"n", "cdagc", "adaga", "fdagf", "cdc", "ada", "fdf", "v", "jw", "id"}
-)
+_FERMI_ODD_LABELS = frozenset({"c", "a", "f", "cdag", "adag", "fdag", "cd", "ad", "fd"})
+_FERMI_EVEN_LABELS = frozenset({"n", "cdagc", "adaga", "fdagf", "cdc", "ada", "fdf", "v", "jw", "id"})
 
 
 def _fermionic_reversal_sign(ops) -> float:
     """Sign relating an operator product to its reversed-order product.
-
-    The transpose of a product must reverse the operator order,
-    :math:`(AB)^T = B^T A^T`; for a term whose operators act on distinct modes
-    this reversal is equivalent to keeping the original order and multiplying
-    by :math:`(-1)^{k(k-1)/2}`, where :math:`k` is the number of
-    parity-changing (odd) fermionic operators in the term.
 
     :param ops: The site operators of one product term
     :type ops: list of sOP
@@ -50,22 +37,12 @@ def _fermionic_reversal_sign(ops) -> float:
         if o.op in _FERMI_ODD_LABELS:
             k += 1
         elif o.op not in _FERMI_EVEN_LABELS:
-            raise ValueError(
-                f"Cannot determine the parity of fermionic operator label "
-                f"'{o.op}' when forming a symbolic transpose."
-            )
+            raise ValueError(f"Cannot determine the parity of fermionic operator label "f"'{o.op}'.")
     return -1.0 if (k * (k - 1) // 2) % 2 else 1.0
 
 
 def _reverse_same_site_order(ops):
-    """Return the operator list with the order of same-mode factors reversed.
-
-    The transpose of a product must reverse the operator order; factors on
-    different modes commute, so only the relative order of operators sharing a
-    mode matters.  Reversing within same-mode groups (keeping each group at its
-    first-occurrence position) therefore realises the reversal exactly, without
-    touching the cross-site ordering the fermionic sign accounting relies on.
-    """
+    """Return the operator list with the order of same mode factors reversed."""
     groups = {}
     order = []
     for o in ops:
@@ -94,12 +71,7 @@ def _rebuild_term(term, ops):
 
 
 def _apply_fermionic_reversal(res):
-    """Apply the transpose reversal sign term-wise to a backend transpose result.
-
-    The backend transposes each site operator in place without reversing the
-    product order; for products containing multiple odd fermionic operators
-    this is off by the reversal sign, which this helper restores.
-    """
+    """Apply the transpose reversal sign term-wise to a transpose result. """
     def _fix_term(term):
         ops = list(term.ops)
         reordered = _reverse_same_site_order(ops)
@@ -118,27 +90,21 @@ def _apply_fermionic_reversal(res):
         if fixed is not None:
             out += fixed
         return out
+    
     if name.startswith("sSOP"):
         fixed = None
         for term in res:
             scaled = _fix_term(term)
             fixed = scaled if fixed is None else fixed + scaled
         return fixed if fixed is not None else res
-    if hasattr(res, "ops"):  # sNBO / sPOP-like product terms
+    if hasattr(res, "ops"): 
         return _fix_term(res)
-    return res  # single sOP: nothing to reverse
+    return res  
 
 
-def symbolic_transpose(
-    Op : OPBase, sys : system_modes, opdict: Optional[OperatorDictionary]=None, Lopdict: Optional[OperatorDictionary]=None, suffix : str = "~",
-) -> OPBase:
+def symbolic_transpose(Op : OPBase, sys : system_modes, opdict: Optional[OperatorDictionary]=None, Lopdict: Optional[OperatorDictionary]=None, suffix : str = "~",) -> OPBase:
     """
     Apply a symbolic transpose to an operator.
-
-    This constructs the transpose of an operator using the operator
-    dictionary associated with the system modes. For composite operators,
-    the transpose is applied term-wise, including any required phase
-    factors.
 
     :param Op: Input operator (sOP, sPOP, sNBO, sSOP, or SOP)
     :type Op: OPBase
@@ -162,8 +128,6 @@ def symbolic_transpose(
     else:
         res = _symbolic_transpose_backend.apply(Op, sys)
 
-    # The backend transposes site operators in place without reversing the
-    # product order; restore the fermionic reversal sign term-wise.
     res = _apply_fermionic_reversal(res)
 
     return res, Lopdict

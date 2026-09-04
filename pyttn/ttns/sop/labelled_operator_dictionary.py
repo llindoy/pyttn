@@ -14,19 +14,10 @@ from .opdictExt import OperatorDictionary
 from ..operators.siteOperatorsExt import site_operator
 
 class LabelledOperatorDictionary:
-    """
-    Lightweight wrapper providing label-based access to an OperatorDictionary.
-
-    This class extends the standard mode-indexed operator dictionary by
-    allowing operators to be accessed using string labels. Labels are mapped
-    to one or more modes internally.
-
-    The underlying OperatorDictionary is not modified.
-    """
+    """Wrapper providing label-based access to an OperatorDictionary"""
 
     def __init__(self, opdict: OperatorDictionary):
-        """
-        Initialise the labelled operator dictionary.
+        """Initialise the labelled operator dictionary.
 
         :param opdict: The underlying operator dictionary
         :type opdict: OperatorDictionary
@@ -35,8 +26,7 @@ class LabelledOperatorDictionary:
         self._labels: dict[str, set[int]] = {}
 
     def insert(self, mode: int, label: str, op: 'site_operator'):
-        """
-        Insert an operator for a given mode and label.
+        """Insert an operator for a given mode and label.
 
         :param mode: Mode index
         :type mode: int
@@ -52,8 +42,7 @@ class LabelledOperatorDictionary:
         self._labels[label].add(mode)
 
     def __getitem__(self, key):
-        """
-        Return an operator using label-based lookup.
+        """Return an operator using label based lookup.
 
         :param key: Either (mode, label) or label
         :type key: tuple[int, str] or str
@@ -74,10 +63,7 @@ class LabelledOperatorDictionary:
                 raise KeyError(f"Label '{key}' not found")
 
             if len(modes) > 1:
-                raise KeyError(
-                    f"Label '{key}' exists on multiple modes: {sorted(modes)}. "
-                    "Use (mode, label)"
-                )
+                raise KeyError(f"Label '{key}' is used for multiple modes: {sorted(modes)}. ")
 
             mode = next(iter(modes))
             return self._opdict(mode, key)
@@ -86,8 +72,7 @@ class LabelledOperatorDictionary:
             raise TypeError("Key must be (mode, label) or label")
 
     def __setitem__(self, key, op):
-        """
-        Assign an operator using label-based syntax.
+        """ Assign an operator using label syntax.
 
         :param key: Either (mode, label) or label
         :type key: tuple[int, str] or str
@@ -105,9 +90,7 @@ class LabelledOperatorDictionary:
             modes = self._labels.get(key, set())
 
             if len(modes) != 1:
-                raise KeyError(
-                    f"Cannot assign '{key}' without unique mode"
-                )
+                raise KeyError(f"Cannot assign '{key}' without unique mode")
 
             mode = next(iter(modes))
             self._opdict.insert(mode, key, op)
@@ -116,8 +99,7 @@ class LabelledOperatorDictionary:
             raise TypeError("Invalid key type")
 
     def nmodes(self):
-        """
-        Return the number of modes in the dictionary.
+        """Return the number of modes in the dictionary.
 
         :return: Number of modes
         :rtype: int
@@ -125,8 +107,7 @@ class LabelledOperatorDictionary:
         return self._opdict.nmodes()
 
     def __len__(self):
-        """
-        Return the number of modes in the dictionary.
+        """Return the number of modes in the dictionary.
 
         :return: Number of modes
         :rtype: int
@@ -134,8 +115,7 @@ class LabelledOperatorDictionary:
         return len(self._opdict)
 
     def backend(self):
-        """
-        Return the backend type of the dictionary.
+        """Return the backend type of the dictionary.
 
         :return: The backend type
         :rtype: str
@@ -144,8 +124,7 @@ class LabelledOperatorDictionary:
 
     @property
     def dtype(self):
-        """
-        Return the dtype of the operator dictionary.
+        """Return the dtype of the operator dictionary.
 
         :return: The dtype of the dictionary
         :rtype: numpy.dtype
@@ -153,8 +132,7 @@ class LabelledOperatorDictionary:
         return self._opdict.dtype
 
     def complex_dtype(self):
-        """
-        Return whether the dictionary stores complex-valued operators.
+        """Return whether the dictionary stores complex-valued operators.
 
         :return: True if complex dtype, False otherwise
         :rtype: bool
@@ -162,8 +140,7 @@ class LabelledOperatorDictionary:
         return self._opdict.complex_dtype()
 
     def site_dictionary(self, mode: int):
-        """
-        Return the operator dictionary for a given mode.
+        """Return the operator dictionary for a given mode.
 
         :param mode: Mode index
         :type mode: int

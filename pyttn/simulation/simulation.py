@@ -46,9 +46,6 @@ def _normalise_states(states) -> tuple:
 def _logarithmic_ramp(integrator, A, H, dt: float, t0: float = 0.0, nstep: int = 5, nscale: float = 1e-5) -> float:
     """Advance the first timestep using logarithmically spaced substeps.
 
-    This can improve stability when handling weakly occupied modes at the start of a simulation.
-
-
     :param integrator: The integrator to advance 
     :type integrator: TDVP
     :param A: The state to evolve
@@ -78,8 +75,6 @@ def _logarithmic_ramp(integrator, A, H, dt: float, t0: float = 0.0, nstep: int =
 class Simulation(ABC):
     """Base class for simulation workflows.
     
-    Wraps a state, generator, integrator, observables, and results buffer into a common execution interface. Subclasses implement specific algorithms such as TDVP time evolution or DMRG optimisation.
-
     :param A: The state to act on
     :type A: ttn or ms_ttn
     :param H: The generator

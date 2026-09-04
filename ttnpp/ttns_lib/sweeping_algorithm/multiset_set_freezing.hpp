@@ -24,7 +24,7 @@
 #include <type_traits>
 #include <vector>
 
-#include "../ttn/multiset_action_selection.hpp"
+#include "../ttn/multiset_helpers/multiset_action_selection.hpp"
 #include "../ttn/ttn.hpp"
 #include "../ttn/ms_ttn.hpp"
 

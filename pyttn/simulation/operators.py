@@ -27,26 +27,20 @@ from .multiset_observable import multiset_observable
 def compile_operator(op, result: BuildResult, A=None, multiset: bool = False, opdict=None, backend: Optional[str] = None, dtype=np.complex128):
     """Build the cheapest operator representation for op against a system construction result, in either single-set or multiset form.
 
-    :param op: The operator specification to build. For ``multiset=False`` see
-        :func:`~pyttn.ttns.operators.build_operator`; for ``multiset=True``, a labelled
-        (``lSOP``/``lCSOP``) operator over result's pre-promotion labels, or an already-built
-        ``ms_sop_operator``
-    :param result: The system construction to build against
+    :param op: The operator specification to build. 
+    :param result: The system construction
     :type result: BuildResult
-    :param A: The corresponding state to build a ``sop_operator``/``ms_sop_operator`` onto, if op requires one
+    :param A: The state defining the topology, if op requires one
     :type A: ttn or ms_ttn, optional
-    :param multiset: Promote and build op in multiset form against a multiset BuildResult
-        (``result.nset`` must not be ``None``) instead of the plain single-set path. (Default: False)
+    :param multiset: Use multiset form
     :type multiset: bool, optional
-    :param opdict: Optional operator dictionary forwarded to whichever operator type is built (or,
-        for multiset=True, used to densify the promoted set-index block)
-    :param backend: Compute backend, defaults to result.backend. Unused when multiset=True.
+    :param opdict: Optional operator dictionary for building operators
+    :param backend: Compute backend, defaults to result.backend
     :type backend: {"blas", "cuda"}, optional
-    :param dtype: Scalar dtype for a site_operator/product_operator build. Unused when multiset=True.
+    :param dtype: Scalar dtype for operator build.
     :return: The built operator
 
-    :raises ValueError: If A is given and its backend does not match the requested backend, or if
-        multiset=True but result is not a multiset BuildResult
+    :raises ValueError: If A is given and its backend does not match the requested backend, or if multiset=True but result is not a multiset BuildResult
     """
     if op is None:
         return None

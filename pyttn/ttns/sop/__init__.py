@@ -57,7 +57,7 @@ from .labelled_sSOP import lSOP
 from .labelled_SOP import lCSOP
 from .labelled_multiset_sSOP import ms_lSOP
 from .labelled_multiset_SOP import ms_lCSOP
-from .multiset_promote import promote_to_multiset
+from .multiset_conversion import convert_to_multiset
 from .system_information import SystemInfo, site_label, site_labels, group_consecutive_labels
 from .symbolicTransposeExt import symbolic_transpose
 from .super_operator import SuperOp
@@ -81,7 +81,7 @@ __all__: list[str] = [
     "lCSOP",
     "ms_lSOP",
     "ms_lCSOP",
-    "promote_to_multiset",
+    "convert_to_multiset",
     "operator_context",
     "wrap", 
     "op", 

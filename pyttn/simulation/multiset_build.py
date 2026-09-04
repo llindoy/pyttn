@@ -24,7 +24,7 @@ import numpy as np
 from pyttn import ntree, ms_ttn
 
 from ..ttns.sop.labelled_SOP import lCSOP
-from ..ttns.sop.multiset_promote import promote_to_multiset
+from ..ttns.sop.multiset_conversion import convert_to_multiset
 from ..ttns.sop.SOPExt import SOP
 from ..ttns.sop.system_information import SystemInfo
 from ..ttns.topology import apply_fixed_bond_dimension, propose_topology_for_generator
@@ -33,7 +33,7 @@ from .build_result import BuildResult
 
 
 def _resolve_set_mode(sysinfo: SystemInfo, effective_system_info: SystemInfo, set_mode: Union[str, int, None]) -> tuple:
-    """Resolve (and if needed, construct) the composite mode to promote to the set index.
+    """Resolve the composite mode to promote to the set index.
 
     :param sysinfo: Full system information to promote from
     :param effective_system_info: The "system" sub-info grouped when set_mode is None
@@ -89,15 +89,15 @@ def resolve_and_promote(sysinfo: SystemInfo, effective_system_info: SystemInfo, 
     :return: (new_sysinfo, promoted, promote_sysinfo)
     """
     promote_sysinfo, set_label = _resolve_set_mode(sysinfo, effective_system_info, set_mode)
-    new_sysinfo, promoted = promote_to_multiset(op, promote_sysinfo, set_label, opdict=opdict)
+    new_sysinfo, promoted = convert_to_multiset(op, promote_sysinfo, set_label, opdict=opdict)
     return new_sysinfo, promoted, promote_sysinfo
 
 
 def finalise_multiset_build(builder, new_sysinfo: SystemInfo, promoted, raw_baths: Dict[str, object], bath_leaf_labels: Dict[str, List[str]], chi: int, lhd: Optional[int], backend: str, hilbert_sysinfo: Optional[SystemInfo] = None, promote_sysinfo: Optional[SystemInfo] = None, topology: Optional[TopoTree] = None, **tree_kwargs) -> BuildResult:
-    """Propose a topology over an already-promoted multiset operator's remaining modes and assemble the BuildResult.
+    """Propose a topology over a multiset operator's remaining modes and assemble the BuildResult.
 
     :param builder: The builder instance being built (used only for its optional _trace_state_product)
-    :param new_sysinfo: The remaining-modes SystemInfo (from promote_to_multiset/SystemInfo.extract_mode)
+    :param new_sysinfo: The remaining-modes SystemInfo (from convert_to_multiset/SystemInfo.extract_mode)
     :type new_sysinfo: SystemInfo
     :param promoted: The already-promoted multiset operator (multiset_SOP/multiset_sSOP/ms_lSOP/ms_lCSOP)
     :param raw_baths: The build's raw bath objects, keyed by tag
@@ -112,7 +112,7 @@ def finalise_multiset_build(builder, new_sysinfo: SystemInfo, promoted, raw_bath
     :type backend: str
     :param hilbert_sysinfo: The pre-Liouville system+bath SystemInfo, if any
     :type hilbert_sysinfo: SystemInfo, optional
-    :param promote_sysinfo: The SystemInfo actually passed to promote_to_multiset, recorded on the BuildResult
+    :param promote_sysinfo: The SystemInfo actually passed to convert_to_multiset, recorded on the BuildResult
     :type promote_sysinfo: SystemInfo, optional
     :param topology: User-supplied topology over the remaining (post-promotion) modes, proposed
         automatically if omitted - its leaves must be labelled with new_sysinfo's composite labels

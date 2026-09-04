@@ -22,8 +22,8 @@
 
 #include "ttn_nodes/ms_ttn_node.hpp"
 #include "ttn_nodes/ttn_node.hpp"
-#include "multiset_flat_layout.hpp"
-#include "multiset_action_selection.hpp"
+#include "multiset_helpers/multiset_flat_layout.hpp"
+#include "multiset_helpers/multiset_action_selection.hpp"
 #include "../op.hpp"
 #include "../operators/site_operators/site_operator.hpp"
 #include "../operators/product_operator.hpp"
