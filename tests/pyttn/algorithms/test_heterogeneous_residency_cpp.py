@@ -48,6 +48,7 @@ What these tests pin:
   side_scope of their own and run under the registry's unscoped operand rules.
 """
 
+import contextlib
 import gc
 import json
 import os
@@ -67,6 +68,7 @@ from backend_utils import max_bond as _ttn_max_bond  # noqa: E402
 from backend_utils import requires_cuda  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import heterogeneous_golden as _golden  # noqa: E402
 from heterogeneous_golden import (  # noqa: E402
     _boson_chain,
     _holstein_ring,
@@ -282,6 +284,15 @@ _ADAPTIVE_PROBES = {
             3, 3, ntreeBuilder.mlmctdh_tree([3] * 3, 2, 2), "blas", capacity=ntreeBuilder.mlmctdh_tree([3] * 3, 2, 8)
         ),
         3,
+    ),
+    # same system and tree as ttn_dmrg_adaptive, driven by tdvp; its threshold
+    # is computed by hand inside test_mixed_threshold_matches_pure_cuda, and
+    # the entry here is what lets _straddling_threshold reach it too
+    "ttn_tdvp_adaptive": (
+        lambda: _seeded_ttn(
+            ntreeBuilder.mlmctdh_tree([3] * 6, 2, 4), "blas", capacity=ntreeBuilder.mlmctdh_tree([3] * 6, 2, 16), seed=5
+        ),
+        1,
     ),
 }
 
@@ -562,6 +573,111 @@ def test_mixed_threshold_adaptive_matches_pure_cuda(case_name):
     assert max(mixed["boundary_edges"]) > 0, f"a mixed placement produced no host/device boundary: {summary}"
     assert max(mixed["device_nodes"]) > 0, f"a mixed placement left no node on the device: {summary}"
     assert min(mixed["device_nodes"]) < nnodes, f"a mixed placement left no node on the host: {summary}"
+
+
+#: The adaptive cases, for the allocate_full=False variant below.  Every
+#: adaptive case in _CASES is here: a lazy tree only differs from a full one
+#: while it is still growing, so the fixed-bond-dimension cases have nothing to
+#: say and are left out.
+_LAZY_ADAPTIVE_CASES = ["ttn_dmrg_adaptive", "ttn_tdvp_adaptive",
+                        "ms_ttn_dmrg_adaptive", "ms_ttn_tdvp_adaptive"]
+
+
+@contextlib.contextmanager
+def _lazy_state_construction():
+    """Make heterogeneous_golden's state builders produce LAZY trees.
+
+    The case builders above reach their states through
+    ``heterogeneous_golden._seeded_ttn`` / ``_ms_deterministic_state``, neither
+    of which takes an ``allocate_full`` argument - that plumbing landed with
+    Phase F, long after the golden module was written, and the golden module is
+    shared with the bit-identity suite, so it is not a file to grow a knob on
+    for one residency test.  Swapping the two constructors it holds in its own
+    namespace gets the flag in without touching either that module or the case
+    builders, and without duplicating a line of state construction.
+
+    Only calls that pass a capacity tree are made lazy - ``ttn(topo, capacity)``
+    and ``ms_ttn(nset, topo, capacity)``.  ``_seeded_ttn`` also builds a
+    capacity-free reference state purely as a source of random numbers; for
+    that one there is no headroom to leave unallocated, so the flag would mean
+    nothing.
+    """
+    real_ttn, real_ms_ttn = _golden.ttn, _golden.ms_ttn
+
+    def lazy_ttn(*args, **kwargs):
+        if len(args) >= 2:  # (topo, capacity, ...)
+            kwargs.setdefault("allocate_full", False)
+        return real_ttn(*args, **kwargs)
+
+    def lazy_ms_ttn(*args, **kwargs):
+        if len(args) >= 3 and args[2] is not None:  # (nset, topo, capacity, ...)
+            kwargs.setdefault("allocate_full", False)
+        return real_ms_ttn(*args, **kwargs)
+
+    _golden.ttn, _golden.ms_ttn = lazy_ttn, lazy_ms_ttn
+    try:
+        yield
+    finally:
+        _golden.ttn, _golden.ms_ttn = real_ttn, real_ms_ttn
+
+
+@requires_cuda
+@pytest.mark.parametrize("case_name", _LAZY_ADAPTIVE_CASES)
+def test_mixed_threshold_adaptive_lazy_allocation_matches_full(case_name):
+    """The mixed-threshold adaptive cases again, on a lazily allocated tree.
+
+    Under ``allocate_full=False`` a node is allocated for the tensor it
+    currently holds and grows geometrically as the run expands its bonds,
+    rather than being allocated at the capacity tree's maximum up front.  The
+    residency policy is stated in terms of a node's OCCUPIED element count, not
+    its allocation, so a lazy tree must place exactly the same nodes on exactly
+    the same side at exactly the same step: the placement counts are compared
+    element by element, not merely in aggregate.
+
+    That is the claim worth pinning, because the two things that could break it
+    both live in this file's subject matter: residency preferences are stamped
+    on a node's buffer, and lazy growth REPLACES that buffer (the whole point
+    of test_expansion_preserves_node_preference, now with the reallocation
+    happening on a different schedule); and the host-mirror staleness check is
+    keyed on the registry record, which a growth reallocation renews.
+
+    The traces are held to the same tolerances as the full-allocation mixed
+    run against pure cuda, and the lazy run must still move real traffic.
+    """
+    threshold, ret, nnodes = _straddling_threshold(case_name)
+    case = _CASES[case_name]
+
+    cuda = _residency_module()
+    full = case(configure=_set_threshold(threshold, ret=ret))
+    cuda.residency_reset_stats()
+    with _lazy_state_construction():
+        lazy = case(configure=_set_threshold(threshold, ret=ret))
+    stats = cuda.residency_stats()
+
+    summary = (f"{case_name} lazy vs full, mixed threshold {threshold}/{ret}: "
+               f"h2d={stats['bytes_h2d']} d2h={stats['bytes_d2h']} "
+               f"device_nodes={lazy['device_nodes']}/{nnodes} "
+               f"boundary_edges={lazy['boundary_edges']}")
+    print(summary)
+
+    # placement is a function of occupied sizes, so it must be IDENTICAL, step
+    # for step - not merely similar in total
+    assert lazy["device_nodes"] == full["device_nodes"], (
+        f"{case_name}: lazy allocation changed the device-resident node count\n"
+        f"full={full['device_nodes']}\nlazy={lazy['device_nodes']}")
+    assert lazy["boundary_edges"] == full["boundary_edges"], (
+        f"{case_name}: lazy allocation changed the host/device boundary\n"
+        f"full={full['boundary_edges']}\nlazy={lazy['boundary_edges']}")
+
+    _assert_traces_agree(full, lazy, f"{case_name}: lazy vs full allocation at threshold {threshold}",
+                         pop_tol=ADAPTIVE_POP_TOL)
+
+    # ... and the lazy run is still a genuinely mixed one
+    assert stats["bytes_h2d"] > 0, f"a lazy mixed placement moved nothing to the device: {summary}"
+    assert stats["bytes_d2h"] > 0, f"a lazy mixed placement moved nothing to the host: {summary}"
+    assert max(lazy["boundary_edges"]) > 0, f"a lazy mixed placement produced no boundary: {summary}"
+    assert max(lazy["device_nodes"]) > 0, f"a lazy mixed placement left no node on the device: {summary}"
+    assert min(lazy["device_nodes"]) < nnodes, f"a lazy mixed placement left no node on the host: {summary}"
 
 
 @requires_cuda

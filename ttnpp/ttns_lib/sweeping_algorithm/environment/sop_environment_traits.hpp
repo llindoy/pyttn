@@ -28,6 +28,7 @@
 #include "../../operators/multiset_sop_operator.hpp"
 
 #include "../../core/matrix_element_buffer.hpp"
+#include "../../core/dense_section_engine.hpp"
 #include "../../core/single_particle_operator.hpp"
 #include "../../core/sop_env_node.hpp"
 #include "../../core/multiset_sop_env_node.hpp"
@@ -567,81 +568,14 @@ namespace ttns
     class site_action_branch_helper
     {
     protected:
+        // The dense section's action lives in dense_section_engine; this only
+        // deduces the scalar type and backend from the vector being acted on.
         template <typename vtype, typename soptype, typename cinftype, typename buffer_type, typename rtype>
-        static inline void evaluate_dense(const vtype &v, const soptype &h, const cinftype &cinf, buffer_type &buffer, rtype &res, size_t ti, size_t dense_chunk)
+        static inline void evaluate_dense(const vtype &v, const soptype &h, const cinftype &cinf, buffer_type &buffer, rtype &res, size_t ti, size_t max_rows_per_chunk)
         {
             using T = typename vtype::value_type;
             using backend = typename vtype::backend_type;
-            using kpo = kronecker_product_operator_mel<T, backend>;
-            using spo_core = single_particle_operator_engine<T, backend>;
-            using size_type = typename linalg::traits<backend>::size_type;
-
-            const auto &nd = cinf.dense_tensor();
-            const auto &dims = cinf.dense_child_dims();
-            const size_type dw = cinf.dense_width();
-            const size_type nrows = nd.shape(0);
-
-            const bool mf_identity = cinf.is_identity_mf_at(0);
-            const size_type p = mf_identity ? v.shape(1) : h().mf(0).shape(0);
-            const size_type q = mf_identity ? v.shape(1) : h().mf(0).shape(1);
-            const size_type msize = p * q;
-
-            const size_type chunk = (dense_chunk == 0 || dense_chunk > nrows) ? nrows : dense_chunk;
-
-            auto &mfstack = buffer.dense_coeff[ti];
-            auto &nblk = buffer.dense_accum[ti];
-            CALL_AND_HANDLE(mfstack.resize(dw, msize), "Failed to resize the dense section scratch buffer.");
-            CALL_AND_HANDLE(nblk.resize(chunk, msize), "Failed to resize the dense section scratch buffer.");
-
-            if (mf_identity)
-            {
-                linalg::matrix<T, linalg::blas_backend> id(p, q, T(0.0));
-                for (size_type i = 0; i < p; ++i)
-                {
-                    id(i, i) = T(1.0);
-                }
-                linalg::matrix<T, backend> idb(id);
-                for (size_type ind = 0; ind < dw; ++ind)
-                {
-                    linalg::reinterpreted_tensor<T, 2, backend> mv(msize, true, mfstack.buffer() + ind * msize, p, q);
-                    CALL_AND_HANDLE(mv = idb, "Failed to stack the dense section mean field matrices.");
-                }
-            }
-            else
-            {
-                for (size_type ind = 0; ind < dw; ++ind)
-                {
-                    linalg::reinterpreted_tensor<T, 2, backend> mv(msize, true, mfstack.buffer() + ind * msize, p, q);
-                    CALL_AND_HANDLE(mv = h().mf(ind), "Failed to stack the dense section mean field matrices.");
-                }
-            }
-
-            std::vector<std::array<size_type, 2>> spinds;
-            auto &t1 = buffer.HA[ti];
-            auto &t2 = buffer.temp[ti];
-
-            for (size_type f0 = 0; f0 < nrows; f0 += chunk)
-            {
-                const size_type nb = std::min(chunk, nrows - f0);
-                {
-                    linalg::reinterpreted_tensor<const T, 2, backend> ndv(nb * dw, true, nd.buffer() + f0 * dw, nb, dw);
-                    CALL_AND_HANDLE(buffer.dense_weight[ti].resize(nb, dw), "Failed to resize the dense section coefficient block.");
-                    CALL_AND_HANDLE(buffer.dense_weight[ti] = ndv, "Failed to copy the dense section coefficient block.");
-                }
-                linalg::reinterpreted_tensor<T, 2, backend> nv(nb * msize, false, nblk.buffer(), nb, msize);
-                CALL_AND_HANDLE(nv = buffer.dense_weight[ti] * mfstack, "Failed to combine the dense section mean field matrices.");
-
-                for (size_type j = 0; j < nb; ++j)
-                {
-                    spo_core::dense_row_factors(f0 + j, dims, spinds);
-                    CALL_AND_HANDLE(kpo::kron_prod([&h](size_t nu, size_t cri)
-                                                   { return h[nu]().spf(cri); },
-                                                   spinds, v, t1, t2),
-                                    "Failed to apply kronecker product operator.");
-                    linalg::reinterpreted_tensor<T, 2, backend> Nv(msize, true, nblk.buffer() + j * msize, p, q);
-                    CALL_AND_HANDLE(res += t2 * trans(Nv), "Failed to apply the dense section mean field contribution.");
-                }
-            }
+            CALL_AND_RETHROW((dense_section_engine<T, backend>::krylov_action(v, h, cinf, buffer, res, ti, max_rows_per_chunk)));
         }
 
     public:
@@ -671,11 +605,11 @@ namespace ttns
         }
 
         template <typename vtype, typename soptype, typename cinftype, typename buffer_type>
-        static inline void dense_step(const vtype &v, const soptype &h, const cinftype &cinf, buffer_type &buffer, size_t slot, size_t dense_chunk = 0)
+        static inline void dense_step(const vtype &v, const soptype &h, const cinftype &cinf, buffer_type &buffer, size_t slot, size_t max_rows_per_chunk = 0)
         {
             if (cinf.dense_width() > 0)
             {
-                CALL_AND_HANDLE(evaluate_dense(v, h, cinf, buffer, buffer.res[slot], slot, dense_chunk),
+                CALL_AND_HANDLE(evaluate_dense(v, h, cinf, buffer, buffer.res[slot], slot, max_rows_per_chunk),
                                 "Failed to apply the dense section of the Hamiltonian at a branch node.");
             }
         }
@@ -758,22 +692,141 @@ namespace ttns
             }
         }
 
+
+        template <typename buffer_type>
+        static inline size_t clamp_kron_batch(size_t batch, size_t asize)
+        {
+            const size_t budget = buffer_type::default_term_batch_budget;
+            const size_t per_node_cap = (asize == 0) ? std::numeric_limits<size_t>::max() : std::max<size_t>(size_t(1), budget / asize);
+            const size_t b = batch < 1 ? size_t(1) : batch;
+            return std::min(b, per_node_cap);
+        }
+
+        template <typename vtype, typename soptype, typename cinftype, typename buffer_type>
+        static inline void apply_chunk(const vtype &v, const soptype &h, const cinftype &cinf, buffer_type &buffer, const term_chunk &chunk, size_t ti)
+        {
+            using T = typename vtype::value_type;
+            using backend = typename vtype::backend_type;
+            using kpo = kronecker_product_operator_mel<T, backend>;
+
+            const auto &sparse = cinf.sparse();
+            const size_t dwidth = cinf.dense_width();
+            auto &t3 = buffer.temp2[ti];
+            auto &rb = buffer.res[ti];
+            const auto vm = v.as_matrix();
+
+            if (chunk.group == sparse.pattern_groups().size())
+            {
+                const auto &members = sparse.identity_spf_members();
+                size_t m = chunk.begin;
+                while (m < chunk.end)
+                {
+                    const size_t ind = members[m][0] + dwidth;
+                    T coeff(0);
+                    while (m < chunk.end && members[m][0] + dwidth == ind)
+                    {
+                        coeff += cinf[ind].spf_coeff(members[m][1]);
+                        ++m;
+                    }
+                    coeff *= cinf.coeff_at(ind);
+                    if (cinf.is_identity_mf_at(ind))
+                    {
+                        CALL_AND_HANDLE(rb += coeff * vm, "Failed to apply identity contribution.");
+                    }
+                    else
+                    {
+                        CALL_AND_HANDLE(rb += coeff * vm * trans(h().mf(ind)), "Failed to apply the mean field contribution matrix.");
+                    }
+                }
+                return;
+            }
+
+            const auto &group = sparse.pattern_groups()[chunk.group];
+            const size_t asize = v.shape(0) * v.shape(1);
+            auto op = [&h](size_t nu, size_t cri) -> decltype(auto)
+            { return h[nu]().spf(cri); };
+
+            CALL_AND_HANDLE(mean_field_workspace::report(chunk.size() * asize, buffer.term_results[ti].capacity(), "sop_environment_traits.hpp: branch krylov kron batch"), "Failed to report workspace usage.");
+            CALL_AND_HANDLE(kpo::kron_prod_batched(op, group, chunk.begin, chunk.end, v, buffer.term_results[ti], buffer.term_scratch[ti], buffer.operand_stack[ti]),
+                            "Failed to apply the batched kronecker product operator for a term chunk.");
+            auto &stack = buffer.term_results[ti];
+
+            size_t m = chunk.begin;
+            while (m < chunk.end)
+            {
+                const size_t ind = group.members[m][0] + dwidth;
+                const bool mf_identity = cinf.is_identity_mf_at(ind);
+                const T term_coeff = cinf.coeff_at(ind);
+                bool first = true;
+                while (m < chunk.end && group.members[m][0] + dwidth == ind)
+                {
+                    const T coeff = cinf[ind].spf_coeff(group.members[m][1]) * term_coeff;
+                    linalg::reinterpreted_tensor<T, 2, backend> X(asize, true, stack.buffer() + (m - chunk.begin) * asize, v.shape(0), v.shape(1));
+                    if (mf_identity)
+                    {
+                        CALL_AND_HANDLE(rb += coeff * X, "Failed to accumulate a term chunk member.");
+                    }
+                    else if (first)
+                    {
+                        CALL_AND_HANDLE(t3 = coeff * X, "Failed to accumulate a term chunk member.");
+                    }
+                    else
+                    {
+                        CALL_AND_HANDLE(t3 += coeff * X, "Failed to accumulate a term chunk member.");
+                    }
+                    first = false;
+                    ++m;
+                }
+                if (!mf_identity)
+                {
+                    CALL_AND_HANDLE(rb += t3 * trans(h().mf(ind)), "Failed to apply the mean field contribution.");
+                }
+            }
+        }
+
         template <typename vtype, typename soptype, typename cinftype, typename buffer_type, typename rtype>
-        static inline void evaluate(const vtype &v, const soptype &h, const cinftype &cinf, const typename vtype::value_type &Eshift, buffer_type &buffer, rtype &res, size_t opsum_nthreads = 1, size_t tid = 0, size_t dense_chunk = 0)
+        static inline void evaluate(const vtype &v, const soptype &h, const cinftype &cinf, const typename vtype::value_type &Eshift, buffer_type &buffer, rtype &res, size_t opsum_nthreads = 1, size_t tid = 0, size_t max_rows_per_chunk = 0)
         {
 #ifdef TRACE_LOG
             logging::trace("evaluating site actiont operation on branch node.");
 #endif
+            using T = typename vtype::value_type;
+            using backend = typename vtype::backend_type;
+
             const auto shape = result_shape(v, h, cinf, res);
             for (size_t i = 0; i < opsum_nthreads; ++i)
             {
                 CALL_AND_RETHROW(reset_slot(buffer, i + tid * opsum_nthreads, shape[0], shape[1]));
             }
 
-            CALL_AND_RETHROW(dense_step(v, h, cinf, buffer, tid * opsum_nthreads, dense_chunk));
+            CALL_AND_RETHROW(dense_step(v, h, cinf, buffer, tid * opsum_nthreads, max_rows_per_chunk));
 
-            dispatch_work_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, [&](size_t indx, size_t ti)
-                                                              { apply_item(v, h, cinf, Eshift, buffer, indx, ti); });
+            // Unit G3.2: with a term batch size above one (buffer.batch, the
+            // environment's term_batch_size, clamped per node exactly as the
+            // dense engine clamps it) the work items are the chunks of the
+            // sparse section's term partition rather than its terms; at the
+            // default of one every chunk would be one sub-term, so the
+            // per-term path below is kept verbatim there.
+            const size_t kron_batch = clamp_kron_batch<buffer_type>(buffer.batch, v.shape(0) * v.shape(1));
+            if (kron_batch > 1 && cinf.sparse().has_pattern_index())
+            {
+                const term_partition partition = cinf.sparse().partition(kron_batch);
+                const size_t nadd = (Eshift != T(0.0)) ? 1 : 0;
+                dispatch_work_items<backend>(partition.chunks.size() + nadd, opsum_nthreads, tid, [&](size_t indx, size_t ti)
+                                             {
+                                                 if (nadd == 1 && indx == 0)
+                                                 {
+                                                     buffer.res[ti] += Eshift * v.as_matrix();
+                                                     return;
+                                                 }
+                                                 apply_chunk(v, h, cinf, buffer, partition.chunks[indx - nadd], ti);
+                                             });
+            }
+            else
+            {
+                dispatch_work_items<backend>(item_count(cinf, Eshift), opsum_nthreads, tid, [&](size_t indx, size_t ti)
+                                             { apply_item(v, h, cinf, Eshift, buffer, indx, ti); });
+            }
 
             // now sum over the result buffers
             for (size_t i = 0; i < opsum_nthreads; ++i)
@@ -783,87 +836,12 @@ namespace ttns
         }
 
     protected:
-        // Bra != ket generalisation of evaluate_dense above (ALS environment
-        // tensors, multiset cross-set blocks).  The derivation is unchanged -
-        //
-        //   sum_ind [ M(ind) v ] mf(ind)^T = sum_flat [ (x)_nu E_nu[c_nu(flat)] v ] N(flat)^T
-        //
-        // with N(flat) = sum_ind nd(flat,ind) mf(ind) still pre-combined by one
-        // GEMM per chunk - and the only changes are the same two that
-        // single_particle_operator.hpp's already-solved bra != ket dense overload
-        // makes: the kronecker-product contraction uses the RECTANGULAR overload
-        // (identity fallback via spf_id()) acting on (vb, v) since the spf
-        // environment matrices are rectangular when bra and ket differ, and an
-        // "identity" mean field means the OVERLAP matrix mf_id() rather than a
-        // literal identity - exactly the substitution the bra != ket sparse loop
-        // below already makes.
         template <typename vtype, typename vbtype, typename soptype, typename cinftype, typename buffer_type, typename rtype>
-        static inline void evaluate_dense(const vtype &v, const vbtype &vb, const soptype &h, const cinftype &cinf, buffer_type &buffer, rtype &res, size_t ti, size_t dense_chunk)
+        static inline void evaluate_dense(const vtype &v, const vbtype &vb, const soptype &h, const cinftype &cinf, buffer_type &buffer, rtype &res, size_t ti, size_t max_rows_per_chunk)
         {
             using T = typename vtype::value_type;
             using backend = typename vtype::backend_type;
-            using kpo = kronecker_product_operator_mel<T, backend>;
-            using spo_core = single_particle_operator_engine<T, backend>;
-            using size_type = typename linalg::traits<backend>::size_type;
-
-            const auto &nd = cinf.dense_tensor();
-            const auto &dims = cinf.dense_child_dims();
-            const size_type dw = cinf.dense_width();
-            const size_type nrows = nd.shape(0);
-
-            const bool mf_identity = cinf.is_identity_mf_at(0);
-            const size_type p = mf_identity ? h().mf_id().shape(0) : h().mf(0).shape(0);
-            const size_type q = mf_identity ? h().mf_id().shape(1) : h().mf(0).shape(1);
-            const size_type msize = p * q;
-
-            const size_type chunk = (dense_chunk == 0 || dense_chunk > nrows) ? nrows : dense_chunk;
-
-            auto &mfstack = buffer.dense_coeff[ti];
-            auto &nblk = buffer.dense_accum[ti];
-            CALL_AND_HANDLE(mfstack.resize(dw, msize), "Failed to resize the dense section scratch buffer.");
-            CALL_AND_HANDLE(nblk.resize(chunk, msize), "Failed to resize the dense section scratch buffer.");
-
-            for (size_type ind = 0; ind < dw; ++ind)
-            {
-                linalg::reinterpreted_tensor<T, 2, backend> mv(msize, true, mfstack.buffer() + ind * msize, p, q);
-                if (mf_identity)
-                {
-                    CALL_AND_HANDLE(mv = h().mf_id(), "Failed to stack the dense section mean field matrices.");
-                }
-                else
-                {
-                    CALL_AND_HANDLE(mv = h().mf(ind), "Failed to stack the dense section mean field matrices.");
-                }
-            }
-
-            std::vector<std::array<size_type, 2>> spinds;
-            auto &t1 = buffer.HA[ti];
-            auto &t2 = buffer.temp[ti];
-
-            for (size_type f0 = 0; f0 < nrows; f0 += chunk)
-            {
-                const size_type nb = std::min(chunk, nrows - f0);
-                {
-                    linalg::reinterpreted_tensor<const T, 2, backend> ndv(nb * dw, true, nd.buffer() + f0 * dw, nb, dw);
-                    CALL_AND_HANDLE(buffer.dense_weight[ti].resize(nb, dw), "Failed to resize the dense section coefficient block.");
-                    CALL_AND_HANDLE(buffer.dense_weight[ti] = ndv, "Failed to copy the dense section coefficient block.");
-                }
-                linalg::reinterpreted_tensor<T, 2, backend> nv(nb * msize, false, nblk.buffer(), nb, msize);
-                CALL_AND_HANDLE(nv = buffer.dense_weight[ti] * mfstack, "Failed to combine the dense section mean field matrices.");
-
-                for (size_type j = 0; j < nb; ++j)
-                {
-                    spo_core::dense_row_factors(f0 + j, dims, spinds);
-                    CALL_AND_HANDLE(kpo::kron_prod([&h](size_t nu, size_t cri)
-                                                   { return h[nu]().spf(cri); },
-                                                   [&h](size_t nu)
-                                                   { return h[nu]().spf_id(); },
-                                                   spinds, vb, v, t1, t2),
-                                    "Failed to apply kronecker product operator.");
-                    linalg::reinterpreted_tensor<T, 2, backend> Nv(msize, true, nblk.buffer() + j * msize, p, q);
-                    CALL_AND_HANDLE(res += t2 * trans(Nv), "Failed to apply the dense section mean field contribution.");
-                }
-            }
+            CALL_AND_RETHROW((dense_section_engine<T, backend>::krylov_action_cross(v, vb, h, cinf, buffer, res, ti, max_rows_per_chunk)));
         }
 
     public:
@@ -888,11 +866,11 @@ namespace ttns
         }
 
         template <typename vtype, typename vbtype, typename soptype, typename cinftype, typename buffer_type>
-        static inline void dense_step_cross(const vtype &v, const vbtype &vb, const soptype &h, const cinftype &cinf, buffer_type &buffer, size_t slot, size_t dense_chunk = 0)
+        static inline void dense_step_cross(const vtype &v, const vbtype &vb, const soptype &h, const cinftype &cinf, buffer_type &buffer, size_t slot, size_t max_rows_per_chunk = 0)
         {
             if (cinf.dense_width() > 0)
             {
-                CALL_AND_HANDLE(evaluate_dense(v, vb, h, cinf, buffer, buffer.res[slot], slot, dense_chunk),
+                CALL_AND_HANDLE(evaluate_dense(v, vb, h, cinf, buffer, buffer.res[slot], slot, max_rows_per_chunk),
                                 "Failed to apply the dense section of the Hamiltonian at a branch node.");
             }
         }
@@ -960,7 +938,7 @@ namespace ttns
         }
 
         template <typename vtype, typename vbtype, typename soptype, typename cinftype, typename buffer_type, typename rtype>
-        static inline void evaluate(const vtype &v, const vbtype &vb, const soptype &h, const cinftype &cinf, const typename vtype::value_type &Eshift, buffer_type &buffer, rtype &res, size_t opsum_nthreads = 1, size_t tid = 0, size_t dense_chunk = 0)
+        static inline void evaluate(const vtype &v, const vbtype &vb, const soptype &h, const cinftype &cinf, const typename vtype::value_type &Eshift, buffer_type &buffer, rtype &res, size_t opsum_nthreads = 1, size_t tid = 0, size_t max_rows_per_chunk = 0)
         {
 #ifdef TRACE_LOG
             logging::trace("evaluating site actiont operation on branch node.");
@@ -971,7 +949,7 @@ namespace ttns
                 CALL_AND_RETHROW(reset_slot(buffer, i + tid * opsum_nthreads, shape[0], shape[1]));
             }
 
-            CALL_AND_RETHROW(dense_step_cross(v, vb, h, cinf, buffer, tid * opsum_nthreads, dense_chunk));
+            CALL_AND_RETHROW(dense_step_cross(v, vb, h, cinf, buffer, tid * opsum_nthreads, max_rows_per_chunk));
 
             dispatch_work_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, [&](size_t indx, size_t ti)
                                                               { apply_item_cross(v, vb, h, cinf, Eshift, buffer, indx, ti); });

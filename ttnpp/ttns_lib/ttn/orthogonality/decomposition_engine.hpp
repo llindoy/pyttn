@@ -20,6 +20,10 @@
 #include <common/logging.hpp>
 #include <linalg/decompositions/singular_value_decomposition/singular_value_decomposition.hpp>
 
+#include <cstdlib>
+#include <type_traits>
+#include <utility>
+
 namespace ttns
 {
     namespace orthogonality
@@ -32,7 +36,48 @@ namespace ttns
             second_order_truncation = 2
         };
 
-        // TODO: Need to fix the code so that it can handle weird the case of (1(7(7))(1(X))).
+        // How the site decompositions factorise a node tensor 
+        //
+        //   gesvd    - svd
+        //   qr_first - Householder QR then SVD of R matrix - only useful for cuda
+        //
+        // The default.  PYTTN_NO_QR_FIRST=1 forces gesvd  - remove when working correctly
+        enum decomposition_mode
+        {
+            gesvd = 0,
+            qr_first = 1
+        };
+
+        namespace detail
+        {
+            template <typename E, typename A, typename S, typename U, typename V, typename = void>
+            struct svd_engine_has_mode : std::false_type{};
+            template <typename E, typename A, typename S, typename U, typename V>
+            struct svd_engine_has_mode<E, A, S, U, V, decltype(void(std::declval<E &>()(std::declval<const A &>(), std::declval<S &>(), std::declval<U &>(), std::declval<V &>(), true, linalg::svd_mode::gesvd)))> : std::true_type{};
+
+            // Run the decomposition in the requested mode.  
+            template <typename E, typename A, typename S, typename U, typename V>
+            static inline typename std::enable_if<svd_engine_has_mode<E, A, S, U, V>::value, bool>::type svd_call(E &eng, const A &a, S &s, U &u, V &v, bool compute_full, linalg::svd_mode mode)
+            {
+                CALL_AND_RETHROW(return eng(a, s, u, v, compute_full, mode));
+            }
+            template <typename E, typename A, typename S, typename U, typename V>
+            static inline typename std::enable_if<!svd_engine_has_mode<E, A, S, U, V>::value, bool>::type svd_call(E &eng, const A &a, S &s, U &u, V &v, bool compute_full, linalg::svd_mode)
+            {
+                CALL_AND_RETHROW(eng(a, s, u, v, compute_full));
+                return true;
+            }
+
+            //DEBUG FLAG remove once confirmed working
+            static inline bool qr_only_disabled()
+            {
+                static const bool off = []() {
+                    const char *e = std::getenv("PYTTN_NO_QR_ONLY");
+                    return (e != nullptr && e[0] != '\0' && e[0] != '0');
+                }();
+                return off;
+            }
+        } // namespace detail
         template <typename T, typename backend = linalg::blas_backend, bool use_divide_and_conquer = true>
         class decomposition_engine
         {
@@ -57,7 +102,6 @@ namespace ttns
             decomposition_engine &operator=(const decomposition_engine &o) = default;
             decomposition_engine &operator=(decomposition_engine &&o) = default;
 
-
             template <typename mat_type>
             void resize(const mat_type& m)
             {
@@ -70,15 +114,11 @@ namespace ttns
                     {
                         m_temp.reallocate(m.capacity());
                         m_temp2.reallocate(m.capacity());
-
                     }
                     m_temp.resize(m.shape(0), m.shape(1));
                     m_temp2.resize(m.shape(0), m.shape(1));
 
-                    if(m_s.capacity() < m.shape(1))
-                    {
-                        m_s.reallocate(m.shape(1));
-                    }
+                    if(m_s.capacity() < m.shape(1)){m_s.reallocate(m.shape(1));}
 
                     //resize the svd object
                     CALL_AND_HANDLE(m_svd.resize(m.shape(0), m.shape(1), false), "Failed to resize svd object");
@@ -107,10 +147,7 @@ namespace ttns
                     {
                         size_type ws;
                         CALL_AND_HANDLE(ws = decomp_type::maximum_work_size_node(*this, a(), U, r, a.is_root(), use_capacity), "Failed to when attempting to query maximum work size for node.");
-                        if (ws > max_ws)
-                        {
-                            max_ws = ws;
-                        }
+                        if (ws > max_ws){max_ws = ws;}
                     }
                     CALL_AND_HANDLE(m_svd.resize_work_space(max_ws), "Faile to resize work space for svd object.");
                 }
@@ -140,6 +177,7 @@ namespace ttns
                 }
             }
 
+            // svd work space for a decomposition of A.
             template <typename Atype, typename Utype, typename Vtype>
             size_type query_work_size(const Atype &A, Utype &U, Vtype &V)
             {
@@ -159,7 +197,6 @@ namespace ttns
             }
 
         protected:
-            // TODO: Make this make use of the svd threshold checker.
             template <typename Stype>
             size_type get_truncated_bond_dimension(Stype &S, size_type ashape, real_type tol = real_type(-1), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation)
             {
@@ -168,10 +205,7 @@ namespace ttns
 #endif
                 // determine the bond dimension to retain given the user specified tol and nchi arrays
                 size_type bond_dimension = ashape;
-                if (nchi > 0)
-                {
-                    bond_dimension = std::min(nchi, bond_dimension);
-                }
+                if (nchi > 0){bond_dimension = std::min(nchi, bond_dimension);}
                 real_type snorm = 0.0;
 
                 if (tol > real_type(0))
@@ -181,24 +215,15 @@ namespace ttns
                     size_type sshape = std::min(S.shape(0), S.shape(1));
                     if (rel_truncate)
                     {
-                        for (size_type i = 0; i < sshape; ++i)
-                        {
-                            snorm += m_shost(i, i) * m_shost(i, i);
-                        }
+                        for (size_type i = 0; i < sshape; ++i){snorm += m_shost(i, i) * m_shost(i, i);}
                         snorm = std::sqrt(snorm);
                     }
-                    else
-                    {
-                        snorm = 1.0;
-                    }
+                    else{snorm = 1.0;}
                     if (trunc_mode == truncation_mode::singular_values_truncation)
                     {
                         for (size_type i = 0; i < sshape; ++i)
                         {
-                            if (std::abs(m_shost(i, i)) > tol * snorm)
-                            {
-                                ++nb;
-                            }
+                            if (std::abs(m_shost(i, i)) > tol * snorm){++nb;}
                         }
                     }
                     else if (trunc_mode == truncation_mode::weight_truncation)
@@ -228,10 +253,7 @@ namespace ttns
             {
                 ASSERT(U.shape(0) == m, "Something went horribly wrong if U.shape(0) != m");
                 // if U.shape(1) == n then U is the linalg::backend_algebra<backend>:: size and we can simply return
-                if (n == U.shape(1))
-                {
-                    return;
-                }
+                if (n == U.shape(1)){return;}
 
                 // if n is greater than U.shape(1) then we need to add new columns filled with zero
                 CALL_AND_HANDLE(m_temp2.resize(m, n), "Failed to resize temporary array.");
@@ -253,10 +275,7 @@ namespace ttns
             template <typename Stype>
             void resizeS(Stype &S, size_type n)
             {
-                if (S.shape(0) == n && S.shape(1) == n)
-                {
-                    return;
-                }
+                if (S.shape(0) == n && S.shape(1) == n){return;}
                 size_type si = S.shape(0) < S.shape(1) ? S.shape(0) : S.shape(1);
                 m_s.resize(n, n);
                 if (n > S.shape(0))
@@ -265,10 +284,7 @@ namespace ttns
                     memfill::fill(m_s.buffer(), n, real_type(0.0));
                     linalg::backend_algebra<backend>::copy(S.buffer(), si, m_s.buffer());
                 }
-                else
-                {
-                    linalg::backend_algebra<backend>::copy(S.buffer(), n, m_s.buffer());
-                }
+                else{linalg::backend_algebra<backend>::copy(S.buffer(), n, m_s.buffer());}
                 S = m_s;
             }
 
@@ -284,34 +300,15 @@ namespace ttns
                     m_temp2.fill_zeros();
                     linalg::backend_algebra<backend>::copy(V.buffer(), V.shape(0) * V.shape(1), m_temp2.buffer());
                 }
-                else
-                {
-                    linalg::backend_algebra<backend>::copy(V.buffer(), m * V.shape(1), m_temp2.buffer());
-                }
+                else{linalg::backend_algebra<backend>::copy(V.buffer(), m * V.shape(1), m_temp2.buffer());}
 
-                // and overwrite U with m_temp2
                 CALL_AND_HANDLE(V = m_temp2, "Failed to copy U from m_temp2");
             }
 
         public:
-            // Decompose A (m x n) as A = U V, returning the retained bond dimension.
-            //
-            // With economy = false (the default) a wide matrix (m < n) is decomposed with a
-            // full svd: U comes back m x m and the temporary right singular vector buffer is
-            // n x n, and the bond dimension defaults to n with U zero padded out to m x n and
-            // the trailing n - m singular values set to zero.  This is what the orthogonality
-            // sweeps need, as leaf_to_root/root_to_leaf_decomposition_engine::apply_bond_matrix
-            // both assert that the bond matrix they contract is square.
-            //
-            // With economy = true only the min(m, n) singular triplets that can carry any
-            // weight are computed: the temporary buffer is min(m, n) x n rather than n x n
-            // (a factor n/m less memory for the wide matrices that dominate the ttnExpression
-            // passes) and the bond dimension is capped at min(m, n).  This is exact - the
-            // directions it drops are exactly the zero padding the default path would have
-            // produced - but it does change the bond dimension a wide matrix decomposes to,
-            // so it must only be used by callers that accept a rectangular V.
+            // Decompose A (m x n) as A = U V
             template <typename Atype, typename Utype, typename Vtype, typename Stype>
-            size_type operator()(const Atype &A, Utype &U, Vtype &V, Stype &S, real_type tol = real_type(-1), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation, bool save_shost = false, bool economy = false)
+            size_type operator()(const Atype &A, Utype &U, Vtype &V, Stype &S, real_type tol = real_type(-1), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation, bool save_shost = false, bool economy = false, decomposition_mode dmode = decomposition_mode::qr_first, bool allow_qr_only = false)
             {
 #ifdef TRACE_LOG
                 logging::trace("decomposing site tensor.");
@@ -321,45 +318,45 @@ namespace ttns
                     const size_type minmn = (A.shape(0) < A.shape(1) ? A.shape(0) : A.shape(1));
                     // the largest bond dimension this decomposition can return
                     const size_type maxchi = (economy ? minmn : A.shape(1));
+                    // whether anything in this routine reads S
+                    const bool s_read_here = (tol > real_type(0)) || (nchi > 0) || save_shost;
+                    const linalg::svd_mode smode = (dmode == decomposition_mode::gesvd) ? linalg::svd_mode::gesvd : ((allow_qr_only && !s_read_here && !detail::qr_only_disabled()) ? linalg::svd_mode::qr_only : linalg::svd_mode::qr_first);
+                    bool s_valid = true;
 
                     // check that the temporary arrays have the linalg::backend_algebra<backend>:: capacity
                     CALL_AND_HANDLE(S.resize(maxchi, maxchi), "Failed to resize S matrix.");
                     if (economy)
                     {
-                        // the economy sized right singular vector buffer.  Both the blas and the
-                        // cusolver wrappers honour compute_full = false for either orientation and
-                        // leave this at min(m, n) x n, but a backend that could not form an economy
-                        // sized decomposition for a given shape is free to resize it back up to
-                        // n x n: everything below handles either shape.
+                        // the economy sized right singular vector buffer. 
                         CALL_AND_HANDLE(m_temp.resize(minmn, A.shape(1)), "Failed to resize temporary V matrix to ensure it has the linalg::backend_algebra<backend>:: shape.");
-                        CALL_AND_HANDLE(m_svd(A, S, U, m_temp, false), "Failed when evaluating the decomposition.")
+                        CALL_AND_HANDLE(s_valid = detail::svd_call(m_svd, A, S, U, m_temp, false, smode), "Failed when evaluating the decomposition.")
                     }
                     else
                     {
                         CALL_AND_HANDLE(m_temp.resize(V.shape()), "Failed to resize temporary V matrix to ensure it has the linalg::backend_algebra<backend>:: shape.");
-                        CALL_AND_HANDLE(m_svd(A, S, U, m_temp, A.shape(0) < A.shape(1)), "Failed when evaluating the decomposition.")
+                        CALL_AND_HANDLE(s_valid = detail::svd_call(m_svd, A, S, U, m_temp, A.shape(0) < A.shape(1), smode), "Failed when evaluating the decomposition.")
                     }
+                    ASSERT(s_valid || !s_read_here, "The decomposition engine declined to compute singular values that are needed here.");
 
                     size_type bond_dimension = get_truncated_bond_dimension(S, maxchi, tol, nchi, rel_truncate, trunc_mode);
                     if (A.shape(1) > 1 && A.shape(0) > 1)
                     {
-                        if (bond_dimension < 2)
-                        {
-                            bond_dimension = 2;
-                        }
+                        if (bond_dimension < 2){bond_dimension = 2;}
                     }
 
-                    // now we need to ensure that the U matrix and R = S*V matrix are all the linalg::backend_algebra<backend>:: sizes.
+                    // now we need to ensure that the U matrix and R = S*V matrix are all the correct sizes
                     CALL_AND_HANDLE(resizeU(U, A.shape(0), bond_dimension), "Failed to resize U matrix to make it compatible with expected bond dimension.");
                     CALL_AND_HANDLE(resizeS(S, bond_dimension), "Failed to resize S matrix to make it compatible with expected bond dimension.");
                     CALL_AND_HANDLE(resizeV(m_temp, bond_dimension, A.shape(1)), "Failed to resize V matrix to make it compatible with expected bond dimension.");
 
-                    if (save_shost)
-                    {
-                        CALL_AND_HANDLE(m_shost = S, "Failed to copy singular values to host.");
-                    }
+                    if (save_shost){CALL_AND_HANDLE(m_shost = S, "Failed to copy singular values to host.");}
 
-                    CALL_AND_HANDLE(V = S * m_temp, "Failed to compute V");
+                    if (s_valid){CALL_AND_HANDLE(V = S * m_temp, "Failed to compute V");}
+                    else
+                    {
+                        // QR only: m_temp already holds the bond matrix R = S V^H
+                        CALL_AND_HANDLE(V = m_temp, "Failed to copy the bond matrix R into V");
+                    }
 
                     return bond_dimension;
                 }
@@ -430,14 +427,8 @@ namespace ttns
 
                 CALL_AND_HANDLE(S.resize(bond_dimension, bond_dimension), "Failed to resize the S matrix.");
 
-                try
-                {
-                    memfill::fill(S.buffer() + A.shape(0), bond_dimension - A.shape(0), real_type(0.0));
-                }
-                catch (const std::exception &ex)
-                {
-                    RAISE_EXCEPTION("Failed to zero pad the S matrix so that it has the linalg::backend_algebra<backend>:: shape.");
-                }
+                try{memfill::fill(S.buffer() + A.shape(0), bond_dimension - A.shape(0), real_type(0.0));}
+                catch (const std::exception &ex){RAISE_EXCEPTION("Failed to zero pad the S matrix so that it has the linalg::backend_algebra<backend>:: shape.");}
             }
 
             template <typename Utype>
@@ -447,10 +438,7 @@ namespace ttns
                 logging::trace("truncating U tensor to linalg::backend_algebra<backend>:: bond dimension.");
 #endif
                 CALL_AND_HANDLE(m_temp2.resize(U.shape(0), bond_dimension), "Failed to resize temp buffer");
-                try
-                {
-                    linalg::backend_algebra<backend>::copy_matrix_subblock(U.shape(0), bond_dimension, U.buffer(), U.shape(1), m_temp2.buffer(), bond_dimension);
-                }
+                try{linalg::backend_algebra<backend>::copy_matrix_subblock(U.shape(0), bond_dimension, U.buffer(), U.shape(1), m_temp2.buffer(), bond_dimension);}
                 catch (const std::exception &ex)
                 {
                     logging::critical(ex.what());
@@ -467,10 +455,7 @@ namespace ttns
                 logging::trace("truncating V tensor to linalg::backend_algebra<backend>:: bond dimension.");
 #endif
                 CALL_AND_HANDLE(m_temp2.resize(bond_dimension, V.shape(1)), "Failed to resize temp buffer");
-                try
-                {
-                    linalg::backend_algebra<backend>::copy_matrix_subblock(bond_dimension, V.shape(1), V.buffer(), V.shape(0), m_temp2.buffer(), V.shape(1));
-                }
+                try{linalg::backend_algebra<backend>::copy_matrix_subblock(bond_dimension, V.shape(1), V.buffer(), V.shape(0), m_temp2.buffer(), V.shape(1));}
                 catch (const std::exception &ex)
                 {
                     logging::critical(ex.what());
@@ -489,10 +474,7 @@ namespace ttns
 #endif                
                 try
                 {
-                    if (std::is_same<backend, linalg::blas_backend>::value && V.shape(0) == V.shape(1))
-                    {
-                        CALL_AND_HANDLE(V = trans(V), "Failed to evaluate inplace transpose of V matrix.");
-                    }
+                    if (std::is_same<backend, linalg::blas_backend>::value && V.shape(0) == V.shape(1)){CALL_AND_HANDLE(V = trans(V), "Failed to evaluate inplace transpose of V matrix.");}
                     else
                     {
                         CALL_AND_HANDLE(m_temp = trans(V), "Failed to evaluate transpose of V matrix into temporary buffer.");
@@ -511,16 +493,8 @@ namespace ttns
                 }
             }
 
-            const dmat_type &S() const
-            {
-                return m_s;
-            }
-
-            const dmat_host_type &Shost() const
-            {
-                return m_shost;
-            }
-
+            const dmat_type &S() const{return m_s;}
+            const dmat_host_type &Shost() const{return m_shost;}
             svd_engine &svd() { return m_svd; }
 
         protected:
@@ -540,17 +514,11 @@ namespace ttns
                         std::array<size_type, 2> dim = decomp_type::maximum_matrix_dimension_node(a(), use_capacity);
                         for (size_type i = 0; i < 2; ++i)
                         {
-                            if (dim[i] > max_dim[i])
-                            {
-                                max_dim[i] = dim[i];
-                            }
+                            if (dim[i] > max_dim[i]){max_dim[i] = dim[i];}
                         }
 
                         size_type node_size = use_capacity ? a().capacity() : a().size();
-                        if (node_size > temp2_cap)
-                        {
-                            temp2_cap = node_size;
-                        }
+                        if (node_size > temp2_cap){temp2_cap = node_size;}
                     }
 
                     // resize the svd object

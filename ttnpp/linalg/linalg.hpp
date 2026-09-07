@@ -19,6 +19,7 @@
 #include "dense.hpp"
 #include "sparse.hpp"
 #include "backends/blas/blas_backend.hpp"
+#include "backends/gemm_ptr_batch.hpp"
 #include "decompositions.hpp"
 
 #include "utils/genrandom.hpp"

@@ -85,7 +85,7 @@ namespace linalg
             {
                 // we start by determining all of the required parameters for the gemm call (and determine if the requested matrix-matrix product actually maps onto a gemm call.
                 CALL_AND_HANDLE(initialise_state(As, Xs, transA, conjA, conjX), "Failed to construct matrix_vector_product object.  Failed to correctly initialise the matrix state.");
-                CALL_AND_HANDLE(bind_conjugate_working(working_buffer), "Failed to bind working buffer.");
+                CALL_AND_HANDLE(bind_conjugate_workspace(working_buffer), "Failed to bind working buffer.");
             }
 
             template <typename V, typename = typename std::enable_if<std::is_convertible<V, value_type>::value, void>::type>
@@ -188,7 +188,13 @@ namespace linalg
                 static_assert(std::is_same<typename traits<T3>::value_type, value_type>::value, "Failed to construct evaluate operator for matrix_vector_product object.  The result_type must have a compatible value_type.");
                 static_assert(std::is_same<typename traits<T3>::backend_type, backend_type>::value, "Failed to construct evaluate operator for matrix_vector_product object.  The result_type must have a compatible backend type.");
                 static_assert(is_dense_vector<T3>::value, "Failed to construct evaluate operator for matrix_vector_product object.  The result type must be a dense vector.");
-                CALL_AND_RETHROW(static_cast<impl *>(this)->applicative_impl(res, device_value_type(-1.0), device_value_type(coeff_scale)));
+                // Note the asymmetry with addition_applicative above: a subtraction is
+                // beta = +1 with the prefactor negated, not beta = -1.  res -= expr must
+                // leave the destination holding res - expr, and the backends form
+                // coeff*op(A)op(B) + beta*res, so beta is what multiplies the destination
+                // and it is the prefactor that has to carry the minus sign.  Passing
+                // beta = -1 here evaluates expr - res instead.
+                CALL_AND_RETHROW(static_cast<impl *>(this)->applicative_impl(res, device_value_type(value_type(1.0)), device_value_type(value_type(-1.0) * coeff_scale)));
             }
         }; // matrix_vector_product_base
 

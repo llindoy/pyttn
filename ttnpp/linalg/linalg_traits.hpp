@@ -66,6 +66,23 @@ namespace linalg
         static constexpr size_type rank = D;
     };
 
+    // the dynamic rank tensor types have their rank determined at runtime and so are given a static
+    // rank of 0.  This excludes them from all of the fixed rank tensor predicates by construction.
+    template <typename T, typename backend>
+    struct traits<dynTensor<T, backend>>
+    {
+        using value_type = T;
+        using device_value_type = typename device_type<T, backend>::type;
+        using backend_type = backend;
+        using size_type = typename traits<backend>::size_type;
+        using base_type = dynTensorBase<dynTensor<T, backend>>;
+        using container_type = dynTensor<T, backend>;
+
+        static constexpr bool is_mutable = true;
+        static constexpr bool is_resizable = true;
+        static constexpr size_type rank = 0;
+    };
+
     template <typename ArrType, typename data_type, size_t D>
     struct traits<tensor_slice<ArrType, data_type, D>, void>
     {
@@ -149,6 +166,22 @@ namespace linalg
     // traits types for the crtp base types.  These default to using whatever implementation is provided
     template <typename T>
     struct traits<tensor_base<T>>
+    {
+        using impl_traits = traits<T>;
+        using value_type = typename impl_traits::value_type;
+        using backend_type = typename impl_traits::backend_type;
+        using device_value_type = typename device_type<value_type, backend_type>::type;
+
+        using size_type = typename impl_traits::size_type;
+        using container_type = typename impl_traits::container_type;
+
+        static constexpr bool is_mutable = impl_traits::is_mutable;
+        static constexpr bool is_resizable = impl_traits::is_resizable;
+        static constexpr size_type rank = impl_traits::rank;
+    };
+
+    template <typename T>
+    struct traits<dynTensorBase<T>>
     {
         using impl_traits = traits<T>;
         using value_type = typename impl_traits::value_type;

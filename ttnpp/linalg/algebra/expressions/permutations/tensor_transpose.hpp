@@ -26,6 +26,25 @@ namespace linalg
 
     namespace expression_templates
     {
+        namespace internal
+        {
+            // shape container for a transpose expression: std::array for static-rank operands,
+            // std::vector for dynamic-rank ones
+            template <typename tensor_type, bool dynamic = is_dynamic_rank<tensor_type>::value>
+            struct transpose_shape_type
+            {
+                using size_type = typename traits<typename remove_cvref<tensor_type>::type>::size_type;
+                using type = std::array<size_type, traits<typename remove_cvref<tensor_type>::type>::rank>;
+                static void resize(type &, size_t) {}
+            };
+            template <typename tensor_type>
+            struct transpose_shape_type<tensor_type, true>
+            {
+                using size_type = typename traits<typename remove_cvref<tensor_type>::type>::size_type;
+                using type = std::vector<size_type>;
+                static void resize(type &s, size_t d) { s.resize(d); }
+            };
+        }
 
         template <typename _tensor_type>
         class tensor_transpose_expression<_tensor_type, typename std::enable_if<is_dense<_tensor_type>::value, void>::type> : public expression_base<tensor_transpose_expression<_tensor_type, void>, false>
@@ -37,7 +56,7 @@ namespace linalg
             using value_type = typename std::remove_cv<typename traits<tensor_type>::value_type>::type;
             using backend_type = typename traits<tensor_type>::backend_type;
             using size_type = typename traits<backend_type>::size_type;
-            using shape_type = std::array<size_type, traits<tensor_type>::rank>;
+            using shape_type = typename internal::transpose_shape_type<tensor_type>::type;
 
         protected:
             const tensor_type &m_arr;
@@ -48,12 +67,13 @@ namespace linalg
             template <typename int_type>
             tensor_transpose_expression(const tensor_type &arr, const std::vector<int_type> &order) : base_type(arr.shape()), m_arr(arr)
             {
-                ASSERT(order.size() == traits<tensor_type>::rank, "Insufficient indices for tensor transpose.");
+                ASSERT(order.size() == arr.tensor_rank(), "Insufficient indices for tensor transpose.");
                 std::set<int_type> s(order.begin(), order.end());
                 ASSERT(s.size() == order.size(), "Failed to compute tensor transpose, repeated index.")
-                int_type irank = traits<tensor_type>::rank;
+                int_type irank = static_cast<int_type>(arr.tensor_rank());
 
                 m_order.resize(order.size());
+                internal::transpose_shape_type<tensor_type>::resize(this->m_shape, arr.tensor_rank());
                 for (size_type i = 0; i < m_order.size(); ++i)
                 {
                     ASSERT(order[i] < irank, "Failed to compute tensor transpose, index out of bounds.");
@@ -83,7 +103,7 @@ namespace linalg
         using device_value_type = typename device_type<value_type, backend_type>::type;
 
         static constexpr size_t rank = traits<tensor_type>::rank;
-        using shape_type = std::array<typename traits<backend_type>::size_type, rank>;
+        using shape_type = typename expression_templates::internal::transpose_shape_type<tensor_type>::type;
         using const_shape_reference = const shape_type &;
     };
 

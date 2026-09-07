@@ -18,6 +18,9 @@
 #include "../../ttn/ttn.hpp"
 #include "../../core/matrix_element_buffer.hpp"
 #include "../../core/als_env_node.hpp"
+#include "../../core/capacity_basis.hpp"
+
+#include <optional>
 
 namespace ttns
 {
@@ -54,12 +57,21 @@ namespace ttns
         {
             parameter_list() : opsum_nthreads(1) {}
             parameter_list(size_t nop) : opsum_nthreads(nop) {}
+            // Threaded from the owning algorithm's own trailing allocate_full
+            // ctor/initialise argument - see sweeping_algorithm/als.hpp,
+            // parameter_list{opsum_nthreads, allocate_full}.
+            parameter_list(size_t nop, std::optional<bool> full) : opsum_nthreads(nop), allocate_full(full) {}
+            parameter_list(size_t nop, std::optional<bool> full, size_t batch) : opsum_nthreads(nop), allocate_full(full), term_batch_size(batch) {}
             parameter_list(const parameter_list &o) = default;
             parameter_list(parameter_list &&o) = default;
             parameter_list &operator=(const parameter_list &o) = default;
             parameter_list &operator=(parameter_list &&o) = default;
 
             size_type opsum_nthreads;
+
+            std::optional<bool> allocate_full{};
+
+            size_type term_batch_size = 1;
         };
 
     public:
@@ -68,6 +80,11 @@ namespace ttns
         size_type m_set_var_nthreads = 1;
         size_type m_maxcapacity = 0;
         size_type m_maxsize = 0;
+
+        bool m_sizing_full = true;
+
+        size_type m_term_batch_size = 1;
+        size_type m_max_operand = 0;
 
     public:
         als_environment() {}
@@ -92,19 +109,32 @@ namespace ttns
             try
             {
                 size_type maxsize = matrix_element_buffer<T, backend>::get_maximum_size(A);
-                size_type maxcapacity = matrix_element_buffer<T, backend>::get_maximum_capacity(A);
 
                 size_type os_nt = params.opsum_nthreads < 1 ? 1 : params.opsum_nthreads;
                 size_type sv_nt = set_var_nthreads < 1 ? 1 : set_var_nthreads;
 
                 m_opsum_nthreads = os_nt;
                 m_set_var_nthreads = sv_nt;
+                m_sizing_full = params.allocate_full.value_or(A.allocate_full());
+                size_type maxcapacity = 0;
+                for (const auto &a : A)
+                {
+                    size_type capacity = capacity_basis::node_capacity(a, m_sizing_full);
+                    if (capacity > maxcapacity)
+                    {
+                        maxcapacity = capacity;
+                    }
+                }
+
+                m_term_batch_size = params.term_batch_size < 1 ? 1 : params.term_batch_size;
+                m_max_operand = buffer_type::summarise(A).max_operand;
+
                 m_maxcapacity = maxcapacity;
                 m_maxsize = maxsize;
 
                 try
                 {
-                    m_buf.reallocate(maxcapacity, os_nt * sv_nt);
+                    m_buf.reallocate(maxcapacity, os_nt * sv_nt, m_term_batch_size, m_max_operand);
                     m_buf.resize(1, maxsize);
                 }
                 catch (const std::exception &ex)
@@ -131,7 +161,9 @@ namespace ttns
                         size_type ket_hrank = term.als_ket_hrank(node_index);
                         auto &blk = envnode()[ti];
                         CALL_AND_RETHROW(blk.resize(real_nterms));
-                        CALL_AND_RETHROW(blk.reallocate_matrices(a.maxhrank(true) * ket_hrank));
+
+                        CALL_AND_RETHROW(blk.set_reserve_ceiling(a.maxhrank(true) * ket_hrank));
+                        CALL_AND_RETHROW(blk.reallocate_matrices(a().hrank_reserve() * ket_hrank));
                         CALL_AND_RETHROW(blk.resize_matrices(a.hrank(), ket_hrank));
                         CALL_AND_RETHROW(blk.store_identity());
                         ++ti; });
@@ -183,11 +215,41 @@ namespace ttns
                 ++ti; });
         }
 
+        // Re-size the environment's working buffers for a state whose nodes have
+        // grown since initialise().  See sop_environment::grow_to_fit.
+        void grow_to_fit(const ttn_type &A, const typename buffer_type::capacity_summary &s)
+        {
+            (void)A;
+            bool grown = false;
+            if (s.maxcapacity > m_maxcapacity || s.max_operand > m_max_operand)
+            {
+                if (s.maxcapacity > m_maxcapacity)
+                {
+                    m_maxcapacity = s.maxcapacity;
+                }
+                if (s.max_operand > m_max_operand)
+                {
+                    m_max_operand = s.max_operand;
+                }
+                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_operand), "Failed to grow the internal buffers of the ALS environment.");
+                grown = true;
+            }
+            if (s.maxsize > m_maxsize)
+            {
+                m_maxsize = s.maxsize;
+                grown = true;
+            }
+            if (grown)
+            {
+                CALL_AND_HANDLE(m_buf.resize(1, m_maxsize), "Failed to reshape the internal buffers of the ALS environment.");
+            }
+        }
+
+        // the sizing basis resolved by the last initialise().  See m_sizing_full.
+        bool sizing_full() const { return m_sizing_full; }
+
         const buffer_type &buffer() const { return m_buf; }
         buffer_type &buffer() { return m_buf; }
-
-    public:
-        static size_type maximum_dimension(const ttn_type & /*A*/) { return 0; }
 
 #ifdef CEREAL_LIBRARY_FOUND
     public:
@@ -207,6 +269,10 @@ namespace ttns
             CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise ALS environment.  Failed to serialise set var nthreads.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("maxcapacity", m_maxcapacity)), "Failed to serialise ALS environment.  Failed to serialise max capacity.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("maxsize", m_maxsize)), "Failed to serialise ALS environment.  Failed to serialise max size.");
+            // No format change for the lazy allocation feature, and the sizing basis
+            // is deliberately not archived - the first prepare_environment after a
+            // load reconciles the buffers through sweeping_algorithm::grow_to_fit.
+            // See sop_environment::load.
         }
 #endif
     };

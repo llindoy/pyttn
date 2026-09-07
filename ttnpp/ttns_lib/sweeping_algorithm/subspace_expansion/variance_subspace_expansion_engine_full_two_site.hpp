@@ -74,21 +74,13 @@ namespace ttns
         variance_subspace_expansion_full_two_site &operator=(const variance_subspace_expansion_full_two_site &o) = default;
         variance_subspace_expansion_full_two_site &operator=(variance_subspace_expansion_full_two_site &&o) = default;
 
+        void set_sizing_full(bool full) { m_ss_expand.set_sizing_full(full); }
+
         void initialise(const ttn_type &A, const env_type &ham)
         {
             try
             {
                 CALL_AND_HANDLE(clear(), "Failed to clear the projector_splitting_intgrator.");
-
-                size_type maxcapacity = 0;
-                for (const auto &a : A)
-                {
-                    size_type capacity = a().capacity();
-                    if (capacity > maxcapacity)
-                    {
-                        maxcapacity = capacity;
-                    }
-                }
                 m_ss_expand.initialise(A, ham);
             }
             catch (const std::exception &ex)
@@ -100,6 +92,13 @@ namespace ttns
 
         void initialise(const ttn_type &A, const env_type &ham, const parameter_list & /* o */) { CALL_AND_RETHROW(initialise(A, ham)); }
         void initialise(const ttn_type &A, const env_type &ham, parameter_list && /* o */) { CALL_AND_RETHROW(initialise(A, ham)); }
+
+        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
+        // No buffers of its own - forwards to the wrapped engine.
+        void grow_to_fit(const capacity_summary &s)
+        {
+            CALL_AND_HANDLE(m_ss_expand.grow_to_fit(s), "Failed to grow the twosite subspace expansion engine's buffers to fit the state.");
+        }
 
         void clear()
         {

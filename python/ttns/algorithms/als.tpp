@@ -18,6 +18,9 @@
 #include "als.hpp"
 #include "common_bindings.hpp"
 
+#include <pybind11/stl.h>
+#include <optional>
+
 namespace py = pybind11;
 
 template <typename T, typename backend>
@@ -34,8 +37,8 @@ void init_als(py::module &m, const std::string &label)
     auto cls = py::class_<alg>(m, label.c_str());
 
     cls.def(py::init<>());
-    cls.def(py::init<const _ttn &, const _target &, real_type, size_type, size_type>(),
-            py::arg(), py::arg(), py::arg("damping") = real_type(1.0), py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1,
+    cls.def(py::init<const _ttn &, const _target &, real_type, size_type, size_type, std::optional<bool>>(),
+            py::arg(), py::arg(), py::arg("damping") = real_type(1.0), py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1, py::arg("allocate_full") = py::none(),
             R"mydelim(
               Construct a new als object, initialising all buffers needed to fit the trial Tree
               Tensor Network A to the target ttnExpression via a DMRG-style one-site sweep, at a
@@ -51,9 +54,11 @@ void init_als(py::module &m, const std::string &label)
               :type num_threads: int, optional
               :param set_var_num_threads: The number of openmp threads to be used for parallelising over the set by the solver. (Default: 1)
               :type set_var_num_threads: int, optional
+              :param allocate_full: Which capacity the environment scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)
+              :type allocate_full: bool, optional
               )mydelim");
     cls.def("initialise", &alg::initialise,
-            py::arg(), py::arg(), py::arg("damping") = real_type(1.0), py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1,
+            py::arg(), py::arg(), py::arg("damping") = real_type(1.0), py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1, py::arg("allocate_full") = py::none(),
             "Reinitialise this als object for a new trial Tree Tensor Network and target ttnExpression.");
 
     cls.def("clear", &alg::clear, "Clear all internal buffers of the als object.");
@@ -75,7 +80,9 @@ void init_als(py::module &m, const std::string &label)
     BIND_RW_PROPERTY(cls, alg, real_type, damping, "Damping factor for the local tensor update - 1.0 (default) performs a plain assignment; values below 1 blend the new local tensor with the previous one.");
     BIND_RW_PROPERTY(cls, alg, bool, freeze_saturated_nodes, "Whether nodes whose bond dimension fully saturates the true Hilbert-space dimension of the subtree they root are treated as fixed, gauge-only basis transforms and skipped during sweeps (exact, not an approximation). (Default: True)");
 
-    cls.doc() = "A class implementing the ALS (alternating least squares) algorithm for fitting a fixed bond-dimension ttn to a ttnExpression, using the same one-site sweep skeleton as dmrg/tdvp.";
+    python_bindings::bind_lazy_allocation_diagnostics(cls);
+
+    cls.doc() ="A class implementing the ALS (alternating least squares) algorithm for fitting a fixed bond-dimension ttn to a ttnExpression, using the same one-site sweep skeleton as dmrg/tdvp.";
 
     python_bindings::bind_dtype<T>(cls);
     python_bindings::bind_copyable(cls);

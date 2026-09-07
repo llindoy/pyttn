@@ -277,7 +277,7 @@ namespace ttns
         }
 
         template <typename Optype, typename Atype, typename Btype>
-        static inline void sop_ttn_contraction_branch(const Optype &cinf, const Atype &a, Btype &b, bool include_constant_contribution, const T &Eshift, T coeff = T(1.0), const std::vector<size_type> &dest_dims_in = {}, const std::vector<size_type> &offset_in = {}, size_type dense_chunk = 0)
+        static inline void sop_ttn_contraction_branch(const Optype &cinf, const Atype &a, Btype &b, bool include_constant_contribution, const T &Eshift, T coeff = T(1.0), const std::vector<size_type> &dest_dims_in = {}, const std::vector<size_type> &offset_in = {}, size_type max_cols_per_chunk = 0)
         {
             size_type N = cinf.size();
             const auto &op = cinf();
@@ -374,7 +374,7 @@ namespace ttns
             if (dw > 0)
             {
                 T rcoeff = cinf.is_root() ? coeff : T(1.0);
-                CALL_AND_HANDLE(add_dense_block(op, rcoeff, Ai, Bv, Adims, offset, dest_stride, dense_chunk),
+                CALL_AND_HANDLE(add_dense_block(op, rcoeff, Ai, Bv, Adims, offset, dest_stride, max_cols_per_chunk),
                                 "Failed to scatter the dense section of the operator node.");
             }
 
@@ -465,7 +465,7 @@ namespace ttns
 
         // Bulk scatter of a node's dense section into the output tensor.
         template <typename Optype, typename A1type, typename Bvtype>
-        static inline void add_dense_block(const Optype &op, const T &rcoeff, const A1type &Ai, Bvtype *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &offset, const std::vector<size_type> &dest_stride, size_type dense_chunk)
+        static inline void add_dense_block(const Optype &op, const T &rcoeff, const A1type &Ai, Bvtype *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &offset, const std::vector<size_type> &dest_stride, size_type max_cols_per_chunk)
         {
             const size_type N = Adims.size() - 1;
             const auto &nd = op.dense_tensor();
@@ -507,7 +507,7 @@ namespace ttns
                 base0 += offset[i] * dest_stride[i];
             }
 
-            const size_type chunk = (dense_chunk == 0 || dense_chunk > dw) ? dw : dense_chunk;
+            const size_type chunk = (max_cols_per_chunk == 0 || max_cols_per_chunk > dw) ? dw : max_cols_per_chunk;
             const T *ndbuf = nd.buffer();
             const T *Abuf = Ai.buffer();
 
@@ -835,15 +835,15 @@ namespace ttns
             bv = linalg::transpose(HA, {1, 0, 2});
         }
         template <typename Optype, typename Atype, typename Btype>
-        static inline void sop_ttn_contraction_branch(const Optype &cinf, const Atype &a, Btype &b, bool include_constant_contribution, const T &Eshift, T coeff = T(1.0), const std::vector<size_type> &dest_dims_in = {}, const std::vector<size_type> &offset_in = {}, size_type dense_chunk = 0)
+        static inline void sop_ttn_contraction_branch(const Optype &cinf, const Atype &a, Btype &b, bool include_constant_contribution, const T &Eshift, T coeff = T(1.0), const std::vector<size_type> &dest_dims_in = {}, const std::vector<size_type> &offset_in = {}, size_type max_cols_per_chunk = 0)
         {
             size_type N = cinf.size();
             const auto &op = cinf();
 
-            // dense_chunk is a host cache-blocking hint for the blas path; the whole dense
+            // max_cols_per_chunk is a host cache-blocking hint for the blas path; the whole dense
             // section goes in one kernel launch here, so it is accepted for signature parity
             // and otherwise unused.
-            (void)dense_chunk;
+            (void)max_cols_per_chunk;
 
             std::vector<size_type> opdims(N + 1);
             std::vector<size_type> Adims(N + 1);

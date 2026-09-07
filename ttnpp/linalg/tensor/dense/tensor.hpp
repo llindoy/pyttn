@@ -311,37 +311,14 @@ namespace linalg
             CALL_AND_HANDLE(m_buffer = allocator::allocate(capacity), "Allocate buffer failed.");
         }
 
-        /*
-         * The dispatch preference of the buffer, carried across a
-         * reallocation.
-         *
-         * Every growing path below frees the old buffer and allocates a new
-         * one, and the residency registry keys its state on the ALLOCATION, so
-         * the new buffer starts with no preference at all: a node a residency
-         * policy has placed on the host would silently move back to the device
-         * the first time an adaptive step grew it.  capture_preference() is
-         * read BEFORE the free (the record is erased by it) and applied to the
-         * new buffer afterwards.
-         *
-         * For every backend but the cuda one residency::policy is the no-op
-         * primary template, so both calls compile away entirely; on the cuda
-         * backend a run with no host state anywhere answers from one relaxed
-         * atomic load without touching the registry.
-         */
     protected:
         using residency_policy = residency::policy<backend_type>;
 
-        inline residency::preference capture_preference() const
-        {
-            return (m_buffer == nullptr ? residency::preference::none : residency_policy::get_preference(static_cast<const void *>(m_buffer)));
-        }
+        inline residency::preference capture_preference() const{return (m_buffer == nullptr ? residency::preference::none : residency_policy::get_preference(static_cast<const void *>(m_buffer)));}
 
         inline void apply_preference(residency::preference p)
         {
-            if (p != residency::preference::none && m_buffer != nullptr)
-            {
-                residency_policy::set_preference(static_cast<const void *>(m_buffer), p);
-            }
+            if (p != residency::preference::none && m_buffer != nullptr){residency_policy::set_preference(static_cast<const void *>(m_buffer), p);}
         }
 
     public:
@@ -427,6 +404,7 @@ namespace linalg
         }
 
         // methods for accessing the size of the tensor object.
+        static constexpr size_type tensor_rank() { return rank; }
         inline const size_type &capacity() const { return m_totcapacity; }
         inline const size_type &max_size() const { return m_totcapacity; }
         inline const size_type &size() const { return m_totsize; }
@@ -604,10 +582,7 @@ namespace linalg
         ///////////////////////////////////////////////////////////////////////////////////////////
         inline self_type &operator-=(const self_type &src)
         {
-            if (this != &src)
-            {
-                CALL_AND_RETHROW(subtraction_assign_impl(src));
-            }
+            if (this != &src){CALL_AND_RETHROW(subtraction_assign_impl(src));}
             return *this;
         }
         template <typename Container>
@@ -630,25 +605,16 @@ namespace linalg
             m_totsize = 1;
             if (d != rank)
             {
-                for (size_type i = d; i < rank; ++i)
-                {
-                    m_shape[i] = m_shape[d - 1];
-                }
+                for (size_type i = d; i < rank; ++i){m_shape[i] = m_shape[d - 1];}
             }
-            for (size_type i = 0; i < rank; ++i)
-            {
-                m_totsize *= m_shape[i];
-            }
+            for (size_type i = 0; i < rank; ++i){m_totsize *= m_shape[i];}
         }
 
         // initialize the stride array storing how far we need to skip through the array
         inline void init_stride()
         {
             m_stride[rank - 1] = 1;
-            for (size_type i = 1; i < rank; ++i)
-            {
-                m_stride[rank - i - 1] = m_shape[rank - i] * m_stride[rank - i];
-            }
+            for (size_type i = 1; i < rank; ++i){m_stride[rank - i - 1] = m_shape[rank - i] * m_stride[rank - i];}
         }
 
     private:

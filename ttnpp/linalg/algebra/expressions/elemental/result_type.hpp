@@ -20,6 +20,8 @@
 #include "../../../linalg_type_traits.hpp"
 #include "../../../backends/backend.hpp"
 
+#include <vector>
+
 // TODO: comment this file
 
 namespace linalg
@@ -46,6 +48,28 @@ namespace linalg
             static constexpr size_t rank = D;
             using type = dense_tensor_type<rank>;
             using shape_type = std::array<typename traits<backend_type>::size_type, rank>;
+            using const_shape_reference = const shape_type &;
+        };
+
+        // result type of the dynamic rank dense tensor type.  These objects are tagged with
+        // dynamic_dense_tensor_type rather than dense_tensor_type<rank>, are given a static rank
+        // of 0, and carry their shape as a std::vector rather than a std::array.  The binary
+        // operation combiners below static_assert that both operands agree on the result type
+        // tag, the static rank AND the shape type, so an expression mixing a dynamic rank tensor
+        // with a static rank one is rejected at compile time by those asserts.  For example
+        //     linalg::dynTensor<double> a(...);  linalg::tensor<double, 2> b(...);
+        //     auto c = a + b;
+        // fails with "Invalid rank.  Cannot perform addition between two objects with different
+        // ranks." (0 != 2), and never silently produces an expression that would be evaluated
+        // with the wrong shape.
+        template <typename T, typename backend>
+        struct result_type<dynTensor<T, backend>>
+        {
+            using value_type = T;
+            using backend_type = backend;
+            static constexpr size_t rank = 0;
+            using type = dynamic_dense_tensor_type;
+            using shape_type = std::vector<typename traits<backend_type>::size_type>;
             using const_shape_reference = const shape_type &;
         };
 

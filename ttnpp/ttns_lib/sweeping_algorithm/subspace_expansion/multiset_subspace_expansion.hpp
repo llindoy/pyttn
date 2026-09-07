@@ -18,6 +18,8 @@
 #include "multiset_two_site_energy_variations.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
 #include "../../ttn/multiset_helpers/multiset_action_selection.hpp"
+#include "../../core/capacity_basis.hpp"
+#include "../../core/matrix_element_buffer.hpp"
 #include <common/work_dispatcher.hpp>
 #include <cstdlib>
 #include <iostream>
@@ -103,6 +105,10 @@ namespace ttns
         size_type m_set_var_nthreads = 1;
         // Term (Hamiltonian sum) axis budget - see set_expansion_nthreads().
         size_type m_opsum_nthreads = 1;
+
+        // See subspace_expansion::m_sizing_full.
+        bool m_sizing_full = true;
+
         using eigensolver_type = utils::arnoldi<T, backend>;
         using buffer_type = typename environment_type::buffer_type;
         std::vector<eigensolver_type> m_worker_eigensolvers;
@@ -131,6 +137,34 @@ namespace ttns
             }
             ++m_stream_counter;
         }
+
+        /*
+         * (Re)size every buffer this engine reserves purely from the per-node
+         * (whole multiset node, SUM-over-sets) capacity - shared by initialise(),
+         * the cereal load(), and grow_to_fit().  Grow-only, exactly like
+         * subspace_expansion::reserve_buffers; m_allocated_neigenvalues must
+         * already hold the eigenpair block count this call should reserve.
+         */
+        void reserve_buffers(size_type maxcapacity)
+        {
+            for (size_type i = 0; i < m_2s_1.size(); ++i)
+            {
+                CALL_AND_HANDLE(m_2s_1[i].reallocate(maxcapacity), "Failed to reallocate two site spf buffer.");
+                CALL_AND_HANDLE(m_2s_2[i].reallocate(maxcapacity), "Failed to reallocate two site mf buffer.");
+            }
+            CALL_AND_HANDLE(m_U.reallocate(m_allocated_neigenvalues * maxcapacity), "Failed to reallocate U buffer.");
+            CALL_AND_HANDLE(m_V.reallocate(m_allocated_neigenvalues * maxcapacity), "Failed to reallocate V buffer.");
+            CALL_AND_HANDLE(m_rvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
+            CALL_AND_HANDLE(m_trvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
+            CALL_AND_HANDLE(m_trvec2.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
+            // See the matching call in subspace_expansion::reserve_buffers: the
+            // parallel branch of the two site variance object binds its own
+            // per-worker slots and has to carry the same reserve.
+            CALL_AND_HANDLE(m_twosite.set_worker_reserve(maxcapacity, matrix_element_buffer<T, backend>::workspace_size(maxcapacity)),
+                            "Failed to reserve the two site variance object's per-worker scratch.");
+            m_maxcapacity = maxcapacity;
+        }
+
     public:
         ms_subspace_expansion() : m_twosite() {}
         ms_subspace_expansion(const ms_ttn<T, backend> &A, const env_type &ham, size_type neigs) : m_twosite()
@@ -142,6 +176,10 @@ namespace ttns
 
         ms_subspace_expansion &operator=(const ms_subspace_expansion &o) = default;
         ms_subspace_expansion &operator=(ms_subspace_expansion &&o) = default;
+
+        // See sop_environment::set_sizing_full: consulted the next time
+        // initialise() builds this engine's scratch, and by grow_to_fit thereafter.
+        void set_sizing_full(bool full) { m_sizing_full = full; }
 
         void initialise(const ms_ttn<T, backend> &A, const env_type &sop, size_type neigs)
         {
@@ -157,7 +195,7 @@ namespace ttns
                 size_type maxnmodes = 0;
                 for (const auto &a : A)
                 {
-                    size_type capacity = a.buffer_maxcapacity();
+                    size_type capacity = capacity_basis::buffer_capacity(a, m_sizing_full);
                     if (capacity > maxcapacity)
                     {
                         maxcapacity = capacity;
@@ -184,24 +222,15 @@ namespace ttns
 
                 CALL_AND_HANDLE(m_2s_1.resize(m_max_two_site_energy_terms), "Failed to resize two site spf buffer.");
                 CALL_AND_HANDLE(m_2s_2.resize(m_max_two_site_energy_terms), "Failed to resize two site mf buffer.");
-                for (size_type i = 0; i < m_max_two_site_energy_terms; ++i)
-                {
-                    CALL_AND_HANDLE(m_2s_1[i].reallocate(maxcapacity), "Failed to reallocate two site spf buffer.");
-                    CALL_AND_HANDLE(m_2s_2[i].reallocate(maxcapacity), "Failed to reallocate two site mf buffer.");
-                }
 
-                m_maxcapacity = maxcapacity;
                 m_inds.resize(m_max_two_site_energy_terms);
                 m_cis.resize(m_max_two_site_energy_terms);
                 m_coeffs.resize(m_max_two_site_energy_terms);
 
                 m_S.resize(m_neigenvalues);
-                m_U.reallocate(m_neigenvalues * maxcapacity);
-                m_V.reallocate(m_neigenvalues * maxcapacity);
                 m_allocated_neigenvalues = m_neigenvalues;
-                m_rvec.reallocate(maxcapacity);
-                m_trvec.reallocate(maxcapacity);
-                m_trvec2.reallocate(maxcapacity);
+
+                CALL_AND_HANDLE(reserve_buffers(maxcapacity), "Failed to reserve the multiset subspace expansion engine's scratch buffers.");
 
                 m_onesite_expansions = 0;
                 m_twosite_expansions = 0;
@@ -210,6 +239,34 @@ namespace ttns
             {
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to initialise the multiset subspace expansion engine.");
+            }
+        }
+
+        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
+        // Also grows the parallel-worker clones this engine owns: each is a full
+        // deep copy taken at set_expansion_nthreads() time (see there), so a
+        // growth after that point would otherwise leave them stale.
+        void grow_to_fit(const capacity_summary &s)
+        {
+            if (s.buffer_maxcapacity <= m_maxcapacity)
+            {
+                return;
+            }
+            CALL_AND_HANDLE(reserve_buffers(s.buffer_maxcapacity), "Failed to grow the multiset subspace expansion engine's buffers to fit the state.");
+            for (auto &buffer : m_worker_buffers)
+            {
+                CALL_AND_HANDLE(buffer.reallocate(m_maxcapacity, 1), "Failed to grow a multiset subspace expansion worker buffer.");
+            }
+            for (auto &solver : m_worker_eigensolvers)
+            {
+                CALL_AND_HANDLE(solver.resize(solver.krylov_dim(), m_maxcapacity), "Failed to grow a multiset subspace expansion worker eigensolver.");
+            }
+            for (auto &worker_ptr : m_worker_expansions)
+            {
+                if (worker_ptr)
+                {
+                    CALL_AND_HANDLE(worker_ptr->grow_to_fit(s), "Failed to grow a multiset subspace expansion worker engine.");
+                }
             }
         }
 
@@ -277,19 +334,46 @@ namespace ttns
 
             m_worker_expansions.clear();
             m_worker_expansions.resize(nworkers);
-            for (auto &worker_ptr : m_worker_expansions)
             {
-                worker_ptr = std::make_shared<ms_subspace_expansion>(*this);
-                auto &worker = *worker_ptr;
-                worker.m_set_var_nthreads = 1;
-                worker.m_opsum_nthreads = 1;
-                worker.m_twosite.set_nthreads(1);
-                worker.m_worker_eigensolvers.clear();
-                worker.m_worker_buffers.clear();
-                worker.m_worker_expansions.clear();
-                worker.m_expanded_sets.clear();
-                worker.m_onesite_expansions = 0;
-                worker.m_twosite_expansions = 0;
+                /*
+                 * A clone discards all three per-worker containers on the lines
+                 * below - it IS a worker - so it must not COPY them on the way in.
+                 * Both of the populated ones copy expensively: matrix_element_buffer
+                 * carries its RESERVE across a copy (see there), and each eigensolver
+                 * carries its Krylov basis, so copying the nworkers long vectors into
+                 * each of nworkers clones allocates, zero fills and immediately frees
+                 * O(nworkers^2) fully sized buffers.  Measured on the adaptive
+                 * multiset dmrg benchmark at eight workers, that was 24 GiB of
+                 * allocation per configure call - the dominant cost of the first
+                 * sweep, which is the one that reconfigures.
+                 *
+                 * Move them aside for the duration of the loop: each clone then
+                 * copy constructs the empty vectors it was about to clear anyway,
+                 * and this engine gets its own back untouched.  Nothing else about
+                 * the clones changes, so the expansion they compute is unaffected.
+                 */
+                auto solvers = std::move(m_worker_eigensolvers);
+                auto buffers = std::move(m_worker_buffers);
+                m_worker_eigensolvers.clear();
+                m_worker_buffers.clear();
+
+                for (auto &worker_ptr : m_worker_expansions)
+                {
+                    worker_ptr = std::make_shared<ms_subspace_expansion>(*this);
+                    auto &worker = *worker_ptr;
+                    worker.m_set_var_nthreads = 1;
+                    worker.m_opsum_nthreads = 1;
+                    worker.m_twosite.set_nthreads(1);
+                    worker.m_worker_eigensolvers.clear();
+                    worker.m_worker_buffers.clear();
+                    worker.m_worker_expansions.clear();
+                    worker.m_expanded_sets.clear();
+                    worker.m_onesite_expansions = 0;
+                    worker.m_twosite_expansions = 0;
+                }
+
+                m_worker_eigensolvers = std::move(solvers);
+                m_worker_buffers = std::move(buffers);
             }
         }
 
@@ -391,11 +475,48 @@ namespace ttns
                 }
                 else
                 {
+                    /*
+                     * Two phase - decide for EVERY set against the environment as it
+                     * stands on entry, and only then expand any of them - exactly as
+                     * the set-parallel branch above.
+                     *
+                     * Interleaving the two per set is not merely a different order.
+                     * apply_down_one_set(alpha) calls resize_env_node_for_set, which
+                     * reshapes the off diagonal (beta, alpha) environment blocks of
+                     * every set beta that couples to alpha, and a reshape DISCARDS
+                     * their contents: an environment block is keyed to the shape it was
+                     * computed in, and only the environment pass that follows the whole
+                     * expansion recomputes it (see observable_node_data::resize_matrices).
+                     * A decide_down_one_set(beta) issued after that reshape therefore
+                     * read the spf_id / mf_id blocks of a rectangular (beta, alpha)
+                     * block that nothing had written since it was reshaped - on cuda,
+                     * whatever the stream ordered memory pool last had in that block.
+                     * The multiset adaptive result was then a function of the process's
+                     * ALLOCATION HISTORY, and the discrete spawn decision one step later
+                     * flipped with it.
+                     *
+                     * Deciding first also makes this path agree with the set-parallel
+                     * one bit for bit, which is what the per-set random streams above
+                     * are there to guarantee: the cuda path is always serial (one device,
+                     * one solver per worker), so this branch is the one every cuda
+                     * multiset adaptive run takes.
+                     */
+                    m_expanded_sets.assign(A1.nset(), 0);
+                    m_expansion_plans.assign(A1.nset(), set_expansion_plan{});
                     for (size_type active_index = 0; active_index < nactive; ++active_index)
                     {
                         const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        CALL_AND_HANDLE(subspace_expanded = down_one_set(alpha, A1, A2, mode, r, pops[alpha], h, hinf_node, op, m_set_rngs[alpha], eigensolver, buf, svd_scale, total_norm) || subspace_expanded,
-                                        "Failed to perform subspace expansion for one set index.");
+                        CALL_AND_HANDLE(m_expansion_plans[alpha] = decide_down_one_set(alpha, A1, A2, mode, pops[alpha], r, h, hinf_node, op, m_set_rngs[alpha], eigensolver, buf, svd_scale, total_norm),
+                                        "Failed to decide subspace expansion for one set index.");
+                    }
+                    for (size_type active_index = 0; active_index < nactive; ++active_index)
+                    {
+                        const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
+                        bool expanded = false;
+                        CALL_AND_HANDLE(expanded = apply_down_one_set(alpha, A1, A2, mode, r[alpha], h, hinf_node, m_set_rngs[alpha], buf, m_expansion_plans[alpha]),
+                                        "Failed to apply subspace expansion for one set index.");
+                        m_expanded_sets[alpha] = expanded ? 1 : 0;
+                        subspace_expanded = expanded || subspace_expanded;
                     }
                 }
                 return subspace_expanded;
@@ -477,11 +598,48 @@ namespace ttns
                 }
                 else
                 {
+                    /*
+                     * Two phase - decide for EVERY set against the environment as it
+                     * stands on entry, and only then expand any of them - exactly as
+                     * the set-parallel branch above.
+                     *
+                     * Interleaving the two per set is not merely a different order.
+                     * apply_up_one_set(alpha) calls resize_env_node_for_set, which
+                     * reshapes the off diagonal (beta, alpha) environment blocks of
+                     * every set beta that couples to alpha, and a reshape DISCARDS
+                     * their contents: an environment block is keyed to the shape it was
+                     * computed in, and only the environment pass that follows the whole
+                     * expansion recomputes it (see observable_node_data::resize_matrices).
+                     * A decide_up_one_set(beta) issued after that reshape therefore
+                     * read the spf_id / mf_id blocks of a rectangular (beta, alpha)
+                     * block that nothing had written since it was reshaped - on cuda,
+                     * whatever the stream ordered memory pool last had in that block.
+                     * The multiset adaptive result was then a function of the process's
+                     * ALLOCATION HISTORY, and the discrete spawn decision one step later
+                     * flipped with it.
+                     *
+                     * Deciding first also makes this path agree with the set-parallel
+                     * one bit for bit, which is what the per-set random streams above
+                     * are there to guarantee: the cuda path is always serial (one device,
+                     * one solver per worker), so this branch is the one every cuda
+                     * multiset adaptive run takes.
+                     */
+                    m_expanded_sets.assign(A1.nset(), 0);
+                    m_expansion_plans.assign(A1.nset(), set_expansion_plan{});
                     for (size_type active_index = 0; active_index < nactive; ++active_index)
                     {
                         const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        CALL_AND_HANDLE(subspace_expanded = up_one_set(alpha, A1, A2, mode, r, pops[alpha], h, hinf_node, op, m_set_rngs[alpha], eigensolver, buf, svd_scale, total_norm) || subspace_expanded,
-                                        "Failed to perform subspace expansion for one set index.");
+                        CALL_AND_HANDLE(m_expansion_plans[alpha] = decide_up_one_set(alpha, A1, A2, mode, pops[alpha], r, h, hinf_node, op, m_set_rngs[alpha], eigensolver, buf, svd_scale, total_norm),
+                                        "Failed to decide subspace expansion for one set index.");
+                    }
+                    for (size_type active_index = 0; active_index < nactive; ++active_index)
+                    {
+                        const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
+                        bool expanded = false;
+                        CALL_AND_HANDLE(expanded = apply_up_one_set(alpha, A1, A2, mode, r[alpha], h, hinf_node, m_set_rngs[alpha], buf, m_expansion_plans[alpha]),
+                                        "Failed to apply subspace expansion for one set index.");
+                        m_expanded_sets[alpha] = expanded ? 1 : 0;
+                        subspace_expanded = expanded || subspace_expanded;
                     }
                 }
                 return subspace_expanded;
@@ -825,6 +983,13 @@ namespace ttns
 
 
 
+        /*
+         * Decide and apply for ONE set, back to back.  UNUSED, and deliberately not
+         * called from down(): applying one set's expansion reshapes - and so discards -
+         * the off diagonal environment blocks that the NEXT set's decision reads, so
+         * the sets have to be decided in one phase and expanded in another.  See the
+         * two phase comment in down().  Kept only as the definition of the pair.
+         */
         template <typename IntegType, typename BufType>
         bool down_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, bond_matrix_type &rset, const dmat_type &pops, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
         {
@@ -980,6 +1145,13 @@ namespace ttns
             return subspace_expanded;
         }
 
+        /*
+         * Decide and apply for ONE set, back to back.  UNUSED, and deliberately not
+         * called from up(): applying one set's expansion reshapes - and so discards -
+         * the off diagonal environment blocks that the NEXT set's decision reads, so
+         * the sets have to be decided in one phase and expanded in another.  See the
+         * two phase comment in up().  Kept only as the definition of the pair.
+         */
         template <typename IntegType, typename BufType>
         bool up_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, bond_matrix_type &rset, const dmat_type &pops, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
         {
@@ -1109,25 +1281,16 @@ namespace ttns
 
             m_twosite = twosite();
 
-            m_rvec.reallocate(m_maxcapacity);
-            m_trvec.reallocate(m_maxcapacity);
-            m_trvec2.reallocate(m_maxcapacity);
-
             m_inds.resize(maxnmodes);
             m_cis.resize(maxnmodes);
             m_coeffs.resize(maxnmodes);
 
             CALL_AND_HANDLE(m_2s_1.resize(m_max_two_site_energy_terms), "Failed to resize two site spf buffer.");
             CALL_AND_HANDLE(m_2s_2.resize(m_max_two_site_energy_terms), "Failed to resize two site mf buffer.");
-            for (size_type i = 0; i < m_max_two_site_energy_terms; ++i)
-            {
-                CALL_AND_HANDLE(m_2s_1[i].reallocate(m_maxcapacity), "Failed to reallocate two site spf buffer.");
-                CALL_AND_HANDLE(m_2s_2[i].reallocate(m_maxcapacity), "Failed to reallocate two site mf buffer.");
-            }
 
             m_S.resize(m_neigenvalues);
-            m_U.reallocate(m_neigenvalues * m_maxcapacity);
-            m_V.reallocate(m_neigenvalues * m_maxcapacity);
+            m_allocated_neigenvalues = m_neigenvalues;
+            CALL_AND_HANDLE(reserve_buffers(m_maxcapacity), "Failed to reserve the multiset subspace expansion engine's scratch buffers.");
         }
 #endif
 

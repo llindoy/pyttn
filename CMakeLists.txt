@@ -25,6 +25,10 @@ option(BUILD_REAL_TTN "Build real-valued TTN objects" OFF)
 option(DEBUG "Enable debug messages" OFF)
 option(USE_SPDLOG "Enable spdlog" ON)
 option(USE_GEMM3M "Enable GEMM3M optimization" OFF)
+# Opt-in pybind11 module exposing the C++ selftest battery for the dynamic-rank tensor
+# (linalg::dynTensor) as pyttn._linalg_selftest.  Off by default: a normal install never
+# builds or ships this test hook.  See python/CMakeLists.txt for the target itself.
+option(PYTTN_BUILD_SELFTEST "Build the opt-in pyttn._linalg_selftest test module" OFF)
 
 # -------------------- Compiler standards --------------------
 set(CMAKE_CXX_STANDARD 17)

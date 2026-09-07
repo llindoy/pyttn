@@ -134,6 +134,33 @@ namespace linalg
     scal_ttc2_return_type<T1, T2, T3>
     operator*(const T1 &l, const ttc2_type<T2, T3> &r) { return ttc2_type<T2, T3>(r, static_cast<typename ttc2_type<T2, T3>::value_type>(l)); }
 
+    // tensordot expression - scalar, and scalar - tensordot expression.  A tensordot
+    // expression maps onto a single gemm, and that gemm already carries a scalar prefactor,
+    // so a scaled tensordot is folded into the expression itself rather than wrapped in an
+    // elementwise product.  The scaled expression therefore still evaluates in one pass and
+    // still needs no temporary for the contracted result.
+    template <typename T1, typename format>
+    typename std::enable_if<
+        is_number<T1>::value &&
+            std::is_convertible<T1, typename expression_templates::tensordot_expr<format>::value_type>::value,
+        expression_templates::tensordot_expr<format>>::type
+    operator*(const expression_templates::tensordot_expr<format> &l, const T1 &r)
+    {
+        using expr_type = expression_templates::tensordot_expr<format>;
+        return expr_type(l, static_cast<typename expr_type::value_type>(r));
+    }
+
+    template <typename T1, typename format>
+    typename std::enable_if<
+        is_number<T1>::value &&
+            std::is_convertible<T1, typename expression_templates::tensordot_expr<format>::value_type>::value,
+        expression_templates::tensordot_expr<format>>::type
+    operator*(const T1 &l, const expression_templates::tensordot_expr<format> &r)
+    {
+        using expr_type = expression_templates::tensordot_expr<format>;
+        return expr_type(r, static_cast<typename expr_type::value_type>(l));
+    }
+
     // operator /
     template <typename T1, typename T2, typename = typename std::enable_if<(is_tensor<T1>::value || is_expression<T1>::value) && is_number<T2>::value, void>::type>
     auto operator/(const T1 &t, const T2 &o) -> decltype(t * (static_cast<typename traits<T1>::value_type>(1.0) / o)) { return t * (static_cast<typename traits<T1>::value_type>(1.0) / o); }

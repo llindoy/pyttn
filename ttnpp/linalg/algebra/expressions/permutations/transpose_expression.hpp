@@ -61,8 +61,13 @@ namespace linalg
             value_type coeff() const { return m_alpha; }
 
             // function for evaluating the transpose_expression.  This function can only be applied to rank 2 dense tensors
+            //
+            // beta scales whatever the destination already holds and coeff_scale scales the
+            // expression's own prefactor m_alpha, exactly as they do for the matrix product
+            // this maps onto.  The defaults overwrite the destination with the unscaled
+            // transpose.
             template <typename array_type>
-            typename std::enable_if<is_dense_matrix<array_type>::value && compatible_traits<_mat_type, array_type>::value, void>::type applicative(array_type &res, value_type beta = value_type(0.0)) const
+            typename std::enable_if<is_dense_matrix<array_type>::value && compatible_traits<_mat_type, array_type>::value, void>::type applicative(array_type &res, value_type beta = value_type(0.0), value_type coeff_scale = value_type(1.0)) const
             {
                 try
                 {
@@ -70,7 +75,7 @@ namespace linalg
                     {
                         ASSERT(m_arr.shape(0) == m_arr.shape(1), "Inplace matrix transpose is only supported for square matrices when using the blas backend.");
                     }
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::transpose(conjugate, m_arr.shape(0), m_arr.shape(1), static_cast<device_value_type>(m_alpha), m_arr.buffer(), static_cast<device_value_type>(beta), res.buffer()), "Call to transpose failed.");
+                    CALL_AND_HANDLE(backend_algebra<backend_type>::transpose(conjugate, m_arr.shape(0), m_arr.shape(1), static_cast<device_value_type>(m_alpha * coeff_scale), m_arr.buffer(), static_cast<device_value_type>(beta), res.buffer()), "Call to transpose failed.");
                 }
                 catch (const std::exception &ex)
                 {
@@ -80,15 +85,21 @@ namespace linalg
             }
 
             template <typename array_type>
-            typename std::enable_if<is_dense_matrix<array_type>::value && compatible_traits<_mat_type, array_type>::value, void>::type addition_applicative(array_type &res) const
+            typename std::enable_if<is_dense_matrix<array_type>::value && compatible_traits<_mat_type, array_type>::value, void>::type addition_applicative(array_type &res, value_type coeff_scale = value_type(1.0)) const
             {
-                CALL_AND_RETHROW(applicative(res, 1.0));
+                CALL_AND_RETHROW(applicative(res, value_type(1.0), coeff_scale));
             }
 
+            // Note the asymmetry with addition_applicative above: a subtraction is beta = +1
+            // with the prefactor negated, not beta = -1.  res -= expr must leave the
+            // destination holding res - expr, and the backends form alpha*op(A) + beta*res,
+            // so beta is what multiplies the destination and it is the prefactor that has to
+            // carry the minus sign.  Passing beta = -1 evaluates expr - res instead.  The
+            // contraction bases follow the same convention.
             template <typename array_type>
-            typename std::enable_if<is_dense_matrix<array_type>::value && compatible_traits<_mat_type, array_type>::value, void>::type subtraction_applicative(array_type &res) const
+            typename std::enable_if<is_dense_matrix<array_type>::value && compatible_traits<_mat_type, array_type>::value, void>::type subtraction_applicative(array_type &res, value_type coeff_scale = value_type(1.0)) const
             {
-                CALL_AND_RETHROW(applicative(res, -1.0));
+                CALL_AND_RETHROW(applicative(res, value_type(1.0), value_type(-1.0) * coeff_scale));
             }
         };
 

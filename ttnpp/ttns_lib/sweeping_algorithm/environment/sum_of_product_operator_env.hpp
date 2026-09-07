@@ -24,9 +24,12 @@
 #include "../../core/matrix_element_buffer.hpp"
 #include "../../core/single_particle_operator.hpp"
 #include "../../core/mean_field_operator.hpp"
+#include "../../core/capacity_basis.hpp"
 #include "../../ttn/multiset_helpers/multiset_action_selection.hpp"
 
 #include "sop_environment_traits.hpp"
+
+#include <optional>
 
 namespace ttns
 {
@@ -63,12 +66,20 @@ namespace ttns
         {
             parameter_list() : opsum_nthreads(1) {}
             parameter_list(size_t nop) : opsum_nthreads(nop) {}
+            parameter_list(size_t nop, std::optional<bool> full) : opsum_nthreads(nop), allocate_full(full) {}
+            parameter_list(size_t nop, std::optional<bool> full, size_t batch) : opsum_nthreads(nop), allocate_full(full), term_batch_size(batch) {}
             parameter_list(const parameter_list &o) = default;
             parameter_list(parameter_list &&o) = default;
             parameter_list &operator=(const parameter_list &o) = default;
             parameter_list &operator=(parameter_list &&o) = default;
 
             size_type opsum_nthreads;
+
+            //If thebuffers should be resized to full
+            std::optional<bool> allocate_full{};
+
+            // Per worker chunk cap of the batched Kronecker product over a terms (of fixed pattern)
+            size_type term_batch_size = static_cast<size_type>(default_term_batch_size());
         };
 
         using buffer_type = matrix_element_buffer<T, backend>;
@@ -82,6 +93,11 @@ namespace ttns
         size_type m_set_var_nthreads = 1;
         size_type m_maxcapacity = 0;
         size_type m_maxsize = 0;
+
+        //currently not yet implemented - sizing default to maximum tensor size.
+        bool m_sizing_full = true;
+        size_type m_term_batch_size = 1;
+        size_type m_max_operand = 0;
 
     public:
         sop_environment() {}
@@ -108,26 +124,32 @@ namespace ttns
             {
                 ASSERT(has_same_structure(A, sop.contraction_info()), "The input state and sop operator do not have the same topology.");
                 size_type maxsize = matrix_element_buffer<T, backend>::get_maximum_size(A);
-                size_type maxcapacity = matrix_element_buffer<T, backend>::get_maximum_capacity(A);
 
-                size_type maxmfo = maximum_dimension(A);
-                if (maxmfo > maxcapacity)
-                {
-                    maxcapacity = maxmfo;
-                }
                 size_type os_nt = params.opsum_nthreads < 1 ? 1 : params.opsum_nthreads;
                 size_type sv_nt = set_var_nthreads < 1 ? 1 : set_var_nthreads;
 
                 m_opsum_nthreads = os_nt;
                 m_set_var_nthreads = sv_nt;
 
+                m_sizing_full = params.allocate_full.value_or(A.allocate_full());
+                m_term_batch_size = params.term_batch_size < 1 ? 1 : params.term_batch_size;
+                size_type maxcapacity = 0;
+                for (const auto &a : A)
+                {
+                    size_type capacity = capacity_basis::node_capacity(a, m_sizing_full);
+                    if (capacity > maxcapacity)
+                    {
+                        maxcapacity = capacity;
+                    }
+                }
+                m_max_operand = buffer_type::summarise(A).max_operand;
+
                 m_maxcapacity = maxcapacity;
                 m_maxsize = maxsize;
-                // resize the working arrays.  We will resize these to the maximum possible array sizes
+                // resize the working arrays.
                 try
                 {
-
-                    m_buf.reallocate(maxcapacity, os_nt*sv_nt);
+                    m_buf.reallocate(maxcapacity, os_nt*sv_nt, m_term_batch_size, m_max_operand);
                     m_buf.resize(1, maxsize);
                     fha = bond_action(os_nt, sv_nt);
                     cel = site_action_leaf(os_nt, sv_nt);
@@ -207,32 +229,31 @@ namespace ttns
             }
         }
 
+        //resize working buffers for A tensor that has grown in size - currently does not deal with tensor A at all
+        void grow_to_fit(const ttn_type & /*A*/, const typename buffer_type::capacity_summary &s)
+        {
+            bool grown = false;
+            if (s.maxcapacity > m_maxcapacity || s.max_operand > m_max_operand)
+            {
+                if (s.maxcapacity > m_maxcapacity){m_maxcapacity = s.maxcapacity;}
+                if (s.max_operand > m_max_operand){m_max_operand = s.max_operand;}
+                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_operand), "Failed to grow the internal buffers of the sop environment.");
+                grown = true;
+            }
+            if (s.maxsize > m_maxsize)
+            {
+                m_maxsize = s.maxsize;
+                grown = true;
+            }
+            if (grown){CALL_AND_HANDLE(m_buf.resize(1, m_maxsize), "Failed to reshape the internal buffers of the sop environment.");}
+        }
+
+        bool sizing_full() const { return m_sizing_full; }
+
         const buffer_type &buffer() const { return m_buf; }
         buffer_type &buffer() { return m_buf; }
 
     public:
-#ifdef PYTTN_BUILD_CUDA
-        static size_type maximum_dimension(const ttn_type &A)
-        {
-            size_type maxmfo = 0;
-            // we need to fix this code, it currently doesn't work
-            if (std::is_same<backend, linalg::cuda_backend>::value)
-            {
-                for (const auto &a : A)
-                {
-                    size_type size = mfo_core::contraction_buffer_size(a, true);
-                    if (size > maxmfo)
-                    {
-                        maxmfo = size;
-                    }
-                }
-            }
-            return maxmfo;
-        }
-#else
-        static size_type maximum_dimension(const ttn_type & /*A*/) { return 0; }
-#endif
-
 #ifdef CEREAL_LIBRARY_FOUND
     template <typename archive>
     void save(archive& ar) const
@@ -258,10 +279,9 @@ namespace ttns
         CALL_AND_HANDLE(ar(cereal::make_nvp("maxcapacity", m_maxcapacity)), "Failed to serialise sum of product operator env.  Failed to serialise max capacity.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("maxsize", m_maxsize)), "Failed to serialise sum of product operator env.  Failed to serialise max size.");
 
-        // resize the working arrays.  We will resize these to the maximum possible array sizes
         try
         {
-            m_buf.reallocate(m_maxcapacity, m_opsum_nthreads*m_set_var_nthreads);
+            m_buf.reallocate(m_maxcapacity, m_opsum_nthreads*m_set_var_nthreads, m_term_batch_size, m_max_operand);
             m_buf.resize(1, m_maxsize);
             fha = bond_action( m_opsum_nthreads, m_set_var_nthreads);
             cel = site_action_leaf( m_opsum_nthreads, m_set_var_nthreads);

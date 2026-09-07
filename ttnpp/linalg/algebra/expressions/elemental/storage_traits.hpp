@@ -48,6 +48,17 @@ namespace linalg
             static inline eval_type data(type a) { return static_cast<eval_type>(a.buffer()); }
         };
 
+        // traits for the dynamic rank tensor objects
+        template <typename T, typename backend>
+        struct storage_traits<dynTensor<T, backend>>
+        {
+            static_assert(is_number<T>::value, "Failed to initialise storage_traits object.  The dynamic rank tensor object expects a number type as an input template parameter.");
+            using type = const dynTensor<T, backend> &;
+            using eval_type = const typename device_type<T, backend>::type *;
+
+            static inline eval_type data(type a) { return static_cast<eval_type>(a.buffer()); }
+        };
+
         template <typename T, size_t D, typename backend>
         struct storage_traits<reinterpreted_tensor<T, D, backend>>
         {

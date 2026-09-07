@@ -20,6 +20,8 @@
 #include <tuple>
 #include <utility>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 
 namespace linalg
 {
@@ -131,6 +133,99 @@ namespace linalg
         // Use it at natural boundaries after a large transient allocation so
         // that the pool does not permanently retain an unusually large peak.
         void trim_memory_pool(size_type keep_bytes = 0) const;
+
+        //////////////////////////////////////////////////////////////////////
+        //                      cuTENSOR plan cache                         //
+        //////////////////////////////////////////////////////////////////////
+        // Every cuTENSOR operation needs a plan, and building one means
+        // creating (and eventually destroying) a tensor descriptor per operand,
+        // an operation descriptor, a plan preference and the plan itself.  None
+        // of those objects depend on the data pointers, only on the shape of
+        // the problem, so they are cached here - in the one object that already
+        // owns the cutensor handle and its lifetime - and reused.
+        //
+        // The cache is keyed on everything cuTENSOR needs in order to build the
+        // plan: the operation kind, the scalar and compute types, the extents,
+        // strides and mode labels of each operand, each operand's alignment,
+        // and the workspace limit the plan was built under.  Pointers are
+        // deliberately not part of it (a plan does not capture them), but
+        // pointer ALIGNMENT is, because a descriptor declares it and offset
+        // pointers (buffer() + r * msize, as the mean field code passes) are not
+        // 256 byte aligned.
+        //
+        // The API is deliberately POD only: this header is pulled into CPU only
+        // translation units through dense.hpp, so no cutensor type may appear in
+        // it.  Everything cutensor typed lives in the pimpl (cuda_environment.cu).
+        struct plan_cache_stats
+        {
+            std::size_t hits = 0;
+            std::size_t misses = 0;
+            std::size_t evictions = 0;
+            std::size_t size = 0;
+            std::size_t bytes_workspace_limit = 0;
+        };
+
+        //: LRU capacity used unless set_plan_cache_capacity says otherwise.  The
+        //: number of DISTINCT shapes a run sees is small (a handful per node
+        //: geometry), so this is only a backstop against a pathological run.
+        static constexpr std::size_t default_plan_cache_capacity = 4096;
+
+        /**
+         * @brief Return a cuTENSOR plan for the described operation, building it on a miss.
+         *
+         * The returned plan is owned by the cache, not by the caller; it stays valid
+         * until it is evicted or clear_plans() is called.  Thread safe.
+         *
+         * @param op_kind 0 for a permutation (no C operand: pass empty C vectors and
+         *     alignC == 0), 1 for a contraction (D = alpha op(A) op(B) + beta C, with C
+         *     and D sharing a descriptor and a mode list).
+         * @param dtype Scalar type id (see cutensor_wrapper.cuh's cutensor_type<T>::type_id()).
+         * @param compute Compute type id (cutensor_type<T>::compute_id()).
+         * @param workspace_size_out If non null, receives the plan's required workspace
+         *     in bytes (0 for every permutation plan).
+         * @param unary_a The elementwise operator applied to operand A on the way in:
+         *     0 for the identity, 1 for complex conjugation.  Contractions only - a
+         *     permutation is always built with the identity.
+         * @param unary_b The same for operand B.
+         * @return The cutensorPlan_t for the operation, as an opaque pointer.
+         */
+        void *acquire_plan(int op_kind, int dtype, int compute,
+                           const std::vector<std::int64_t> &extA, const std::vector<std::int64_t> &strA, const std::vector<std::int32_t> &modeA,
+                           const std::vector<std::int64_t> &extB, const std::vector<std::int64_t> &strB, const std::vector<std::int32_t> &modeB,
+                           const std::vector<std::int64_t> &extC, const std::vector<std::int64_t> &strC, const std::vector<std::int32_t> &modeC,
+                           std::uint32_t alignA, std::uint32_t alignB, std::uint32_t alignC,
+                           std::size_t *workspace_size_out, int unary_a = 0, int unary_b = 0) const;
+
+        // The workspaceSizeLimit every subsequently built plan is created with.
+        // The default, 0, reproduces the historical behaviour exactly (the
+        // permutation path hard coded 0), so changing nothing changes no
+        // arithmetic.  It is part of the cache key, so raising it does not hand
+        // back plans built under the old limit.
+        //
+        // NOTE that the limit is not the same thing as the requirement.  A plan
+        // built under a limit of zero may still report a non zero
+        // CUTENSOR_PLAN_REQUIRED_WORKSPACE (measured: a fully contracted pair of
+        // rank 2 operands asks for 128 KiB), and the caller has to supply it.
+        // acquire_plan therefore reports the requirement through
+        // workspace_size_out and the contraction path honours THAT, not this.
+        // A contraction whose plan cannot be built under the configured limit at
+        // all is rebuilt under cuTENSOR's own CUTENSOR_WORKSPACE_MIN estimate,
+        // which is the smallest limit under which a plan is guaranteed to exist;
+        // that fallback is a pure function of the operation descriptor, so the
+        // cached plan is still fully determined by the key.
+        void set_plan_workspace_limit(std::size_t bytes);
+        std::size_t plan_workspace_limit() const;
+
+        // LRU capacity, in entries.  Clamped to at least 1.
+        void set_plan_cache_capacity(std::size_t entries);
+        std::size_t plan_cache_capacity() const;
+
+        // Destroy every cached plan and everything it owns.  Called from
+        // destroy() BEFORE the cutensor handle itself is destroyed.
+        void clear_plans() const;
+
+        plan_cache_stats plan_cache_statistics() const;
+        void reset_plan_cache_statistics() const;
 
         void set_device() const;
 

@@ -107,10 +107,16 @@ void init_msttn(py::module &m, const std::string &label)
 #endif
 #endif
 
-        .def(py::init<size_t, const ntree<size_t> &, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false)
-        .def(py::init<size_t, const ntree<size_t> &, const ntree<size_t> &, bool, bool>(), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false)
-        .def(py::init<size_t, const std::string &, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false)
-        .def(py::init<size_t, const std::string &, const std::string, bool, bool>(), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false)
+        .def(py::init<size_t, const ntree<size_t> &, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("allocate_full") = true)
+        .def(py::init<size_t, const ntree<size_t> &, const ntree<size_t> &, bool, bool, bool>(), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("allocate_full") = true)
+        .def(py::init<size_t, const std::string &, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("allocate_full") = true)
+        .def(py::init<size_t, const std::string &, const std::string, bool, bool, bool>(), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("allocate_full") = true, R"mydelim(
+            For details see :class:`ms_ttn_dtype`
+
+            :param allocate_full: Whether every set of every node allocates its full capacity-tree shape up front (True, the default - the behaviour pyTTN has always had) or only its initial occupied shape, growing geometrically towards that maximum as the bonds grow (False).  Lazy allocation makes an adaptive run in a large capacity tree pay only for the bond dimensions it has actually reached, at the cost of a bounded number of value-preserving reallocations per node.  Note that a numpy array returned by ``as_matrix()`` is invalidated by such a reallocation, so it must be re-fetched after any operation that can grow a bond.
+            :type allocate_full: bool, optional
+
+            )mydelim")
 
         .def("complex_dtype", [](const _msttn &)
              { return !std::is_same<T, real_type>::value; })
@@ -140,14 +146,58 @@ void init_msttn(py::module &m, const std::string &label)
         .def("bond_dimensions", [](const _msttn &o)
              {typename _msttn::hrank_info res;  o.bond_dimensions(res);   return res; })
 
+        .def_property_readonly("allocate_full", [](const _msttn &o)
+             { return o.allocate_full(); }, R"mydelim(
+            :returns: Whether every set of every node of the tree holds its storage at its logical maximum - the shape set by the capacity tree - rather than growing it on demand.  True for a tree constructed with allocate_full=True (the default) and for one unpickled from such a tree; False as soon as any set of any node is lazily allocated.  Read only: the flag is fixed when the tree is built.
+            :rtype: bool
+
+            )mydelim")
+        .def_property("growth_factor", [](const _msttn &o)
+             { return o.growth_factor(); }, [](_msttn &o, double f)
+             { o.set_growth_factor(f); }, R"mydelim(
+            The factor by which a lazily allocated node's capacity is multiplied each time it has to grow (default 2.0, must be at least 1.0).  Setting it stamps every set of every node of the tree.  Ignored entirely while allocate_full is True.
+
+            )mydelim")
+        .def_property("decomposition_mode", [](const _msttn &o)
+             { return o.orthogonality_engine().decomposition_mode(); }, [](_msttn &o, orthogonality::decomposition_mode m)
+             { o.orthogonality_engine().decomposition_mode() = m; }, R"mydelim(
+            How the orthogonality sweeps factorise a node tensor (unit G-svd).  ``decomposition_mode.qr_first`` (the default) has the cuda backend Householder-QR a tall site matrix and SVD only the small R, and skips the singular values altogether (a QR alone) on a bond that is already at capacity when no truncation, bond cap, or subspace expansion can read them; ``decomposition_mode.gesvd`` restores the single whole-matrix cuSOLVER gesvd.  The blas backend's LAPACK gesvd already QR-preprocesses, so the setting changes nothing there.  The environment variable ``PYTTN_NO_QR_FIRST=1`` forces ``gesvd`` regardless, for A/B measurement.
+
+            )mydelim")
+        .def("total_capacity", [](const _msttn &o)
+             { return o.total_capacity(); }, R"mydelim(
+            :returns: The total number of tensor elements PHYSICALLY allocated across the tree, summed over every set of every node.  Equal to total_max_capacity() when allocate_full is True.
+            :rtype: int
+
+            )mydelim")
+        .def("total_max_capacity", [](const _msttn &o)
+             { return o.total_max_capacity(); }, R"mydelim(
+            :returns: The total number of tensor elements the tree would occupy with every set of every node at its logical maximum shape - what a tree built with allocate_full=True costs from construction.
+            :rtype: int
+
+            )mydelim")
+        .def("node_capacities", [](const _msttn &o)
+             {
+                   std::vector<size_t> res;
+                   res.reserve(o.size());
+                   for (const auto &a : o)
+                   {
+                       res.push_back(static_cast<size_t>(a.total_capacity()));
+                   }
+                   return res; }, R"mydelim(
+            :returns: The physically allocated capacity of each node - summed over that node's sets - in the tree's node traversal order (the same order as :meth:`node`).
+            :rtype: list[int]
+
+            )mydelim")
+
         .def("bond_capacities", &_msttn::bond_capacities)
         .def("bond_capacities", [](const _msttn &o)
              {typename _msttn::hrank_info res;  o.bond_capacities(res);   return res; })
 
-        .def("resize", static_cast<void (_msttn::*)(const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false)
-        .def("resize", static_cast<void (_msttn::*)(const ntree<size_t, std::allocator<size_t>> &, const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false)
-        .def("resize", static_cast<void (_msttn::*)(const std::string &, size_t, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false)
-        .def("resize", static_cast<void (_msttn::*)(const std::string &, const std::string &, size_t, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false)
+        .def("resize", static_cast<void (_msttn::*)(const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
+        .def("resize", static_cast<void (_msttn::*)(const ntree<size_t, std::allocator<size_t>> &, const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
+        .def("resize", static_cast<void (_msttn::*)(const std::string &, size_t, bool, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
+        .def("resize", static_cast<void (_msttn::*)(const std::string &, const std::string &, size_t, bool, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
         .def("set_seed", &_msttn::template set_seed<int>)
         .def("reset_orthogonality_centre", &_msttn::reset_orthogonality_centre)
 
@@ -352,6 +402,10 @@ void init_msttn(py::module &m, const std::string &label)
          .def("node", [](_msttn &i, size_t ind) -> _msttn_node &
               { return i[ind]; }, py::return_value_policy::reference, py::keep_alive<0, 1>())
     
+        // Unlike ttn.site_tensor, this deliberately keeps returning a list of *copies* of the
+        // per-set matrices rather than views over the node's storage: the multiset node holds
+        // one ttn_node_data per set, and the existing observable behaviour (an independent
+        // snapshot the caller may mutate freely) is preserved here unchanged.
         .def("site_tensor", 
             [](_msttn& self, size_t i)
             {   
@@ -374,7 +428,10 @@ void init_msttn(py::module &m, const std::string &label)
                     {
                         for(size_t j = 0; j < mats.size(); ++j)
                         {
-                            CALL_AND_HANDLE(self.site_tensor(i)[j].as_matrix() = mats[j], "Failed to set site tensor.");
+                            // resizing setter - the caller may hand in a differently shaped
+                            // matrix, so this goes through the node's own set_matrix rather
+                            // than through the fixed-shape view as_matrix() now returns.
+                            CALL_AND_HANDLE(self.site_tensor(i)[j].set_matrix(mats[j]), "Failed to set site tensor.");
                         }
                     }
                 }
@@ -391,7 +448,11 @@ void init_msttn(py::module &m, const std::string &label)
                     {
                         for(size_t j = 0; j < mats.size(); ++j)
                         {
-                            CALL_AND_HANDLE(conv::copy_to_tensor(mats[j], self.site_tensor(i)[j].as_matrix()), "Failed to set site tensor.");
+                            // copy_to_tensor resizes its destination, so it cannot target the
+                            // node's fixed-shape view; stage the buffer in a matrix first.
+                            linalg::matrix<T, backend> tmp;
+                            CALL_AND_HANDLE(conv::copy_to_tensor(mats[j], tmp), "Failed to set site tensor.");
+                            CALL_AND_HANDLE(self.site_tensor(i)[j].set_matrix(tmp), "Failed to set site tensor.");
                         }
                     }
                 }

@@ -34,11 +34,7 @@ namespace ttns
     template <typename T, typename backend>
     std::ostream &operator<<(std::ostream &os, const multiset_node_data<T, backend> &t)
     {
-        for (size_t i = 0; i < t.size(); ++i)
-        {
-            os << "set index: " << i << std::endl
-               << t[i] << std::endl;
-        }
+        for (size_t i = 0; i < t.size(); ++i){os << "set index: " << i << std::endl << t[i] << std::endl;}
         return os;
     }
 
@@ -90,22 +86,18 @@ namespace ttns
 
             bool is_initialised() const { return m_initialised; }
 
+
             template <typename tree>
             void init(tree &nodes)
             {
                 clear();
                 query_sizes(nodes);
+                const bool use_capacity = nodes.allocate_full();
 
                 size_type nset = nodes.nset();
 
-                if (m_nthreads < 1)
-                {
-                    m_nthreads = 1;
-                }
-                if (m_nthreads > nset)
-                {
-                    m_nthreads = nset;
-                }
+                if (m_nthreads < 1){m_nthreads = 1;}
+                if (m_nthreads > nset){m_nthreads = nset;}
 
                 m_workspace.resize(nset);
                 m_U.resize(nset);
@@ -121,17 +113,14 @@ namespace ttns
 
                     for (const auto &a : nodes)
                     {
-                        CALL_AND_HANDLE(r2l_core::resize_r_matrix(a()[i], m_R[i], true), "Failed to resize elements of the r tensor.");
+                        CALL_AND_HANDLE(r2l_core::resize_r_matrix(a()[i], m_R[i], use_capacity), "Failed to resize elements of the r tensor.");
                         m_S[i].resize(m_R[i].shape(0), m_R[i].shape(1));
                     }
                 }
 
                 for (size_type i = 0; i < m_nthreads; ++i)
                 {
-                    try
-                    {
-                        m_ortho_engine[i].template resize<r2l_core>(nodes, m_U, m_R, true);
-                    }
+                    try{m_ortho_engine[i].template resize<r2l_core>(nodes, m_U, m_R, use_capacity);}
                     catch (const std::exception &ex)
                     {
                         logging::error(ex.what());
@@ -140,23 +129,34 @@ namespace ttns
                 }
                 m_initialised = true;
             }
-
             void resize_data(const self_type &a)
             {
                 ASSERT(a().size() == m_U.size(), "Cannot resize data for multiset orthogonality type.");
                 for (size_type i = 0; i < m_U.size(); ++i)
                 {
+                    if (!a()[i].allocate_full())
+                    {
+                        const size_type need = a()[i].shape(0) * a()[i].shape(1);
+                        grow_workspace(m_U[i], need, a()[i].growth_factor());
+                        grow_workspace(m_workspace[i], need, a()[i].growth_factor());
+                    }
                     m_U[i].resize(a()[i].shape(0), a()[i].shape(1));
                     m_workspace[i].resize(a()[i].shape(0), a()[i].shape(1));
                 }
             }
 
+            static void grow_workspace(matrix_type &m, size_type need, double growth_factor)
+            {
+                if (m.capacity() < need)
+                {
+                    const size_type target = static_cast<size_type>(capacity_policy::grow_target(static_cast<std::size_t>(m.capacity()), static_cast<std::size_t>(need), 0, growth_factor));
+                    CALL_AND_HANDLE(m.reallocate(target), "Failed to grow an orthogonality workspace matrix.");
+                }
+            }
+
             void clear()
             {
-                for (size_type i = 0; i < m_ortho_engine.size(); ++i)
-                {
-                    m_ortho_engine[i].clear();
-                }
+                for (size_type i = 0; i < m_ortho_engine.size(); ++i){m_ortho_engine[i].clear();}
                 m_ortho_engine.clear();
 
                 for (size_type i = 0; i < m_U.size(); ++i)
@@ -188,10 +188,7 @@ namespace ttns
                 for (size_type i = 0; i < nset; ++i)
                 {
                     std::array<size_type, 3> sizes{{0, 0, 0}};
-                    for (const auto &a : nodes)
-                    {
-                        ttn_node_data<T, backend>::query_node_sizes(a()[i], sizes, a.is_leaf());
-                    }
+                    for (const auto &a : nodes){ttn_node_data<T, backend>::query_node_sizes(a()[i], sizes, a.is_leaf());}
                     m_maxsize[i] = sizes[0];
                     m_maxcapacity[i] = (sizes[1] > sizes[2] ? sizes[1] : sizes[2]);
                 }
@@ -199,6 +196,9 @@ namespace ttns
 
             orthogonality::truncation_mode &truncation_mode() { return m_truncation_mode; }
             const orthogonality::truncation_mode &truncation_mode() const { return m_truncation_mode; }
+            // unit G-svd: how the sweep's site decompositions are factorised
+            orthogonality::decomposition_mode &decomposition_mode() { return m_decomposition_mode; }
+            const orthogonality::decomposition_mode &decomposition_mode() const { return m_decomposition_mode; }
 
             size_type nthreads() const { return m_nthreads; }
             size_type &nthreads()
@@ -265,6 +265,7 @@ namespace ttns
             bool m_initialised = false;
 
             orthogonality::truncation_mode m_truncation_mode = orthogonality::truncation_mode::singular_values_truncation;
+            orthogonality::decomposition_mode m_decomposition_mode = orthogonality::decomposition_mode::qr_first;
         };
 
     protected:
@@ -282,12 +283,8 @@ namespace ttns
     public:
         std::ostream &output_bond_dimensions(std::ostream &os, size_type ind)
         {
-            os << "(";
-            os << hrank(ind);
-            for (size_t i = 0; i < this->size(); ++i)
-            {
-                this->operator[](i).output_bond_dimensions(os, ind);
-            }
+            os << "(" << hrank(ind);
+            for (size_t i = 0; i < this->size(); ++i){this->operator[](i).output_bond_dimensions(os, ind);}
             os << ")";
             return os;
         }
@@ -295,67 +292,37 @@ namespace ttns
     public:
         tree_node() : base_type() {}
 
-        void zero()
-        {
-            for (size_type i = 0; i < m_data.size(); ++i)
-            {
-                m_data[i].fill_zeros();
-            }
-        }
+        void zero(){for (size_type i = 0; i < m_data.size(); ++i){m_data[i].fill_zeros();}}
 
         size_type maxsize() const
         {
             size_type ms = 0;
-            for (size_type i = 0; i < m_data.size(); ++i)
-            {
-                if (m_data[i].size() > ms)
-                {
-                    ms = m_data[i].size();
-                }
-            }
+            for (size_type i = 0; i < m_data.size(); ++i){if (m_data[i].size() > ms){ms = m_data[i].size();}}
             return ms;
         }
         size_type maxcapacity() const
         {
             size_type ms = 0;
-            for (size_type i = 0; i < m_data.size(); ++i)
-            {
-                if (m_data[i].capacity() > ms)
-                {
-                    ms = m_data[i].capacity();
-                }
-            }
+            for (size_type i = 0; i < m_data.size(); ++i){if (m_data[i].capacity() > ms){ms = m_data[i].capacity();}}
             return ms;
         }
         size_type maxhrank(bool use_capacity = false) const
         {
             size_type ms = 0;
-            for (size_type i = 0; i < m_data.size(); ++i)
-            {
-                if (m_data[i].hrank(use_capacity) > ms)
-                {
-                    ms = m_data[i].hrank(use_capacity);
-                }
-            }
+            for (size_type i = 0; i < m_data.size(); ++i){if (m_data[i].hrank(use_capacity) > ms){ms = m_data[i].hrank(use_capacity);}}
             return ms;
         }
 
         void get_hrank(std::vector<size_type> &res) const
         {
             res.resize(m_data.size());
-            for (size_t i = 0; i < m_data.size(); ++i)
-            {
-                res[i] = m_data[i].hrank();
-            }
+            for (size_t i = 0; i < m_data.size(); ++i){res[i] = m_data[i].hrank();}
         }
 
         void get_max_hrank(std::vector<size_type> &res) const
         {
             res.resize(m_data.size());
-            for (size_t i = 0; i < m_data.size(); ++i)
-            {
-                res[i] = m_data[i].max_hrank();
-            }
+            for (size_t i = 0; i < m_data.size(); ++i){res[i] = m_data[i].max_hrank();}
         }
         size_type hrank(size_type i) const { return m_data[i].hrank(); }
         size_type nmodes() const { return m_data[0].nmodes(); }
@@ -368,10 +335,7 @@ namespace ttns
             for (size_t i = 0; i < nset(); ++i)
             {
                 size_t dim = m_data[i].max_dim(n);
-                if (dim > mdim)
-                {
-                    mdim = dim;
-                }
+                if (dim > mdim){mdim = dim;}
             }
             return mdim;
         }
@@ -388,29 +352,20 @@ namespace ttns
         bool is_frozen() const { return !m_data.empty() && m_data[0].is_frozen(); }
 
         // whether this node is itself not frozen but its parent is.
-        bool parent_bond_frozen() const
-        {
-            return !this->is_root() && !this->is_frozen() && this->parent().is_frozen();
-        }
+        bool parent_bond_frozen() const{return !this->is_root() && !this->is_frozen() && this->parent().is_frozen();}
 
         void compute_true_dim()
         {
             if (this->is_leaf())
             {
-                for (size_type i = 0; i < m_data.size(); ++i)
-                {
-                    m_data[i].set_true_dim(m_data[i].dim(0));
-                }
+                for (size_type i = 0; i < m_data.size(); ++i){m_data[i].set_true_dim(m_data[i].dim(0));}
             }
             else
             {
                 for (size_type i = 0; i < m_data.size(); ++i)
                 {
                     size_type td = 1;
-                    for (size_type c = 0; c < this->size(); ++c)
-                    {
-                        td = ttn_node_data<T, backend>::saturating_dimension_product(td, this->operator[](c).true_dim(i));
-                    }
+                    for (size_type c = 0; c < this->size(); ++c){td = ttn_node_data<T, backend>::saturating_dimension_product(td, this->operator[](c).true_dim(i));}
                     m_data[i].set_true_dim(td);
                 }
             }
@@ -420,10 +375,7 @@ namespace ttns
         {
             if (this->is_root())
             {
-                for (size_type i = 0; i < m_data.size(); ++i)
-                {
-                    m_data[i].set_complement_true_dim(1);
-                }
+                for (size_type i = 0; i < m_data.size(); ++i){m_data[i].set_complement_true_dim(1);}
                 return;
             }
             const auto &p = this->parent();
@@ -432,10 +384,7 @@ namespace ttns
                 size_type cd = p.complement_true_dim(i);
                 for (size_type c = 0; c < p.size(); ++c)
                 {
-                    if (c != this->child_id())
-                    {
-                        cd = ttn_node_data<T, backend>::saturating_dimension_product(cd, p[c].true_dim(i));
-                    }
+                    if (c != this->child_id()){cd = ttn_node_data<T, backend>::saturating_dimension_product(cd, p[c].true_dim(i));}
                 }
                 m_data[i].set_complement_true_dim(cd);
             }
@@ -466,10 +415,7 @@ namespace ttns
         void update_bottom_up_frozen_state()
         {
             bool frozen = compute_bottom_up_frozen();
-            for (size_type i = 0; i < m_data.size(); ++i)
-            {
-                m_data[i].set_frozen(frozen);
-            }
+            for (size_type i = 0; i < m_data.size(); ++i){m_data[i].set_frozen(frozen);}
         }
 
         // re-evaluate whether this node is currently frozen 
@@ -507,29 +453,42 @@ namespace ttns
             }
 
             bool frozen = bottom_up || top_down;
-            for (size_type i = 0; i < m_data.size(); ++i)
-            {
-                m_data[i].set_frozen(frozen);
-            }
+            for (size_type i = 0; i < m_data.size(); ++i){m_data[i].set_frozen(frozen);}
         }
 
         size_type buffer_maxcapacity() const
         {
             size_t bs = 0;
-            for (size_t i = 0; i < nset(); ++i)
-            {
-                bs += m_data[i].capacity();
-            }
+            for (size_t i = 0; i < nset(); ++i){bs += m_data[i].capacity();}
+            return bs;
+        }
+
+        bool allocate_full() const
+        {
+            for (size_type i = 0; i < nset(); ++i){if (!m_data[i].allocate_full()){return false;}}
+            return true;
+        }
+        double growth_factor() const { return m_data.empty() ? capacity_policy{}.growth_factor : m_data[0].growth_factor(); }
+        void set_growth_factor(double f){for (size_type i = 0; i < nset(); ++i){m_data[i].set_growth_factor(f);}}
+
+
+        size_type total_capacity() const
+        {
+            size_type bs = 0;
+            for (size_type i = 0; i < nset(); ++i){bs += m_data[i].capacity();}
+            return bs;
+        }
+        size_type total_max_capacity() const
+        {
+            size_type bs = 0;
+            for (size_type i = 0; i < nset(); ++i){bs += m_data[i].logical_capacity();}
             return bs;
         }
 
         size_t buffer_size() const
         {
             size_t bs = 0;
-            for (size_t i = 0; i < nset(); ++i)
-            {
-                bs += m_data[i].size();
-            }
+            for (size_t i = 0; i < nset(); ++i){bs += m_data[i].size();}
             return bs;
         }
 
@@ -548,27 +507,15 @@ namespace ttns
 
     public:
         template <typename archive>
-        void serialize(archive &ar)
-        {
-            CALL_AND_HANDLE(ar(cereal::base_class<base_type>(this)), "Failed to serialise ttn_node object.  Error when serialising the base object.");
-        }
+        void serialize(archive &ar){CALL_AND_HANDLE(ar(cereal::base_class<base_type>(this)), "Failed to serialise ttn_node object.  Error when serialising the base object.");}
 #endif
 
     public:
         template <typename U, typename be>
         bool can_fit_node(const multiset_node_data<U, be> &o) const
         {
-            if (o.size() != nset())
-            {
-                return false;
-            }
-            for (size_type i = 0; i < nset(); ++i)
-            {
-                if (!m_data[i].can_fit_node(o[i]))
-                {
-                    return false;
-                }
-            }
+            if (o.size() != nset()){return false;}
+            for (size_type i = 0; i < nset(); ++i){if (!m_data[i].can_fit_node(o[i])){return false;}}
             return true;
         }
 
@@ -587,76 +534,44 @@ namespace ttns
         template <typename U>
         typename std::enable_if<linalg::is_number<U>::value, self_type &>::type operator*=(const U &u)
         {
-            for (size_type i = 0; i < this->nset(); ++i)
-            {
-                m_data[i].as_matrix() *= u;
-            }
+            for (size_type i = 0; i < this->nset(); ++i){m_data[i].as_matrix() *= u;}
             return *this;
         }
 
         template <typename U>
         typename std::enable_if<linalg::is_number<U>::value, self_type &>::type operator/=(const U &u)
         {
-            for (size_type i = 0; i < this->nset(); ++i)
-            {
-                m_data[i].as_matrix() /= u;
-            }
+            for (size_type i = 0; i < this->nset(); ++i){m_data[i].as_matrix() /= u;}
             return *this;
         }
 
     public:
         template <typename Itype, typename Atype>
         typename std::enable_if<std::is_integral<Itype>::value, void>::type
-        setup_data_from_topology_node(const ntree_node<ntree<Itype, Atype>> &tree_iter,
-                                      const ntree_node<ntree<Itype, Atype>> &capacity_iter,
-                                      size_type ndims,
-                                      size_type nset = 1,
-                                      bool purification = false)
+        setup_data_from_topology_node(const ntree_node<ntree<Itype, Atype>> &tree_iter, const ntree_node<ntree<Itype, Atype>> &capacity_iter, size_type ndims, size_type nset = 1, bool purification = false, bool allocate_full = true)
         {
             m_data.resize(nset);
-            for (size_type i = 0; i < nset; ++i)
-            {
-                m_data[i].setup_data_from_topology_node(tree_iter, capacity_iter, ndims, purification);
-            }
+            for (size_type i = 0; i < nset; ++i){m_data[i].setup_data_from_topology_node(tree_iter, capacity_iter, ndims, purification, allocate_full);}
         }
 
         template <typename Itype, typename Atype>
         typename std::enable_if<std::is_integral<Itype>::value, void>::type
-        setup_data_from_topology_node(const ntree_node<ntree<std::vector<Itype>, Atype>> &tree_iter,
-                                      const ntree_node<ntree<std::vector<Itype>, Atype>> &capacity_iter,
-                                      size_type ndims,
-                                      size_type nset = 1,
-                                      bool purification = false)
+        setup_data_from_topology_node(const ntree_node<ntree<std::vector<Itype>, Atype>> &tree_iter, const ntree_node<ntree<std::vector<Itype>, Atype>> &capacity_iter, size_type ndims, size_type nset = 1, bool purification = false, bool allocate_full = true)
         {
             ASSERT(tree_iter.value().size() == nset, "Cannot setup data from topology node the nset variable has not been set correctly.");
             m_data.resize(nset);
-            for (size_type i = 0; i < nset; ++i)
-            {
-                m_data[i].setup_data_from_topology_node(tree_iter, capacity_iter, ndims, i, purification);
-            }
+            for (size_type i = 0; i < nset; ++i){m_data[i].setup_data_from_topology_node(tree_iter, capacity_iter, ndims, i, purification, allocate_full);}
         }
 
     public:
-        void set_node_identity()
-        {
-            for (auto &data : m_data)
-            {
-                data.set_identity();
-            }
-        }
+        void set_node_identity(){for (auto &data : m_data){data.set_identity();}}
         void set_node_identity(size_type i) { m_data[i].set_identity(); }
         void set_interior_identity_random(size_type i, linalg::random_engine<backend> &rng)
         {
             ASSERT(!this->is_leaf(), "Function is only applicable for leaf state nodes.");
             this->m_data[i].set_node_state(0, rng, true);
         }
-        void set_node_random(linalg::random_engine<backend> &rng)
-        {
-            for (size_type i = 0; i < this->nset(); ++i)
-            {
-                m_data[i].set_random(rng);
-            }
-        }
+        void set_node_random(linalg::random_engine<backend> &rng){for (size_type i = 0; i < this->nset(); ++i){m_data[i].set_random(rng);}}
         void set_node_random(size_type i, linalg::random_engine<backend> &rng) { rng.fill_random(m_data[i]); }
 
         void set_leaf_node_state(size_type sind, size_type i, linalg::random_engine<backend> &rng, bool random_unoccupied_initialisation = false)
@@ -678,13 +593,7 @@ namespace ttns
             this->m_data[sind].set_node_purification(rng);
         }
 
-        void conj()
-        {
-            for (size_t i = 0; i < this->nset(); ++i)
-            {
-                this->m_data[i].conj();
-            }
-        }
+        void conj(){for (size_t i = 0; i < this->nset(); ++i){this->m_data[i].conj();}}
 
     public:
         // Functions for handling subsections of the movement of the orthogonality centre up or down

@@ -119,3 +119,124 @@ install(
     TARGETS ttnpp
     DESTINATION ${CMAKE_INSTALL_PREFIX}
 )
+
+if(PYTTN_BUILD_SELFTEST)
+    set(SELFTEST_SRC selftest/linalg_selftest.cpp)
+
+    if(USE_CUDA)
+        set_source_files_properties(selftest/linalg_selftest.cpp PROPERTIES LANGUAGE CUDA)
+        list(APPEND SELFTEST_SRC ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu)
+    endif()
+
+    add_library(_linalg_selftest SHARED ${SELFTEST_SRC})
+    set_target_properties(_linalg_selftest PROPERTIES PREFIX "")
+
+    target_include_directories(_linalg_selftest PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp ${PYBIND11_INCLUDE_DIRS} ${CEREAL_INCLUDE_DIRS})
+
+    if(USE_SPDLOG)
+        target_include_directories(_linalg_selftest PUBLIC ${SPDLOG_INCLUDE_DIRS})
+    endif()
+
+    target_link_libraries(_linalg_selftest PUBLIC ttnpp_core pybind11::module ${LINALG_LIBS})
+
+    if(USE_CUDA)
+        target_link_libraries(_linalg_selftest PUBLIC ${CUDA_LIBS})
+        set_target_properties(_linalg_selftest PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif()
+
+    # macOS fix
+    if(APPLE)
+        set_target_properties(_linalg_selftest PROPERTIES LINK_FLAGS "-undefined dynamic_lookup")
+    endif()
+
+    install(
+        TARGETS _linalg_selftest
+        DESTINATION ${CMAKE_INSTALL_PREFIX}
+    )
+
+    add_library(_ttns_selftest SHARED selftest/ttns_selftest.cpp)
+    set_target_properties(_ttns_selftest PROPERTIES PREFIX "")
+
+    target_include_directories(_ttns_selftest PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp ${PYBIND11_INCLUDE_DIRS} ${CEREAL_INCLUDE_DIRS})
+
+    if(USE_SPDLOG)
+        target_include_directories(_ttns_selftest PUBLIC ${SPDLOG_INCLUDE_DIRS})
+    endif()
+
+    target_link_libraries(_ttns_selftest PUBLIC ttnpp_core pybind11::module ${LINALG_LIBS})
+
+    # macOS fix
+    if(APPLE)
+        set_target_properties(_ttns_selftest PROPERTIES LINK_FLAGS "-undefined dynamic_lookup")
+    endif()
+
+    install(
+        TARGETS _ttns_selftest
+        DESTINATION ${CMAKE_INSTALL_PREFIX}
+    )
+
+    set(KRON_SELFTEST_SRC selftest/kron_selftest.cpp)
+
+    if(USE_CUDA)
+        set_source_files_properties(selftest/kron_selftest.cpp PROPERTIES LANGUAGE CUDA)
+        list(APPEND KRON_SELFTEST_SRC ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu)
+    endif()
+
+    add_library(_kron_selftest SHARED ${KRON_SELFTEST_SRC})
+    set_target_properties(_kron_selftest PROPERTIES PREFIX "")
+
+    target_include_directories(_kron_selftest PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp ${PYBIND11_INCLUDE_DIRS} ${CEREAL_INCLUDE_DIRS})
+
+    if(USE_SPDLOG)
+        target_include_directories(_kron_selftest PUBLIC ${SPDLOG_INCLUDE_DIRS})
+    endif()
+
+    target_link_libraries(_kron_selftest PUBLIC ttnpp_core pybind11::module ${LINALG_LIBS})
+
+    if(USE_CUDA)
+        target_link_libraries(_kron_selftest PUBLIC ${CUDA_LIBS})
+        set_target_properties(_kron_selftest PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif()
+
+    # macOS fix
+    if(APPLE)
+        set_target_properties(_kron_selftest PROPERTIES LINK_FLAGS "-undefined dynamic_lookup")
+    endif()
+
+    install(
+        TARGETS _kron_selftest
+        DESTINATION ${CMAKE_INSTALL_PREFIX}
+    )
+    set(SVD_SELFTEST_SRC selftest/svd_selftest.cpp)
+
+    if(USE_CUDA)
+        set_source_files_properties(selftest/svd_selftest.cpp PROPERTIES LANGUAGE CUDA)
+        list(APPEND SVD_SELFTEST_SRC ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu)
+    endif()
+
+    add_library(_svd_selftest SHARED ${SVD_SELFTEST_SRC})
+    set_target_properties(_svd_selftest PROPERTIES PREFIX "")
+
+    target_include_directories(_svd_selftest PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp ${PYBIND11_INCLUDE_DIRS} ${CEREAL_INCLUDE_DIRS})
+
+    if(USE_SPDLOG)
+        target_include_directories(_svd_selftest PUBLIC ${SPDLOG_INCLUDE_DIRS})
+    endif()
+
+    target_link_libraries(_svd_selftest PUBLIC ttnpp_core pybind11::module ${LINALG_LIBS})
+
+    if(USE_CUDA)
+        target_link_libraries(_svd_selftest PUBLIC ${CUDA_LIBS})
+        set_target_properties(_svd_selftest PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif()
+
+    # macOS fix
+    if(APPLE)
+        set_target_properties(_svd_selftest PROPERTIES LINK_FLAGS "-undefined dynamic_lookup")
+    endif()
+
+    install(
+        TARGETS _svd_selftest
+        DESTINATION ${CMAKE_INSTALL_PREFIX}
+    )
+endif()

@@ -20,6 +20,7 @@
 #include <linalg/linalg.hpp>
 
 #include "../ttn/tree/tree_node.hpp"
+#include "../ttn/ttn_nodes/capacity_policy.hpp"
 
 #ifdef CEREAL_LIBRARY_FOUND
 #include <cereal/types/vector.hpp>
@@ -43,6 +44,7 @@ namespace ttns
         size_type m_capacity = 0;
         size_type m_dim1 = 0;
         size_type m_dim2 = 0;
+        size_type m_reserve_ceiling = 0;
 
     public:
         observable_node_data() {}
@@ -85,18 +87,23 @@ namespace ttns
             }
         }
 
+        // The largest matrix (in elements) this node will ever be asked to hold.
+        // See m_reserve_ceiling.
+        void set_reserve_ceiling(size_type c) { m_reserve_ceiling = c; }
+        size_type reserve_ceiling() const { return m_reserve_ceiling; }
+
         void resize_matrices(size_type n, size_type m)
         {
+            const size_type need = n * m;
+            if (need > m_capacity)
+            {
+                const size_type target = static_cast<size_type>(capacity_policy::grow_target(static_cast<std::size_t>(m_capacity),static_cast<std::size_t>(need),static_cast<std::size_t>(m_reserve_ceiling),capacity_policy{}.growth_factor));
+                CALL_AND_HANDLE(reallocate_matrices(target), "Failed to grow the matrices of an observable node.");
+            }
             m_dim1 = n;
             m_dim2 = m;
-            for (size_type i = 0; i < m_data.size(); ++i)
-            {
-                CALL_AND_HANDLE(m_data[i].resize(n, m), "Failed to setup matrices for observable node.");
-            }
-            if (m_has_identity)
-            {
-                CALL_AND_HANDLE(m_id.resize(n, m), "Failed to resize identity buffer.");
-            }
+            for (size_type i = 0; i < m_data.size(); ++i){CALL_AND_HANDLE(m_data[i].resize(n, m), "Failed to setup matrices for observable node.");}
+            if (m_has_identity){CALL_AND_HANDLE(m_id.resize(n, m), "Failed to resize identity buffer.");}
         }
 
         void reallocate_matrices(size_type capacity)
@@ -104,24 +111,15 @@ namespace ttns
             if (capacity > m_capacity)
             {
                 m_capacity = capacity;
-                for (size_type i = 0; i < m_data.size(); ++i)
-                {
-                    CALL_AND_HANDLE(m_data[i].reallocate(capacity), "Failed to setup matrices for observable node.");
-                }
-                if (m_has_identity)
-                {
-                    CALL_AND_HANDLE(m_id.reallocate(capacity), "Failed to reserve identtiy buffer.");
-                }
+                for (size_type i = 0; i < m_data.size(); ++i){CALL_AND_HANDLE(m_data[i].reallocate(capacity), "Failed to setup matrices for observable node.");}
+                if (m_has_identity){CALL_AND_HANDLE(m_id.reallocate(capacity), "Failed to reserve identtiy buffer.");}
             }
         }
 
         void store_identity()
         {
             m_has_identity = true;
-            if (m_id.capacity() < m_capacity)
-            {
-                m_id.reallocate(m_capacity);
-            }
+            if (m_id.capacity() < m_capacity){m_id.reallocate(m_capacity);}
             m_id.resize(m_dim1, m_dim2);
         }
 
@@ -129,15 +127,13 @@ namespace ttns
         {
             try
             {
-                for (size_type i = 0; i < m_data.size(); ++i)
-                {
-                    m_data[i].clear();
-                }
+                for (size_type i = 0; i < m_data.size(); ++i){m_data[i].clear();}
                 m_data.clear();
                 m_id.clear();
                 m_capacity = 0;
                 m_dim1 = 0;
                 m_dim2 = 0;
+                m_reserve_ceiling = 0;
             }
             catch (const std::exception &ex)
             {

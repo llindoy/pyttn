@@ -56,18 +56,18 @@ namespace ttns
                     auto _temp = temp.reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
                     if (first_call)
                     {
-                        CALL_AND_HANDLE(_res = contract(op[nu](), 1, _A, 1), "Failed to compute kronecker product contraction.");
+                        CALL_AND_HANDLE(_res = contract_mode(op[nu](), _A), "Failed to compute kronecker product contraction.");
                         res_set = true;
                         first_call = false;
                     }
                     else if (res_set)
                     {
-                        CALL_AND_HANDLE(_temp = contract(op[nu](), 1, _res, 1), "Failed to compute kronecker product contraction.");
+                        CALL_AND_HANDLE(_temp = contract_mode(op[nu](), _res), "Failed to compute kronecker product contraction.");
                         res_set = false;
                     }
                     else
                     {
-                        CALL_AND_HANDLE(_res = contract(op[nu](), 1, _temp, 1), "Failed to compute kronecker product contraction.");
+                        CALL_AND_HANDLE(_res = contract_mode(op[nu](), _temp), "Failed to compute kronecker product contraction.");
                         res_set = true;
                     }
                 }
@@ -112,18 +112,18 @@ namespace ttns
                         auto _temp = temp.reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
                         if (first_call)
                         {
-                            CALL_AND_HANDLE(_res = contract(op[nu](), 1, _A, 1), "Failed to compute kronecker product contraction.");
+                            CALL_AND_HANDLE(_res = contract_mode(op[nu](), _A), "Failed to compute kronecker product contraction.");
                             res_set = true;
                             first_call = false;
                         }
                         else if (res_set)
                         {
-                            CALL_AND_HANDLE(_temp = contract(op[nu](), 1, _res, 1), "Failed to compute kronecker product contraction.");
+                            CALL_AND_HANDLE(_temp = contract_mode(op[nu](), _res), "Failed to compute kronecker product contraction.");
                             res_set = false;
                         }
                         else
                         {
-                            CALL_AND_HANDLE(_res = contract(op[nu](), 1, _temp, 1), "Failed to compute kronecker product contraction.");
+                            CALL_AND_HANDLE(_res = contract_mode(op[nu](), _temp), "Failed to compute kronecker product contraction.");
                             res_set = true;
                         }
                     }
@@ -170,18 +170,18 @@ namespace ttns
                         auto _temp = temp.reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
                         if (first_call)
                         {
-                            CALL_AND_HANDLE(_res = contract(op[nu](), 1, _A, 1), "Failed to compute kronecker product contraction.");
+                            CALL_AND_HANDLE(_res = contract_mode(op[nu](), _A), "Failed to compute kronecker product contraction.");
                             res_set = true;
                             first_call = false;
                         }
                         else if (res_set)
                         {
-                            CALL_AND_HANDLE(_temp = contract(op[nu](), 1, _res, 1), "Failed to compute kronecker product contraction.");
+                            CALL_AND_HANDLE(_temp = contract_mode(op[nu](), _res), "Failed to compute kronecker product contraction.");
                             res_set = false;
                         }
                         else
                         {
-                            CALL_AND_HANDLE(_res = contract(op[nu](), 1, _temp, 1), "Failed to compute kronecker product contraction.");
+                            CALL_AND_HANDLE(_res = contract_mode(op[nu](), _temp), "Failed to compute kronecker product contraction.");
                             res_set = true;
                         }
                     }
@@ -227,18 +227,18 @@ namespace ttns
                         auto _temp = temp.reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
                         if (first_call)
                         {
-                            CALL_AND_HANDLE(_res = contract(op[nu](), 1, _A, 1), "Failed to compute kronecker product contraction.");
+                            CALL_AND_HANDLE(_res = contract_mode(op[nu](), _A), "Failed to compute kronecker product contraction.");
                             res_set = true;
                             first_call = false;
                         }
                         else if (res_set)
                         {
-                            CALL_AND_HANDLE(_temp = contract(op[nu](), 1, _res, 1), "Failed to compute kronecker product contraction.");
+                            CALL_AND_HANDLE(_temp = contract_mode(op[nu](), _res), "Failed to compute kronecker product contraction.");
                             res_set = false;
                         }
                         else
                         {
-                            CALL_AND_HANDLE(_res = contract(op[nu](), 1, _temp, 1), "Failed to compute kronecker product contraction.");
+                            CALL_AND_HANDLE(_res = contract_mode(op[nu](), _temp), "Failed to compute kronecker product contraction.");
                             res_set = true;
                         }
                     }
@@ -289,18 +289,18 @@ namespace ttns
 
                     if (first_call)
                     {
-                        CALL_AND_HANDLE(_res = contract(op[nu]()[cri].spf(), 1, _A, 1), "Failed to compute kronecker product contraction.");
+                        CALL_AND_HANDLE(_res = contract_mode(op[nu]()[cri].spf(), _A), "Failed to compute kronecker product contraction.");
                         res_set = true;
                         first_call = false;
                     }
                     else if (res_set)
                     {
-                        CALL_AND_HANDLE(_temp = contract(op[nu]()[cri].spf(), 1, _res, 1), "Failed to compute kronecker product contraction.");
+                        CALL_AND_HANDLE(_temp = contract_mode(op[nu]()[cri].spf(), _res), "Failed to compute kronecker product contraction.");
                         res_set = false;
                     }
                     else
                     {
-                        CALL_AND_HANDLE(_res = contract(op[nu]()[cri].spf(), 1, _temp, 1), "Failed to compute kronecker product contraction.");
+                        CALL_AND_HANDLE(_res = contract_mode(op[nu]()[cri].spf(), _temp), "Failed to compute kronecker product contraction.");
                         res_set = true;
                     }
                 }
@@ -370,7 +370,7 @@ namespace ttns
                             CALL_AND_HANDLE(res.resize(1, Mshape * Rshape * _A.shape(2)), "Failed to resize temporary working buffer.");
                             auto _res = res.reinterpret_shape(Mshape, Rshape, _A.shape(2));
 
-                            CALL_AND_HANDLE(_res = contract(op[nu]()[cri].spf(), 1, _A, 1), "Failed to compute kronecker product contraction.");
+                            CALL_AND_HANDLE(_res = contract_mode(op[nu]()[cri].spf(), _A), "Failed to compute kronecker product contraction.");
                             res_set = true;
                             first_call = false;
                         }
@@ -382,7 +382,7 @@ namespace ttns
                                 auto _res = res.reinterpret_shape(Mshape, _A.shape(1), _A.shape(2));
                                 auto _temp = temp.reinterpret_shape(Mshape, Rshape, _A.shape(2));
 
-                                CALL_AND_HANDLE(_temp = contract(op[nu]()[cri].spf(), 1, _res, 1), "Failed to compute kronecker product contraction.");
+                                CALL_AND_HANDLE(_temp = contract_mode(op[nu]()[cri].spf(), _res), "Failed to compute kronecker product contraction.");
                                 res_set = false;
                             }
                             else
@@ -391,7 +391,7 @@ namespace ttns
                                 auto _res = res.reinterpret_shape(Mshape, Rshape, _A.shape(2));
                                 auto _temp = temp.reinterpret_shape(Mshape, _A.shape(1), _A.shape(2));
 
-                                CALL_AND_HANDLE(_res = contract(op[nu]()[cri].spf(), 1, _temp, 1), "Failed to compute kronecker product contraction.");
+                                CALL_AND_HANDLE(_res = contract_mode(op[nu]()[cri].spf(), _temp), "Failed to compute kronecker product contraction.");
                                 res_set = true;
                             }
                         }
@@ -405,7 +405,7 @@ namespace ttns
                             CALL_AND_HANDLE(res.resize(1, Mshape * Rshape * _A.shape(2)), "Failed to resize temporary working buffer.");
                             auto _res = res.reinterpret_shape(Mshape, Rshape, _A.shape(2));
 
-                            CALL_AND_HANDLE(_res = contract(op[nu]().id_spf(), 1, _A, 1), "Failed to compute kronecker product contraction.");
+                            CALL_AND_HANDLE(_res = contract_mode(op[nu]().id_spf(), _A), "Failed to compute kronecker product contraction.");
                             res_set = true;
                             first_call = false;
                         }
@@ -417,7 +417,7 @@ namespace ttns
                                 auto _res = res.reinterpret_shape(Mshape, _A.shape(1), _A.shape(2));
                                 auto _temp = temp.reinterpret_shape(Mshape, Rshape, _A.shape(2));
 
-                                CALL_AND_HANDLE(_temp = contract(op[nu]().id_spf(), 1, _res, 1), "Failed to compute kronecker product contraction.");
+                                CALL_AND_HANDLE(_temp = contract_mode(op[nu]().id_spf(), _res), "Failed to compute kronecker product contraction.");
                                 res_set = false;
                             }
                             else
@@ -426,7 +426,7 @@ namespace ttns
                                 auto _res = res.reinterpret_shape(Mshape, Rshape, _A.shape(2));
                                 auto _temp = temp.reinterpret_shape(Mshape, _A.shape(1), _A.shape(2));
 
-                                CALL_AND_HANDLE(_res = contract(op[nu]().id_spf(), 1, _temp, 1), "Failed to compute kronecker product contraction.");
+                                CALL_AND_HANDLE(_res = contract_mode(op[nu]().id_spf(), _temp), "Failed to compute kronecker product contraction.");
                                 res_set = true;
                             }
                         }
@@ -498,18 +498,18 @@ namespace ttns
 
                     if (first_call)
                     {
-                        CALL_AND_HANDLE(_res = contract(op[nu]()[cri].spf(), 1, _A, 1), "Failed to compute kronecker product contraction.");
+                        CALL_AND_HANDLE(_res = contract_mode(op[nu]()[cri].spf(), _A), "Failed to compute kronecker product contraction.");
                         res_set = true;
                         first_call = false;
                     }
                     else if (res_set)
                     {
-                        CALL_AND_HANDLE(_temp = contract(op[nu]()[cri].spf(), 1, _res, 1), "Failed to compute kronecker product contraction.");
+                        CALL_AND_HANDLE(_temp = contract_mode(op[nu]()[cri].spf(), _res), "Failed to compute kronecker product contraction.");
                         res_set = false;
                     }
                     else
                     {
-                        CALL_AND_HANDLE(_res = contract(op[nu]()[cri].spf(), 1, _temp, 1), "Failed to compute kronecker product contraction.");
+                        CALL_AND_HANDLE(_res = contract_mode(op[nu]()[cri].spf(), _temp), "Failed to compute kronecker product contraction.");
                         res_set = true;
                     }
                     r3dims[0] *= dims[nu];
@@ -558,7 +558,7 @@ namespace ttns
                         CALL_AND_HANDLE(res.resize(1, Mshape * Rshape * _A.shape(2)), "Failed to resize temporary working buffer.");
                         auto _res = res.reinterpret_shape(Mshape, Rshape, _A.shape(2));
 
-                        CALL_AND_HANDLE(_res = contract(op[nu](), 1, _A, 1), "Failed to compute kronecker product contraction.");
+                        CALL_AND_HANDLE(_res = contract_mode(op[nu](), _A), "Failed to compute kronecker product contraction.");
                         res_set = true;
                         first_call = false;
                     }
@@ -572,7 +572,7 @@ namespace ttns
                             auto _res = res.reinterpret_shape(Mshape, _A.shape(1), _A.shape(2));
                             auto _temp = temp.reinterpret_shape(Mshape, Rshape, _A.shape(2));
 
-                            CALL_AND_HANDLE(_temp = contract(op[nu](), 1, _res, 1), "Failed to compute kronecker product contraction.");
+                            CALL_AND_HANDLE(_temp = contract_mode(op[nu](), _res), "Failed to compute kronecker product contraction.");
                             res_set = false;
                         }
                         else
@@ -581,7 +581,7 @@ namespace ttns
                             auto _res = res.reinterpret_shape(Mshape, Rshape, _A.shape(2));
                             auto _temp = temp.reinterpret_shape(Mshape, _A.shape(1), _A.shape(2));
 
-                            CALL_AND_HANDLE(_res = contract(op[nu](), 1, _temp, 1), "Failed to compute kronecker product contraction.");
+                            CALL_AND_HANDLE(_res = contract_mode(op[nu](), _temp), "Failed to compute kronecker product contraction.");
                             res_set = true;
                         }
                     }

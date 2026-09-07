@@ -24,6 +24,7 @@
 #include <string_view>
 #include <utils/iterative_linear_algebra/expmv.hpp>
 
+#include "../../core/capacity_basis.hpp"
 #include "simple_update_parameter_list.hpp"
 
 namespace ttns
@@ -91,6 +92,15 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
 
         bool m_use_time_dependent_hamiltonian = true;
 
+        // The sizing basis this engine's krylov buffer was last built from (see
+        // core/capacity_basis.hpp) - pushed here from sweeping_algorithm before
+        // initialise() runs.  NOT serialised: like sop_environment::m_sizing_full,
+        // it describes how a fresh build sizes buffers, not archived state.
+        bool m_sizing_full = true;
+        // The capacity m_expmv is currently reserved for, so grow_to_fit can tell
+        // whether it actually needs to do anything.
+        size_type m_reserved_capacity = 0;
+
     public:
         tdvp_engine() : m_dt(0), m_t(0), m_coeff(1) {}
         tdvp_engine(const ttn_type &A, size_type krylov_dim = 12, size_type ndt = 1) : m_dt(0), m_t(0), m_coeff(1)
@@ -102,6 +112,10 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
 
         tdvp_engine &operator=(const tdvp_engine &o) = default;
         tdvp_engine &operator=(tdvp_engine &&o) = default;
+
+        // See sop_environment::set_sizing_full: consulted the next time initialise()
+        // builds this engine's buffer, and by grow_to_fit's caller thereafter.
+        void set_sizing_full(bool full) { m_sizing_full = full; }
 
         void initialise(const ttn_type &A, size_type krylov_dim = 16, size_type ndt = 1)
         {
@@ -115,13 +129,14 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
                 size_type maxcapacity = 0;
                 for (const auto &a : A)
                 {
-                    size_type capacity = a.buffer_maxcapacity();
+                    size_type capacity = capacity_basis::buffer_capacity(a, m_sizing_full);
                     if (capacity > maxcapacity)
                     {
                         maxcapacity = capacity;
                     }
                 }
                 CALL_AND_HANDLE(m_expmv.resize(krylov_dim, maxcapacity), "Failed to initialise the krylov subspace engine object.");
+                m_reserved_capacity = maxcapacity;
                 m_expmv.nsteps() = ndt;
             }
             catch (const std::exception &ex)
@@ -134,6 +149,19 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
         void initialise(const ttn_type &A, const parameter_list &o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
         void initialise(const ttn_type &A, parameter_list &&o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
 
+        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
+        // Grow-only: a no-op whenever the state has not outgrown what m_expmv was
+        // last sized for, which is always true in the default allocate_full mode.
+        void grow_to_fit(const capacity_summary &s)
+        {
+            if (s.buffer_maxcapacity <= m_reserved_capacity)
+            {
+                return;
+            }
+            m_reserved_capacity = s.buffer_maxcapacity;
+            CALL_AND_HANDLE(m_expmv.resize(m_expmv.krylov_dim(), m_reserved_capacity), "Failed to grow the krylov subspace engine object.");
+        }
+
         void clear()
         {
 #ifdef TRACE_LOG
@@ -142,6 +170,7 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
             try
             {
                 CALL_AND_HANDLE(m_expmv.clear(), "Failed to clear the krylov subspace engine.");
+                m_reserved_capacity = 0;
             }
             catch (const std::exception &ex)
             {
@@ -327,6 +356,10 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
 
         bool m_use_time_dependent_hamiltonian = true;
 
+        // See the single-set specialisation above for both of these.
+        bool m_sizing_full = true;
+        size_type m_reserved_capacity = 0;
+
         multiset_update_buffer<T, backend> mbuf;
         linalg::vector<T, backend> m_est_q0, m_est_q, m_est_next, m_estimate, m_est_term, m_est_block;
         multiset_flat_layout m_est_layout;
@@ -345,6 +378,8 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
         tdvp_engine &operator=(const tdvp_engine &o) = default;
         tdvp_engine &operator=(tdvp_engine &&o) = default;
 
+        void set_sizing_full(bool full) { m_sizing_full = full; }
+
         void initialise(const ttn_type &A, size_type krylov_dim = 16, size_type ndt = 1)
         {
 #ifdef TRACE_LOG
@@ -357,15 +392,16 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
                 size_type maxcapacity = 0;
                 for (const auto &a : A)
                 {
-                    size_type capacity = a.buffer_maxcapacity();
+                    size_type capacity = capacity_basis::buffer_capacity(a, m_sizing_full);
                     if (capacity > maxcapacity)
                     {
                         maxcapacity = capacity;
                     }
                 }
                 CALL_AND_HANDLE(m_expmv.resize(krylov_dim, maxcapacity), "Failed to initialise the krylov subspace engine object.");
+                m_reserved_capacity = maxcapacity;
                 m_expmv.nsteps() = ndt;
-                CALL_AND_RETHROW(mbuf.initialise(A));
+                CALL_AND_RETHROW(mbuf.initialise(A, m_sizing_full));
             }
             catch (const std::exception &ex)
             {
@@ -377,6 +413,17 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
         void initialise(const ttn_type &A, const parameter_list &o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
         void initialise(const ttn_type &A, parameter_list &&o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
 
+        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
+        void grow_to_fit(const capacity_summary &s)
+        {
+            if (s.buffer_maxcapacity > m_reserved_capacity)
+            {
+                m_reserved_capacity = s.buffer_maxcapacity;
+                CALL_AND_HANDLE(m_expmv.resize(m_expmv.krylov_dim(), m_reserved_capacity), "Failed to grow the krylov subspace engine object.");
+            }
+            CALL_AND_HANDLE(mbuf.grow_to_fit(s), "Failed to grow the multiset update buffer to fit the state.");
+        }
+
         void clear()
         {
 #ifdef TRACE_LOG
@@ -386,6 +433,7 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
             {
                 CALL_AND_RETHROW(mbuf.clear());
                 CALL_AND_HANDLE(m_expmv.clear(), "Failed to clear the krylov subspace engine.");
+                m_reserved_capacity = 0;
                 m_est_layout = multiset_flat_layout{};
                 m_est_layout_valid = false;
             }

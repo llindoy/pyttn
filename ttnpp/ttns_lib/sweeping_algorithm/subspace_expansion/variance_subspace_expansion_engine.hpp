@@ -22,6 +22,7 @@
 #include "subspace_expansion.hpp"
 #include "../sweeping_forward_decl.hpp"
 #include "../environment/sum_of_product_operator_env.hpp"
+#include "../../core/capacity_basis.hpp"
 
 namespace ttns
 {
@@ -73,7 +74,11 @@ namespace ttns
         // the krylov subspace engine
         eigensolver_type m_eigensolver;
         real_type m_subspace_weighting_factor = real_type(1.0);
-        
+
+        // See subspace_expansion::m_sizing_full and tdvp_engine::m_reserved_capacity.
+        bool m_sizing_full = true;
+        size_type m_reserved_capacity = 0;
+
     public:
         variance_subspace_expansion() : m_ss_expand() {}
         variance_subspace_expansion(const ttn_type &A, const env_type &ham, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2) : m_ss_expand()
@@ -85,6 +90,12 @@ namespace ttns
 
         variance_subspace_expansion &operator=(const variance_subspace_expansion &o) = default;
         variance_subspace_expansion &operator=(variance_subspace_expansion &&o) = default;
+
+        void set_sizing_full(bool full)
+        {
+            m_sizing_full = full;
+            m_ss_expand.set_sizing_full(full);
+        }
 
         void initialise(const ttn_type &A, const env_type &ham, size_type eigensolver_krylov_dim = 12, size_type neigenvalues = 6)
         {
@@ -101,13 +112,15 @@ namespace ttns
                 size_type maxcapacity = 0;
                 for (const auto &a : A)
                 {
-                    size_type capacity = a().capacity();
+                    size_type capacity = capacity_basis::node_capacity(a, m_sizing_full);
                     if (capacity > maxcapacity)
                     {
                         maxcapacity = capacity;
                     }
                 }
                 CALL_AND_HANDLE(m_eigensolver.resize(eigensolver_krylov_dim, maxcapacity), "Failed to initialise the krylov subspace engine object.");
+                m_reserved_capacity = maxcapacity;
+                m_ss_expand.set_sizing_full(m_sizing_full);
                 m_ss_expand.initialise(A, ham, neigenvalues);
                 m_eigensolver.mode() = utils::eigenvalue_target::largest_magnitude;
             }
@@ -121,6 +134,17 @@ namespace ttns
         void initialise(const ttn_type &A, const env_type &ham, const parameter_list &o) { CALL_AND_RETHROW(initialise(A, ham, o.krylov_dim, o.neigenvalues)); }
         void initialise(const ttn_type &A, const env_type &ham, parameter_list &&o) { CALL_AND_RETHROW(initialise(A, ham, o.krylov_dim, o.neigenvalues)); }
 
+        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
+        void grow_to_fit(const capacity_summary &s)
+        {
+            if (s.maxcapacity > m_reserved_capacity)
+            {
+                m_reserved_capacity = s.maxcapacity;
+                CALL_AND_HANDLE(m_eigensolver.resize(m_eigensolver.krylov_dim(), m_reserved_capacity), "Failed to grow the krylov subspace engine object.");
+            }
+            CALL_AND_HANDLE(m_ss_expand.grow_to_fit(s), "Failed to grow the subspace expansion engine's buffers to fit the state.");
+        }
+
         void clear()
         {
             try
@@ -128,6 +152,7 @@ namespace ttns
                 CALL_AND_HANDLE(m_ss_expand.clear(), "Failed to clear subspace expansion object.");
                 CALL_AND_HANDLE(m_eigensolver.clear(), "Failed to clear the krylov subspace engine.");
                 m_eigensolver.mode() = utils::eigenvalue_target::largest_magnitude;
+                m_reserved_capacity = 0;
             }
             catch (const std::exception &ex)
             {

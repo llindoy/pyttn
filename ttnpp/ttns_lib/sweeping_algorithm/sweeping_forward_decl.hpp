@@ -17,6 +17,8 @@
 
 #include <string_view>
 
+#include "../core/matrix_element_buffer.hpp"
+
 namespace ttns
 {
 
@@ -45,6 +47,16 @@ namespace ttns
         struct buffer_type
         {
             using size_type = typename linalg::traits<backend>::size_type;
+            // kept in sync with matrix_element_buffer: sweeping_algorithm reads the
+            // capacity summary of a state through whichever buffer type its
+            // environment names, so the do-nothing environment has to name the
+            // same summary type and provide the same (integer only) walk.
+            using capacity_summary = ttns::capacity_summary;
+            template <typename state_type>
+            static capacity_summary summarise(const state_type &A)
+            {
+                return matrix_element_buffer<T, backend>::summarise(A);
+            }
             void reallocate(size_t, size_t) {}
             void resize(size_type, size_type) {}
             void clear() {}
@@ -78,12 +90,15 @@ namespace ttns
         {
             CALL_AND_RETHROW(initialise(A, h, ham));
         }
-        static inline size_type maximum_dimension(const ttn_type &) { return 0; }
-
         inline void update_env_down(const environment_type &, const hnode &, node_type &) {}
         inline void update_env_down(const environment_type &, const hnode &, node_type &, node_type &) {}
         inline void update_env_up(const environment_type &, const hnode &, node_type &, bool = false) {}
         inline void update_env_up(const environment_type &, const hnode &, node_type &, node_type &, bool = false) {}
+
+        // Kept in sync with sop_environment::grow_to_fit / als_environment::grow_to_fit.
+        // There are no buffers here to grow, so this environment is always already
+        // large enough for whatever the state has grown to.
+        inline void grow_to_fit(const ttn_type &, const typename buffer_type::capacity_summary &) {}
 
 
 #ifdef CEREAL_LIBRARY_FOUND

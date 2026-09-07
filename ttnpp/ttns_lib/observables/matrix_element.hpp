@@ -64,6 +64,30 @@ namespace ttns
                 CALL_AND_HANDLE(r.construct_topology(a.obj()), "Failed to construct the topology.");
             }
         };
+
+        // Whether every node of a state is allocated at its logical maximum - dispatched per
+        // state_type in the same way as matel_buffers above, since multiset_ttn_slice does not
+        // itself forward allocate_full() (it wraps a single set of an ms_ttn, not a whole tree).
+        template <typename state_type>
+        struct state_allocation_traits;
+
+        template <typename T, typename backend>
+        struct state_allocation_traits<ttn<T, backend>>
+        {
+            static bool allocate_full(const ttn<T, backend> &a) { return a.allocate_full(); }
+        };
+
+        template <typename T, typename backend>
+        struct state_allocation_traits<ms_ttn<T, backend>>
+        {
+            static bool allocate_full(const ms_ttn<T, backend> &a) { return a.allocate_full(); }
+        };
+
+        template <typename T, typename backend, bool CONST>
+        struct state_allocation_traits<multiset_ttn_slice<T, backend, CONST>>
+        {
+            static bool allocate_full(const multiset_ttn_slice<T, backend, CONST> &a) { return a.obj().allocate_full(); }
+        };
     }
 
     template <typename ttn_type>
@@ -977,6 +1001,14 @@ namespace ttns
                 ASSERT(has_same_structure(A, B), "The input hierarchical tucker tensors do not have the same topology.");
                 ASSERT(has_same_structure(A, sop.contraction_info()), "The input state and sop operator do not have the same topology.");
 
+                // A lazily allocated state has no logical-maximum-sized capacity to reserve
+                // against, so use_capacity only means anything (and only gets honoured) when
+                // both states are fully allocated - otherwise fall back to sizing from the
+                // states' current physical extent, which resize_to_fit re-does on every call
+                // anyway as the states grow.
+                using alloc = helper::state_allocation_traits<state_type>;
+                use_capacity = use_capacity && alloc::allocate_full(A) && alloc::allocate_full(B);
+
                 using ibuf = helper::matel_buffers<state_type>;
                 if (!has_same_structure(A, m_matel))
                 {
@@ -1063,6 +1095,11 @@ namespace ttns
             try
             {
                 ASSERT(has_same_structure(A, B), "The input hierarchical tucker tensors do not have the same topology.");
+
+                // See the identical reasoning in the sop-taking overload of resize_to_fit above.
+                using alloc = helper::state_allocation_traits<state_type>;
+                use_capacity = use_capacity && alloc::allocate_full(A) && alloc::allocate_full(B);
+
                 using ibuf = helper::matel_buffers<state_type>;
                 if (!has_same_structure(A, m_matel))
                 {
@@ -1097,7 +1134,7 @@ namespace ttns
                     }
 
                     auto melsize = m_matel[ind]().matrix_size();
-                    if (melsize[0] < A[ind].maxhrank() && melsize[1] < B[ind].maxhrank())
+                    if (melsize[0] < A[ind].maxhrank() || melsize[1] < B[ind].maxhrank())
                     {
                         CALL_AND_HANDLE(m_matel[ind]().resize_matrices(A[ind].maxhrank(), B[ind].maxhrank()), "Failed to reallocate mel tensors.");
                     }

@@ -20,6 +20,8 @@
 #include "environment/als_env.hpp"
 #include "update/als_engine.hpp"
 
+#include <optional>
+
 namespace ttns
 {
 
@@ -49,7 +51,7 @@ namespace ttns
 
     public:
         _als() : base_type() {}
-        _als(const ttn_type &A, const env_type &target, real_type damping = 1.0, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1) : base_type(A, target, {damping}, {opsum_nthreads}, {}, set_var_nthreads) {}
+        _als(const ttn_type &A, const env_type &target, real_type damping = 1.0, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, target, {damping}, {opsum_nthreads, allocate_full}, {}, set_var_nthreads) {}
 
         _als(const _als &o) = default;
         _als(_als &&o) = default;
@@ -57,9 +59,9 @@ namespace ttns
         _als &operator=(const _als &o) = default;
         _als &operator=(_als &&o) = default;
 
-        void initialise(const ttn_type &A, const env_type &target, real_type damping = 1.0, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1)
+        void initialise(const ttn_type &A, const env_type &target, real_type damping = 1.0, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
         {
-            CALL_AND_RETHROW(base_type::initialise(A, target, {damping}, {opsum_nthreads}, {}, set_var_nthreads));
+            CALL_AND_RETHROW(base_type::initialise(A, target, {damping}, {opsum_nthreads, allocate_full}, {}, set_var_nthreads));
         }
 
         real_type &damping() { return update_type::damping(); }

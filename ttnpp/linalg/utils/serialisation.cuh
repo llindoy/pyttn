@@ -80,7 +80,8 @@ namespace linalg
 
                 std::vector<T> val(size);
 
-                CALL_AND_HANDLE(memtransfer::copy(buf, cap, &val[0]), "Failed to serialize cuda buffer.  Failed to copy temporary gpu buffer to the temporary cpu buffer.");
+                // only the live elements are staged: copying the full capacity overruns the size-element vector
+                CALL_AND_HANDLE(memtransfer::copy(buf, size, &val[0]), "Failed to serialize cuda buffer.  Failed to copy temporary gpu buffer to the temporary cpu buffer.");
                 CALL_AND_HANDLE(archive(cereal::make_nvp("capacity", cap)), "Failed to serialise cpu buffer.  Failed to save size.");
                 CALL_AND_HANDLE(archive(cereal::make_nvp("data", val)), "Failed to serialise cpu buffer.  Failed to save size.");
 
@@ -141,7 +142,7 @@ namespace linalg
                 CALL_AND_HANDLE(archive(cereal::make_nvp("data", val)), "Failed to deserialise cpu buffer.  Failed to read buffer.");
 
 
-                if (buf == nullptr)
+                if (*buf == nullptr)
                 {
                     CALL_AND_HANDLE(*buf = gpu_allocator::allocate(_cap), "Failed to deserialize cpu buffer.  Error when allocating new buffer to store result in.");
                 }

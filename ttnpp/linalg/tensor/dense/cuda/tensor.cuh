@@ -22,7 +22,6 @@
 #include "../tensor.hpp"
 #include "../utils.hpp"
 
-// TODO: Implement stl allocators (and potentially an aligned allocator) to handle memory rather than the hacky approach I have currently taken.
 namespace linalg
 {
     ///////////////////////////////////////////////////////////////////////////////////////
@@ -174,15 +173,12 @@ namespace linalg
 
 namespace linalg
 {
-    template <typename array_type, typename = typename std::enable_if<is_dense_tensor<array_type>::value && std::is_same<cuda_backend, typename traits<array_type>::backend_type>::value, void>::type>
+    template <typename array_type, typename = typename std::enable_if<is_dense_tensor<array_type>::value && !is_dynamic_rank<array_type>::value && std::is_same<cuda_backend, typename traits<array_type>::backend_type>::value, void>::type>
     std::ostream &operator<<(std::ostream &os, const array_type &t)
     {
         tensor<typename array_type::value_type, traits<array_type>::rank, blas_backend> _t(t);
         os << _t;
         return os;
-        // os << "shape: ["; for(size_t i=0; i < t.rank; ++i){os << t.shape(i) << (i+1 == t.rank ? "]": ", ");}
-        // os << "cuda buffer" << std::endl;
-        // return os;
     }
 }
 

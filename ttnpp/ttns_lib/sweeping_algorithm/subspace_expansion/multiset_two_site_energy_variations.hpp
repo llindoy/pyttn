@@ -15,6 +15,12 @@
 #ifndef PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SUBSPACE_EXPANSION_MULTISET_TWO_SITE_ENERGY_VARIATIONS_HPP_
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SUBSPACE_EXPANSION_MULTISET_TWO_SITE_ENERGY_VARIATIONS_HPP_
 
+#include <cmath>
+#include <cstdlib>
+#include <mutex>
+#include <set>
+#include <string>
+
 #include "two_site_energy_variations.hpp"
 #include "../../ttn/multiset_helpers/multiset_action_selection.hpp"
 #include <common/work_dispatcher.hpp>
@@ -37,6 +43,8 @@ namespace ttns
         using spo_core = typename ms_environment_type::spo_core;
         using mfo_core = typename ms_environment_type::mfo_core;
         using kpo = kronecker_product_operator_mel<T, backend>;
+        using dense_engine = dense_section_engine<T, backend>;
+        using dense_type = dense_section<T, backend>;
 
         using ms_env_container_type = typename ms_environment_type::container_type;
         using ms_env_node_type = typename ms_env_container_type::node_type;
@@ -48,6 +56,65 @@ namespace ttns
         using mat = linalg::matrix<value_type, backend>;
         using triad = std::vector<mat>;
         using rank_4 = std::vector<linalg::tensor<value_type, 3, backend>>;
+
+        /*
+         * TEMPORARY LOCALISATION PROBE (PYTTN_MS_NAN_PROBE=1, default off).
+         * Used together with PYTTN_CUDA_POISON_ALLOC to say which operand of the
+         * multiset two site variance is read before it is written: the poison
+         * makes an unwritten device buffer read back as NaN, and this reports
+         * the first operand at each site that carries one.
+         */
+        static inline bool nan_probe_enabled()
+        {
+            static const bool e = []() -> bool
+            {
+                const char *v = std::getenv("PYTTN_MS_NAN_PROBE");
+                return (v != nullptr && v[0] == '1');
+            }();
+            return e;
+        }
+
+        template <typename MT>
+        static inline void nan_probe(const char *site, const MT &m)
+        {
+            if (!nan_probe_enabled())
+            {
+                return;
+            }
+            try
+            {
+                mat dev;
+                dev = m;
+                linalg::matrix<value_type, linalg::blas_backend> host;
+                host = dev;
+                bool bad = false;
+                for (size_type i = 0; i < host.shape(0) && !bad; ++i)
+                {
+                    for (size_type j = 0; j < host.shape(1) && !bad; ++j)
+                    {
+                        const value_type v = host(i, j);
+                        if (std::isnan(std::real(v)) || std::isnan(std::imag(v)))
+                        {
+                            bad = true;
+                        }
+                    }
+                }
+                if (bad)
+                {
+                    static std::mutex mtx;
+                    static std::set<std::string> seen;
+                    std::lock_guard<std::mutex> lock(mtx);
+                    if (seen.insert(std::string(site)).second)
+                    {
+                        logging::warn(std::string("MS_NAN_PROBE: ") + site + " contains NaN, shape " + std::to_string(host.shape(0)) + " x " + std::to_string(host.shape(1)));
+                    }
+                }
+            }
+            catch (const std::exception &ex)
+            {
+                logging::warn(std::string("MS_NAN_PROBE: ") + site + " could not be inspected: " + ex.what());
+            }
+        }
 
     public:
         // Total number of two-site-variance terms contributing to set index `row`
@@ -185,7 +252,7 @@ namespace ttns
                                 {
                                     continue;
                                 }
-                                CALL_AND_HANDLE(spo_core::dense_row_factors(flat, dims, spinds), "Failed to decode the dense section's child multi-index.");
+                                CALL_AND_HANDLE(dense_engine::row_factors(flat, dims, spinds), "Failed to decode the dense section's child multi-index.");
                                 if (diagonal)
                                 {
                                     CALL_AND_HANDLE(kpo::kron_prod([&hslice](size_t nu, size_t cri)
@@ -239,6 +306,8 @@ namespace ttns
 
                     if (src_r_valid.empty() || src_r_valid[col])
                     {
+                        nan_probe("lower: rset[col]", rset[col]);
+                        nan_probe("lower: res[r] before rset", res[r]);
                         CALL_AND_HANDLE(temp[ti] = res[r] * rset[col], "Failed to apply the source-set bond matrix.");
                         CALL_AND_HANDLE(res[r] = temp[ti], "Failed to copy the bond-matrix-weighted term back.");
                     }
@@ -253,6 +322,8 @@ namespace ttns
                     {
                         bool use_mf_id = is_eshift_term || hcinf.is_identity_mf_at(ind);
                         const auto &proj = use_mf_id ? h()(row, ci).mf_id() : h()(row, ci).mf(ind);
+                        nan_probe(use_mf_id ? "lower: h(row,ci).mf_id()" : "lower: h(row,ci).mf(ind)", proj);
+                        nan_probe("lower: res[r] before mf projection", res[r]);
                         CALL_AND_HANDLE(temp[ti] = res[r] * trans(proj), "Failed to project the driving term onto row's own hrank.");
                         CALL_AND_HANDLE(res[r] = temp[ti], "Failed to project the driving term onto row's own hrank.");
                     }
@@ -290,7 +361,9 @@ namespace ttns
                     auto _temp3 = tempt.reinterpret_shape(_row3.shape(0), _col3.shape(1), _row3.shape(2));
                     CALL_AND_HANDLE(HAt.resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
                     auto _HA3 = HAt.reinterpret_shape(_row3.shape(0), _row3.shape(1), _row3.shape(2));
-                    CALL_AND_HANDLE(_HA3 = contract(hslice().spf_id(), 1, _temp3, 1), "Failed to complete the skip-slot projection.");
+                    nan_probe("upper: hslice().spf_id()", hslice().spf_id());
+                    nan_probe("upper: tempt before skip-slot projection", tempt);
+                    CALL_AND_HANDLE(_HA3 = contract_mode(hslice().spf_id(), _temp3), "Failed to complete the skip-slot projection.");
                     CALL_AND_HANDLE(tempt = HAt, "Failed to copy the skip-slot-projected result back into the working buffer.");
                 };
 
@@ -314,7 +387,10 @@ namespace ttns
                     auto h_p = hslice.parent();
                     if (ind == hcinf.nterms())
                     {
+                        nan_probe("upper: A(col) before kpo_id", A(col).as_matrix());
                         CALL_AND_HANDLE(kpo::kpo_id(h_p, A(col), mode, HA[ti], temp[ti]), "Failed to apply kronecker product operator.");
+                        nan_probe("upper: temp[ti] after kpo_id", temp[ti]);
+                        nan_probe("upper: h_p().mf_id()", h_p().mf_id());
                         CALL_AND_HANDLE(HA[ti] = temp[ti] * trans(h_p().mf_id()), "Failed to apply action of parent mean field operator.");
                         CALL_AND_HANDLE(temp[ti] = HA[ti], "Failed to copy the parent-mf-projected result back into the working buffer.");
                         CALL_AND_HANDLE(complete_skip_mode_projection(col, hslice, HA[ti], temp[ti]), "Failed to complete the skip-slot projection.");
@@ -355,26 +431,7 @@ namespace ttns
                             {
                                 for (size_type post = 0; post < stride; ++post)
                                 {
-                                    sib.clear();
-                                    size_type rem = pre;
-                                    for (size_type nu = mode; nu-- > 0;)
-                                    {
-                                        pc[nu] = rem % dims_p[nu];
-                                        rem /= dims_p[nu];
-                                    }
-                                    rem = post;
-                                    for (size_type nu = nmodes_p; nu-- > mode + 1;)
-                                    {
-                                        pc[nu] = rem % dims_p[nu];
-                                        rem /= dims_p[nu];
-                                    }
-                                    for (size_type nu = 0; nu < nmodes_p; ++nu)
-                                    {
-                                        if (nu != mode)
-                                        {
-                                            sib.push_back({{nu, pc[nu]}});
-                                        }
-                                    }
+                                    dense_type::sibling_factors(pre, post, mode, dims_p, pc, sib);
 
                                     if (diagonal)
                                     {
@@ -480,13 +537,17 @@ namespace ttns
                             auto _temp = temp[ti].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
 
                             CALL_AND_HANDLE(HA[ti].resize(_A.shape(1), _A.shape(1)), "Failed to resize temporary array.");
-                            auto contract_val = contract(res[r], 0, 2, _temp, 0, 2);
-                            if (contract_val.requires_workspace())
+                            auto contract_val = linalg::tensordot(res[r], _temp, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                             {
-                                CALL_AND_HANDLE(temp2[ti].resize(1, contract_val.working_size()), "Failed to resize working buffer.");
+                                const size_type wsize = contract_val.bound_workspace_size();
+                                if (wsize != 0)
+                                {
+                                    workspace_reserve::report(wsize, temp2[ti].capacity(), "multiset_two_site_energy_variations.hpp: multiset mean field projector");
+                                    CALL_AND_HANDLE(temp2[ti].resize(1, wsize), "Failed to resize working buffer.");
+                                }
                             }
                             CALL_AND_HANDLE(HA[ti] = contract_val.bind_workspace(temp2[ti]), "Failed when evaluating the final contraction.");
-                            CALL_AND_HANDLE(res[r] -= contract(HA[ti], 1, _A, 1), "Failed to contract the final res array with matrix.");
+                            CALL_AND_HANDLE(res[r] -= contract_mode(HA[ti], _A), "Failed to contract the final res array with matrix.");
                             CALL_AND_HANDLE(HA[ti].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
                         }
                         catch (const std::exception &ex)

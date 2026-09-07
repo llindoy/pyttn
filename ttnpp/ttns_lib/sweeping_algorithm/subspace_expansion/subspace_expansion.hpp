@@ -18,6 +18,8 @@
 #include "two_site_energy_variations.hpp"
 #include "../environment/sum_of_product_operator_env.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
+#include "../../core/capacity_basis.hpp"
+#include "../../core/matrix_element_buffer.hpp"
 #include <linalg/backends/residency_types.hpp>
 
 namespace ttns
@@ -110,6 +112,11 @@ namespace ttns
         size_type m_opsum_nthreads = 1;
         size_type m_set_var_nthreads = 1;
 
+        // The sizing basis this engine's scratch was last built from (see
+        // core/capacity_basis.hpp) - pushed here from sweeping_algorithm before
+        // initialise() runs.  NOT serialised, exactly like sop_environment's.
+        bool m_sizing_full = true;
+
     private:
         void ensure_eigenpair_capacity(size_type req)
         {
@@ -121,6 +128,37 @@ namespace ttns
             CALL_AND_HANDLE(m_U.reallocate(req * m_maxcapacity), "Failed to reallocate U buffer for the eigenpair request.");
             CALL_AND_HANDLE(m_V.reallocate(req * m_maxcapacity), "Failed to reallocate V buffer for the eigenpair request.");
             m_allocated_neigenvalues = req;
+        }
+
+        /*
+         * (Re)size every buffer this engine reserves purely from the node
+         * capacity - shared by initialise(), the cereal load(), and grow_to_fit().
+         * Grow-only: every reallocate() below simply sets a buffer's capacity to
+         * (at least) maxcapacity, so calling this again with an unchanged value
+         * is a correctly-sized no-op.  m_allocated_neigenvalues must already hold
+         * the eigenpair block count this call should reserve (m_neigenvalues at
+         * initialise() time, whatever ensure_eigenpair_capacity() last grew it to
+         * thereafter; 0, a no-op, right after a fresh cereal load - see load()).
+         */
+        void reserve_buffers(size_type maxcapacity)
+        {
+            for (size_type i = 0; i < m_2s_1.size(); ++i)
+            {
+                CALL_AND_HANDLE(m_2s_1[i].reallocate(maxcapacity), "Failed to reallocate two site spf buffer.");
+                CALL_AND_HANDLE(m_2s_2[i].reallocate(maxcapacity), "Failed to reallocate two site mf buffer.");
+            }
+            CALL_AND_HANDLE(m_U.reallocate(m_allocated_neigenvalues * maxcapacity), "Failed to reallocate U buffer.");
+            CALL_AND_HANDLE(m_V.reallocate(m_allocated_neigenvalues * maxcapacity), "Failed to reallocate V buffer.");
+            CALL_AND_HANDLE(m_rvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
+            CALL_AND_HANDLE(m_trvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
+            CALL_AND_HANDLE(m_trvec2.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
+            // The parallel branch of the two site variance object binds ITS OWN
+            // per-worker slots rather than the environment's buffers, so it has
+            // to be told the same reserve - see two_site_variations::
+            // set_worker_reserve.  Two integers on a single threaded run.
+            CALL_AND_HANDLE(m_twosite.set_worker_reserve(maxcapacity, matrix_element_buffer<T, backend>::workspace_size(maxcapacity)),
+                            "Failed to reserve the two site variance object's per-worker scratch.");
+            m_maxcapacity = maxcapacity;
         }
 
         // A request that every computed direction survives leaves the variance spectrum
@@ -243,6 +281,10 @@ namespace ttns
         subspace_expansion &operator=(const subspace_expansion &o) = default;
         subspace_expansion &operator=(subspace_expansion &&o) = default;
 
+        // See sop_environment::set_sizing_full: consulted the next time
+        // initialise() builds this engine's scratch, and by grow_to_fit thereafter.
+        void set_sizing_full(bool full) { m_sizing_full = full; }
+
         void initialise(const ttn<T, backend> &A, const env_type &sop, size_type neigs)
         {
 #ifdef TRACE_LOG
@@ -257,7 +299,7 @@ namespace ttns
                 size_type maxnmodes = 0;
                 for (const auto &a : A)
                 {
-                    size_type capacity = a().capacity();
+                    size_type capacity = capacity_basis::node_capacity(a, m_sizing_full);
                     if (capacity > maxcapacity)
                     {
                         maxcapacity = capacity;
@@ -283,23 +325,13 @@ namespace ttns
                 CALL_AND_HANDLE(m_2s_1.resize(m_max_two_site_energy_terms), "Failed to resize two site spf buffer.");
                 CALL_AND_HANDLE(m_2s_2.resize(m_max_two_site_energy_terms), "Failed to resize two site mf buffer.");
 
-                for (size_type i = 0; i < m_max_two_site_energy_terms; ++i)
-                {
-                    CALL_AND_HANDLE(m_2s_1[i].reallocate(maxcapacity), "Failed to reallocate two site spf buffer.");
-                    CALL_AND_HANDLE(m_2s_2[i].reallocate(maxcapacity), "Failed to reallocate two site mf buffer.");
-                }
-
-                m_maxcapacity = maxcapacity;  
                 m_inds.resize(maxnmodes);
                 m_coeffs.resize(maxnmodes);
 
                 m_S.resize(m_neigenvalues);
-                m_U.reallocate(m_neigenvalues * maxcapacity);
-                m_V.reallocate(m_neigenvalues * maxcapacity);
                 m_allocated_neigenvalues = m_neigenvalues;
-                m_rvec.reallocate(maxcapacity);
-                m_trvec.reallocate(maxcapacity);
-                m_trvec2.reallocate(maxcapacity);
+
+                CALL_AND_HANDLE(reserve_buffers(maxcapacity), "Failed to reserve the subspace expansion engine's scratch buffers.");
 
                 m_onesite_expansions = 0;
                 m_twosite_expansions = 0;
@@ -309,6 +341,19 @@ namespace ttns
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to initialise the projector_spliting_engine object.");
             }
+        }
+
+        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
+        // Grow-only: a no-op whenever the state has not outgrown what this
+        // engine's scratch was last sized for, which is always true in the
+        // default allocate_full mode.
+        void grow_to_fit(const capacity_summary &s)
+        {
+            if (s.maxcapacity <= m_maxcapacity)
+            {
+                return;
+            }
+            CALL_AND_HANDLE(reserve_buffers(s.maxcapacity), "Failed to grow the subspace expansion engine's buffers to fit the state.");
         }
 
         void clear()
@@ -435,9 +480,9 @@ namespace ttns
                         twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                         // compute the one site objects that are used to compute the two site projected energy
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, m_inds, r, twosite_workers(buf), true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.term_results, buf.term_scratch, buf.operand_stack, buf.batch, m_inds, r, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the lower site.");
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, twosite_workers(buf), true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.term_results, buf.term_scratch, buf.operand_stack, buf.batch, m_inds, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the upper site.");
 
                         // now we compute the singular value using the sparse functions
@@ -607,9 +652,9 @@ namespace ttns
                         twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                         // compute the one site objects that are used to compute the two site projected energy
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, twosite_workers(buf), true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.term_results, buf.term_scratch, buf.operand_stack, buf.batch, m_inds, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the upper site.");
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, m_inds, r, twosite_workers(buf), true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.term_results, buf.term_scratch, buf.operand_stack, buf.batch, m_inds, r, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the lower site.");
 
                         // CALL_AND_HANDLE(m_twosite.generate_orthogonal_trial_vector(A1(), A1().nmodes(), rng, m_rvec), "Failed to generate othrogonal tensor.");
@@ -808,20 +853,18 @@ namespace ttns
 
             m_twosite = twosite();
 
-            m_rvec.reallocate(m_maxcapacity);
-            m_trvec.reallocate(m_maxcapacity);
-            m_trvec2.reallocate(m_maxcapacity);
-
             m_inds.resize(maxnmodes);
             m_coeffs.resize(maxnmodes);
 
             CALL_AND_HANDLE(m_2s_1.resize(m_max_two_site_energy_terms), "Failed to resize two site spf buffer.");
             CALL_AND_HANDLE(m_2s_2.resize(m_max_two_site_energy_terms), "Failed to resize two site mf buffer.");
-            for (size_type i = 0; i < m_max_two_site_energy_terms; ++i)
-            {
-                CALL_AND_HANDLE(m_2s_1[i].reallocate(m_maxcapacity), "Failed to reallocate two site spf buffer.");
-                CALL_AND_HANDLE(m_2s_2[i].reallocate(m_maxcapacity), "Failed to reallocate two site mf buffer.");
-            }
+
+            // m_allocated_neigenvalues is not archived and is whatever a fresh
+            // object leaves it at (0), so reserve_buffers leaves m_U/m_V untouched
+            // here exactly as this load() always has - ensure_eigenpair_capacity()
+            // sizes them lazily on first real use, from the m_maxcapacity just
+            // loaded above.
+            CALL_AND_HANDLE(reserve_buffers(m_maxcapacity), "Failed to reserve the subspace expansion engine's scratch buffers.");
         }
 #endif
 

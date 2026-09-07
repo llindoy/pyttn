@@ -23,6 +23,54 @@
 
 namespace py = pybind11;
 
+// Hand a ttn node's storage back to python.
+//
+// ttn_node_data::as_matrix() returns a persistent rank 2 *view* over the node's own buffer
+// rather than the linalg::matrix base, so the old "return a reference to the bound matrix
+// type" binding no longer applies (the view type is not registered with pybind, and never
+// should be - it does not own its storage).  On the blas backend the buffer is ordinary host
+// memory, so it is wrapped zero copy in a numpy array whose ``base`` is the owning python
+// object; that keeps the owner alive for exactly as long as the array is, which is what the
+// old ``py::keep_alive<0, 1>`` bought.  On the cuda backend the buffer is device memory that
+// numpy cannot address, so the binding keeps precisely the behaviour it has today and returns
+// a reference to the node's linalg::matrix base - the bound, but numpy-opaque, cuda matrix
+// type.  Extracting a cuda node's tensor as an array therefore remains unsupported, as
+// pyttn.testing documents.
+// unit G-svd: the site decomposition mode enum, registered once per module by
+// initialise_ttn (both the blas only and the cuda definitions call this) and read
+// by the ttn / ms_ttn `decomposition_mode` properties.
+inline void initialise_decomposition_mode_enum(py::module &m)
+{
+    py::enum_<ttns::orthogonality::decomposition_mode>(m, "decomposition_mode")
+        .value("gesvd", ttns::orthogonality::decomposition_mode::gesvd, "One whole-matrix singular value decomposition per site decomposition (the pre G-svd behaviour).")
+        .value("qr_first", ttns::orthogonality::decomposition_mode::qr_first, "Householder QR first, SVD of the small R only, and a QR alone on a bond at capacity whose singular values nothing can read (the default; a no-op on the blas backend).");
+}
+
+template <typename T, typename backend, typename node_data_type>
+py::object node_data_to_python(py::object owner, node_data_type &nd)
+{
+    using numpy_type = typename linalg::numpy_converter<T>::type;
+    if constexpr (std::is_same<backend, linalg::blas_backend>::value)
+    {
+        auto &mv = nd.as_matrix();
+        const py::ssize_t d0 = static_cast<py::ssize_t>(mv.shape(0));
+        const py::ssize_t d1 = static_cast<py::ssize_t>(mv.shape(1));
+        const py::ssize_t es = static_cast<py::ssize_t>(sizeof(numpy_type));
+        if (mv.buffer() == nullptr || d0 == 0 || d1 == 0)
+        {
+            return py::array_t<numpy_type>(std::vector<py::ssize_t>{d0, d1});
+        }
+        return py::array_t<numpy_type>(std::vector<py::ssize_t>{d0, d1},
+                                       std::vector<py::ssize_t>{d1 * es, es},
+                                       reinterpret_cast<numpy_type *>(mv.buffer()), owner);
+    }
+    else
+    {
+        linalg::matrix<T, backend> mat(nd.as_matrix());
+        return py::cast(std::move(mat));
+    }
+}
+
 template <typename T, typename backend>
 void init_ttn(py::module &m, const std::string &label)
 {
@@ -47,16 +95,11 @@ void init_ttn(py::module &m, const std::string &label)
      py::class_<_ttn_node_data>(m, (std::string("ttn_data_") + label).c_str())
          .def(py::init())
          .def(py::init<const _ttn_node_data &>())
-         //.def(py::init<_ttn_node_data&&>())
          .def("resize", &_ttn_node_data::resize)
          .def("reallocate", &_ttn_node_data::reallocate)
 
-         .def("is_orthogonalised", &_ttn_node_data::reallocate)
-         .def("complex_dtype", [](const _ttn_node_data &)
-              { return !std::is_same<T, real_type>::value; })
-         .def_property_readonly("dtype", [](const  _ttn_node_data &){
-               if constexpr (std::is_same<T, real_type>::value){return py::dtype::of<real_type>();}
-               else{return py::dtype::of<T>();} })
+         .def("complex_dtype", [](const _ttn_node_data &){ return !std::is_same<T, real_type>::value; })
+         .def_property_readonly("dtype", [](const  _ttn_node_data &){if constexpr (std::is_same<T, real_type>::value){return py::dtype::of<real_type>();} else{return py::dtype::of<T>();} })
          .def("conj", &_ttn_node_data::conj)
          .def("nmodes", &_ttn_node_data::nmodes)
          .def("__len__", &_ttn_node_data::nmodes)
@@ -77,27 +120,57 @@ void init_ttn(py::module &m, const std::string &label)
          .def("max_dimen", &_ttn_node_data::max_dimen)
          .def("max_dim", &_ttn_node_data::max_dim)
          .def("max_dims", &_ttn_node_data::max_dims)
+         .def("capacity", &_ttn_node_data::capacity, R"mydelim(
+            :returns: The number of elements PHYSICALLY allocated for this node's tensor.  Equal to max_capacity() for a node of a tree built with allocate_full=True; for a lazily allocated node it starts at the node's initial nelems() and grows geometrically towards max_capacity() as the bonds around the node grow.
+            :rtype: int
+
+            )mydelim")
+         .def("max_capacity", &_ttn_node_data::logical_capacity, R"mydelim(
+            :returns: The number of elements this node would occupy at its LOGICAL maximum shape, max_dimen()*max_hrank() - the shape set by the capacity tree.  This is the ceiling that a lazily allocated node's capacity() grows towards, and it does not depend on how the node is allocated.
+            :rtype: int
+
+            )mydelim")
+         .def("allocate_full", &_ttn_node_data::allocate_full, R"mydelim(
+            :returns: Whether this node holds its storage at its logical maximum (max_capacity()) rather than growing it on demand.
+            :rtype: bool
+
+            )mydelim")
+         .def("growth_factor", &_ttn_node_data::growth_factor, R"mydelim(
+            :returns: The factor by which this node's capacity is multiplied at each growth event when allocate_full() is False.
+            :rtype: float
+
+            )mydelim")
          .def("clear", &_ttn_node_data::clear)
          .def("__str__", [](const _ttn_node_data &o)
               {std::ostringstream oss; oss << o; return oss.str(); })
 
+         // set_matrix is the resizing setter: the caller may hand in a differently shaped
+         // matrix, which the node's own set_matrix() resizes its storage to.  That is exactly
+         // what assigning through the (then resizing) matrix base used to do.
          .def("set_matrix", [](_ttn_node_data &i, const linalg::matrix<T, backend> &mat)
-              { i.as_matrix() = mat; })
+              { i.set_matrix(mat); })
 #ifdef PYTTN_BUILD_CUDA_NO
          .def("set_matrix", [](_ttn_node_data &i, const linalg::matrix<T, otherbackend> &mat)
-              { i.as_matrix() = mat; })
+              { i.set_matrix(mat); })
 #endif
          .def("set_matrix", [](_ttn_node_data &i, py::buffer &mat)
-              { conv::copy_to_tensor(mat, i.as_matrix()); })
+              {
+                  // copy_to_tensor resizes its destination, so it cannot target the node's
+                  // fixed-shape view; stage the buffer in a matrix and hand that to set_matrix.
+                  linalg::matrix<T, backend> tmp;
+                  CALL_AND_HANDLE(conv::copy_to_tensor(mat, tmp), "Failed to set matrix.");
+                  i.set_matrix(tmp); })
          // allow for setting of the elements
          .def(
-             "as_matrix",
-             static_cast<const linalg::matrix<T, backend> &(_ttn_node_data::*)() const>(&_ttn_node_data::as_matrix),
-             py::return_value_policy::reference, py::keep_alive<0, 1>())
-         .def(
-             "as_matrix",
-             static_cast<linalg::matrix<T, backend> &(_ttn_node_data::*)()>(&_ttn_node_data::as_matrix),
-             py::return_value_policy::reference, py::keep_alive<0, 1>())
+             "as_matrix", [](py::object self)
+             { _ttn_node_data &i = self.cast<_ttn_node_data &>();
+               return node_data_to_python<T, backend>(self, i); }, R"mydelim(
+            :returns: The node's (dimen, hrank) tensor.  On the blas backend this is a numpy array VIEWING the node's own storage zero-copy (its base keeps the owner alive); on the cuda backend it is an owning copy in the bound cuda matrix type.
+
+            .. warning::
+               The blas array is invalidated by anything that reallocates the node's buffer.  For a tree built with ``allocate_full=True`` that only happens on an explicit ``reallocate``/``resize`` past the capacity tree; for a lazily allocated tree (``allocate_full=False``) every bond growth can move the buffer, so re-fetch ``as_matrix()`` after any operation that can grow a bond rather than holding on to the array across one.
+
+            )mydelim")
          .def("backend", [](const _ttn_node_data &)
               { return linalg::traits<backend>::label(); });
 
@@ -161,10 +234,16 @@ void init_ttn(py::module &m, const std::string &label)
          .def(py::init<const multiset_ttn_slice<T, backend, true> &>())
          .def(py::init<const multiset_ttn_slice<T, backend, false> &>())
 
-         .def(py::init<const ntree<size_t> &, bool, bool, bool>(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false)
-         .def(py::init<const ntree<size_t> &, const ntree<size_t> &, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false)
-         .def(py::init<const std::string &, bool, bool, bool>(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false)
-         .def(py::init<const std::string &, const std::string, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, "For details see :class:`ttn_dtype`")
+         .def(py::init<const ntree<size_t> &, bool, bool, bool, bool>(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
+         .def(py::init<const ntree<size_t> &, const ntree<size_t> &, bool, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
+         .def(py::init<const std::string &, bool, bool, bool, bool>(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
+         .def(py::init<const std::string &, const std::string, bool, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true, R"mydelim(
+            For details see :class:`ttn_dtype`
+
+            :param allocate_full: Whether every node allocates its full capacity-tree shape up front (True, the default - the behaviour pyTTN has always had) or only its initial occupied shape, growing geometrically towards that maximum as the bonds grow (False).  Lazy allocation makes an adaptive run in a large capacity tree pay only for the bond dimensions it has actually reached, at the cost of a bounded number of value-preserving reallocations per node.  Note that a numpy array returned by ``as_matrix()`` is invalidated by such a reallocation, so it must be re-fetched after any operation that can grow a bond.
+            :type allocate_full: bool, optional
+
+            )mydelim")
 
          .def("complex_dtype", [](const _ttn &)
               { return !std::is_same<T, real_type>::value; }, "For details see :class:`pyttn.ttn_dtype`")
@@ -197,6 +276,50 @@ void init_ttn(py::module &m, const std::string &label)
          .def("bond_dimensions", [](const _ttn &o, typename _ttn::hrank_info &res)
               {;  o.bond_dimensions(res); }, "For details see :meth:`pyttn.ttn_dtype.bond_dimensions`")
 
+         .def_property_readonly("allocate_full", [](const _ttn &o)
+              { return o.allocate_full(); }, R"mydelim(
+            :returns: Whether every node of the tree holds its storage at its logical maximum - the shape set by the capacity tree - rather than growing it on demand.  True for a tree constructed with allocate_full=True (the default) and for one unpickled from such a tree; False as soon as any node is lazily allocated.  Read only: the flag is fixed when the tree is built.
+            :rtype: bool
+
+            )mydelim")
+         .def_property("growth_factor", [](const _ttn &o)
+              { return o.growth_factor(); }, [](_ttn &o, double f)
+              { o.set_growth_factor(f); }, R"mydelim(
+            The factor by which a lazily allocated node's capacity is multiplied each time it has to grow (default 2.0, must be at least 1.0).  Setting it stamps every node of the tree.  A node whose capacity starts at c0 and ends at its maximum cmax is therefore reallocated at most ceil(log(cmax/c0)/log(growth_factor)) times.  Ignored entirely while allocate_full is True.
+
+            )mydelim")
+         .def_property("decomposition_mode", [](const _ttn &o)
+              { return o.orthogonality_engine().decomposition_mode(); }, [](_ttn &o, orthogonality::decomposition_mode m)
+              { o.orthogonality_engine().decomposition_mode() = m; }, R"mydelim(
+            How the orthogonality sweeps factorise a node tensor (unit G-svd).  ``decomposition_mode.qr_first`` (the default) has the cuda backend Householder-QR a tall site matrix and SVD only the small R, and skips the singular values altogether (a QR alone) on a bond that is already at capacity when no truncation, bond cap, or subspace expansion can read them; ``decomposition_mode.gesvd`` restores the single whole-matrix cuSOLVER gesvd.  The blas backend's LAPACK gesvd already QR-preprocesses, so the setting changes nothing there.  The environment variable ``PYTTN_NO_QR_FIRST=1`` forces ``gesvd`` regardless, for A/B measurement.
+
+            )mydelim")
+         .def("total_capacity", [](const _ttn &o)
+              { return o.total_capacity(); }, R"mydelim(
+            :returns: The total number of tensor elements PHYSICALLY allocated across the tree's nodes.  Equal to total_max_capacity() when allocate_full is True; for a lazily allocated tree it starts at the sum of the nodes' occupied sizes and grows towards it.
+            :rtype: int
+
+            )mydelim")
+         .def("total_max_capacity", [](const _ttn &o)
+              { return o.total_max_capacity(); }, R"mydelim(
+            :returns: The total number of tensor elements the tree would occupy with every node at its logical maximum shape - what a tree built with allocate_full=True costs from construction.
+            :rtype: int
+
+            )mydelim")
+         .def("node_capacities", [](const _ttn &o)
+              {
+                    std::vector<size_t> res;
+                    res.reserve(o.size());
+                    for (const auto &a : o)
+                    {
+                        res.push_back(static_cast<size_t>(a.total_capacity()));
+                    }
+                    return res; }, R"mydelim(
+            :returns: The physically allocated capacity of each node, in the tree's node traversal order (the same order as :meth:`node`).
+            :rtype: list[int]
+
+            )mydelim")
+
          .def("bond_capacities", &_ttn::bond_capacities)
          .def("bond_capacities", [](const _ttn &o)
               {typename _ttn::hrank_info res;  o.bond_capacities(res);   return res; })
@@ -206,10 +329,10 @@ void init_ttn(py::module &m, const std::string &label)
          //.def("reset_orthogonality", &_ttn::reset_orthogonality)
          .def("reset_orthogonality_centre", &_ttn::reset_orthogonality_centre)
 
-         .def("resize", static_cast<void (_ttn::*)(const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false)
-         .def("resize", static_cast<void (_ttn::*)(const ntree<size_t, std::allocator<size_t>> &, const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false)
-         .def("resize", static_cast<void (_ttn::*)(const std::string &, size_t, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false)
-         .def("resize", static_cast<void (_ttn::*)(const std::string &, const std::string &, size_t, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, "For details see :meth:`pyttn.ttn_dtype.resize`")
+         .def("resize", static_cast<void (_ttn::*)(const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
+         .def("resize", static_cast<void (_ttn::*)(const ntree<size_t, std::allocator<size_t>> &, const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
+         .def("resize", static_cast<void (_ttn::*)(const std::string &, size_t, bool, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
+         .def("resize", static_cast<void (_ttn::*)(const std::string &, const std::string &, size_t, bool, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true, "For details see :meth:`pyttn.ttn_dtype.resize`")
          .def("set_seed", &_ttn::template set_seed<int>, "For details see :meth:`pyttn.ttn_dtype.set_seed`")
 
          .def("set_state", &_ttn::template set_state<int>, py::arg(), py::arg("random_primitive") = false, py::arg("random_internal") = true)
@@ -391,16 +514,21 @@ void init_ttn(py::module &m, const std::string &label)
               { return i.at(ind)(); }, py::return_value_policy::reference, py::keep_alive<0, 1>(), "For details see :meth:`pyttn.ttn_dtype.resize`")
          .def("node", [](_ttn &i, size_t ind) -> _ttn_node &
               { return i[ind]; }, py::return_value_policy::reference, py::keep_alive<0, 1>())
-         .def("site_tensor", [](_ttn &self, size_t i)
-              { CALL_AND_HANDLE(return self.site_tensor(i).as_matrix(), "Failed to return site tensor.");}, py::return_value_policy::reference, py::keep_alive<0, 1>(), "For details see :meth:`pyttn.ttn_dtype.site_tensor`")
+         .def("site_tensor", [](py::object self, size_t i)
+              { _ttn &o = self.cast<_ttn &>();
+                using ret_type = py::object;
+                CALL_AND_HANDLE(return (node_data_to_python<T, backend, _ttn_node_data>(self, o.site_tensor(i))), "Failed to return site tensor.");
+                return ret_type(); }, "For details see :meth:`pyttn.ttn_dtype.site_tensor`")
 #ifdef PYTTN_BUILD_CUDA_NO
          .def("set_site_tensor", [](_ttn &self, size_t i, const linalg::matrix<T, otherbackend> &mat)
-              { CALL_AND_HANDLE(self.site_tensor(i).as_matrix() = mat, "Failed to set site tensor."); })
+              { CALL_AND_HANDLE(self.site_tensor(i).set_matrix(mat), "Failed to set site tensor."); })
 #endif
          .def("set_site_tensor", [](_ttn &self, size_t i, const linalg::matrix<T, backend> &mat)
-              { CALL_AND_HANDLE(self.site_tensor(i).as_matrix() = mat, "Failed to set site tensor."); })
+              { CALL_AND_HANDLE(self.site_tensor(i).set_matrix(mat), "Failed to set site tensor."); })
          .def("set_site_tensor", [](_ttn &self, size_t i, py::buffer &mat)
-              { CALL_AND_HANDLE(conv::copy_to_tensor(mat, self.site_tensor(i).as_matrix()), "Failed to set site tensor."); }, "For details see :meth:`pyttn.ttn_dtype.set_site_tensor`")
+              { linalg::matrix<T, backend> tmp;
+                CALL_AND_HANDLE(conv::copy_to_tensor(mat, tmp), "Failed to set site tensor.");
+                CALL_AND_HANDLE(self.site_tensor(i).set_matrix(tmp), "Failed to set site tensor."); }, "For details see :meth:`pyttn.ttn_dtype.set_site_tensor`")
 
          .def("measure_without_collapse", [](_ttn &o, size_t i)
               {

@@ -297,8 +297,12 @@ class TTNView(metaclass=abc.ABCMeta):
         :param `*args`: For ttn constructor
         :param topology: topology used to build tree
         :param dtype: The dtype to use.  (Default: np.complex128)
-        :param backend: The backend to use.  (Default: "blas")
-        :param `**kwargs`: Additional keyword arguments forwarded to the ttn construct constructor.
+        :param backend: The computational backend to use.  (Default: "blas")
+        :param `**kwargs`: Additional keyword arguments forwarded to the :class:`ttn` constructor,
+            including ``allocate_full`` (bool, optional) - whether every node is allocated at its
+            logical maximum capacity up front (True, the default) or at its current physical size,
+            growing geometrically as bonds expand (False).  See :class:`~pyttn.ttn` for the full
+            semantics; the same zero-copy-array caveat on ``as_matrix()`` applies here.
         """
         return _dispatch(TTNViewComplex, TTNViewReal if _real_ttn_import else None, TTNViewComplexCuda if _cuda_import else None, TTNViewRealCuda if (_cuda_import and _real_ttn_import) else None, args, dtype, backend, dict(kwargs, topology=topology))
 
@@ -308,7 +312,10 @@ class TTNView(metaclass=abc.ABCMeta):
 
         :param topology: Topology (and, if ``capacity`` is omitted, capacity too).
         :param capacity: Optional separate maximum-bond-dimension topology.
-        :param kwargs: Forwarded to the :class:`ttn` constructor (e.g. ``ttndo=True``).
+        :param kwargs: Forwarded to the :class:`ttn` constructor (e.g. ``ttndo=True``,
+            ``allocate_full=False`` to size every node from its initial occupied shape and grow
+            geometrically towards ``capacity`` as bonds expand, rather than reserving ``capacity``
+            up front).
         """
         kwargs.setdefault("collapse_bond_matrices", False)
         cap = capacity.tree if capacity is not None else ntree(topology.tree)

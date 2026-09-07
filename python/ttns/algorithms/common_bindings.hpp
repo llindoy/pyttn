@@ -65,7 +65,12 @@ namespace python_bindings
                 << ":type set_var_num_threads: int, optional\n"
                 << "\n"
                 << ".. note::\n"
-                << "   Both of the above control pyTTN's own openmp dispatch and are per-object settings.  The thread count used *inside* the linked BLAS library is separate, genuinely process-wide state and is set with :func:`pyttn.set_blas_num_threads`.  It defaults to 1 on purpose: BLAS's own internal threading is uncoordinated with the dispatch-level parallelism above, and letting both thread at once oversubscribes the machine - for the matrix sizes typical here that is measurably slower in wall-clock time than leaving BLAS serial.\n";
+                << "   Both of the above control pyTTN's own openmp dispatch and are per-object settings.  The thread count used *inside* the linked BLAS library is separate, genuinely process-wide state and is set with :func:`pyttn.set_blas_num_threads`.  It defaults to 1 on purpose: BLAS's own internal threading is uncoordinated with the dispatch-level parallelism above, and letting both thread at once oversubscribes the machine - for the matrix sizes typical here that is measurably slower in wall-clock time than leaving BLAS serial.\n"
+                << ":param allocate_full: Which capacity the environment/Krylov/subspace-expansion/orthogonality scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events, so an adaptive run starting well below its cap does not pay full-capacity memory from step 0; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)\n"
+                << ":type allocate_full: bool, optional\n"
+                << "\n"
+                << ".. note::\n"
+                << "   A numpy array obtained from :func:`ttn.as_matrix` (or the equivalent node accessor) is a zero-copy view over that node's buffer.  Any bond growth - whether from an ordinary resize or a lazy-allocation grow-to-fit event - may reallocate the underlying buffer, at which point a previously obtained array no longer refers to live data.  Re-fetch the view after any operation that can grow the tree.\n";
         }
         inline std::string constructor(const std::string& alg_name, bool adaptive = false, bool tdvp = false)
         {
@@ -109,6 +114,32 @@ namespace python_bindings
         }
     }
 
+    /*
+     * The lazy-allocation diagnostics every sweeping algorithm class exposes
+     * (dmrg/tdvp/shift-invert-dmrg via bind_sweeping_common, als directly -
+     * als.tpp does not call bind_sweeping_common because it does not want the
+     * cuda residency surface below).  Read only: capacity_growth_events and
+     * synced_capacity report what the grow_to_fit machinery has actually done
+     * (zero growth events / synced_capacity == the construction-time capacity
+     * for the whole of a fully allocated run); sizing_full reports the basis
+     * the environment buffers were last resolved to, i.e. the value the
+     * object's own allocate_full ctor/initialise argument resolved to once
+     * value_or(A.allocate_full()) was applied.
+     */
+    template<typename Alg>
+    void bind_lazy_allocation_diagnostics(py::class_<Alg>& cls)
+    {
+        cls.def(
+            "capacity_growth_events", [](const Alg &o){ return o.capacity_growth_events(); },
+            "The number of times grow_to_fit has had to grow one of this object's dependent buffers since initialise() (or the last load()).  Zero for the whole of a fully allocated (allocate_full=True) run.");
+        cls.def(
+            "synced_capacity", [](const Alg &o){ return o.synced_capacity(); },
+            "The (maxcapacity, buffer_maxcapacity) pair this object's dependent buffers are currently sized for, as a 2-tuple - maxcapacity is a MAX over nodes of one set slice's physical capacity, buffer_maxcapacity a MAX over nodes of the SUM over that node's sets (the two coincide for a single-set ttn).");
+        cls.def(
+            "sizing_full", [](const Alg &o){ return o.sizing_full(); },
+            "The sizing basis actually resolved for the environment's dependent buffers by the last initialise(): True if they were reserved at the logical maximum, False if they were sized from A's physical capacity at initialise() time (and may since have grown).  This is the resolved value of the allocate_full ctor/initialise argument, not the argument itself - passing None resolves to A.allocate_full().");
+    }
+
     template<typename backend, typename Alg>
     void bind_sweeping_common(py::class_<Alg>& cls, const std::string& alg_name)
     {
@@ -118,14 +149,16 @@ namespace python_bindings
 
 
         cls.def("clear", &Alg::clear, "Clear all internal buffers of the sweeping object.");
-        cls.def("step", [](Alg &o, _ttn &A, _sop &sop, bool update_environment = false){ return o(A, sop, update_environment); }, 
+        cls.def("step", [](Alg &o, _ttn &A, _sop &sop, bool update_environment = false){ return o(A, sop, update_environment); },
             py::arg(), py::arg(), py::arg("update_env") = false, docs::step(alg_name).c_str());
-        cls.def("__call__", [](Alg &o, _ttn &A, _sop &sop, bool update_environment = false){ return o(A, sop, update_environment); }, 
+        cls.def("__call__", [](Alg &o, _ttn &A, _sop &sop, bool update_environment = false){ return o(A, sop, update_environment); },
             py::arg(), py::arg(), py::arg("update_env") = false, docs::step(alg_name).c_str());
         cls.def("prepare_environment", &Alg::prepare_environment, py::arg(), py::arg(), py::arg("attempt_expansion") = false, docs::prepare_environment(alg_name).c_str());
         cls.def("backend", [](const Alg &){ return linalg::traits<backend>::label(); });
 
         BIND_RW_PROPERTY(cls, Alg, bool, freeze_saturated_nodes, "Whether nodes whose bond dimension fully saturates the true Hilbert-space dimension of the subtree they root are treated as fixed, gauge-only basis transforms and skipped during sweeps (exact, not an approximation). (Default: True)");
+
+        bind_lazy_allocation_diagnostics(cls);
 
 #ifdef PYTTN_BUILD_CUDA
         /*

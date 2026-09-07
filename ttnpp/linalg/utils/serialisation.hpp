@@ -133,7 +133,7 @@ namespace linalg
                 CALL_AND_HANDLE(archive(cereal::make_nvp("capacity", _cap)), "Failed to deserialise cpu buffer.  Failed to read size.");
                 CALL_AND_HANDLE(archive(cereal::make_nvp("data", val)), "Failed to deserialise cpu buffer.  Failed to read buffer.");
 
-                if (buf == nullptr)
+                if (*buf == nullptr)
                 {
                     CALL_AND_HANDLE(*buf = allocator::allocate(_cap), "Failed to deserialize cpu buffer.  Error when allocating new buffer to store result in.");
                 }

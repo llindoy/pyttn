@@ -36,15 +36,9 @@ namespace ttns
         ms_ttn_matrix() : m_nset(0) {}
 
         template <typename INTEGER, typename Alloc>
-        ms_ttn_matrix(size_type nset, const ntree<INTEGER, Alloc> &topology)
-            : m_nset(nset), m_topology(topology), m_data(nset * nset, ttn_type(topology))
-        {
-        }
+        ms_ttn_matrix(size_type nset, const ntree<INTEGER, Alloc> &topology) : m_nset(nset), m_topology(topology), m_data(nset * nset, ttn_type(topology)){}
 
-        ms_ttn_matrix(size_type nset, const std::string &topology)
-            : m_nset(nset), m_topology(topology), m_data(nset * nset, ttn_type(topology))
-        {
-        }
+        ms_ttn_matrix(size_type nset, const std::string &topology) : m_nset(nset), m_topology(topology), m_data(nset * nset, ttn_type(topology)){}
 
         size_type nset() const { return m_nset; }
         size_type size() const { return m_data.size(); }
@@ -64,26 +58,20 @@ namespace ttns
         // Extract row i as a ms_ttn.
         ms_ttn_type row(size_type i) const
         {
-            ASSERT(m_nset > 0, "Failed to extract row from ms_ttn_matrix.  The matrix is empty.");
-            ASSERT(i < m_nset, "Failed to extract row from ms_ttn_matrix.  Index out of bounds.");
+            ASSERT(m_nset > 0, "Failed to access row of ms_ttn_matrix.  The matrix is empty.");
+            ASSERT(i < m_nset, "Failed to access row of ms_ttn_matrix.  Index out of bounds.");
             ms_ttn_type out(m_nset, m_topology);
-            for (size_type j = 0; j < m_nset; ++j)
-            {
-                out.set_slice(j, (*this)(i, j));
-            }
+            for (size_type j = 0; j < m_nset; ++j){out.set_slice(j, (*this)(i, j));}
             return out;
         }
 
         // Extract column j as a ms_ttn.
         ms_ttn_type column(size_type j) const
         {
-            ASSERT(m_nset > 0, "Failed to extract column from ms_ttn_matrix.  The matrix is empty.");
-            ASSERT(j < m_nset, "Failed to extract column from ms_ttn_matrix.  Index out of bounds.");
+            ASSERT(m_nset > 0, "Failed to access column of ms_ttn_matrix.  The matrix is empty.");
+            ASSERT(j < m_nset, "Failed to access column of ms_ttn_matrix.  Index out of bounds.");
             ms_ttn_type out(m_nset, m_topology);
-            for (size_type i = 0; i < m_nset; ++i)
-            {
-                out.set_slice(i, (*this)(i, j));
-            }
+            for (size_type i = 0; i < m_nset; ++i){out.set_slice(i, (*this)(i, j));}
             return out;
         }
 
@@ -92,13 +80,7 @@ namespace ttns
         {
             ASSERT(m_nset > 0, "Failed to flatten ms_ttn_matrix.  The matrix is empty.");
             ms_ttn_type out(m_nset * m_nset, m_topology);
-            for (size_type i = 0; i < m_nset; ++i)
-            {
-                for (size_type j = 0; j < m_nset; ++j)
-                {
-                    out.set_slice(i * m_nset + j, (*this)(i, j));
-                }
-            }
+            for (size_type i = 0; i < m_nset; ++i){for (size_type j = 0; j < m_nset; ++j){out.set_slice(i * m_nset + j, (*this)(i, j));}}
             return out;
         }
 

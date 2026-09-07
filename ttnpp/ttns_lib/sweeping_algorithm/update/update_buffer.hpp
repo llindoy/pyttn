@@ -17,6 +17,8 @@
 
 #include "../../ttn/ms_ttn.hpp"
 #include "../../ttn/multiset_helpers/multiset_action_selection.hpp"
+#include "../../core/capacity_basis.hpp"
+#include "../../core/matrix_element_buffer.hpp"
 
 #ifdef CEREAL_LIBRARY_FOUND
 #include <cereal/types/vector.hpp>
@@ -104,7 +106,10 @@ protected:
                       "Failed to unpack buffer.");
     }
 
-    void initialise(const ms_ttn<T, backend> &A)
+    // allocate_full follows the state by default (see core/capacity_basis.hpp);
+    // the owning update engine passes its own resolved m_sizing_full once that
+    // exists (sweeping_algorithm pushes it before initialise() runs).
+    void initialise(const ms_ttn<T, backend> &A, bool allocate_full = true)
     {
         clear();
 
@@ -112,14 +117,14 @@ protected:
         m_set_capacity = std::vector<size_t>(A.nset(), 0);
         for (const auto &a : A)
         {
-            size_type capacity = a.buffer_maxcapacity();
+            size_type capacity = capacity_basis::buffer_capacity(a, allocate_full);
             if (capacity > maxcapacity)
             {
                 maxcapacity = capacity;
             }
             for (size_t i = 0; i < A.nset(); ++i)
             {
-                size_type scap = a()[i].capacity();
+                size_type scap = allocate_full ? a()[i].logical_capacity() : a()[i].capacity();
                 if (scap > m_set_capacity[i])
                 {
                     m_set_capacity[i] = scap;
@@ -138,6 +143,35 @@ protected:
             m_res[i].reallocate(m_set_capacity[i]);
         }
         mark_buffers_scratch();
+    }
+
+    // Optional grow_to_fit hook, called explicitly by the owning update engine's
+    // own grow_to_fit (this buffer has no SFINAE hook of its own into
+    // sweeping_algorithm - it is a member, not one of the three engines).
+    // Grow-only, and conservative for the per-set matrices: s.maxcapacity bounds
+    // every set's per-node capacity everywhere in the tree (it is a MAX over
+    // nodes of a MAX over sets - see matrix_element_buffer::capacity_summary),
+    // so growing every m_res[i] to it is always sufficient, even though a
+    // particular set may not itself have grown that far.
+    void grow_to_fit(const capacity_summary &s)
+    {
+        if (s.buffer_maxcapacity > m_maxcapacity)
+        {
+            m_maxcapacity = s.buffer_maxcapacity;
+            CALL_AND_HANDLE(m_Abuf.reallocate(m_maxcapacity), "Failed to grow multiset update buffer storage.");
+            CALL_AND_HANDLE(m_resbuf.reallocate(m_maxcapacity), "Failed to grow multiset update buffer storage.");
+        }
+        if (s.maxcapacity > 0)
+        {
+            for (size_t i = 0; i < m_res.size(); ++i)
+            {
+                if (s.maxcapacity > m_set_capacity[i])
+                {
+                    m_set_capacity[i] = s.maxcapacity;
+                    CALL_AND_HANDLE(m_res[i].reallocate(m_set_capacity[i]), "Failed to grow multiset update buffer per-set storage.");
+                }
+            }
+        }
     }
 
     void clear()

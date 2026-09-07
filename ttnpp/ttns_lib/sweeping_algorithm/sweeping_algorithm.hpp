@@ -20,6 +20,7 @@
 #include <chrono>
 #include <common/logging.hpp>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cmath>
 #include <limits>
@@ -143,6 +144,34 @@ namespace ttns
         // the last generation of the ttn state this is compatible with
         size_type m_last_synced_generation = 0;
 
+        /*
+         *  Capacity synchronisation between the state and every buffer sized from it.
+         *
+         *  Every dependent buffer in this engine - the environment's mean field
+         *  workspaces, the update engine's Krylov bases, the subspace expansion
+         *  scratch - is sized once, from the state's PHYSICAL node capacities, at
+         *  initialise().  Under the default allocate_full policy a node's capacity
+         *  is fixed at its logical maximum from construction, so that single sizing
+         *  is good for the whole run; under lazy allocation the nodes grow, and the
+         *  buffers have to be told.
+         *
+         *  These two are the capacity_summary the buffers were last sized for.  They
+         *  are NOT serialised: they describe this engine's buffers, not the archive,
+         *  and after a load they are zero, so the first prepare_environment - which
+         *  always sees a generation mismatch, the generation counters not being
+         *  archived either - reconciles everything through grow_to_fit.
+         */
+        size_type m_synced_maxcapacity = 0;
+        size_type m_synced_buffer_maxcapacity = 0;
+        // and the largest single operator slot of the term batch's gather buffer
+        // (capacity_summary::max_operand).  Read off the mode CAPACITIES, so it
+        // is constant for the whole of a fully allocated run and this never
+        // triggers a growth event on its own there.
+        size_type m_synced_max_operand = 0;
+        // how many times grow_to_fit has actually had to grow something.  A
+        // diagnostic; bounded by ceil(log_{growth_factor}(max / initial)) per run.
+        size_type m_ngrowth_events = 0;
+
         //parameters for determining if we can trust the orthogonality centre.
         size_type m_trusted_canonical_generation = std::numeric_limits<size_type>::max();
         size_type m_trusted_canonical_centre = 0;
@@ -173,6 +202,51 @@ namespace ttns
         }
         template <typename U>
         static void forward_revived_sets(U *, const std::vector<std::uint8_t> &, long) {}
+
+        /*
+         *  Optional grow_to_fit hook on the update and subspace expansion engines.
+         *
+         *  DECLARATION POINT ONLY.  An engine that has buffers sized from the state's
+         *  capacity opts in simply by declaring
+         *
+         *      void grow_to_fit(const capacity_summary &s);
+         *
+         *  and this forwards to it; an engine that declares no such member gets the
+         *  no-op overload below and is completely unaffected.  Same detection idiom
+         *  as estimate_update / update_bond_selection above, so no engine header has
+         *  to change for this unit to compile, and none of them has been changed.
+         */
+        template <typename U, typename S>
+        static auto forward_grow_to_fit(U *u, const S &s, int) -> decltype(u->grow_to_fit(s), void())
+        {
+            u->grow_to_fit(s);
+        }
+        template <typename U, typename S>
+        static void forward_grow_to_fit(U *, const S &, long) {}
+
+        /*
+         *  Optional set_sizing_full hook on the update and subspace expansion engines.
+         *
+         *  DECLARATION POINT ONLY, same idiom as forward_grow_to_fit above.  An
+         *  engine that has buffers sized from the state's capacity opts in simply
+         *  by declaring
+         *
+         *      void set_sizing_full(bool full);
+         *
+         *  and this forwards to it before that engine's own initialise() runs, so
+         *  its very first sizing loop already sees the resolved basis (sop_environment
+         *  / als_environment resolve their own m_sizing_full independently, from
+         *  their own parameter_list, inside their own initialise()).  An engine
+         *  that declares no such member gets the no-op overload and is completely
+         *  unaffected - none of them has to change for this unit to compile.
+         */
+        template <typename U>
+        static auto forward_set_sizing_full(U *u, bool full, int) -> decltype(u->set_sizing_full(full), void())
+        {
+            u->set_sizing_full(full);
+        }
+        template <typename U>
+        static void forward_set_sizing_full(U *, bool, long) {}
 
         template <typename U, typename Op>
         static auto capture_set_adjacency(U *u, const Op &op, int) -> decltype(op.set_coupling_adjacency(), void())
@@ -435,9 +509,111 @@ namespace ttns
         sweeping_algorithm &operator=(const sweeping_algorithm &o) = default;
         sweeping_algorithm &operator=(sweeping_algorithm &&o) = default;
 
+    public:
+        /*
+         *  Re-size every buffer that was sized from the state's node capacities, if
+         *  and only if the state has outgrown what they were last sized for.
+         *
+         *  ONE integer walk of the state (capacity_summary) decides.  In the default
+         *  allocate_full mode a node's physical capacity never changes after
+         *  construction, so this always takes the early return and the default path
+         *  is bit-identical - not one buffer is touched, not one counter moves.
+         *
+         *  When something has grown, the order is: the environment first (its mean
+         *  field / single particle workspaces, which the very next environment
+         *  contraction binds), then the subspace expansion engine and the update
+         *  engine through the optional hooks above.  Growth is geometric at the node
+         *  level, so the number of times this does any work over a whole run is
+         *  logarithmic in the ratio between the final and the initial bond dimension.
+         */
+        void grow_to_fit(const ttn_type &A)
+        {
+            try
+            {
+                const auto s = buffer_type::summarise(A);
+                if (s.maxcapacity <= m_synced_maxcapacity && s.buffer_maxcapacity <= m_synced_buffer_maxcapacity && s.max_operand <= m_synced_max_operand)
+                {
+                    return;
+                }
+
+                CALL_AND_HANDLE(m_env.grow_to_fit(A, s), "Failed to grow the environment buffers to fit the state.");
+                CALL_AND_HANDLE(forward_grow_to_fit(static_cast<subspace_type *>(this), s, 0), "Failed to grow the subspace expansion buffers to fit the state.");
+                CALL_AND_HANDLE(forward_grow_to_fit(static_cast<update_type *>(this), s, 0), "Failed to grow the update engine buffers to fit the state.");
+
+                if (s.maxcapacity > m_synced_maxcapacity)
+                {
+                    m_synced_maxcapacity = s.maxcapacity;
+                }
+                if (s.buffer_maxcapacity > m_synced_buffer_maxcapacity)
+                {
+                    m_synced_buffer_maxcapacity = s.buffer_maxcapacity;
+                }
+                if (s.max_operand > m_synced_max_operand)
+                {
+                    m_synced_max_operand = s.max_operand;
+                }
+                ++m_ngrowth_events;
+            }
+            catch (const std::exception &ex)
+            {
+                logging::error(ex.what());
+                RAISE_EXCEPTION("Failed to grow the sweeping algorithm's buffers to fit the state.");
+            }
+        }
+
+        // How many times grow_to_fit has had to grow a buffer.  Zero for the whole
+        // of a fully allocated run.  Diagnostic only.
+        size_type capacity_growth_events() const { return m_ngrowth_events; }
+
+        // The (maxcapacity, buffer_maxcapacity) pair the buffers are currently sized
+        // for - the two halves of the capacity_summary grow_to_fit tests against.
+        // See matrix_element_buffer::capacity_summary for the MAX / SUM distinction.
+        std::array<size_type, 2> synced_capacity() const
+        {
+            return std::array<size_type, 2>{{m_synced_maxcapacity, m_synced_buffer_maxcapacity}};
+        }
+
+        // The sizing basis actually resolved for the environment's dependent
+        // buffers by the last initialise() - see sop_environment::sizing_full /
+        // als_environment::sizing_full.  Read only diagnostic: set indirectly
+        // through the algorithm's own allocate_full ctor/initialise argument, or,
+        // if that is left at its default std::nullopt, inherited from the state.
+        bool sizing_full() const { return m_env.sizing_full(); }
+
     protected:
+        /*
+         *  Record, without growing, the capacity every buffer has just been sized
+         *  from.  Called at the end of initialise_impl, where the engines were built
+         *  from this very state a few lines earlier: there is nothing to reconcile,
+         *  only a baseline for the later grow_to_fit calls to compare against - and
+         *  going through grow_to_fit here instead would count a growth event that
+         *  did not happen.
+         */
+        void sync_capacity_baseline(const ttn_type &A)
+        {
+            const auto s = buffer_type::summarise(A);
+            m_synced_maxcapacity = s.maxcapacity;
+            m_synced_buffer_maxcapacity = s.buffer_maxcapacity;
+            m_synced_max_operand = s.max_operand;
+        }
+
+        /*
+         *  The sizing basis a parameter_list resolves to: its own allocate_full
+         *  override if it declares one (every environment_params does), falling
+         *  back to default_full - the state's own policy - otherwise.  SFINAE'd
+         *  on the member's presence, same idiom as forward_grow_to_fit, because
+         *  empty_environment::parameter_list (the no-buffers stub) declares none.
+         */
+        template <typename P>
+        static auto resolve_sizing_full(const P &p, bool default_full, int) -> decltype(p.allocate_full.value_or(default_full))
+        {
+            return p.allocate_full.value_or(default_full);
+        }
+        template <typename P>
+        static bool resolve_sizing_full(const P &, bool default_full, long) { return default_full; }
+
         template <typename EnvInit, typename SubInit, typename UpdInit>
-        void initialise_impl(const ttn_type &A, size_type set_var_nthreads, size_type opsum_nthreads,
+        void initialise_impl(const ttn_type &A, size_type set_var_nthreads, size_type opsum_nthreads, bool sizing_full,
                              EnvInit &&env_init, SubInit &&sub_init, UpdInit &&upd_init)
         {
             try
@@ -446,11 +622,21 @@ namespace ttns
                 m_set_var_nthreads = set_var_nthreads;
                 m_opsum_nthreads = opsum_nthreads < 1 ? 1 : opsum_nthreads;
                 configure_set_parallel_orthogonality(A, set_var_nthreads);
+                // Pushed BEFORE any of the three engines build their buffers, so
+                // their very first sizing loop already sees the resolved basis.
+                // sop_environment / als_environment resolve their own m_sizing_full
+                // independently inside env_init, from their own parameter_list -
+                // this is the same answer whenever their allocate_full override
+                // agrees with (or is absent, and so defers to) the state's.
+                CALL_AND_HANDLE(forward_set_sizing_full(static_cast<subspace_type *>(this), sizing_full, 0), "Failed to set the subspace expansion engine's sizing basis.");
+                CALL_AND_HANDLE(forward_set_sizing_full(static_cast<update_type *>(this), sizing_full, 0), "Failed to set the update engine's sizing basis.");
                 CALL_AND_HANDLE(env_init(set_var_nthreads), "Failed to initialise environment object.");
                 CALL_AND_HANDLE(sub_init(), "Failed to initialise subspace expansion object.");
                 CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to configure subspace-expansion parallelism.");
                 CALL_AND_HANDLE(upd_init(), "Failed to initialise the update object.");
                 CALL_AND_HANDLE(configure_update_parallelism(), "Failed to configure update-engine parallelism.");
+                // every buffer above was just sized from A - record what from.
+                CALL_AND_HANDLE(sync_capacity_baseline(A), "Failed to record the capacity the sweeping algorithm's buffers were sized from.");
             }
             catch (const std::exception &ex)
             {
@@ -468,7 +654,7 @@ namespace ttns
             logging::trace(log_msg);
 #endif
             initialise_impl(
-                A, set_var_nthreads, 1,
+                A, set_var_nthreads, 1, A.allocate_full(),
                 [&](size_type sv_nt) { m_env.initialise(A, ham, m_ham, sv_nt); },
                 [&]() { subspace_type::initialise(A, ham); },
                 [&]() { update_type::initialise(A); });
@@ -482,7 +668,7 @@ namespace ttns
             logging::trace(log_msg);
 #endif
             initialise_impl(
-                A, set_var_nthreads, env.opsum_nthreads,
+                A, set_var_nthreads, env.opsum_nthreads, resolve_sizing_full(env, A.allocate_full(), 0),
                 [&](size_type sv_nt) { m_env.initialise(A, ham, m_ham, env, sv_nt); },
                 [&]() { subspace_type::initialise(A, ham, sub); },
                 [&]() { update_type::initialise(A, upd); });
@@ -495,10 +681,11 @@ namespace ttns
             static constexpr auto log_msg = join_v<class_info, info>;
             logging::trace(log_msg);
 #endif
-            // env.opsum_nthreads is read by value here, before env is forwarded
-            // (and potentially moved from) by the environment initialiser below.
+            // env.opsum_nthreads and its sizing basis are read by value here,
+            // before env is forwarded (and potentially moved from) by the
+            // environment initialiser below.
             initialise_impl(
-                A, set_var_nthreads, env.opsum_nthreads,
+                A, set_var_nthreads, env.opsum_nthreads, resolve_sizing_full(env, A.allocate_full(), 0),
                 [&](size_type sv_nt) { m_env.initialise(A, ham, m_ham, std::forward<environment_params>(env), sv_nt); },
                 [&]() { subspace_type::initialise(A, ham, sub); },
                 [&]() { update_type::initialise(A, upd); });
@@ -597,17 +784,54 @@ namespace ttns
                         m_prof_bond_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
 #endif
                     };
-                    auto subspace_down = [this](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng)
+                    /*
+                     *  GROW BEFORE THE NEXT CONTRACTION.
+                     *
+                     *  A subspace expansion is the ONLY thing in a sweep that makes
+                     *  a node's tensor bigger, and under lazy allocation it is the
+                     *  only thing that makes its physical capacity bigger.  Every
+                     *  buffer sized from that capacity therefore has to be grown
+                     *  here, between the expansion and the env_down / env_up
+                     *  contraction that immediately follows it in the sweep loop -
+                     *  which is what keeps E5's workspace invariant
+                     *  ASSERT(wsize <= temp2.capacity()) (mean_field_operator.hpp,
+                     *  five sites) true: the tensordots those contractions issue ask
+                     *  for wsize <= |X| + |Y| <= 2 * maxcapacity, and that is exactly
+                     *  what matrix_element_buffer::workspace_size reserves for temp2
+                     *  and res once grow_to_fit has run.
+                     *
+                     *  In-sweep growth is invisible to the generation counter by
+                     *  design (the sweep runs under a generation_pause_guard), so
+                     *  nothing else will notice it.  ANY new contraction inserted
+                     *  between an expansion and this call would break the invariant.
+                     */
+                    auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
                     {
-                        m_node_side = node_placement(_a1);
-                        side_scope _side(m_node_side);
-                        CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        bool _expanded = false;
+                        {
+                            m_node_side = node_placement(_a1);
+                            side_scope _side(m_node_side);
+                            CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        }
+                        if (_expanded)
+                        {
+                            CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");
+                        }
+                        return _expanded;
                     };
-                    auto subspace_up = [this](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng)
+                    auto subspace_up = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
                     {
-                        m_node_side = node_placement(_a1);
-                        side_scope _side(m_node_side);
-                        CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        bool _expanded = false;
+                        {
+                            m_node_side = node_placement(_a1);
+                            side_scope _side(m_node_side);
+                            CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        }
+                        if (_expanded)
+                        {
+                            CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");
+                        }
+                        return _expanded;
                     };
                     auto env_down = [this](env_type &_op, hnode &_a1, env_node_type &_h)
                     {
@@ -681,6 +905,13 @@ namespace ttns
             {
                 CALL_AND_HANDLE(m_env.initialise(A, op, m_ham, environment_params(m_opsum_nthreads), m_set_var_nthreads), "Failed to reinitialise environment after external modification of the ttn.");
                 CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to reconfigure subspace-expansion parallelism after reinitialising the environment.");
+                // The environment has just been rebuilt from A, but the update and
+                // subspace engines have not, and the state may have grown outside this
+                // engine entirely (a resize, a deserialisation, another algorithm's
+                // sweep).  This is the reconciliation point for all of them - and the
+                // one a freshly loaded engine, whose synced capacities are zero,
+                // always reaches.
+                CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers to fit the state.");
             }
 
             bool subspace_expanded = false;
@@ -722,17 +953,54 @@ namespace ttns
                 {
                     auto node_noop = [](hnode &, const environment_type &, env_node_type &, env_type &) {};
                     auto r_noop = [](bond_matrix_type &, const environment_type &, env_node_type &, env_type &) {};
-                    auto subspace_down = [this](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng)
+                    /*
+                     *  GROW BEFORE THE NEXT CONTRACTION.
+                     *
+                     *  A subspace expansion is the ONLY thing in a sweep that makes
+                     *  a node's tensor bigger, and under lazy allocation it is the
+                     *  only thing that makes its physical capacity bigger.  Every
+                     *  buffer sized from that capacity therefore has to be grown
+                     *  here, between the expansion and the env_down / env_up
+                     *  contraction that immediately follows it in the sweep loop -
+                     *  which is what keeps E5's workspace invariant
+                     *  ASSERT(wsize <= temp2.capacity()) (mean_field_operator.hpp,
+                     *  five sites) true: the tensordots those contractions issue ask
+                     *  for wsize <= |X| + |Y| <= 2 * maxcapacity, and that is exactly
+                     *  what matrix_element_buffer::workspace_size reserves for temp2
+                     *  and res once grow_to_fit has run.
+                     *
+                     *  In-sweep growth is invisible to the generation counter by
+                     *  design (the sweep runs under a generation_pause_guard), so
+                     *  nothing else will notice it.  ANY new contraction inserted
+                     *  between an expansion and this call would break the invariant.
+                     */
+                    auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
                     {
-                        m_node_side = node_placement(_a1);
-                        side_scope _side(m_node_side);
-                        CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        bool _expanded = false;
+                        {
+                            m_node_side = node_placement(_a1);
+                            side_scope _side(m_node_side);
+                            CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        }
+                        if (_expanded)
+                        {
+                            CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");
+                        }
+                        return _expanded;
                     };
-                    auto subspace_up = [this](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng)
+                    auto subspace_up = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
                     {
-                        m_node_side = node_placement(_a1);
-                        side_scope _side(m_node_side);
-                        CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        bool _expanded = false;
+                        {
+                            m_node_side = node_placement(_a1);
+                            side_scope _side(m_node_side);
+                            CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        }
+                        if (_expanded)
+                        {
+                            CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");
+                        }
+                        return _expanded;
                     };
                     auto env_down = [this](env_type &_op, hnode &_a1, env_node_type &_h)
                     {
@@ -784,6 +1052,14 @@ namespace ttns
                             attempt_expansion = false;
                         }
                     }
+                }
+
+                // The lambdas above already grew after every expansion they made;
+                // this is the belt and braces sweep-level reconciliation, and is a
+                // no-op whenever they did their job.
+                if (subspace_expanded)
+                {
+                    CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after the initial subspace expansion loop.");
                 }
             }
             A.force_mark_modified();
@@ -1380,6 +1656,17 @@ namespace ttns
 
         CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to configure subspace-expansion parallelism after deserialisation.");
         CALL_AND_HANDLE(configure_update_parallelism(), "Failed to configure update-engine parallelism after deserialisation.");
+
+        // The archive format is unchanged by the allocate_full feature: the
+        // environment archives the physical capacity its buffers were sized for,
+        // the state archives its own node capacities, and the two round trip
+        // independently.  What is NOT archived is the synchronisation between them
+        // (m_synced_maxcapacity / m_synced_buffer_maxcapacity, left at zero above),
+        // because the state this engine is resumed against may legitimately have
+        // grown while the engine was on disk.  The first prepare_environment after
+        // a load therefore always sees a generation mismatch - the generation
+        // counters are not archived either - and reconciles every buffer through
+        // grow_to_fit before anything contracts against them.
     }
 #endif
 

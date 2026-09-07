@@ -107,7 +107,7 @@ namespace ttns
             template <typename A1, typename A2>
             void apply_rank_3(const A1 &A, A2 &HA)
             {
-                CALL_AND_HANDLE(HA = linalg::contract(m_operator, 1, A, 1), "Failed to apply dense matrix operator to rank 3 tensor.");
+                CALL_AND_HANDLE(HA = linalg::contract_mode(m_operator, A), "Failed to apply dense matrix operator to rank 3 tensor.");
             }
 
         public:

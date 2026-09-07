@@ -45,10 +45,7 @@ namespace ttns
     {
         bool operator()(const std::pair<size_type, size_type> &lhs, const std::pair<size_type, size_type> &rhs) const
         {
-            if (lhs.second == rhs.second)
-            {
-                return lhs.first > rhs.first;
-            }
+            if (lhs.second == rhs.second){return lhs.first > rhs.first;}
             return lhs.second > rhs.second;
         }
     };
@@ -163,45 +160,39 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        ttn_base(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
+        ttn_base(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
         {
-            CALL_AND_HANDLE(construct_topology(topology, nset, collapse_bond_matrices), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
+            CALL_AND_HANDLE(construct_topology(topology, nset, collapse_bond_matrices, allocate_full), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
         template <typename INTEGER, typename Alloc>
-        ttn_base(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
+        ttn_base(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
         {
-            CALL_AND_HANDLE(construct_topology(topology, capacity, nset, collapse_bond_matrices), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
+            CALL_AND_HANDLE(construct_topology(topology, capacity, nset, collapse_bond_matrices, allocate_full), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
-        ttn_base(const std::string &_topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
+        ttn_base(const std::string &_topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
         {
             ntree<size_type> topology(_topology);
-            CALL_AND_HANDLE(construct_topology(topology, nset, collapse_bond_matrices), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
+            CALL_AND_HANDLE(construct_topology(topology, nset, collapse_bond_matrices, allocate_full), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
-        ttn_base(const std::string &_topology, const std::string &_capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
+        ttn_base(const std::string &_topology, const std::string &_capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
         {
             ntree<size_type> topology(_topology);
             ntree<size_type> capacity(_capacity);
-            CALL_AND_HANDLE(construct_topology(topology, capacity, nset, collapse_bond_matrices), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
+            CALL_AND_HANDLE(construct_topology(topology, capacity, nset, collapse_bond_matrices, allocate_full), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
     protected:
         template <typename U, typename BU>
-        static void assign_node(ttn_node_data<T, backend> &r, const ttn_node_data<U, BU> &i)
-        {
-            r = i;
-        }
+        static void assign_node(ttn_node_data<T, backend> &r, const ttn_node_data<U, BU> &i){r = i;}
 
         template <typename U, typename BU>
         static void assign_node(std::vector<ttn_node_data<T, backend>> &r, const std::vector<ttn_node_data<U, BU>> &i)
         {
             ASSERT(r.size() >= i.size(), "input does not fit into output.");
-            for (size_t ind = 0; ind < i.size(); ++ind)
-            {
-                r[ind] = i[ind];
-            }
+            for (size_t ind = 0; ind < i.size(); ++ind){r[ind] = i[ind];}
         }
 
         template <typename U, typename be>
@@ -212,22 +203,10 @@ namespace ttns
             {
                 bool all_fit = true;
                 // first check to see if the current structure can fit the assigned structure.  If it can then we don't have any problems
-                for (auto z : common::zip(m_nodes, other))
-                {
-                    if (!std::get<0>(z).can_fit_node(std::get<1>(z)()))
-                    {
-                        all_fit = false;
-                    }
-                }
+                for (auto z : common::zip(m_nodes, other)){if (!std::get<0>(z).can_fit_node(std::get<1>(z)())){all_fit = false;}}
 
-                for (auto z : common::zip(m_nodes, other))
-                {
-                    CALL_AND_HANDLE(assign_node(std::get<0>(z)(), std::get<1>(z)()), "Failed when assigning slice index.");
-                }
-                if (!all_fit)
-                {
-                    reset_orthogonality();
-                }
+                for (auto z : common::zip(m_nodes, other)){CALL_AND_HANDLE(assign_node(std::get<0>(z)(), std::get<1>(z)()), "Failed when assigning slice index.");}
+                if (!all_fit){reset_orthogonality();}
 
                 m_hrengine = other.m_hrengine;
                 m_rengine = other.m_rengine;
@@ -286,14 +265,9 @@ namespace ttns
         size_type generation() const noexcept { return m_generation; }
         void mark_modified()
         {
-            if (m_track_generation)
-            {
-                ++m_generation;
-            }
+            if (m_track_generation){++m_generation;}
         }
-
         void force_mark_modified() { ++m_generation; }
-
         void pause_generation_tracking() { m_track_generation = false; }
         void resume_generation_tracking() { m_track_generation = true; }
 
@@ -312,34 +286,34 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        void resize(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
+        void resize(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true)
         {
             CALL_AND_HANDLE(clear(), "Failed to resize ttn object.  Failed to clear currently allocated data.");
             m_purification = purification;
             m_ttndo = ttndo;
-            CALL_AND_HANDLE(construct_topology(topology, nset, collapse_bond_matrices), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
+            CALL_AND_HANDLE(construct_topology(topology, nset, collapse_bond_matrices, allocate_full), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
         template <typename INTEGER, typename Alloc>
-        void resize(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
+        void resize(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true)
         {
             CALL_AND_HANDLE(clear(), "Failed to resize ttn object.  Failed to clear currently allocated data.");
             m_purification = purification;
             m_ttndo = ttndo;
-            CALL_AND_HANDLE(construct_topology(topology, capacity, nset, collapse_bond_matrices), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
+            CALL_AND_HANDLE(construct_topology(topology, capacity, nset, collapse_bond_matrices, allocate_full), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
-        void resize(const std::string &_topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
+        void resize(const std::string &_topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true)
         {
             ntree<size_type> topology(_topology);
-            CALL_AND_HANDLE(resize(topology, nset, collapse_bond_matrices, purification, ttndo), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
+            CALL_AND_HANDLE(resize(topology, nset, collapse_bond_matrices, purification, ttndo, allocate_full), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
-        void resize(const std::string &_topology, const std::string &_capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
+        void resize(const std::string &_topology, const std::string &_capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true)
         {
             ntree<size_type> topology(_topology);
             ntree<size_type> capacity(_capacity);
-            CALL_AND_HANDLE(resize(topology, capacity, nset, collapse_bond_matrices, purification, ttndo), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
+            CALL_AND_HANDLE(resize(topology, capacity, nset, collapse_bond_matrices, purification, ttndo, allocate_full), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
         std::mt19937 &rng() { return m_hrengine.rng(); }
@@ -365,10 +339,7 @@ namespace ttns
 #endif
             try
             {
-                if (!m_orthog.is_initialised())
-                {
-                    m_orthog.init(*this);
-                }
+                if (!m_orthog.is_initialised()){m_orthog.init(*this);}
 
                 for (auto &n : reverse(m_nodes))
                 {
@@ -396,10 +367,7 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("initialising ttn with zero entries.");
 #endif
-            for (auto &ch : reverse(m_nodes))
-            {
-                ch.zero();
-            }
+            for (auto &ch : reverse(m_nodes)){ch.zero();}
             m_has_orthogonality_centre = false;
             mark_modified();
         }
@@ -417,19 +385,13 @@ namespace ttns
                 ASSERT(set_index < this->nset(), "Cannot set ttnbase to specified state.  Set index out of bounds.");
                 ASSERT(si.size() == this->nmodes(), "Cannot set ttnbase to specified state.  The state does not have the required numbers of modes.");
 
-                for (size_type i = 0; i < this->nmodes(); ++i)
-                {
-                    ASSERT(static_cast<size_type>(si[i]) < m_dim_sizes[i], "Cannot set state, state index out of bounds.");
-                }
+                for (size_type i = 0; i < this->nmodes(); ++i){ASSERT(static_cast<size_type>(si[i]) < m_dim_sizes[i], "Cannot set state, state index out of bounds.");}
 
                 // now zero the state
                 this->zero();
                 this->initialise_logical_tensors_product_state(set_index, randomise_internal);
 
-                for (size_type i = 0; i < this->nmodes(); ++i)
-                {
-                    CALL_AND_HANDLE(m_nodes[m_leaf_indices[i]].set_leaf_node_state(set_index, si[i], m_rengine, random_unoccupied_initialisation), "Failed to set state.");
-                }
+                for (size_type i = 0; i < this->nmodes(); ++i){CALL_AND_HANDLE(m_nodes[m_leaf_indices[i]].set_leaf_node_state(set_index, si[i], m_rengine, random_unoccupied_initialisation), "Failed to set state.");}
             }
             // otherwise we need to do a strided set the correct degrees of freedom and ensure that when we trace over the ancilla we receive the state we aimed
             // to set
@@ -438,19 +400,13 @@ namespace ttns
                 ASSERT(set_index < this->nset(), "Cannot set ttnbase to specified state.  Set index out of bounds.");
                 ASSERT(si.size() == this->nmodes(), "Cannot set ttnbase to specified state.  The state does not have the required numbers of modes.");
 
-                for (size_type i = 0; i < this->nmodes(); ++i)
-                {
-                    ASSERT(static_cast<size_type>(si[i]) < m_dim_sizes_lhd[i], "Cannot set state, state index out of bounds.");
-                }
+                for (size_type i = 0; i < this->nmodes(); ++i){ASSERT(static_cast<size_type>(si[i]) < m_dim_sizes_lhd[i], "Cannot set state, state index out of bounds.");}
 
                 // now zero the state
                 this->zero();
                 this->initialise_logical_tensors_product_state(set_index, randomise_internal);
 
-                for (size_type i = 0; i < this->nmodes(); ++i)
-                {
-                    CALL_AND_HANDLE(m_nodes[m_leaf_indices[i]].set_leaf_node_state(set_index, si[i] * (m_dim_sizes_lhd[i]), m_rengine, random_unoccupied_initialisation), "Failed to set state.");
-                }
+                for (size_type i = 0; i < this->nmodes(); ++i){CALL_AND_HANDLE(m_nodes[m_leaf_indices[i]].set_leaf_node_state(set_index, si[i] * (m_dim_sizes_lhd[i]), m_rengine, random_unoccupied_initialisation), "Failed to set state.");}
             }
 
             // now enforce that the orthogonality centre is at the root
@@ -466,20 +422,14 @@ namespace ttns
             ASSERT(set_index < this->nset(), "Cannot set ttnbase to specified state.  Set index out of bounds.");
             ASSERT(ps.size() == this->nmodes(), "Cannot set ttn to specified state.  The state does not have the required numbers of modes.");
 
-            for (size_type i = 0; i < this->nmodes(); ++i)
-            {
-                ASSERT(ps[i].size() == m_dim_sizes[i], "Cannot set state as product state the product array is the wrong size.");
-            }
+            for (size_type i = 0; i < this->nmodes(); ++i){ASSERT(ps[i].size() == m_dim_sizes[i], "Cannot set state as product state the product array is the wrong size.");}
 
             // now zero the state
             this->zero();
             this->initialise_logical_tensors_product_state(set_index, randomise_internal);
 
             m_has_orthogonality_centre = false;
-            for (size_type i = 0; i < this->nmodes(); ++i)
-            {
-                m_nodes[m_leaf_indices[i]].set_leaf_node_vector(set_index, ps[i], m_rengine);
-            }
+            for (size_type i = 0; i < this->nmodes(); ++i){m_nodes[m_leaf_indices[i]].set_leaf_node_vector(set_index, ps[i], m_rengine);}
             this->orthogonalise();
         }
 
@@ -493,10 +443,7 @@ namespace ttns
             ASSERT(relval.size() == this->nmodes(), "Cannot set ttn to specified state.  The state does not have the required numbers of modes.");
             state.resize(this->nmodes());
 
-            for (size_type i = 0; i < this->nmodes(); ++i)
-            {
-                ASSERT(relval[i].size() == m_dim_sizes[i], "Cannot set state as product state the product array is the wrong size.");
-            }
+            for (size_type i = 0; i < this->nmodes(); ++i){ASSERT(relval[i].size() == m_dim_sizes[i], "Cannot set state as product state the product array is the wrong size.");}
 
             // now zero the state
             this->zero();
@@ -524,10 +471,7 @@ namespace ttns
             this->zero();
             this->initialise_logical_tensors_product_state(set_index, randomise_internal);
 
-            for (size_type i = 0; i < this->nmodes(); ++i)
-            {
-                CALL_AND_HANDLE(m_nodes[m_leaf_indices[i]].set_leaf_purification(set_index, m_rengine), "Failed to set state.");
-            }
+            for (size_type i = 0; i < this->nmodes(); ++i){CALL_AND_HANDLE(m_nodes[m_leaf_indices[i]].set_leaf_purification(set_index, m_rengine), "Failed to set state.");}
 
             // now enforce that the orthogonality centre is at the root
             this->force_set_orthogonality_centre(0);
@@ -541,20 +485,12 @@ namespace ttns
 #endif
             for (auto &c : m_nodes)
             {
-                if (c.is_leaf())
-                {
-                }
+                if (c.is_leaf()){}
                 // if its an interior node fill it with the identity matrix
                 else
                 {
-                    if (!randomise_internal)
-                    {
-                        CALL_AND_HANDLE(c.set_node_identity(set_index), "Failed to set interior nodes to identity.");
-                    }
-                    else
-                    {
-                        CALL_AND_HANDLE(c.set_interior_identity_random(set_index, m_rengine), "Failed to set interior nodes to identity.");
-                    }
+                    if (!randomise_internal){CALL_AND_HANDLE(c.set_node_identity(set_index), "Failed to set interior nodes to identity.");}
+                    else{CALL_AND_HANDLE(c.set_interior_identity_random(set_index, m_rengine), "Failed to set interior nodes to identity.");}
                 }
             }
         }
@@ -619,58 +555,72 @@ namespace ttns
 
         size_type nelems() const
         {
-            if (m_dim_sizes.size() == 0)
-            {
-                return 0;
-            }
+            if (m_dim_sizes.size() == 0){return 0;}
             size_type nelems = 1;
-            for (size_type i = 0; i < m_dim_sizes.size(); ++i)
-            {
-                nelems *= m_dim_sizes[i];
-            }
+            for (size_type i = 0; i < m_dim_sizes.size(); ++i){nelems *= m_dim_sizes[i];}
             return nelems * m_nset;
         }
 
-        bool is_orthogonalised() const
-        {
-            return m_has_orthogonality_centre;
-        }
+        bool is_orthogonalised() const{return m_has_orthogonality_centre;}
 
         bool is_orthogonalised_at_root() const { return m_has_orthogonality_centre && m_orthogonality_centre == 0; }
 
         bool has_orthogonality_centre() const { return m_has_orthogonality_centre; }
 
-        void setup_orthogonality()
-        {
-            if (!m_orthog.is_initialised())
-            {
-                m_orthog.init(*this);
-            }
-        }
+        void setup_orthogonality(){if (!m_orthog.is_initialised()){m_orthog.init(*this);}}
 
         void bond_dimensions(hrank_info &binfo) const
         {
             for (const auto &a : m_nodes)
             {
-                if (!a.is_root())
-                {
-                    a.get_hrank(binfo[std::make_pair(a.id(), a.parent().id())]);
-                }
+                if (!a.is_root()){a.get_hrank(binfo[std::make_pair(a.id(), a.parent().id())]);}
             }
+        }
+
+        // Whether we allocate all nodes at capacity at start
+        bool allocate_full() const
+        {
+            for (const auto &a : m_nodes){if (!a.allocate_full()){return false;}}
+            return true;
+        }
+
+        // How quickly we grow buffers on reallocations
+        double growth_factor() const
+        {
+            if (m_nodes.size() == 0){return capacity_policy{}.growth_factor;}
+            return m_nodes[0].growth_factor();
+        }
+
+        void set_growth_factor(double f)
+        {
+            ASSERT(f >= 1.0, "Failed to set the growth factor of a ttn object.  The growth factor must be at least 1.");
+            for (auto &a : m_nodes){a.set_growth_factor(f);}
+        }
+
+        // The total number of elements allocated
+        size_type total_capacity() const
+        {
+            size_type res = 0;
+            for (const auto &a : m_nodes){res += a.total_capacity();}
+            return res;
+        }
+
+        size_type total_max_capacity() const
+        {
+            size_type res = 0;
+            for (const auto &a : m_nodes){res += a.total_max_capacity();}
+            return res;
         }
 
         void bond_capacities(hrank_info &binfo) const
         {
             for (const auto &a : m_nodes)
             {
-                if (!a.is_root())
-                {
-                    a.get_max_hrank(binfo[std::make_pair(a.id(), a.parent().id())]);
-                }
+                if (!a.is_root()){a.get_max_hrank(binfo[std::make_pair(a.id(), a.parent().id())]);}
             }
         }
 
-        // depth-first search for the first unfrozen node reachable from (including) `id`
+        // depth-first search for the first unfrozen node
         bool find_unfrozen_node(size_type id, size_type &result) const
         {
             if (!m_nodes[id].is_frozen())
@@ -680,10 +630,7 @@ namespace ttns
             }
             for (size_type i = 0; i < m_nodes[id].size(); ++i)
             {
-                if (find_unfrozen_node(m_nodes[id][i].id(), result))
-                {
-                    return true;
-                }
+                if (find_unfrozen_node(m_nodes[id][i].id(), result)){return true;}
             }
             return false;
         }
@@ -693,10 +640,7 @@ namespace ttns
         size_type compute_highest_unfrozen_node_id() const
         {
             size_type result = 0;
-            if (!find_unfrozen_node(0, result))
-            {
-                return 0;
-            }
+            if (!find_unfrozen_node(0, result)){return 0;}
             return result;
         }
 
@@ -730,16 +674,12 @@ namespace ttns
 
         void shift_orthogonality_centre(size_t bond_index, real_type tol = real_type(0), size_type nchi = 0)
         {
-
             try
             {
 #ifdef TRACE_LOG
                 logging::trace(std::string("shifting orthogonality centre of tree along bond: " ) + std::to_string(bond_index) + std::string( " of the current orthogonality centre: ") + std::to_string(m_orthogonality_centre));
 #endif
-                if (!m_orthog.is_initialised())
-                {
-                    m_orthog.init(*this);
-                }
+                if (!m_orthog.is_initialised()){m_orthog.init(*this);}
 
                 ASSERT(this->has_orthogonality_centre(), "The orthogonality centre must be specified in order to allow for it to be shifted.");
 
@@ -760,10 +700,7 @@ namespace ttns
                         // if we are shifting the node up then we set that the current node is orthogonalised
                         m_orthogonality_centre = m_nodes[m_orthogonality_centre].parent_pointer()->id();
                     }
-                    else
-                    {
-                        --bond_index;
-                    }
+                    else{--bond_index;}
                 }
                 if (!bond_shifted)
                 {
@@ -788,15 +725,9 @@ namespace ttns
 #endif
                 ASSERT(index < m_nodes.size(), "Failed to set orthogonality centre. Index out of bounds.");
 
-                if (!m_orthog.is_initialised())
-                {
-                    m_orthog.init(*this);
-                }
+                if (!m_orthog.is_initialised()){m_orthog.init(*this);}
 
-                if (!this->has_orthogonality_centre())
-                {
-                    CALL_AND_HANDLE(this->_orthogonalise(), "Failed to orthogonalise non-orthogonal TTN object.");
-                }
+                if (!this->has_orthogonality_centre()){CALL_AND_HANDLE(this->_orthogonalise(), "Failed to orthogonalise non-orthogonal TTN object.");}
                 CALL_AND_HANDLE(this->_set_orthogonality_centre(index, tol, nchi), "Failed to handle TTN with orthogonality centre.  Failed to shift node to index.");
             }
             catch (const std::exception &ex)
@@ -824,22 +755,9 @@ namespace ttns
 #endif
             try
             {
-                if (!m_orthog.is_initialised())
-                {
-                    m_orthog.init(*this);
-                }
-
-                if (this->has_orthogonality_centre() && !force)
-                {
-                    // the valid resting place is the frozen boundary (root, while nothing has
-                    // frozen yet) - never a frozen node itself, even if that happens to be root.
-                    CALL_AND_HANDLE(this->_set_orthogonality_centre(this->highest_unfrozen_node_id()), "Failed to handle TTN with orthogonality centre.  Failed to shift node to the frozen boundary.");
-                }
-                else
-                {
-                    // here we need to perform the leaf to root decomposition.
-                    CALL_AND_HANDLE(this->_orthogonalise(), "Failed to orthogonalise non-orthogonal TTN object.");
-                }
+                if (!m_orthog.is_initialised()){m_orthog.init(*this);}
+                if (this->has_orthogonality_centre() && !force){CALL_AND_HANDLE(this->_set_orthogonality_centre(this->highest_unfrozen_node_id()), "Failed to handle TTN with orthogonality centre.  Failed to shift node to the frozen boundary.");}
+                else{CALL_AND_HANDLE(this->_orthogonalise(), "Failed to orthogonalise non-orthogonal TTN object.");}
             }
             catch (const std::exception &ex)
             {
@@ -855,14 +773,8 @@ namespace ttns
 #endif
             try
             {
-                if (!m_orthog.is_initialised())
-                {
-                    m_orthog.init(*this);
-                }
-                if (!m_euler_tour_initialised)
-                {
-                    sweeping::traversal_path::initialise_euler_tour(*this, m_euler_tour);
-                }
+                if (!m_orthog.is_initialised()){m_orthog.init(*this);}
+                if (!m_euler_tour_initialised){ sweeping::traversal_path::initialise_euler_tour(*this, m_euler_tour);}
 
                 m_maximum_bond_entropy = 0.0;  
 
@@ -871,10 +783,7 @@ namespace ttns
                 {
                     m_euler_tour.visit(id);
                     // skip frozen nodes unless explicitly asked to include them
-                    if (!include_frozen && m_nodes[id].is_frozen())
-                    {
-                        continue;
-                    }
+                    if (!include_frozen && m_nodes[id].is_frozen()){continue;}
                     CALL_AND_HANDLE(this->set_orthogonality_centre(id, tol, nchi), "Failed to shift orthogonality centre while truncating.");
                 }
                 m_euler_tour.reset_visits();
@@ -905,11 +814,7 @@ namespace ttns
 #endif
             try
             {
-                if (!this->has_orthogonality_centre())
-                {
-                    // first ensure orthogonalisation of the ttn object
-                    CALL_AND_HANDLE(this->orthogonalise(), "Failed to orthogonalise ttn object.");
-                }
+                if (!this->has_orthogonality_centre()){CALL_AND_HANDLE(this->orthogonalise(), "Failed to orthogonalise ttn object.");}
 
                 // now that we have normalised the ttn object we can normalise it by simply acting with the root node
                 real_type norm = m_nodes[m_orthogonality_centre].norm();
@@ -936,10 +841,7 @@ namespace ttns
 #endif
             try
             {
-                for (auto &a : m_nodes)
-                {
-                    CALL_AND_RETHROW(a.conj());
-                }
+                for (auto &a : m_nodes){CALL_AND_RETHROW(a.conj());}
                 mark_modified();
             }
             catch (const std::exception &ex)
@@ -957,14 +859,8 @@ namespace ttns
             real_type norm = 0;
             try
             {
-                if (this->has_orthogonality_centre())
-                {
-                    norm = m_nodes[m_orthogonality_centre].norm();
-                }
-                else
-                {
-                    RAISE_EXCEPTION("Norm has not yet been implemented for non-orthogonalised TTNs.");
-                }
+                if (this->has_orthogonality_centre()){norm = m_nodes[m_orthogonality_centre].norm();}
+                else{RAISE_EXCEPTION("Norm has not yet been implemented for non-orthogonalised TTNs.");}
             }
             catch (const std::exception &ex)
             {
@@ -982,14 +878,8 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("performing inplace scalar multiplication of ttn."); 
 #endif
-            if (this->has_orthogonality_centre())
-            {
-                m_nodes[m_orthogonality_centre] *= u;
-            }
-            else
-            {
-                m_nodes[0] *= u;
-            }
+            if (this->has_orthogonality_centre()){m_nodes[m_orthogonality_centre] *= u;}
+            else{m_nodes[0] *= u;}
             mark_modified();
             return *this;
         }
@@ -1000,14 +890,8 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("performing inplace scalar division of ttn."); 
 #endif
-            if (this->has_orthogonality_centre())
-            {
-                m_nodes[m_orthogonality_centre] /= u;
-            }
-            else
-            {
-                m_nodes[0]().as_matrix() /= u;
-            }
+            if (this->has_orthogonality_centre()){m_nodes[m_orthogonality_centre] /= u;}
+            else{m_nodes[0]().as_matrix() /= u;}
             mark_modified();
             return *this;
         }
@@ -1040,46 +924,31 @@ namespace ttns
         {
             ASSERT(lid < m_nleaves, "Invalid leaf index.");
             size_type index = m_leaf_indices[lid];
-            if (m_has_orthogonality_centre && m_orthogonality_centre != index)
-            {
-                m_has_orthogonality_centre = false;
-            }
+            if (m_has_orthogonality_centre && m_orthogonality_centre != index){m_has_orthogonality_centre = false;}
             mark_modified();
             return m_nodes[index]();
         }
 
         node_reference operator[](size_type i)
         {
-            if (m_has_orthogonality_centre)
-            {
-                m_has_orthogonality_centre = (i == m_orthogonality_centre);
-            }
+            if (m_has_orthogonality_centre){m_has_orthogonality_centre = (i == m_orthogonality_centre);}
             mark_modified();
             return m_nodes[i];
         }
 
-        const_node_reference operator[](size_type i) const
-        {
-            return m_nodes[i];
-        }
+        const_node_reference operator[](size_type i) const{return m_nodes[i];}
 
         const ttn_node_data<T, backend> &node_slice(size_type i, size_type set) const
         {
             ASSERT(i < m_nodes.size() && set < m_nset, "Failed to access node data indices out of bounds.");
-            if (m_has_orthogonality_centre)
-            {
-                m_has_orthogonality_centre = (i == m_orthogonality_centre);
-            }
+            if (m_has_orthogonality_centre){m_has_orthogonality_centre = (i == m_orthogonality_centre);}
             return m_nodes[i](set);
         }
 
         ttn_node_data<T, backend> &node_slice(size_type i, size_type set)
         {
             ASSERT(i < m_nodes.size() && set < m_nset, "Failed to access node data indices out of bounds.");
-            if (m_has_orthogonality_centre)
-            {
-                m_has_orthogonality_centre = (i == m_orthogonality_centre);
-            }
+            if (m_has_orthogonality_centre){m_has_orthogonality_centre = (i == m_orthogonality_centre);}
             mark_modified();
             return m_nodes[i](set);
         }
@@ -1113,11 +982,7 @@ namespace ttns
             logging::trace(std::string("constructing traversal path from leaf index: ") + std::to_string(li)+std::string(" to leaf index: ") + std::to_string(lj));
 #endif
             // for the trivial case of the same leaf node the root is the current node and the path is empty
-            if (li == lj)
-            {
-                return li;
-            }
-
+            if (li == lj){return li;}
             CALL_AND_HANDLE(return this->path(m_leaf_indices[li], m_leaf_indices[lj], path), "Failed to determine path connecting two leaf nodes.");
         }
 
@@ -1150,37 +1015,22 @@ namespace ttns
                         ++counter;
                         root_ind.push_back((*it));
                     }
-                    else
-                    {
-                        continue_iter = false;
-                    }
+                    else{continue_iter = false;}
                 }
-                if (!continue_iter && jt != index_j.begin())
-                {
-                    --jt;
-                }
+                if (!continue_iter && jt != index_j.begin()){--jt;}
 
                 size_type ncommon = counter;
                 size_type n_to_remove = index_i.size() - ncommon;
                 root = this->id_at(root_ind);
 
                 // move back to the index of the first common node
-                for (size_type i = 0; i < n_to_remove; ++i)
-                {
-                    path.push_back(0);
-                }
+                for (size_type i = 0; i < n_to_remove; ++i){path.push_back(0);}
 
                 // if(ncommon != index_j.size()){--jt;}
                 for (; jt != index_j.end(); ++jt)
                 {
-                    if (jt == index_j.begin())
-                    {
-                        path.push_back((*jt));
-                    }
-                    else
-                    {
-                        path.push_back((*jt) + 1);
-                    }
+                    if (jt == index_j.begin()){path.push_back((*jt));}
+                    else{path.push_back((*jt) + 1);}
                 }
             }
             return root;
@@ -1207,20 +1057,12 @@ namespace ttns
 
         void ancestor_indexing_leaf(const std::vector<size_type> &linds, ancestor_index &inds) const
         {
-            // for each leaf in the list of leaves
-            for (size_type li : linds)
-            {
-                CALL_AND_RETHROW(ancestor_indexing_leaf(li, inds));
-            }
+            for (size_type li : linds){CALL_AND_RETHROW(ancestor_indexing_leaf(li, inds));}
         }
 
         void ancestor_indexing(const std::vector<size_type> &linds, ancestor_index &inds) const
         {
-            // for each leaf in the list of leaves
-            for (size_type li : linds)
-            {
-                CALL_AND_RETHROW(ancestor_indexing(li, inds));
-            }
+            for (size_type li : linds){CALL_AND_RETHROW(ancestor_indexing(li, inds));}
         }
         
         void initialise_euler_tour()
@@ -1241,12 +1083,8 @@ namespace ttns
                 for (auto &a : reverse(m_nodes))
                 {
                     m_orthog.resize_data(a);
-
                     // never decompose a frozen node 
-                    if (!a.is_root() && !a.is_frozen() && !a.parent().is_frozen())
-                    {
-                        CALL_AND_HANDLE(a.shift_orthogonality_up(m_orthog), "Failed to shift orthogonality up.");
-                    }
+                    if (!a.is_root() && !a.is_frozen() && !a.parent().is_frozen()){CALL_AND_HANDLE(a.shift_orthogonality_up(m_orthog), "Failed to shift orthogonality up.");}
                 }
                 // the true centre after this leaf-to-root pass is wherever the highest unfrozen node is, so we set the orthogonality centre to that node
                 this->force_set_orthogonality_centre(this->highest_unfrozen_node_id());
@@ -1271,18 +1109,12 @@ namespace ttns
 #endif
             try
             {
-                if (m_orthogonality_centre == index)
-                {
-                    return;
-                }
+                if (m_orthogonality_centre == index){return;}
 
                 std::list<size_type> traversal_path;
                 this->path(m_orthogonality_centre, index, traversal_path);
 
-                for (const size_type &i : traversal_path)
-                {
-                    CALL_AND_HANDLE(this->shift_orthogonality_centre(i, tol, nchi), "Failed when shifting orthogonality centre.");
-                }
+                for (const size_type &i : traversal_path){CALL_AND_HANDLE(this->shift_orthogonality_centre(i, tol, nchi), "Failed when shifting orthogonality centre.");}
 
                 ASSERT(m_orthogonality_centre == index, "Error: shifting completed but orthogonality centre found in an incorrect location");
             }
@@ -1337,19 +1169,19 @@ namespace ttns
 
     protected:
         template <typename INTEGER, typename Alloc>
-        void construct_topology(const ntree<INTEGER, Alloc> &_tree, bool collapse_bond_matrices = true)
+        void construct_topology(const ntree<INTEGER, Alloc> &_tree, bool collapse_bond_matrices = true, bool allocate_full = true)
         {
-            CALL_AND_RETHROW(construct_topology(_tree, _tree, collapse_bond_matrices));
+            CALL_AND_RETHROW(construct_topology(_tree, _tree, size_type(1), collapse_bond_matrices, allocate_full));
         }
 
         template <typename INTEGER, typename Alloc>
-        void construct_topology(const ntree<INTEGER, Alloc> &_tree, size_type nset = 1, bool collapse_bond_matrices = true)
+        void construct_topology(const ntree<INTEGER, Alloc> &_tree, size_type nset = 1, bool collapse_bond_matrices = true, bool allocate_full = true)
         {
-            CALL_AND_RETHROW(construct_topology(_tree, _tree, nset, collapse_bond_matrices));
+            CALL_AND_RETHROW(construct_topology(_tree, _tree, nset, collapse_bond_matrices, allocate_full));
         }
 
         template <typename INTEGER, typename Alloc>
-        void construct_topology(const ntree<INTEGER, Alloc> &__tree, const ntree<INTEGER, Alloc> &_capacity, size_type nset = 1, bool collapse_bond_matrices = true)
+        void construct_topology(const ntree<INTEGER, Alloc> &__tree, const ntree<INTEGER, Alloc> &_capacity, size_type nset = 1, bool collapse_bond_matrices = true, bool allocate_full = true)
         {
             logging::trace("constructing ttn from topology tree.");
 
@@ -1418,15 +1250,9 @@ namespace ttns
                             this_it->set_leaf_index(leaf_counter);
                             m_leaf_indices[leaf_counter] = count;
                         }
-                        else
-                        {
-                            this_it->set_leaf_index(m_nleaves);
-                        }
+                        else{this_it->set_leaf_index(m_nleaves);}
                     }
-                    else
-                    {
-                        this_it->set_leaf_index(m_nleaves);
-                    }
+                    else{this_it->set_leaf_index(m_nleaves);}
 
                     // now we determine the number of children of tree_iter that are not leaves
                     // if the node has a child which is a leaf that must be its only child
@@ -1436,20 +1262,11 @@ namespace ttns
 
                     for (auto child_it = tree_iter->begin(); child_it != tree_iter->end(); ++child_it)
                     {
-                        if (!child_it->is_leaf())
-                        {
-                            ++nchildren;
-                        }
-                        else
-                        {
-                            ++_nleaves;
-                        }
+                        if (!child_it->is_leaf()){++nchildren;}
+                        else{++_nleaves;}
                     }
 
-                    if (nchildren == 0)
-                    {
-                        ASSERT(_nleaves == 1, "If this is an exterior node we can only handle a single leaf.");
-                    }
+                    if (nchildren == 0){ASSERT(_nleaves == 1, "If this is an exterior node we can only handle a single leaf.");}
                     else
                     {
                         ASSERT(nchildren > 1, "Cannot handle a pure bond matrix in the ttn.");
@@ -1460,14 +1277,8 @@ namespace ttns
                     size_type capacity_nleaves = 0;
                     for (auto child_it = capacity_iter->begin(); child_it != capacity_iter->end(); ++child_it)
                     {
-                        if (!child_it->is_leaf())
-                        {
-                            ++ncapacity_children;
-                        }
-                        else
-                        {
-                            ++capacity_nleaves;
-                        }
+                        if (!child_it->is_leaf()){++ncapacity_children;}
+                        else{++capacity_nleaves;}
                     }
                     ASSERT(ncapacity_children == nchildren && capacity_nleaves == _nleaves, "The capacity and topology trees do not have the same structure.");
 
@@ -1476,7 +1287,7 @@ namespace ttns
                     this_it->m_id = count;
                     this_it->m_level = tree_iter->level();
 
-                    CALL_AND_HANDLE(this_it->setup_data_from_topology_node(*tree_iter, *capacity_iter, nchildren + _nleaves, nset, m_purification), "Failed to set up data from topology.");
+                    CALL_AND_HANDLE(this_it->setup_data_from_topology_node(*tree_iter, *capacity_iter, nchildren + _nleaves, nset, m_purification, allocate_full), "Failed to set up data from topology.");
 
                     // now we set up the children pointers
                     size_type index3 = 1;
@@ -1501,10 +1312,7 @@ namespace ttns
                     m_dim_sizes[leaf_counter] = tree_iter->value();
 
                     // if this is a purification then we need to double the local hilbert space dimension
-                    if (m_purification)
-                    {
-                        m_dim_sizes[leaf_counter] *= tree_iter->value();
-                    }
+                    if (m_purification){m_dim_sizes[leaf_counter] *= tree_iter->value();}
                     ++leaf_counter;
                 }
             }
@@ -1520,14 +1328,8 @@ namespace ttns
         // recompute the subtree Hilbert-space dimensions 
         void refresh_true_dims_and_frozen_state()
         {
-            for (auto &n : reverse(m_nodes))
-            {
-                n.compute_true_dim();
-            }
-            for (auto &n : m_nodes)
-            {
-                n.compute_complement_true_dim();
-            }
+            for (auto &n : reverse(m_nodes)){n.compute_true_dim();}
+            for (auto &n : m_nodes){n.compute_complement_true_dim();}
             refresh_frozen_state();
 
             m_highest_active_node = compute_highest_unfrozen_node_id();
@@ -1536,14 +1338,8 @@ namespace ttns
         // set a node to be frozen
         void refresh_frozen_state()
         {
-            for (auto &n : reverse(m_nodes))
-            {
-                n.update_frozen_state();
-            }
-            for (auto &n : m_nodes)
-            {
-                n.update_frozen_state();
-            }
+            for (auto &n : reverse(m_nodes)){n.update_frozen_state();}
+            for (auto &n : m_nodes){n.update_frozen_state();}
         }
     };
 

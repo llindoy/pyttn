@@ -110,7 +110,6 @@ namespace ttns
             }
         };
 
-        // resize traits for the httensor node data object
         template <typename T, typename U, typename backend1, typename backend2>
         struct reallocate_traits<multiset_node_data<T, backend1>, multiset_node_data<U, backend2>>
         {
@@ -124,12 +123,11 @@ namespace ttns
                 CALL_AND_RETHROW(o.reallocate(i.size()));
                 for (size_t ind = 0; ind < i.size(); ++ind)
                 {
-                    CALL_AND_RETHROW(o[ind].reallocate(i[ind].hrank(), i[ind].dims()));
+                    CALL_AND_RETHROW(o[ind].reallocate_like(i[ind]));
                 }
             }
         };
 
-        // reallocate traits for the httensor node data object
         template <typename T, typename U, typename backend1, typename backend2>
         struct reallocate_traits<multiset_node_data<T, backend1>, ttn_node_data<U, backend2>>
         {
@@ -143,7 +141,7 @@ namespace ttns
             inline void operator()(hdata<T, backend1> &o, const hdata2<U, backend2> &i)
             {
                 CALL_AND_RETHROW(o.reallocate(1));
-                CALL_AND_RETHROW(o[0].reallocate(i.hrank(), i.dims()));
+                CALL_AND_RETHROW(o[0].reallocate_like(i));
             }
         };
 

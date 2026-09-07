@@ -19,6 +19,31 @@
 
 namespace linalg
 {
+    // How a dense singular value decomposition engine is asked to factorise a
+    // tall matrix (unit G-svd).  Only the cuda engine distinguishes the modes;
+    // the blas engine (LAPACK gesvd, which already preprocesses a tall matrix
+    // with a QR) computes the full SVD whatever it is handed and callers must
+    // treat its singular values as valid.
+    //
+    //   gesvd    - the bidiagonalisation of the whole matrix (cusolverDn gesvd),
+    //              the pre G-svd behaviour and the PYTTN_NO_QR_FIRST=1 fallback.
+    //   qr_first - Householder QR, SVD of the small R, U = Q U_R.  Same outputs
+    //              as gesvd (U, S, V^H), at round off.
+    //   qr_only  - QR alone: U <- Q, the V^H slot <- R (so that the product the
+    //              callers push downstream, S V^H, is R with S formally the
+    //              identity) and S <- a norm preserving placeholder.  The engine
+    //              REPORTS whether it honoured the request (a matrix below the
+    //              aspect threshold, or one whose left factor would not be an
+    //              isometry, is silently given the qr_first treatment instead),
+    //              and a caller may only use this mode where it can prove that
+    //              nothing downstream reads the singular values.
+    enum class svd_mode
+    {
+        gesvd = 0,
+        qr_first = 1,
+        qr_only = 2
+    };
+
 
     enum svd_result_ordering
     {

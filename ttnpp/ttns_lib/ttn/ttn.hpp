@@ -127,15 +127,9 @@ namespace ttns
             this->m_euler_tour_initialised = other.obj().euler_tour_initialised();
         }
 
-        // template <typename U>
-        // ttn(const tree<sttn_node_data>& sTTN) : base_type();
-        //{
-        //     CALL_AND_HANDLE(this->operator=(sTTN), "Failed to construct ttn object from sparse ttn node information.");
-        // }
-
         template <typename INTEGER, typename Alloc>
-        ttn(const ntree<INTEGER, Alloc> &topology, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
-        try : base_type(topology, 1, collapse_bond_matrices, purification, ttndo) {}
+        ttn(const ntree<INTEGER, Alloc> &topology, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true)
+        try : base_type(topology, 1, collapse_bond_matrices, purification, ttndo, allocate_full) {}
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
@@ -143,24 +137,24 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        ttn(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
-        try : base_type(topology, capacity, 1, collapse_bond_matrices, purification, ttndo) {}
+        ttn(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true)
+        try : base_type(topology, capacity, 1, collapse_bond_matrices, purification, ttndo, allocate_full) {}
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
             RAISE_EXCEPTION("Failed to construct TTN object.");
         }
 
-        ttn(const std::string &_topology, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
-        try : base_type(_topology, 1, collapse_bond_matrices, purification, ttndo) {}
+        ttn(const std::string &_topology, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true)
+        try : base_type(_topology, 1, collapse_bond_matrices, purification, ttndo, allocate_full) {}
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
             RAISE_EXCEPTION("Failed to construct TTN object.");
         }
 
-        ttn(const std::string &_topology, const std::string &_capacity, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false)
-        try : base_type(_topology, _capacity, 1, collapse_bond_matrices, purification, ttndo) {}
+        ttn(const std::string &_topology, const std::string &_capacity, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true)
+        try : base_type(_topology, _capacity, 1, collapse_bond_matrices, purification, ttndo, allocate_full) {}
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
@@ -511,7 +505,11 @@ namespace ttns
             {
                 // now we apply the operator to the state
                 linalg::matrix<T, backend> temp = m_nodes[index]().as_matrix();
-                op.apply(temp, m_nodes[index]().as_matrix());
+                // as_matrix() hands back a rank 2 view, so the view overload of apply is the one
+                // that matches.  It dispatches to exactly the same templated kernel as the
+                // matrix overload used to.
+                auto tempview = temp.reinterpret_shape(temp.shape(0), temp.shape(1));
+                op.apply(tempview, m_nodes[index]().as_matrix());
                 this->mark_modified();
             }
             catch (const std::exception &ex)
@@ -531,7 +529,8 @@ namespace ttns
             {
                 // now we apply the operator to the state
                 linalg::matrix<T, backend> temp = m_nodes[index]().as_matrix();
-                op->apply(temp, m_nodes[index]().as_matrix());
+                auto tempview = temp.reinterpret_shape(temp.shape(0), temp.shape(1));
+                op->apply(tempview, m_nodes[index]().as_matrix());
                 this->mark_modified();
             }
             catch (const std::exception &ex)
@@ -685,7 +684,7 @@ namespace ttns
                         CALL_AND_HANDLE(m_nodes[curr]().resize(m_nodes[curr]().hrank()*chi, dims), "Failed to resize node object");
                     }
                     ASSERT(active_tensor.size() == m_nodes[curr]().as_matrix().size(), "Invalid size for active tensor object.");
-                    CALL_AND_HANDLE(m_nodes[curr]().as_matrix().set_buffer(active_tensor.buffer(), active_tensor.size()), "Failed to set current tensor buffer");
+                    CALL_AND_HANDLE(m_nodes[curr]().set_buffer(active_tensor.buffer(), active_tensor.size()), "Failed to set current tensor buffer");
                     
                     prev = curr;
                     if(zipup)

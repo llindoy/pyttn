@@ -71,6 +71,20 @@ namespace linalg
                     // so we will use the parameters we would use for the requested matrix matrix product.   In case 1 this must be performed using a batched gemm
                     // call and we need to be a bit more careful.
 
+                    // m_Asize and m_Bsize size the buffers m_Abuffer and m_Bbuffer point
+                    // at - which is what applicative() conjugates into the workspace when an
+                    // operand carries op_c - and only case 2 below leaves the two arguments
+                    // in that order.  Cases 0 and 1 put the rank 2 operand in m_Abuffer and
+                    // the rank 3 one in m_Bbuffer, so they swap the sizes back.  Leaving
+                    // them as set here paired each size with the WRONG buffer in those two
+                    // cases: an op_c operator was conjugated over the rank 3 tensor's
+                    // element count (an out of bounds read, or a partial conjugation when
+                    // the tensor is the smaller of the two) and an op_c tensor over the
+                    // operator's, silently leaving the tail of the tensor unconjugated.  No
+                    // call site in ttns_lib conjugates either operand of a contract_mode, so
+                    // this was only ever reachable through the library's own overloads;
+                    // tests/pyttn/linalg/test_degenerate_gemm.py covers all five operand
+                    // forms, both backends and all three modes of the rank 3 tensor.
                     m_Asize = A.size();
                     m_Bsize = B.size();
                     switch (Aind)
@@ -79,6 +93,9 @@ namespace linalg
                     {
                         // in this case we have to evaluate R = op(B^T) A (with possible conjugations of B and A)
                         m_batched = false;
+                        // the rank 2 operand is m_Abuffer here, the rank 3 one m_Bbuffer
+                        m_Asize = B.size();
+                        m_Bsize = A.size();
                         m_opA = ((Bind == 0) ? (conjB ? backend_type::op_h : backend_type::op_t) : (conjB ? backend_type::op_c : backend_type::op_n));
                         m_opB = conjA ? backend_type::op_c : backend_type::op_n;
 
@@ -100,6 +117,9 @@ namespace linalg
                     {
                         // set up the batch parameters
                         m_batched = true;
+                        // the rank 2 operand is m_Abuffer here, the rank 3 one m_Bbuffer
+                        m_Asize = B.size();
+                        m_Bsize = A.size();
                         m_t = A.shape(0);
                         m_strideB = A.shape(1) * A.shape(2);
 
@@ -307,10 +327,15 @@ namespace linalg
                 CALL_AND_HANDLE(applicative(res, 1.0, coeff_scale), "Failed to add the result of tensor_contraction_1_mt to input tensor.");
             }
 
+            // Note the asymmetry with addition_applicative above: a subtraction is beta = +1
+            // with the prefactor negated, not beta = -1.  res -= expr must leave the
+            // destination holding res - expr, and the backends form coeff*op(A)op(B) +
+            // beta*res, so beta is what multiplies the destination and it is the prefactor
+            // that has to carry the minus sign.  Passing beta = -1 evaluates expr - res.
             template <typename T3>
             void subtraction_applicative(T3 &res, value_type coeff_scale = 1.0)
             {
-                CALL_AND_HANDLE(applicative(res, -1.0, coeff_scale), "Failed to subtract the result of tensor_contraction_1_mt to input tensor.");
+                CALL_AND_HANDLE(applicative(res, value_type(1.0), value_type(-1.0) * coeff_scale), "Failed to subtract the result of tensor_contraction_1_mt to input tensor.");
             }
 
         protected:

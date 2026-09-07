@@ -34,19 +34,34 @@ representation per field.  So:
   cases, one per set - see ``set_weights()``).
 - ``"max_bond"``: plain ints (already exact; no hex encoding needed).
 
-The file also carries a ``"_meta"`` entry recording the GPU model the data
-was captured on: cuBLAS/cuSOLVER pick different kernels (and so different
-rounding) per GPU model, so a golden file is only meaningful on the model that
-produced it, and the comparison refuses to run against one from another.
+The file also carries a ``"_meta"`` entry recording the hardware the data was
+captured on - the GPU model, the CPU model and the hostname.  The GPU stamp is
+a hard requirement of the cuda comparison: cuBLAS/cuSOLVER pick different
+kernels (and so different rounding) per GPU model, so a cuda golden file is
+only meaningful on the model that produced it, and the comparison refuses to
+run against one from another.  The CPU stamp is informational: single-threaded
+blas runs of these cases are bit-reproducible on a given machine, so a cpu
+golden is expected to travel between machines, and the cpu comparison warns on
+a mismatch rather than failing.  It warns rather than staying silent because
+that expectation is not guaranteed - an ISA-dispatching BLAS (MKL, OpenBLAS)
+picks different kernels for AVX2 vs. AVX-512 hosts - so a cpu mismatch on a
+different CPU model is worth seeing labelled as such.  See
+``test_heterogeneous_golden.py``.
 
-Run with ``python heterogeneous_golden.py --backend cuda --out <path>.json`` to
-write a golden file.  Comparison lives in ``test_heterogeneous_golden.py``.
+Both backends are captured:
+
+- ``python heterogeneous_golden.py --backend cuda --out <path>/heterogeneous_golden_cuda.json``
+- ``python heterogeneous_golden.py --backend blas --out <path>/heterogeneous_golden_cpu.json``
+
+so that blas-only work has the same bisect point as cuda work.  Comparison for
+both lives in ``test_heterogeneous_golden.py``.
 """
 
 import os
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
+import platform
 import socket
 import subprocess
 import sys
@@ -526,16 +541,62 @@ def _case_ms_ttn_dmrg(backend):
 def _case_ms_ttn_tdvp_adaptive(backend):
     """Subspace-expansion adaptive multiset TDVP, on a balanced (degree-2)
     tree rather than an MPS chain, for topology diversity within the
-    multiset cases too."""
-    nset, nbose = 3, 4
+    multiset cases too.
+
+    The case is deliberately built so that its spawn decisions are nowhere
+    near round-off.
+
+    It used to start the recorded run from the exact product state
+    ``_ms_deterministic_state`` builds, at g = 0.5 and nbose = 4.  A product
+    state has no two-site residual at all, so the first expansion decision
+    compared a residual singular value that was numerically zero against the
+    threshold, and the second compared one that was barely above it: a
+    threshold sweep put the deciding singular value at ~1.8e-8, only about
+    2x the then-threshold of 1e-8, and the discrete decision flipped once in
+    a full pytest run (cuda golden [3,4,4,...] vs a live [3,3,4,...], job
+    441004).  Lowering the threshold to 1e-9 bought one decade and hid the
+    symptom; it did not make the decision robust, and the case stayed a
+    detector for any perturbation at the last few bits - including the
+    genuine multiset environment defect that this redesign was written
+    alongside.
+
+    What it does now:
+
+    * ``nwarm`` steps of a plain, FIXED bond dimension tdvp before anything is
+      recorded.  No expansion decision is taken during that phase, so it is
+      deterministic, and it leaves a state that actually fills the chi0
+      manifold - the residual the recorded run then measures is a genuine
+      truncation error, not zero.
+    * a stronger model (g = 2.0, nbose = 6, dt = 0.2) so that the residual is
+      large and the state genuinely wants a bigger bond than chi0.
+
+    The margin is measured, not assumed.  Sweeping ``spawning_threshold`` over
+    eleven decades (1e-3 ... 1e-13), on both backends, the whole 12-step
+    ``max_bond`` trajectory is invariant and identical on cuda and blas over
+    1e-6 ... 1e-13 - an eight-decade band.  The chosen 1e-8 therefore sits 100x
+    below the smallest surviving singular value (which lies between 1e-6 and
+    1e-5, where the trajectory last changes) and five decades above anything
+    that could newly survive.  The same run is bit-identical for each of the
+    six device-memory-pool dirtying seeds of
+    ``test_cuda_multiset_allocation_independence.py``."""
+    nset, nbose = 3, 6
     chi0, chi = 2, 16
+    nwarm = 8
     nstep = 12
-    dt = 0.1
-    modes, H = _holstein_ring(nset, nbose)
+    dt = 0.2
+    modes, H = _holstein_ring(nset, nbose, g=2.0)
     topo = ntreeBuilder.mlmctdh_tree([nbose] * nset, 2, chi0)
     capacity = ntreeBuilder.mlmctdh_tree([nbose] * nset, 2, chi)
     A = _ms_deterministic_state(nset, nbose, topo, backend, capacity=capacity)
     op = ms_sop_operator(H, A, modes)
+
+    warm = tdvp(A, op, krylov_dim=10)
+    warm.dt = dt
+    warm.coefficient = -1.0j
+    _device_only(warm)
+    for _ in range(nwarm):
+        warm.step(A, op)
+
     sweep = tdvp(A, op, expansion="subspace", krylov_dim=10, subspace_krylov_dim=6, subspace_neigs=4)
     sweep.spawning_threshold = 1e-8
     sweep.minimum_unoccupied = 0
@@ -609,9 +670,31 @@ _CASES = {
     "ms_ttn_set_freezing": _case_ms_ttn_set_freezing,
 }
 
+#: Cases that cannot be captured on the blas backend, mapped to the reason.
+#: Empty today - every case above is written against the backend-agnostic
+#: constructors and runs on either backend - but kept as an explicit table so
+#: that a future cuda-only case is *recorded* as skipped (the reason is written
+#: into the cpu golden's ``_meta["skipped"]``, and the cpu comparison skips it
+#: with that reason) rather than silently vanishing from the cpu suite.
+_CUDA_ONLY: dict = {}
+
+
+def cases_for_backend(backend: str) -> dict:
+    """The subset of ``_CASES`` that can run on ``backend``.
+
+    :param backend: The computational backend the cases would be run on.
+    :type backend: str
+    :returns: ``{case_name: case_callable}``; identical to ``_CASES`` on cuda,
+        and with the ``_CUDA_ONLY`` entries removed on blas.
+    :rtype: dict
+    """
+    if _pyttn_backend(backend) == "cuda":
+        return dict(_CASES)
+    return {name: fn for name, fn in _CASES.items() if name not in _CUDA_ONLY}
+
 
 def run_cases(backend: str) -> dict:
-    """Run every golden-data case on ``backend`` ("cpu"/"blas" or "cuda").
+    """Run every golden-data case applicable to ``backend`` ("cpu"/"blas" or "cuda").
 
     :param backend: The computational backend to run every case on.
     :type backend: str
@@ -619,7 +702,7 @@ def run_cases(backend: str) -> dict:
         JSON-serialisable (see the module docstring for the encoding).
     :rtype: dict
     """
-    return {name: fn(backend) for name, fn in _CASES.items()}
+    return {name: fn(backend) for name, fn in cases_for_backend(backend).items()}
 
 
 def gpu_name() -> str:
@@ -639,13 +722,35 @@ def gpu_name() -> str:
     return names[0] if names else "unknown"
 
 
+def cpu_name() -> str:
+    """The model name of the CPU this process is running on, or ``"unknown"``.
+
+    Prefers the ``model name`` line of ``/proc/cpuinfo``, which is a real model
+    string on Linux; ``platform.processor()`` is only a fallback because it
+    reports the bare architecture (``"x86_64"``) on most Linux distributions.
+
+    :returns: A CPU model string, or ``"unknown"`` if none could be determined.
+    :rtype: str
+    """
+    try:
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor() or "unknown"
+
+
 def metadata() -> dict:
     """The provenance record stored under the ``"_meta"`` key of a golden file.
 
-    :returns: ``{"gpu": ..., "hostname": ...}``
+    :returns: ``{"gpu": ..., "cpu": ..., "hostname": ...}``.  The ``"gpu"``
+        entry is checked strictly by the cuda comparison; ``"cpu"`` is
+        informational (see the module docstring).
     :rtype: dict
     """
-    return {"gpu": gpu_name(), "hostname": socket.gethostname()}
+    return {"gpu": gpu_name(), "cpu": cpu_name(), "hostname": socket.gethostname()}
 
 
 def _main() -> None:
@@ -659,8 +764,18 @@ def _main() -> None:
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
 
-    results = {"_meta": metadata()}
-    for name, fn in _CASES.items():
+    cases = cases_for_backend(args.backend)
+    meta = metadata()
+    skipped = {name: reason for name, reason in _CUDA_ONLY.items() if name not in cases}
+    if skipped:
+        # recorded, not silently dropped: the comparison reads this back so a
+        # case missing from the golden file is reported with its reason
+        meta["skipped"] = skipped
+        for name, reason in sorted(skipped.items()):
+            print(f"{name}: SKIPPED ({reason})", file=sys.stderr)
+
+    results = {"_meta": meta}
+    for name, fn in cases.items():
         t0 = time.time()
         results[name] = fn(args.backend)
         print(f"{name}: {time.time() - t0:.2f}s", file=sys.stderr)

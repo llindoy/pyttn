@@ -63,8 +63,6 @@ namespace
         }
     }
 
-    // One set of bindings per exposed cuda tensor type.  Each of them resolves
-    // the tensor's own device buffer, which is what the registry is keyed on.
     template <typename ttype>
     void bind_for(py::module &m)
     {
@@ -105,19 +103,7 @@ namespace
             :rtype: bool
             )mydelim");
     }
-    /*
-     * Thin verification hooks over backend_algebra<cuda_backend>.
-     *
-     * Several of its entry points have no python level caller - a rank 3 tensor
-     * permutation never reaches batched_transpose, no expression produces a
-     * transpose with beta != 0, and nothing calls trace at all - which is
-     * exactly why defects in them survived.  These wrappers drive those entry
-     * points directly on tensors the caller owns, so that a test can pin the
-     * regime against a numpy oracle AND compare the two sides of the
-     * heterogeneous dispatch (by putting a residency preference on an operand
-     * before calling).  They add no capability of their own: each is a single
-     * forwarding call.
-     */
+
     template <typename T>
     void bind_hooks(py::module &m, const std::string &suffix)
     {
@@ -147,12 +133,7 @@ namespace
             { CALL_AND_RETHROW(alg::batched_transpose(conj, in.shape(1), in.shape(2), dv(alpha), in.buffer(), dv(beta), out.buffer(), in.shape(0))); },
             py::arg("input"), py::arg("output"), py::arg("conj") = false, py::arg("alpha") = T(1), py::arg("beta") = T(0));
 
-        // dest = src between two cuda tensors, i.e. the same backend copy that
-        // memory::transfer<cuda_backend, cuda_backend> performs.  Exposed
-        // because that copy is the one operation whose PLACEMENT the rest of
-        // the library depends on but whose result does not: a test cannot
-        // observe it through a value, only through the residency it leaves
-        // behind.
+
         m.def(
             ("linalg_assign_tensor" + suffix).c_str(), [](const mat &src, mat &dest)
             { CALL_AND_HANDLE(dest = src, "Failed to assign one cuda matrix to another."); },
@@ -213,24 +194,11 @@ namespace
     }
 } // namespace
 
-/*
- * Minimal python surface for the residency registry.
- *
- * These exist so that the heterogeneous dispatch can be steered and observed
- * from a test: a preference on one operand is what makes an operation run on
- * the host, and the transfer counters are what say whether it did.  They are
- * bound on the cuda submodule itself rather than on cuda.linalg because they
- * are a property of the backend, not of any one tensor type.
- */
 void initialise_residency_cuda(py::module &m)
 {
     using complex_type = std::complex<pyttn_real_type>;
     using linalg::cuda_backend;
 
-    // PYTTN_RESIDENCY_SEGV=1 installs a fatal-signal handler that prints the
-    // registry's symbolised backtrace.  There is no gdb on the GPU nodes and
-    // systemd swallows the core, so without it a crash inside a sweep reports
-    // nothing at all.
     static_cast<void>(linalg::residency::detail::install_fatal_handler_if_asked());
 
     bind_for<linalg::tensor<pyttn_real_type, 1, cuda_backend>>(m);
@@ -354,5 +322,66 @@ void initialise_residency_cuda(py::module &m)
         { return linalg::residency::registry::size(); }, R"mydelim(
         :returns: The number of device allocations the registry is currently tracking.
         :rtype: int
+        )mydelim");
+
+    m.def(
+        "plan_cache_stats", []()
+        {
+            auto s = linalg::cuda_backend::environment().plan_cache_statistics();
+            std::map<std::string, std::uint64_t> r;
+            r["hits"] = s.hits;
+            r["misses"] = s.misses;
+            r["evictions"] = s.evictions;
+            r["size"] = s.size;
+            r["bytes_workspace_limit"] = s.bytes_workspace_limit;
+            return r; },
+        R"mydelim(
+        :returns: The cumulative counters of the cuTENSOR plan cache, as a dict with the
+            keys "hits", "misses", "evictions", "size" (live cached plans) and
+            "bytes_workspace_limit" (the workspaceSizeLimit new plans are currently built
+            under).
+        :rtype: dict
+        )mydelim");
+
+    m.def(
+        "reset_plan_cache_stats", []()
+        { linalg::cuda_backend::environment().reset_plan_cache_statistics(); }, R"mydelim(
+        Zero the plan cache's hit/miss/eviction counters, leaving the cached plans
+        themselves alone.
+        )mydelim");
+
+    m.def(
+        "set_plan_cache_capacity", [](std::size_t entries)
+        { linalg::cuda_backend::environment().set_plan_cache_capacity(entries); },
+        py::arg("entries"), R"mydelim(
+        Set the plan cache's LRU capacity, evicting the least recently used plans if it
+        now holds more than requested.
+
+        :param entries: The maximum number of distinct plans to keep cached.  Clamped to
+            at least 1.  The process default is 4096.
+        :type entries: int
+        )mydelim");
+
+    m.def(
+        "set_plan_workspace_limit", [](std::size_t bytes)
+        { linalg::cuda_backend::environment().set_plan_workspace_limit(bytes); },
+        py::arg("bytes"), R"mydelim(
+        Set the workspaceSizeLimit that subsequently built plans are created under.
+
+        This limit is part of the plan cache key, so raising or lowering it does not hand
+        back plans built under the old limit: existing entries stay cached and reachable,
+        and the new limit only takes effect for shapes not already resident in the cache.
+
+        :param bytes: The workspace limit, in bytes.  0 (the process default) reproduces
+            the historical behaviour, under which the permutation path hard coded 0.
+        :type bytes: int
+        )mydelim");
+
+    m.def(
+        "clear_plan_cache", []()
+        { linalg::cuda_backend::environment().clear_plans(); }, R"mydelim(
+        Destroy every cached cuTENSOR plan, and the descriptors each one owns.  Does not
+        touch the hit/miss/eviction counters - see :func:`reset_plan_cache_stats` for
+        those.
         )mydelim");
 }

@@ -16,6 +16,8 @@
 #define PYTTN_TTNS_LIB_CORE_MULTISET_SOP_ENV_NODE_HPP_
 
 #include <common/exception_handling.hpp>
+#include <array>
+
 #include <linalg/linalg.hpp>
 
 #include "sop_env_node.hpp"
@@ -53,7 +55,17 @@ namespace ttns
                 {
                     size_t col = h[row][ci].col();
                     CALL_AND_RETHROW(m_data[row][ci].resize(h[row][ci].nterms()));
-                    CALL_AND_RETHROW(m_data[row][ci].reallocate_matrices(a(row).hrank(true) * a(col).hrank(true)));
+                    /*
+                     * Policy aware initial reserve, exactly as in
+                     * sop_env_node_data::initialise but per (row, col) block:
+                     * hrank_reserve() is the slice's max_hrank when that slice is
+                     * fully allocated - bit-identical to the hrank(true) product
+                     * this always used - and its currently occupied rank when it is
+                     * lazily allocated.  The ceiling stays the logical maximum, so
+                     * the geometric growth in resize_matrices cannot overshoot it.
+                     */
+                    CALL_AND_RETHROW(m_data[row][ci].set_reserve_ceiling(a(row).hrank(true) * a(col).hrank(true)));
+                    CALL_AND_RETHROW(m_data[row][ci].reallocate_matrices(a(row).hrank_reserve() * a(col).hrank_reserve()));
                     CALL_AND_RETHROW(m_data[row][ci].resize_matrices(a(row).hrank(), a(col).hrank()));
                     if (row != col)
                     {
@@ -180,6 +192,13 @@ namespace ttns
 
         ms_sop_env_slice parent() const { return ms_sop_env_slice(m_obj.parent(), m_i, m_c); }
         ms_sop_env_slice operator[](size_t i) const { return ms_sop_env_slice(m_obj[i], m_i, m_c); }
+
+        // See sop_env_node_data::dense_range.
+        template <typename cinftype>
+        static std::array<size_t, 2> dense_range(const cinftype &h) { return {{size_t(0), size_t(h.dense_width())}}; }
+
+        template <typename cinftype>
+        static std::array<size_t, 2> sparse_range(const cinftype &h) { return {{size_t(h.dense_width()), size_t(h.nterms())}}; }
 
         size_t size() const { return m_obj.size(); }
         bool is_root() const { return m_obj.is_root(); }

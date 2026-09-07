@@ -79,6 +79,12 @@ namespace ttns
                 ASSERT(A.size() >= 3 && (A.size() - 1) % 2 == 0, "Invalid ttndo topology - expected a root with two identically-sized branches.");
                 m_subtree_size = (A.size() - 1) / 2;
 
+                // See matrix_element::resize_to_fit: a lazily allocated state has no
+                // logical-maximum-sized capacity to reserve against, so use_capacity only means
+                // anything (and only gets honoured) when the state is fully allocated - A plays
+                // the role of both bra and ket here, so there is only one state to check.
+                use_capacity = use_capacity && A.allocate_full();
+
                 if (!has_same_structure(A, m_matel))
                 {
                     m_matel.clear();
@@ -105,7 +111,7 @@ namespace ttns
                         CALL_AND_HANDLE(m_matel[ind]().reallocate_matrices(ncap), "Failed to reallocate mel tensors.");
                     }
                     auto melsize = m_matel[ind]().matrix_size();
-                    if (melsize[0] < A[ind].maxhrank() && melsize[1] < A[ind].maxhrank())
+                    if (melsize[0] < A[ind].maxhrank() || melsize[1] < A[ind].maxhrank())
                     {
                         CALL_AND_HANDLE(m_matel[ind]().resize_matrices(A[ind].maxhrank(), A[ind].maxhrank()), "Failed to reallocate mel tensors.");
                     }

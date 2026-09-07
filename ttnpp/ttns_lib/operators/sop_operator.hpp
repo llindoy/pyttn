@@ -18,6 +18,7 @@
 #include <linalg/linalg.hpp>
 #include <common/zip.hpp>
 
+#include <array>
 #include <memory>
 #include <list>
 #include <vector>
@@ -28,6 +29,8 @@
 #include <linalg/linalg.hpp>
 #include "../sop/system_information.hpp"
 #include "site_operators/site_operator.hpp"
+#include "sparse_section.hpp"
+#include "dense_section.hpp"
 #include "../sop/SOP.hpp"
 #include "../sop/autoSOP.hpp"
 #include "../sop/coeff_type.hpp"
@@ -50,30 +53,46 @@ namespace ttns
         template <typename Y, typename V>
         friend class operator_container;
 
+    public:
+        using sparse_type = sparse_section<T>;
+        using dense_type = dense_section<T, backend>;
+
+        /**
+         * A node's terms are split into two sections held side by side.
+         *
+         * The public index space is the CONCATENATION of the two, dense first:
+         * index i < dense.width() names a dense output index, and anything
+         * beyond it names sparse.term(i - dense.width()).  Every accessor below
+         * that takes a term index speaks that concatenated space.
+         */
     protected:
         struct payload
         {
-            std::vector<operator_contraction_info<T>> terms;
-
-            // Dense section 
-            linalg::matrix<T, backend> dense;
-            std::vector<size_t> dense_child_dims;
-
-            // (possibly time-dependent) coefficient expressions 
-            std::vector<literal::coeff<T>> dense_raw;
-            bool dense_time_dependent = false;
-            size_t dense_mf_width = 0;
+            sparse_section<T> sparse;
+            dense_section<T, backend> dense;
 
 #ifdef CEREAL_LIBRARY_FOUND
             template <typename archive>
             void serialize(archive &ar)
             {
-                CALL_AND_HANDLE(ar(cereal::make_nvp("terms", terms)), "Failed to serialise operator node payload.  Error when serialising the terms.");
-                CALL_AND_HANDLE(ar(cereal::make_nvp("dense", dense)), "Failed to serialise operator node payload.  Error when serialising the dense section.");
-                CALL_AND_HANDLE(ar(cereal::make_nvp("dense_child_dims", dense_child_dims)), "Failed to serialise operator node payload.  Error when serialising the dense section's child dims.");
-                CALL_AND_HANDLE(ar(cereal::make_nvp("dense_mf_width", dense_mf_width)), "Failed to serialise operator node payload.  Error when serialising the dense section's mean field width.");
-                CALL_AND_HANDLE(ar(cereal::make_nvp("dense_raw", dense_raw)), "Failed to serialise operator node payload.  Error when serialising the dense section's raw coefficients.");
-                CALL_AND_HANDLE(ar(cereal::make_nvp("dense_time_dependent", dense_time_dependent)), "Failed to serialise operator node payload.  Error when serialising whether the dense section is time dependent.");
+                /*
+                 * The two sections emit their fields FLAT into this archive,
+                 * under their historical names and in their historical order
+                 * ("terms", then "dense", "dense_child_dims", "dense_mf_width",
+                 * "dense_raw", "dense_time_dependent"), so splitting the payload
+                 * into section objects leaves the archive byte compatible with
+                 * everything written before the split.
+                 *
+                 * sparse's pattern index (G1) is derived state, not archived:
+                 * rebuild it here once the term list has actually been read
+                 * back, rather than leaving it stale/empty on a loaded object.
+                 */
+                CALL_AND_RETHROW(sparse.serialize_fields(ar));
+                CALL_AND_RETHROW(dense.serialize_fields(ar));
+                if (archive::is_loading::value)
+                {
+                    CALL_AND_RETHROW(sparse.build_pattern_index());
+                }
             }
 #endif
         };
@@ -120,68 +139,22 @@ namespace ttns
         bool payload_time_dependent() const
         {
             const payload &p = rp();
-            if (p.dense_time_dependent)
-            {
-                return true;
-            }
-            for (const auto &t : p.terms)
-            {
-                if (t.is_time_dependent())
-                {
-                    return true;
-                }
-            }
-            return false;
+            return p.dense.is_time_dependent() || p.sparse.is_time_dependent();
         }
 
         void set_contraction_info(const std::vector<operator_contraction_info<T>> &o)
         {
-            auto &p = wp();
-            p.terms.clear();
-            p.terms.resize(o.size());
-            for (size_t i = 0; i < o.size(); ++i)
-            {
-                p.terms[i] = o[i];
-            }
+            CALL_AND_RETHROW(wp().sparse.set_terms(o));
         }
 
         void set_dense(const linalg::matrix<T, backend> &dense, const std::vector<size_t> &child_dense_dims)
         {
-            size_t expected_rows = 1;
-            for (auto d : child_dense_dims)
-            {
-                expected_rows *= d;
-            }
-            ASSERT(dense.shape(0) == expected_rows, "Failed to set dense section.  Row dimension is not the product of child_dense_dims.");
-            auto &p = wp();
-            p.dense = dense;
-            p.dense_child_dims = child_dense_dims;
-            p.dense_raw.clear();
-            p.dense_time_dependent = false;
+            CALL_AND_RETHROW(wp().dense.set(dense, child_dense_dims));
         }
 
         void set_dense(const std::vector<literal::coeff<T>> &raw, const std::vector<size_t> &child_dense_dims, size_t dense_width)
         {
-            size_t expected_rows = 1;
-            for (auto d : child_dense_dims)
-            {
-                expected_rows *= d;
-            }
-            ASSERT(raw.size() == expected_rows * dense_width, "Failed to set dense section.  Raw coefficient array size does not match prod(child_dense_dims) * dense_width.");
-            auto &p = wp();
-            p.dense_raw = raw;
-            p.dense_child_dims = child_dense_dims;
-            p.dense.resize(expected_rows, dense_width);
-            p.dense_time_dependent = false;
-            for (const auto &c : p.dense_raw)
-            {
-                if (c.is_time_dependent())
-                {
-                    p.dense_time_dependent = true;
-                    break;
-                }
-            }
-            update_dense_coefficients(p, real_type(0.0), true);
+            CALL_AND_RETHROW(wp().dense.set(raw, child_dense_dims, dense_width));
         }
 
         void clear_dense()
@@ -190,16 +163,11 @@ namespace ttns
             {
                 return;
             }
-            auto &p = wp();
-            p.dense.clear();
-            p.dense_child_dims.clear();
-            p.dense_raw.clear();
-            p.dense_time_dependent = false;
-            p.dense_mf_width = 0;
+            CALL_AND_RETHROW(wp().dense.clear());
         }
 
 
-        void set_dense_mf_width(size_t w) { wp().dense_mf_width = w; }
+        void set_dense_mf_width(size_t w) { wp().dense.set_mf_width(w); }
 
         ~sttn_node_data() {}
 
@@ -227,102 +195,58 @@ namespace ttns
                 return;
             }
             auto &p = wp();
-            for (size_t i = 0; i < p.terms.size(); ++i)
+            CALL_AND_RETHROW(p.sparse.update_coefficients(t, force_update));
+            if (p.dense.is_time_dependent() || force_update)
             {
-                p.terms[i].update_coefficients(t, force_update);
-            }
-            if (p.dense_time_dependent || force_update)
-            {
-                update_dense_coefficients(p, t, force_update);
+                CALL_AND_RETHROW(p.dense.update_coefficients(t, force_update));
             }
         }
 
-        bool is_dense_time_dependent() const { return rp().dense_time_dependent; }
-
-    protected:
-        static void update_dense_coefficients(payload &p, real_type t, bool force_update)
-        {
-            if (p.dense_raw.empty())
-            {
-                return;
-            }
-            size_t nrows = p.dense.shape(0);
-            size_t ncols = p.dense.shape(1);
-
-            if constexpr (std::is_same<backend, linalg::blas_backend>::value)
-            {
-                for (size_t row = 0; row < nrows; ++row)
-                {
-                    for (size_t col = 0; col < ncols; ++col)
-                    {
-                        size_t idx = row * ncols + col;
-                        if (p.dense_raw[idx].is_time_dependent() || force_update)
-                        {
-                            p.dense(row, col) = p.dense_raw[idx](t);
-                        }
-                    }
-                }
-            }
-            else
-            {
-                // The coefficients are host objects and the target is device-resident, and a
-                // device tensor exposes no non-const element accessor - so evaluate the whole
-                // block on the host and cross-assign it in one transfer.  A partial update is
-                // not expressible here, so every entry is evaluated regardless of
-                // force_update; the block is small (dense_width columns) and this only runs
-                // when the node actually carries time-dependent coefficients.
-                linalg::matrix<T, linalg::blas_backend> staging(nrows, ncols);
-                for (size_t row = 0; row < nrows; ++row)
-                {
-                    for (size_t col = 0; col < ncols; ++col)
-                    {
-                        staging(row, col) = p.dense_raw[row * ncols + col](t);
-                    }
-                }
-                p.dense = staging;
-            }
-        }
+        bool is_dense_time_dependent() const { return rp().dense.is_time_dependent(); }
 
     public:
-        size_t dense_width() const
-        {
-            const payload &p = rp();
-            return p.dense.size() == 0 ? 0 : p.dense.shape(1);
-        }
+        // Direct access to the two sections.
+        const sparse_section<T> &sparse() const { return rp().sparse; }
+        sparse_section<T> &sparse() { return wp().sparse; }
+
+        const dense_section<T, backend> &dense() const { return rp().dense; }
+        dense_section<T, backend> &dense() { return wp().dense; }
+
+        // Half open index ranges of the two sections within the concatenated index space.
+        std::array<size_t, 2> dense_range() const { return {{size_t(0), dense_width()}}; }
+        std::array<size_t, 2> sparse_range() const { return {{dense_width(), nterms()}}; }
+
+        size_t dense_width() const { return rp().dense.width(); }
 
         bool is_dense_index(size_t i) const { return i < dense_width(); }
 
-        const linalg::matrix<T, backend> &dense_tensor() const { return rp().dense; }
-        linalg::matrix<T, backend> &dense_tensor() { return wp().dense; }
+        const linalg::matrix<T, backend> &dense_tensor() const { return rp().dense.coefficients(); }
+        linalg::matrix<T, backend> &dense_tensor() { return wp().dense.coefficients(); }
 
-        const std::vector<size_t> &dense_child_dims() const { return rp().dense_child_dims; }
+        const std::vector<size_t> &dense_child_dims() const { return rp().dense.child_ranks(); }
 
-        const std::vector<literal::coeff<T>> &dense_raw() const { return rp().dense_raw; }
+        const std::vector<literal::coeff<T>> &dense_raw() const { return rp().dense.raw_coefficients(); }
 
-        size_t nterms() const { return dense_width() + rp().terms.size(); }
+        size_t nterms() const { return dense_width() + rp().sparse.nterms(); }
 
         const elem_type &term(size_t i) const
         {
             ASSERT(!is_dense_index(i), "Index refers to the dense section - term() only accesses sparse terms.");
             size_t si = i - dense_width();
-            const payload &p = rp();
-            ASSERT(si < p.terms.size(), "Index out of bounds.");
-            return p.terms[si];
+            return rp().sparse.term(si);
         }
 
         elem_type &term(size_t i)
         {
             ASSERT(!is_dense_index(i), "Index refers to the dense section - term() only accesses sparse terms.");
             size_t si = i - dense_width();
-            auto &p = wp();
-            ASSERT(si < p.terms.size(), "Index out of bounds.");
-            return p.terms[si];
+            return wp().sparse.term(si);
         }
 
         const elem_type &operator[](size_t i) const { return term(i); }
         elem_type &operator[](size_t i) { return term(i); }
 
-        size_t dense_mf_width() const { return rp().dense_mf_width; }
+        size_t dense_mf_width() const { return rp().dense.mf_width(); }
 
         T coeff_at(size_t i) const { return is_dense_index(i) ? T(1.0) : term(i).coeff(); }
 
@@ -330,7 +254,7 @@ namespace ttns
 
         bool is_identity_mf_at(size_t i) const
         {
-            if (i < rp().dense_mf_width)
+            if (i < dense_mf_width())
             {
                 return false;
             }
@@ -349,12 +273,7 @@ namespace ttns
         size_t nnz() const
         {
             const payload &p = rp();
-            size_t ret = dense_width() * (p.dense.size() == 0 ? 0 : p.dense.shape(0));
-            for (const auto &t : p.terms)
-            {
-                ret += t.nspf_terms();
-            }
-            return ret;
+            return p.dense.width() * p.dense.nrows() + p.sparse.nnz();
         }
 
 #ifdef CEREAL_LIBRARY_FOUND

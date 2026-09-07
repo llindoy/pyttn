@@ -345,6 +345,7 @@ namespace linalg
 
     public:
         // methods for accessing the size of the tensor object.
+        static constexpr size_type tensor_rank() { return rank; }
         inline const size_type &capacity() const { return m_totsize; }
         inline const size_type &size() const { return m_totsize; }
         inline const size_type &nelems() const { return m_totsize; }

@@ -113,7 +113,7 @@ namespace ttns
         virtual ~ttnExpressionTermBase() = default;
 
         virtual void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &temp, linalg::matrix<T, backend> &_HA, linalg::matrix<T, backend> &r) = 0;
-        virtual void evaluate_branch_node(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, linalg::matrix<T, backend> &r) = 0;
+        virtual void evaluate_branch_node(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, linalg::reinterpreted_tensor<T, 2, backend> &r) = 0;
         virtual void result_size(size_type node_index, std::vector<size_type> &size) const = 0;
         virtual size_type size() const = 0;
 
@@ -303,7 +303,7 @@ namespace ttns
             bv = linalg::transpose(HA, {0, 2, 1});
         }
 
-        void evaluate_branch_node(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, linalg::matrix<T, backend> &r) override
+        void evaluate_branch_node(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, linalg::reinterpreted_tensor<T, 2, backend> &r) override
         {
             const auto &cinf_full = m_operator.contraction_info();
             const auto &cinf = cinf_full[node_index];
@@ -465,7 +465,7 @@ namespace ttns
             r = c * linalg::trans(a);
         }
 
-        void evaluate_branch_node(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, linalg::matrix<T, backend> &r) override
+        void evaluate_branch_node(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, linalg::reinterpreted_tensor<T, 2, backend> &r) override
         {
             const auto &a = m_ttn_ref[node_index].dataview(0);
 
@@ -1034,7 +1034,12 @@ namespace ttns
             return res_hrank;
         }
 
-        void evaluate_expression_exact_leaf(size_type ni, linalg::matrix<T, backend> &res, size_type w = 0)
+        // ``res`` is templated because it is now handed a ttn node's persistent rank 2 view
+        // (from as_matrix()) as well as a plain matrix.  The only thing done to it here is the
+        // shape preserving assignment at the end: the caller has already resized the node to
+        // (prod(resdimen), res_hrank), which is exactly trans(temp1)'s shape.
+        template <typename res_type>
+        void evaluate_expression_exact_leaf(size_type ni, res_type &res, size_type w = 0)
         {
             worker_scratch &ws = worker(w);
             size_type skip = 0;
@@ -1073,7 +1078,7 @@ namespace ttns
             evaluate_expression_exact_leaf(ni, rv.as_matrix(), 0);
         }
 
-        void evaluate_expression_exact_branch(linalg::matrix<T, backend> &r, const std::vector<size_type> &dest_dims, size_type ni, bool is_root)
+        void evaluate_expression_exact_branch(linalg::reinterpreted_tensor<T, 2, backend> &r, const std::vector<size_type> &dest_dims, size_type ni, bool is_root)
         {
             r.fill_zeros();
 
@@ -1139,6 +1144,12 @@ namespace ttns
             }
             rv.reallocate(res_hrank, resdimen);
             rv.resize(res_hrank, resdimen);
+            // evaluate_expression_exact_branch writes into its destination through the virtual
+            // ttnExpressionTermBase::evaluate_branch_node interface (and, behind that, through
+            // sop_ttn_contraction_branch).  Both are typed on the node's own rank 2 view, which
+            // is what as_matrix() hands back; neither resizes it - the reallocate/resize pair
+            // immediately above has already put the node at its final shape - and both reach the
+            // destination only through fill_zeros()/buffer().
             evaluate_expression_exact_branch(rv.as_matrix(), resshape, ni, is_root);
         }
 
@@ -1320,6 +1331,7 @@ namespace ttns
                 ttn_node_data<T, backend> merged;
                 merged.reallocate(res_hrank, resdimen);
                 merged.resize(res_hrank, resdimen);
+                // see evaluate_exact_branch: the destination is the node's own rank 2 view.
                 evaluate_expression_exact_branch(merged.as_matrix(), resshape, ni, is_root);
 
                 size_type nmodes_ni = merged.nmodes();

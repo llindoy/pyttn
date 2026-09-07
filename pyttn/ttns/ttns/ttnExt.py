@@ -675,7 +675,10 @@ class ttn(metaclass=ABCMeta):
         :type dtype: {np.float64, np.complex128}, optional
         :param backend: The computational backend to use for the ttn.  (Default: "blas")
         :type backend: {"blas", "cuda"}, optional
-        :param `**kwargs`: Additional keyword arguments that are based to the ttn object constructor
+        :param `**kwargs`: Additional keyword arguments that are based to the ttn object constructor, including:
+
+            - **allocate_full** (bool, optional): Whether every node is allocated at its logical maximum capacity up front (True, the default - preserves the historical behaviour exactly) or at its current physical size with headroom, growing geometrically as bonds expand (False).  Read back afterwards via the ``allocate_full`` property.  A numpy array obtained from a node's ``as_matrix()`` accessor is a zero-copy view over that node's buffer, so it is invalidated by any bond growth - re-fetch the view after such an operation. (Default: True)
+
         :return: The Tree Tensor Network State object
         :rtype: ttn
         """

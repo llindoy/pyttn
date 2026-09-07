@@ -51,6 +51,26 @@ from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 # which is why the multi-sweep tests below compare converged ENERGIES (which are
 # insensitive to the expansion path once the bonds are large enough) and only
 # the single-sweep test compares profiles.
+#
+# The multi-sweep energy tests need the assembled Hamiltonian to actually be
+# Hermitian, which _make_dense_potential_matrix enforces (see its docstring).
+# A prior version of that fixture drew V[0, 1] and V[1, 0] independently,
+# making H strongly non-Hermitian (||H - H^dagger|| ~ ||H||).  Adaptive
+# (non-variational) DMRG on a non-Hermitian operator has no reason to converge
+# to the same exact eigenvalue from two different starting representations:
+# the dense and sparse builds contract the same operator in different orders,
+# so ULP-level rounding differences were enough to steer them onto genuinely
+# different exact eigenvalues (verified by diagonalising the assembled matrix:
+# one run landed on eigenvalue #0, the other on eigenvalue #6 of the same
+# 512x512 spectrum, both converged to their respective eigenvalue's residual
+# to ~1e-14).  That is a real bug that dense/sparse agreement alone cannot
+# catch when it happens to hold, and cannot distinguish from a silently wrong
+# operator when it happens to fail.  With a Hermitian H the two builds
+# reliably converge to the SAME exact eigenvalue (still not necessarily the
+# ground state - adaptive DMRG from a random initial state is not guaranteed
+# to reach E0 - so the energy tests below independently verify the converged
+# energy against the exact diagonalised spectrum, not only against each
+# other.
 
 TOPO = "(1(4(4))(4(4(4))(4(4)))(4(4)))"
 SMALL = "(1(2(4))(2(2(4))(2(4)))(2(4)))"
@@ -59,6 +79,23 @@ NSET = 2
 
 
 def _make_dense_potential_matrix(seed=4242):
+    """Build the NSET x NSET matrix of dense-block potentials used by the
+    multi-sweep energy tests below.
+
+    Every leaf column of V is written directly as a real-valued diagonal
+    matrix element (via rng.uniform().astype(complex), imaginary part 0), so
+    a diagonal block V[i, i] is automatically Hermitian, and a pair of
+    cross-set blocks V[i, j] / V[j, i] (i != j) is Hermitian iff they hold the
+    IDENTICAL entries (real values need no conjugation, so equality - not
+    conjugate-transposition - suffices; verified numerically: assembling the
+    exact matrix with V[j, i] = V[i, j] gives ||H - H^dagger|| = 0 to machine
+    precision).  The loop below still draws independent random content for
+    every (i, j) pair, exactly as before, and only OVERWRITES the
+    lower-triangle blocks afterwards, so the upper-triangle draws (and hence
+    the tests' determinism at their hardcoded seeds) are unaffected; the
+    lower-triangle draws are simply discarded rather than consumed as
+    physical content.
+    """
     V = ms_ttn_matrix_complex(NSET, TOPO)
     rng = np.random.default_rng(seed)
     for i in range(NSET):
@@ -77,6 +114,14 @@ def _make_dense_potential_matrix(seed=4242):
 
             rec(A.node(0), [])
             V[i, j] = A
+    # Hermitise: mirror the upper triangle onto the lower triangle so the
+    # assembled Hamiltonian (potential-only, or potential + a Hermitian
+    # kinetic term) is Hermitian.  See the module docstring and this
+    # function's docstring for why this is required and why equality (not
+    # conjugation) is the correct operation here.
+    for i in range(NSET):
+        for j in range(i + 1, NSET):
+            V[j, i] = V[i, j]
     return V
 
 
@@ -100,6 +145,53 @@ def _local_sparse_operator(dims, ref):
         for j in range(NSET):
             sop[i, j] += 0.3 * (sOP("a", 0) + sOP("adag", 0))
     return ms_sop_operator(sop, ref, sysinf)
+
+
+def _exact_matrix_from_V(V):
+    """Assemble the exact dense (NSET*D) x (NSET*D) matrix for a purely-
+    potential multiset Hamiltonian built by _make_dense_potential_matrix, by
+    densifying each V[i, j] block onto the full D-dimensional leaf-product
+    basis and placing it as a diagonal block at (row i, col j).  This mirrors
+    what ms_ttn_to_sop()/ms_ttn_to_sop(dense=True) actually construct - a
+    diagonal operator per leaf column, tensored across leaves - and the block
+    convention (as opposed to the transposed one) was confirmed by comparing
+    against matrix_element() during the read-only investigation that
+    diagnosed this fixture (msdiag/exp3_exact.py)."""
+    D = int(np.prod(list(V[0, 0].mode_dimensions())))
+    H = np.zeros((NSET * D, NSET * D), dtype=complex)
+    for i in range(NSET):
+        for j in range(NSET):
+            vij = np.asarray(V[i, j].todense()).reshape(-1)
+            H[i * D:(i + 1) * D, j * D:(j + 1) * D] = np.diag(vij)
+    return H
+
+
+def _exact_kinetic_matrix(dims):
+    """Exact dense matrix for the LOCAL sparse operator built by
+    _local_sparse_operator: 0.3*(a + adag) acting on leaf 0 (dimension
+    dims[0]), identity elsewhere, and identical in every (set i, set j)
+    block.  The boson ladder-operator convention and the leaf-ordering
+    assumed by the kron() below were both confirmed against matrix_element()
+    in msdiag/exp3_exact.py."""
+    D = int(np.prod(dims))
+    d0 = dims[0]
+    a = np.diag(np.sqrt(np.arange(1, d0)), 1)
+    t_local = 0.3 * (a + a.T)
+    return np.kron(t_local, np.eye(D // d0))
+
+
+def _exact_spectrum(H):
+    """Sorted exact eigenvalues of the Hermitian part of H (H is expected to
+    already be Hermitian to machine precision; the explicit symmetrisation
+    just guards eigvalsh against stray rounding asymmetry)."""
+    return np.sort(np.linalg.eigvalsh((H + H.conj().T) / 2))
+
+
+def _nearest_eigenvalue(exact_spectrum, energy):
+    """Index into (sorted) exact_spectrum nearest `energy`, and the residual
+    |exact_spectrum[index] - energy|."""
+    idx = int(np.argmin(np.abs(exact_spectrum - energy)))
+    return idx, float(abs(exact_spectrum[idx] - energy))
 
 
 def _max_bond(A):
@@ -200,7 +292,19 @@ def test_fixed_bond_multiset_dmrg_on_dense_operator():
 def test_multiset_subspace_expansion_on_purely_dense_operator():
     """100% of the two-site variance here comes from dense columns (both
     diagonal and cross-set blocks), so expansion happening at all is itself the
-    evidence that the dense variance is nonzero."""
+    evidence that the dense variance is nonzero.
+
+    Correctness has two independent legs, both required: the dense and sparse
+    paths must agree with each other (mechanical equivalence of the two
+    representations), AND the energy they agree on must actually be an
+    eigenvalue of the exact Hamiltonian (physical correctness - agreement
+    alone does not rule out both paths drifting onto the same wrong fixed
+    point).  At the hardcoded seeds below both paths converge to exact
+    eigenvalue #7 (of 512, potential-only spectrum), not the ground state
+    (#0): adaptive DMRG from a random initial state is not a variational
+    ground-state search, so landing away from E0 is expected and fine - what
+    matters is that it is a genuine eigenvalue, and the same one from both
+    representations."""
     V = _make_dense_potential_matrix()
     H_dense = _dense_potential_operator(V)
     H_sparse = to_sparse_msttno(H_dense)
@@ -208,26 +312,37 @@ def test_multiset_subspace_expansion_on_purely_dense_operator():
     e_dense, b_dense = _run_adaptive(H_dense)
     e_sparse, b_sparse = _run_adaptive(H_sparse)
 
-    # Both paths must have expanded non-vacuously, and must converge to the same
-    # energy.  We deliberately do NOT compare the final bond dimensions: this is
-    # a 20-sweep run, i.e. exactly the multi-sweep regime the module docstring
+    # We deliberately do NOT compare the final bond dimensions: this is a
+    # 20-sweep run, i.e. exactly the multi-sweep regime the module docstring
     # above describes as chaotic, where a single ULP-level difference in one
-    # spawn decision changes the random-orthogonal vector stream and hence every
-    # bond dimension thereafter.  (Empirically: switching this build's BLAS
-    # vendor, which only perturbs results at the ULP level, moves b_dense to 6
-    # while b_sparse stays 4, with the two energies still agreeing to 2e-15.)
-    # The energy check below is the real correctness guarantee - it confirms the
-    # dense path is expanding the SAME physics, not a silently wrong operator.
+    # spawn decision changes the random-orthogonal vector stream and hence
+    # every bond dimension thereafter. (Empirically, prior to the Hermitian
+    # fix, switching this build's BLAS vendor moved b_dense to 6 while
+    # b_sparse stayed 4, with dense and sparse energies still agreeing to
+    # 2e-15 - agreement on ENERGY, not bond dimension, is the robust
+    # observable here.)
     assert b_dense > 2
     assert b_sparse > 2
     assert abs(e_dense - e_sparse) < 1e-10, f"dense-path energy {e_dense} != sparse oracle {e_sparse}"
+
+    exact = _exact_spectrum(_exact_matrix_from_V(V))
+    idx_dense, dev_dense = _nearest_eigenvalue(exact, e_dense)
+    idx_sparse, dev_sparse = _nearest_eigenvalue(exact, e_sparse)
+    assert dev_dense < 1e-9, f"dense-path energy {e_dense} is not an exact eigenvalue (nearest: {exact[idx_dense]}, |dev|={dev_dense})"
+    assert dev_sparse < 1e-9, f"sparse-oracle energy {e_sparse} is not an exact eigenvalue (nearest: {exact[idx_sparse]}, |dev|={dev_sparse})"
 
 
 def test_multiset_subspace_expansion_on_ms_combined_operator():
     """The hybrid case: an ms_combine()'d dense multiset potential + LOCAL
     sparse multiset kinetic operator, so every internal node's variance carries
     dense-dense, sparse-sparse and dense-sparse cross contributions, and the
-    sparse operand is too local to mask the dense one."""
+    sparse operand is too local to mask the dense one.
+
+    As in the purely-dense test above, dense/sparse agreement is necessary but
+    not sufficient: it is checked against the exact diagonalised spectrum of
+    V + T as well.  At the hardcoded seeds below both paths converge to exact
+    eigenvalue #1 (of 512) - again not the ground state, which is fine for the
+    same non-variational reason given above."""
     V = _make_dense_potential_matrix()
     dims = list(V[0, 0].mode_dimensions())
 
@@ -241,12 +356,23 @@ def test_multiset_subspace_expansion_on_ms_combined_operator():
     e_sparse, b_sparse = _run_adaptive(H_sparse)
 
     # Same reasoning as the purely dense test above: 20 sweeps is the chaotic
-    # regime, so only non-vacuity and the converged energy are compared.  (This
-    # one happens to still match exactly on the current build, but it does so by
-    # luck of the draw, not because the bond dimension is a robust observable.)
+    # regime, so bond dimension is not compared - only non-vacuity and the
+    # converged energy. (Prior to the Hermitian fix this test's dense/sparse
+    # bond dimensions happened to match exactly, but by luck of the draw, not
+    # because bond dimension is a robust observable here.)
     assert b_dense > 2
     assert b_sparse > 2
     assert abs(e_dense - e_sparse) < 1e-10, f"dense-path energy {e_dense} != sparse oracle {e_sparse}"
+
+    # _local_sparse_operator populates EVERY (i, j) block (not just the
+    # diagonal ones) with the same kinetic term, so the exact matrix adds T
+    # into every block alike - a Kronecker product with the all-ones matrix,
+    # not the identity.
+    exact = _exact_spectrum(_exact_matrix_from_V(V) + np.kron(np.ones((NSET, NSET)), _exact_kinetic_matrix(dims)))
+    idx_dense, dev_dense = _nearest_eigenvalue(exact, e_dense)
+    idx_sparse, dev_sparse = _nearest_eigenvalue(exact, e_sparse)
+    assert dev_dense < 1e-9, f"dense-path energy {e_dense} is not an exact eigenvalue (nearest: {exact[idx_dense]}, |dev|={dev_dense})"
+    assert dev_sparse < 1e-9, f"sparse-oracle energy {e_sparse} is not an exact eigenvalue (nearest: {exact[idx_sparse]}, |dev|={dev_sparse})"
 
 
 SCAN_TOPO = "(1(6(6))(6(6(6))(6(6)))(6(6)))"
@@ -255,6 +381,16 @@ SCAN_CAP = "(1(6(6))(6(6(6))(6(6)))(6(6)))"
 
 
 def _scan_potential_matrix(seed=4242):
+    """Deliberately NOT Hermitised, unlike _make_dense_potential_matrix above.
+    The threshold scan below (_threshold_scan) only ever compares the dense
+    and sparse-oracle representations of the SAME operator against each other
+    over a SINGLE expansion sweep - it never diagonalises H or asserts
+    anything about a converged energy, so it is a structural self-consistency
+    check (does the dense variance implementation match the sparse one for an
+    identical operator?), not a physics correctness check. That comparison is
+    equally meaningful whether or not H is physical/Hermitian, so there is no
+    need to pay for Hermitisation (or lose the independent-cross-block
+    randomness) here."""
     V = ms_ttn_matrix_complex(NSET, SCAN_TOPO)
     rng = np.random.default_rng(seed)
     for i in range(NSET):

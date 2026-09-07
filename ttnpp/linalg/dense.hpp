@@ -28,6 +28,8 @@
 #include "tensor/dense/blas/tensor.hpp"
 #include "tensor/dense/blas/tensor_view.hpp"
 #include "tensor/dense/blas/tensor_slice.hpp"
+#include "tensor/dense/dynamic/dyntensor.hpp"
+#include "tensor/dense/dynamic/blas/dyntensor.hpp"
 #include "tensor/dense/dense_typedefs.hpp"
 #include "algebra/algebra.hpp"
 

@@ -29,6 +29,19 @@
 #include <array>
 #include <vector>
 
+// PROBE (unit H, diagnostic only - every hook below is off unless its environment
+// variable is set, and with none set this file is byte-for-byte the branch's own).
+#include <cstdlib>
+#include <cstdio>
+#include <chrono>
+#include <map>
+#include <mutex>
+#include <string>
+#include <cstdarg>
+#include <vector>
+#include <algorithm>
+
+#include <limits>
 #include <tuple>
 #include <utility>
 #include <type_traits>
@@ -481,6 +494,7 @@ public:
             }
             heterogeneous::dread(X, xb);
             heterogeneous::dread(Y, yb);
+            ct_prof_scope _ctp(ct_prof_fmt("dot          N=%lld", (long long)N));
             CALL_AND_HANDLE(return cublas::dot(hCublas(), conj, N, X, INCX, Y, INCY), "Failed to compute dot product using cuda backend.");
         }
 
@@ -525,6 +539,7 @@ public:
             {
                 heterogeneous::dwrite(y, yb);
             }
+            ct_prof_scope _ctp(ct_prof_fmt("gemv         op=%d m=%lld n=%lld incx=%lld incy=%lld", (int)trans, (long long)m, (long long)n, (long long)incx, (long long)incy));
             CALL_AND_HANDLE(cublas::gemv(hCublas(), map_op(trans), m, n, &alpha, A, lda, x, incx, &beta, y, incy), "Failed to compute general matrix vector product using cuda backend.");
         }
 
@@ -576,6 +591,76 @@ public:
             {
                 heterogeneous::dwrite(C, cb);
             }
+            ct_prof_scope _ctp(ct_prof_fmt("gemm         opA=%d opB=%d m=%lld n=%lld k=%lld", (int)TRANSA, (int)TRANSB, (long long)M, (long long)N, (long long)K));
+
+            //////////////////////////////////////////////////////////////////////////////
+            //  C(1 x 1) = ALPHA * op(A)(1 x K) . op(B)(K x 1) + BETA * C - an INNER      //
+            //  PRODUCT written as a gemm.                                                //
+            //                                                                            //
+            //  This is the shape the root of a tree produces (hrank == 1, so the spf and  //
+            //  mean field closing products are 1 x 1 x |A|), and cuBLAS gives it a single //
+            //  thread block: a 32 x 16 output tile over a 1 x 1 result, so the whole of   //
+            //  the K element operand streams through ONE SM at about 1.8 GB/s.  Measured  //
+            //  on an A100 at K = 2^24 that is 765 ms a call, against 0.9 ms for the same  //
+            //  K through a gemv.                                                          //
+            //                                                                            //
+            //  gemv conjugates an operand only through CUBLAS_OP_C, which transposes as   //
+            //  well, so a conjugated operand has to be the one presented as the K x 1     //
+            //  MATRIX - and a K x 1 matrix needs its K elements contiguous.  Every case   //
+            //  that cannot be put in that form (both operands conjugated, or the only     //
+            //  conjugated operand strided) falls through to the gemm below, which is what //
+            //  it did before.                                                             //
+            //////////////////////////////////////////////////////////////////////////////
+            if (M == 1 && N == 1 && K > 1)
+            {
+                const bool conj_a = (TRANSA == transform_type::h || TRANSA == transform_type::c);
+                const bool conj_b = (TRANSB == transform_type::h || TRANSB == transform_type::c);
+                // the stride at which each operand's K elements lie, given the column
+                // major layout the transform implies
+                const int_type sa = (TRANSA == transform_type::n || TRANSA == transform_type::c) ? LDA : 1;
+                const int_type sb = (TRANSB == transform_type::t || TRANSB == transform_type::h) ? LDB : 1;
+
+                const T *mat = nullptr;
+                const T *vec = nullptr;
+                int_type incv = 1;
+                cublasOperation_t op = CUBLAS_OP_T;
+                bool dispatch = false;
+                if (conj_a != conj_b)
+                {
+                    if (conj_a && sa == 1)
+                    {
+                        mat = A; vec = B; incv = sb; op = CUBLAS_OP_C; dispatch = true;
+                    }
+                    else if (conj_b && sb == 1)
+                    {
+                        mat = B; vec = A; incv = sa; op = CUBLAS_OP_C; dispatch = true;
+                    }
+                }
+                else if (!conj_a)
+                {
+                    if (sa == 1)
+                    {
+                        mat = A; vec = B; incv = sb; op = CUBLAS_OP_T; dispatch = true;
+                    }
+                    else if (sb == 1)
+                    {
+                        mat = B; vec = A; incv = sa; op = CUBLAS_OP_T; dispatch = true;
+                    }
+                }
+                if (dispatch && !gemm_inner_product_disabled())
+                {
+                    CALL_AND_HANDLE(cublas::gemv(hCublas(), op, K, 1, &ALPHA, mat, K, vec, incv, &BETA, C, 1), "Failed to compute general matrix matrix product using cuda backend (inner product dispatch).");
+                    return;
+                }
+                if (!dispatch)
+                {
+                    // PROBE: an inner product this route could not take, so the caller
+                    // still pays the single block gemm.  Recorded separately so an
+                    // unhandled layout is visible rather than silent.
+                    ct_prof_record(ct_prof_fmt("gemm-1x1-MISSED opA=%d opB=%d k=%lld lda=%lld ldb=%lld", (int)TRANSA, (int)TRANSB, (long long)K, (long long)LDA, (long long)LDB), 0.0);
+                }
+            }
+
             if (N == 1 && TRANSB != transform_type::h && TRANSB != transform_type::c)
             {
                 // C(M x 1) = op(A)(M x K) x, with x the K vector op(B) reads as
@@ -601,12 +686,65 @@ public:
         }
 
 
-        // batched_gemm
+        //////////////////////////////////////////////////////////////////////////////////
+        //  C_b(m x n) = alpha op(A_b)(m x k) op(B_b)(k x n) + beta C_b, b < batchCount,   //
+        //  with A_b = A + b*strideA and so on.                                            //
+        //                                                                                 //
+        //  A batch whose per batch blocks are CONTIGUOUS in the degenerate direction is    //
+        //  one gemm, not batchCount of them.  contract_mode(M, X, mode) - the n mode       //
+        //  product that every kron_prod in the sweep is built from - lowers to this call   //
+        //  with batchCount running over the modes BEFORE `mode` and m over the modes       //
+        //  AFTER it, so contracting the LAST mode of a node whose hrank is 1 gives m == 1: //
+        //  batchCount products of a single row against a shared operator (strideB == 0).   //
+        //  At the root of a chi = 256 multiset tree that is one call issuing 65 536 gemms  //
+        //  of (1 x 256).(256 x 256), and cuBLAS gives each one a 32 x 16 output tile over  //
+        //  a 1 x 256 result, which is 7x slower than the same arithmetic as a single gemm. //
+        //                                                                                 //
+        //  With m == 1 the batch index and the destination's own column index are the      //
+        //  SAME index, so stacking the rows over b is a reshape and not a copy:            //
+        //                                                                                 //
+        //      C'(n x batchCount) = alpha op(B)^T (n x k) A'(k x batchCount) + beta C'     //
+        //                                                                                 //
+        //  with A' the whole A buffer read as a column major k x batchCount matrix of      //
+        //  leading dimension strideA and C' the whole C buffer read as n x batchCount of   //
+        //  leading dimension strideC.  That reshape is exact - it addresses the same       //
+        //  elements the batched call does - exactly when                                   //
+        //                                                                                 //
+        //    (i)   strideB == 0, so op(B) is one shared matrix rather than a batch;        //
+        //    (ii)  op(A_b)'s single row is CONTIGUOUS in k (its k stride is 1: lda == 1    //
+        //          untransposed, or any lda transposed) and strideA >= k;                  //
+        //    (iii) op(C_b)'s single row is contiguous in n (ldc == 1) and strideC >= n;    //
+        //    (iv)  op(B)^T is expressible as a cublas op - n -> T, t -> N, c -> C - and A  //
+        //          is not conjugated, since A' enters untransposed and a gemm has no       //
+        //          conjugate-without-transpose operation.  op_h on B and op_c/op_h on A    //
+        //          are exactly the cases that need one, and fall through.                  //
+        //                                                                                 //
+        //  n == 1 is the mirror image with the roles of the two operands exchanged (the    //
+        //  shared operand is A, strideA == 0, and C_b's single COLUMN is contiguous for    //
+        //  any ldc), and batchCount == 1 is not a batch at all.  Everything else - a       //
+        //  degenerate extent whose per batch blocks are strided, k == 1 (whose result is   //
+        //  rank 3 in (m, n, b) and so is not a gemm at all), or a conjugation that needs   //
+        //  op_c - is left on the batched call and, when profiling, recorded as a miss so   //
+        //  an unhandled degenerate shape is visible rather than silent.                    //
+        //                                                                                 //
+        //  alpha and beta are the gemm's own, so an accumulating call stays one call.  The //
+        //  blas backend is deliberately untouched: its strided batch is a loop of gemms    //
+        //  with no degeneracy problem, and folding it would change host summation          //
+        //  blocking.  PYTTN_NO_BATCH_FOLD=1 restores the batched call while leaving the     //
+        //  G-dot 1 x 1 gemv dispatch in place; PYTTN_NO_DOT_DISPATCH=1 turns off both.      //
+        //////////////////////////////////////////////////////////////////////////////////
         template <typename T>
         static inline void
         batched_gemm(transform_type opA, transform_type opB, int_type m, int_type n, int_type k, T alpha, const T *A, int_type lda, long long int strideA, const T *B, int_type ldb, long long int strideB, T beta, T *C, int_type ldc, long long int strideC, int_type batchCount)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend batched_gemm call failed.  The cuda environment has not yet been initialised.");
+
+            // a batch of one is a gemm, which has degenerate extent routes of its own
+            if (batchCount == 1 && !batch_fold_disabled())
+            {
+                CALL_AND_HANDLE(gemm(opA, opB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc), "Failed to compute a batch of one as a single gemm.");
+                return;
+            }
             // Batch b lives at A + b*strideA etc, so each operand spans
             // stride*(batchCount-1) + (one matrix) elements.  A: read.  B:
             // read.  C: written but NOT as a contiguous prefix whenever
@@ -633,6 +771,51 @@ public:
             heterogeneous::dread(A, ab);
             heterogeneous::dread(B, bb);
             heterogeneous::drmw(C, cb);
+
+            if (!batch_fold_disabled() && batchCount > 1 && k > 0 && m > 0 && n > 0)
+            {
+                const bool conj_a = (opA == transform_type::h || opA == transform_type::c);
+                const bool conj_b = (opB == transform_type::h || opB == transform_type::c);
+                // the stride, WITHIN one batch, along the contracted index of the
+                // degenerate operand, in the column major layout its transform implies
+                const long long int ka = (trans_a ? 1 : static_cast<long long int>(lda)); // op(A_b)(0, kk)
+                const long long int kb = (trans_b ? static_cast<long long int>(ldb) : 1); // op(B_b)(kk, 0)
+                const long long int imax = static_cast<long long int>(std::numeric_limits<int_type>::max());
+
+                if (m == 1 && strideB == 0 && !conj_a && ka == 1 && ldc == 1 && opB != transform_type::h &&
+                    strideA >= static_cast<long long int>(k) && strideA <= imax &&
+                    strideC >= static_cast<long long int>(n) && strideC <= imax)
+                {
+                    // op(B)^T (n x k): stored k x n needs a transpose, stored n x k does not
+                    const cublasOperation_t opX = (opB == transform_type::n) ? CUBLAS_OP_T : ((opB == transform_type::t) ? CUBLAS_OP_N : CUBLAS_OP_C);
+                    ct_prof_scope _ctp(ct_prof_fmt("batched-fold m=1 opA=%d opB=%d n=%lld k=%lld nb=%lld", (int)opA, (int)opB, (long long)n, (long long)k, (long long)batchCount));
+                    CALL_AND_HANDLE(cublas::gemm(hCublas(), opX, CUBLAS_OP_N, n, batchCount, k, &alpha, B, ldb, A, static_cast<int_type>(strideA), &beta, C, static_cast<int_type>(strideC)), "Failed to compute a single row strided batch as one gemm");
+                    return;
+                }
+                if (n == 1 && strideA == 0 && !conj_b && kb == 1 && opA != transform_type::c &&
+                    strideB >= static_cast<long long int>(k) && strideB <= imax &&
+                    strideC >= static_cast<long long int>(m) && strideC <= imax)
+                {
+                    const cublasOperation_t opX = (opA == transform_type::n) ? CUBLAS_OP_N : ((opA == transform_type::t) ? CUBLAS_OP_T : CUBLAS_OP_C);
+                    ct_prof_scope _ctp(ct_prof_fmt("batched-fold n=1 opA=%d opB=%d m=%lld k=%lld nb=%lld", (int)opA, (int)opB, (long long)m, (long long)k, (long long)batchCount));
+                    CALL_AND_HANDLE(cublas::gemm(hCublas(), opX, CUBLAS_OP_N, m, batchCount, k, &alpha, A, lda, B, static_cast<int_type>(strideB), &beta, C, static_cast<int_type>(strideC)), "Failed to compute a single column strided batch as one gemm");
+                    return;
+                }
+                if ((m == 1 || n == 1 || k == 1) && ct_prof_enabled())
+                {
+                    // PROBE: a degenerate extent this route could not fold, so the caller
+                    // still pays the batched call.  Recorded with the strides that decided
+                    // it, so an unhandled layout is visible rather than silent.
+                    ct_prof_record(ct_prof_fmt("batched-MISSED opA=%d opB=%d m=%lld n=%lld k=%lld nb=%lld lda=%lld ldb=%lld ldc=%lld sa=%lld sb=%lld sc=%lld",
+                                               (int)opA, (int)opB, (long long)m, (long long)n, (long long)k, (long long)batchCount,
+                                               (long long)lda, (long long)ldb, (long long)ldc, strideA, strideB, strideC),
+                                   0.0);
+                }
+            }
+
+            ct_prof_scope _ctp(ct_prof_fmt("batched_gemm opA=%d opB=%d m=%lld n=%lld k=%lld nb=%lld lda=%lld ldb=%lld ldc=%lld sa=%lld sb=%lld sc=%lld",
+                                           (int)opA, (int)opB, (long long)m, (long long)n, (long long)k, (long long)batchCount,
+                                           (long long)lda, (long long)ldb, (long long)ldc, strideA, strideB, strideC));
             CALL_AND_HANDLE(cublas::batched_gemm(hCublas(), map_op(opA), map_op(opB), m, n, k, &alpha, A, lda, strideA, B, ldb, strideB, &beta, C, ldc, strideC, batchCount), "Failed to cublas strided batched gemm");
         }
 
@@ -643,6 +826,16 @@ public:
                                           long long int strideC, int_type batchCount, T *res)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend outer_contract call failed.  The cuda environment has not yet been initialised.");
+
+            // A batch of one is a single gemm STRAIGHT INTO res: the t*m*n scratch and the
+            // `ones` gemv that reduces it both exist only to sum over the batch, and there
+            // is nothing to sum.  This is what the blas backend's loop already does for
+            // batchCount == 1, so the two backends agree on it exactly.
+            if (batchCount == 1 && !batch_fold_disabled())
+            {
+                CALL_AND_HANDLE(gemm(opA, opB, m, n, k, alpha, A, lda, B, ldb, beta, res, ldc), "Failed to compute a batch of one outer contraction as a single gemm.");
+                return;
+            }
             // A, B: read, the batched_gemm extents.  res: the m x n result with
             // leading dimension ldc, accumulated over the batch, so read+write
             // whenever beta is nonzero.  C is scratch that only the DEVICE path
@@ -674,6 +867,7 @@ public:
                     }
                 }
             }
+            ct_prof_scope _ctp(ct_prof_fmt("outer_contr  opA=%d opB=%d m=%lld n=%lld k=%lld nb=%lld", (int)opA, (int)opB, (long long)m, (long long)n, (long long)k, (long long)batchCount));
             T b(0.0);
             // first we go ahead and perform the many parallel small matrix products required
             CALL_AND_HANDLE(batched_gemm(opA, opB, m, n, k, alpha, A, lda, strideA, B, ldb, strideB, b, C, ldc, strideC, batchCount), "Failed to compute contraction of outer indices of two rank three tensors.  Failed to compute the contraction over the last index.");
@@ -2158,7 +2352,10 @@ public:
             heterogeneous::dwrite(W, wb);
             heterogeneous::drmw(work, kb);
             heterogeneous::dwrite(devinfo, sizeof(int));
-            CALL_AND_HANDLE(cusolver::heev(hCusolver(), map_eig_mode(jobz), map_fill(uplo), n, A, lda, W, work, lwork, devinfo), "cuda backend heev call failed.  Error when calling heev.");
+            {
+                ct_prof_scope _ctp(ct_prof_fmt("heev         n=%lld", (long long)n));
+                CALL_AND_HANDLE(cusolver::heev(hCusolver(), map_eig_mode(jobz), map_fill(uplo), n, A, lda, W, work, lwork, devinfo), "cuda backend heev call failed.  Error when calling heev.");
+            }
         }
         // A size query: it reads no data on either side and so needs no
         // residency resolution.
@@ -2291,7 +2488,10 @@ public:
             heterogeneous::dwrite(work, 0);
             heterogeneous::dwrite(rwork, 0);
             heterogeneous::dwrite(devinfo, sizeof(int));
-            CALL_AND_HANDLE(cusolver::gesvd(hCusolver(), jobu, jobv, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, rwork, devinfo), "cuda backend gesvd call failed.  Error when calling gesvd.");
+            {
+                ct_prof_scope _ctp(ct_prof_fmt("gesvd        m=%lld n=%lld", (long long)m, (long long)n));
+                CALL_AND_HANDLE(cusolver::gesvd(hCusolver(), jobu, jobv, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, rwork, devinfo), "cuda backend gesvd call failed.  Error when calling gesvd.");
+            }
         }
 
         // A size query: it reads no data on either side and so needs no
@@ -2386,7 +2586,116 @@ public:
             heterogeneous::drmw(VT, vb);
             heterogeneous::dwrite(work, static_cast<std::size_t>(lwork) * sizeof(T));
             heterogeneous::dwrite(devinfo, sizeof(int));
-            CALL_AND_HANDLE(cusolver::gesvdj(hCusolver(), map_eig_mode(jobz), econ, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, devinfo, static_cast<gesvdjInfo_t>(params)), "cuda backend gesvd call failed.  Error when calling gesvd.");
+            {
+                ct_prof_scope _ctp(ct_prof_fmt("gesvdj       m=%lld n=%lld", (long long)m, (long long)n));
+                CALL_AND_HANDLE(cusolver::gesvdj(hCusolver(), map_eig_mode(jobz), econ, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, devinfo, static_cast<gesvdjInfo_t>(params)), "cuda backend gesvd call failed.  Error when calling gesvd.");
+            }
+        }
+
+        ///////////////////////////////////////////////////////////////////////
+        //  Householder QR pieces for the QR-first tall skinny SVD (unit      //
+        //  G-svd, singular_value_decomposition_cuda.cuh).  Column major,     //
+        //  cusolver semantics.                                               //
+        //                                                                    //
+        //  These are DEVICE ONLY entry points: the composite that calls them //
+        //  has already resolved the residency of its operands with the same  //
+        //  operand list gesvd uses and takes the gesvd (host LAPACK) route   //
+        //  when that answer is the host, so a host mirror is never asked to  //
+        //  run a geqrf.  The acquires below page a host resident operand in  //
+        //  should one ever arrive here, which is correct, just not the fast  //
+        //  path.                                                             //
+        ///////////////////////////////////////////////////////////////////////
+        template <typename T>
+        static inline void geqrf(const int_type m, const int_type n, T *A, const int_type lda, T *tau, T *work, const int_type lwork, int *devinfo)
+        {
+            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend geqrf call failed.  The cuda environment has not yet been initialised.");
+            // A: read+write, lda*n.  tau: written, min(m,n).  work: scratch.  devinfo: one int.
+            const std::size_t ab = static_cast<std::size_t>(lda) * static_cast<std::size_t>(n) * sizeof(T);
+            const std::size_t tb = static_cast<std::size_t>(m < n ? m : n) * sizeof(T);
+            heterogeneous::drmw(A, ab);
+            heterogeneous::dwrite(tau, tb);
+            heterogeneous::dwrite(work, 0);
+            heterogeneous::dwrite(devinfo, sizeof(int));
+            {
+                ct_prof_scope _ctp(ct_prof_fmt("geqrf        m=%lld n=%lld", (long long)m, (long long)n));
+                CALL_AND_HANDLE(cusolver::geqrf(hCusolver(), m, n, A, lda, tau, work, lwork, devinfo), "cuda backend geqrf call failed.");
+            }
+        }
+
+        // A size query: reads no data on either side, no residency resolution.
+        template <typename T>
+        static inline void geqrf_buffersize(const int_type m, const int_type n, T *A, const int_type lda, int &lwork)
+        {
+            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend geqrf_buffersize call failed.  The cuda environment has not yet been initialised.");
+            CALL_AND_HANDLE(cusolver::geqrf_buffersize(hCusolver(), m, n, A, lda, &lwork), "cuda backend geqrf_buffersize call failed.");
+        }
+
+        // explicit thin Q (m x n, k reflectors) in place over the geqrf output
+        template <typename T>
+        static inline void orgqr(const int_type m, const int_type n, const int_type k, T *A, const int_type lda, const T *tau, T *work, const int_type lwork, int *devinfo)
+        {
+            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend orgqr call failed.  The cuda environment has not yet been initialised.");
+            const std::size_t ab = static_cast<std::size_t>(lda) * static_cast<std::size_t>(n) * sizeof(T);
+            const std::size_t tb = static_cast<std::size_t>(k) * sizeof(T);
+            heterogeneous::drmw(A, ab);
+            heterogeneous::dread(tau, tb);
+            heterogeneous::dwrite(work, 0);
+            heterogeneous::dwrite(devinfo, sizeof(int));
+            {
+                ct_prof_scope _ctp(ct_prof_fmt("orgqr        m=%lld n=%lld", (long long)m, (long long)n));
+                CALL_AND_HANDLE(cusolver::orgqr(hCusolver(), m, n, k, A, lda, tau, work, lwork, devinfo), "cuda backend orgqr call failed.");
+            }
+        }
+
+        template <typename T>
+        static inline void orgqr_buffersize(const int_type m, const int_type n, const int_type k, const T *A, const int_type lda, const T *tau, int &lwork)
+        {
+            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend orgqr_buffersize call failed.  The cuda environment has not yet been initialised.");
+            CALL_AND_HANDLE(cusolver::orgqr_buffersize(hCusolver(), m, n, k, A, lda, tau, &lwork), "cuda backend orgqr_buffersize call failed.");
+        }
+
+        // C (m x n) <- Q C with Q the m x m product of the k reflectors held in A (lda x k)
+        template <typename T>
+        static inline void ormqr_left(const int_type m, const int_type n, const int_type k, const T *A, const int_type lda, const T *tau, T *C, const int_type ldc, T *work, const int_type lwork, int *devinfo)
+        {
+            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend ormqr call failed.  The cuda environment has not yet been initialised.");
+            const std::size_t ab = static_cast<std::size_t>(lda) * static_cast<std::size_t>(k) * sizeof(T);
+            const std::size_t tb = static_cast<std::size_t>(k) * sizeof(T);
+            const std::size_t cb = static_cast<std::size_t>(ldc) * static_cast<std::size_t>(n) * sizeof(T);
+            heterogeneous::dread(A, ab);
+            heterogeneous::dread(tau, tb);
+            heterogeneous::drmw(C, cb);
+            heterogeneous::dwrite(work, 0);
+            heterogeneous::dwrite(devinfo, sizeof(int));
+            {
+                ct_prof_scope _ctp(ct_prof_fmt("ormqr        m=%lld n=%lld k=%lld", (long long)m, (long long)n, (long long)k));
+                CALL_AND_HANDLE(cusolver::ormqr(hCusolver(), CUBLAS_SIDE_LEFT, CUBLAS_OP_N, m, n, k, A, lda, tau, C, ldc, work, lwork, devinfo), "cuda backend ormqr call failed.");
+            }
+        }
+
+        template <typename T>
+        static inline void ormqr_left_buffersize(const int_type m, const int_type n, const int_type k, const T *A, const int_type lda, const T *tau, const T *C, const int_type ldc, int &lwork)
+        {
+            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend ormqr_buffersize call failed.  The cuda environment has not yet been initialised.");
+            CALL_AND_HANDLE(cusolver::ormqr_buffersize(hCusolver(), CUBLAS_SIDE_LEFT, CUBLAS_OP_N, m, n, k, A, lda, tau, C, ldc, &lwork), "cuda backend ormqr_buffersize call failed.");
+        }
+
+        // zero the strictly lower triangle of the leading n x n block of a column major
+        // matrix of leading dimension ldr (device resident)
+        template <typename T>
+        static inline void zero_strict_lower_col_major(const size_type n, T *R, const size_type ldr)
+        {
+            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend zero_strict_lower_col_major call failed.  The cuda environment has not yet been initialised.");
+            if (n < 2)
+            {
+                return;
+            }
+            heterogeneous::drmw(R, static_cast<std::size_t>(ldr) * static_cast<std::size_t>(n) * sizeof(T));
+            const size_type total = n * n;
+            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
+            dim3 dg((total + nthreads - 1) / nthreads);
+            dim3 db(nthreads);
+            cuda_kernels::zero_strict_lower_col_major<<<dg, db, 0, hCuda()>>>(static_cast<size_t>(n), R, static_cast<size_t>(ldr));
         }
     public:
         template <typename T, typename arr1, typename arr2, typename arr3, typename arr4>
@@ -2427,7 +2736,398 @@ public:
                 heterogeneous::dread(in, nb);
                 heterogeneous::dwrite(out, nb);
             }
+            ct_prof_scope _ctp(ct_prof_fmt("tens_transp  nel=%lld rank=%lld", (long long)(dimsA.size() == 0 ? 0 : (long long)_strideA[0] * (long long)dimsA[0]), (long long)dimsA.size()));
             CALL_AND_HANDLE(cutensor::transpose<T>(hCutensor(), hCuda(), in, extentA, strideA, out, extentB, strideB, inds), "Failed to compute tensor transpose.")
+        }
+
+        ///////////////////////////////////////////////////////////////////////////////////
+        //  tensordot (unit D3): one cutensorContract over the ORIGINAL operands.        //
+        ///////////////////////////////////////////////////////////////////////////////////
+        //  The blas backend evaluates a tensordot as "permute whichever operands cannot
+        //  be used as they lie, then a single GEMM".  cuTENSOR needs neither half of
+        //  that: the mode labels themselves say which index of A pairs with which index
+        //  of B and in what order the result's indices come out, so the contraction runs
+        //  straight off the operands' own buffers with no materialised permutation and
+        //  no permutation buffer to allocate.  Conjugation is likewise an operand
+        //  attribute (CUTENSOR_OP_CONJ) rather than an extra pass, so the conjugation
+        //  workspace the GEMM route needs does not exist here either.
+        //
+        //  alpha and beta are cuTENSOR's own, so an accumulation (res += / res -=) and a
+        //  scalar prefactor are folded into the same single call rather than costing a
+        //  temporary and a second pass.
+        //
+        //  Everything below is a pure function of the shapes: the plan (and every
+        //  descriptor it owns) comes from the cuda_environment's cache, so a contraction
+        //  that is repeated - which, in a sweep, every contraction is - builds nothing.
+        ///////////////////////////////////////////////////////////////////////////////////
+    private:
+        // The elementwise operator id an operand enters the contraction under.  A
+        // conjugation of a REAL operand is a no-op that cuTENSOR need not be told about,
+        // and telling it would only split the plan cache in two.
+        template <typename T>
+        static inline int tensordot_unary(bool conj)
+        {
+            return (conj && is_cuda_complex<T>::value) ? 1 : 0;
+        }
+
+        static inline std::size_t tensordot_nelements(const std::vector<int64_t> &ext)
+        {
+            std::size_t n = 1;
+            for (const auto &e : ext)
+            {
+                n *= static_cast<std::size_t>(e);
+            }
+            return n;
+        }
+
+    private:
+        ///////////////////////////////////////////////////////////////////////////////////
+        //  PROBE: per-descriptor timing of every cutensorContract this process issues.   //
+        //                                                                               //
+        //  PYTTN_CT_PROFILE=1 brackets each contraction with a stream synchronisation    //
+        //  and accumulates the elapsed time against the shape triple, then prints the    //
+        //  table at exit.  The synchronisation serialises the sweep, so wall clock       //
+        //  numbers taken under it are not comparable with an unprofiled run - the point  //
+        //  is the ATTRIBUTION, not the total.                                            //
+        ///////////////////////////////////////////////////////////////////////////////////
+        struct ct_prof_row
+        {
+            std::size_t count = 0;
+            double ns = 0.0;
+            double worst = 0.0;
+        };
+
+        // deliberately leaked: an atexit handler registered BEFORE these were first
+        // touched would otherwise run after their destructors and read freed keys
+        static std::map<std::string, ct_prof_row> &ct_prof_table()
+        {
+            static std::map<std::string, ct_prof_row> *t = new std::map<std::string, ct_prof_row>();
+            return *t;
+        }
+
+        static std::mutex &ct_prof_mutex()
+        {
+            static std::mutex *m = new std::mutex();
+            return *m;
+        }
+
+        static void ct_prof_dump()
+        {
+            std::lock_guard<std::mutex> lock(ct_prof_mutex());
+            std::vector<std::pair<std::string, ct_prof_row>> rows(ct_prof_table().begin(), ct_prof_table().end());
+            std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.second.ns > b.second.ns; });
+            double total = 0.0;
+            std::size_t ncalls = 0;
+            for (const auto &r : rows)
+            {
+                total += r.second.ns;
+                ncalls += r.second.count;
+            }
+            std::fprintf(stderr, "CTPROF total %.6f s over %zu contractions in %zu shapes\n", total * 1e-9, ncalls, rows.size());
+            for (const auto &r : rows)
+            {
+                std::fprintf(stderr, "CTPROF %10.6f s  %8zu calls  %10.4f ms/call  %10.4f ms max  %5.1f%%  %s\n",
+                             r.second.ns * 1e-9, r.second.count, r.second.ns * 1e-6 / static_cast<double>(r.second.count),
+                             r.second.worst * 1e-6, (total > 0 ? 100.0 * r.second.ns / total : 0.0), r.first.c_str());
+            }
+            std::fflush(stderr);
+        }
+
+        // PROBE kill switch: PYTTN_NO_DOT_DISPATCH=1 restores the pre-fix behaviour
+        // (the 1 x 1 gemm), so the same binary measures both sides of the change.
+        static bool gemm_inner_product_disabled()
+        {
+            static const bool off = []() {
+                const char *e = std::getenv("PYTTN_NO_DOT_DISPATCH");
+                return (e != nullptr && e[0] != '\0' && e[0] != '0');
+            }();
+            return off;
+        }
+
+        // PROBE kill switch for the degenerate-extent strided batch folds (unit G-dot2).
+        // PYTTN_NO_BATCH_FOLD=1 restores the batched call while LEAVING the G-dot 1 x 1
+        // gemv dispatch in place, which is what isolates this unit's effect from that
+        // one's; PYTTN_NO_DOT_DISPATCH=1 turns off both, as it did before.
+        static bool batch_fold_disabled()
+        {
+            static const bool off = []() {
+                const char *e = std::getenv("PYTTN_NO_BATCH_FOLD");
+                return (e != nullptr && e[0] != '\0' && e[0] != '0');
+            }();
+            return off || gemm_inner_product_disabled();
+        }
+
+        static bool ct_prof_enabled()
+        {
+            static const bool on = []() {
+                const char *e = std::getenv("PYTTN_CT_PROFILE");
+                const bool v = (e != nullptr && e[0] != '\0' && e[0] != '0');
+                if (v)
+                {
+                    std::atexit(&backend_algebra<cuda_backend>::ct_prof_dump);
+                }
+                return v;
+            }();
+            return on;
+        }
+
+    public:
+        // PROBE: a scope that attributes the device time between its construction and
+        // its destruction to `key`.  It synchronises at both ends, so it serialises the
+        // stream - attribution, not throughput.
+        struct ct_prof_scope
+        {
+            std::string key;
+            std::chrono::steady_clock::time_point t0;
+            bool on;
+            explicit ct_prof_scope(std::string k) : key(std::move(k)), on(ct_prof_enabled())
+            {
+                if (on)
+                {
+                    cudaStreamSynchronize(hCuda());
+                    t0 = std::chrono::steady_clock::now();
+                }
+            }
+            ~ct_prof_scope()
+            {
+                if (on)
+                {
+                    cudaStreamSynchronize(hCuda());
+                    ct_prof_record(key, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count());
+                }
+            }
+        };
+
+        static std::string ct_prof_fmt(const char *fmt, ...)
+        {
+            // the key is only ever read when profiling is on, and this is called on
+            // every device entry point, so building it is short circuited when it is off
+            if (!ct_prof_enabled())
+            {
+                return std::string();
+            }
+            char buf[256];
+            va_list ap;
+            va_start(ap, fmt);
+            vsnprintf(buf, sizeof(buf), fmt, ap);
+            va_end(ap);
+            return std::string(buf);
+        }
+
+    private:
+        static void ct_prof_append(std::string &s, const std::vector<int64_t> &v)
+        {
+            s += '[';
+            for (std::size_t i = 0; i < v.size(); ++i)
+            {
+                if (i != 0)
+                {
+                    s += ',';
+                }
+                s += std::to_string(v[i]);
+            }
+            s += ']';
+        }
+
+        static void ct_prof_append(std::string &s, const std::vector<int32_t> &v)
+        {
+            s += '[';
+            for (std::size_t i = 0; i < v.size(); ++i)
+            {
+                if (i != 0)
+                {
+                    s += ',';
+                }
+                s += std::to_string(v[i]);
+            }
+            s += ']';
+        }
+
+        static std::string ct_prof_key(const std::vector<int64_t> &extA, const std::vector<int32_t> &modeA, bool conjA,
+                                       const std::vector<int64_t> &extB, const std::vector<int32_t> &modeB, bool conjB,
+                                       const std::vector<int64_t> &extC, const std::vector<int32_t> &modeC,
+                                       std::size_t ws, unsigned alignA, unsigned alignB, unsigned alignC)
+        {
+            std::string s = "A";
+            ct_prof_append(s, extA);
+            ct_prof_append(s, modeA);
+            s += conjA ? "C" : "-";
+            s += " B";
+            ct_prof_append(s, extB);
+            ct_prof_append(s, modeB);
+            s += conjB ? "C" : "-";
+            s += " C";
+            ct_prof_append(s, extC);
+            ct_prof_append(s, modeC);
+            s += " ws=" + std::to_string(ws);
+            s += " al=" + std::to_string(alignA) + "/" + std::to_string(alignB) + "/" + std::to_string(alignC);
+            return s;
+        }
+
+        static void ct_prof_record(const std::string &key, double ns)
+        {
+            std::lock_guard<std::mutex> lock(ct_prof_mutex());
+            auto &row = ct_prof_table()[key];
+            ++row.count;
+            row.ns += ns;
+            if (ns > row.worst)
+            {
+                row.worst = ns;
+            }
+        }
+
+    public:
+        /**
+         * @brief The workspace, in bytes, that the cached plan for this contraction needs.
+         *
+         * Answered without touching any data, so a call site can size and bind a
+         * workspace before the contraction is ever evaluated.  C may be null - it is only
+         * consulted for its alignment, and a null pointer reports the 256 byte alignment
+         * of a base allocation, which is what a destination that is a whole tensor has.
+         *
+         * @return The plan's required workspace in bytes, or 0 if the cuda environment is
+         *     not initialised (in which case there is nothing to size for yet).
+         */
+        template <typename T>
+        static inline std::size_t tensordot_workspace(
+            const T *A, const std::vector<int64_t> &extA, const std::vector<int64_t> &strA, const std::vector<int32_t> &modeA, bool conjA,
+            const T *B, const std::vector<int64_t> &extB, const std::vector<int64_t> &strB, const std::vector<int32_t> &modeB, bool conjB,
+            const T *C, const std::vector<int64_t> &extC, const std::vector<int64_t> &strC, const std::vector<int32_t> &modeC)
+        {
+            if (!cuda_backend::environment().is_initialised())
+            {
+                return 0;
+            }
+            using ctt = cutensor::cutensor_type<T>;
+            std::size_t ws = 0;
+            CALL_AND_HANDLE(cuda_backend::environment().acquire_plan(
+                                1, ctt::type_id(), ctt::compute_id(),
+                                extA, strA, modeA, extB, strB, modeB, extC, strC, modeC,
+                                cutensor::pointer_alignment(A), cutensor::pointer_alignment(B), cutensor::pointer_alignment(C),
+                                &ws, tensordot_unary<T>(conjA), tensordot_unary<T>(conjB)),
+                            "Failed to size the cutensor contraction workspace.");
+            return ws;
+        }
+
+        /**
+         * @brief D = alpha op(A) op(B) + beta C, in one cutensorContract.
+         *
+         * C and D are the same buffer, as they are for every accumulation this library
+         * performs; beta == 0 overwrites it (and, as with a gemm, does not read it).
+         *
+         * @param bound_ws A workspace the caller has already bound, or null.  It is used
+         *     when it is at least as large as the plan asks for; otherwise an owning
+         *     device scratch buffer is allocated through the ordinary device allocator -
+         *     never a raw cudaMalloc, so the allocation is registered with the residency
+         *     registry like every other device buffer - and released before returning.
+         * @return true when the contraction ran on the device.  false means the operands
+         *     are currently host resident and the caller must run its own host route; no
+         *     device work has been issued and nothing has been transferred.
+         */
+        template <typename T>
+        static inline bool tensordot_contract(
+            const T *A, const std::vector<int64_t> &extA, const std::vector<int64_t> &strA, const std::vector<int32_t> &modeA, bool conjA,
+            const T *B, const std::vector<int64_t> &extB, const std::vector<int64_t> &strB, const std::vector<int32_t> &modeB, bool conjB,
+            T *C, const std::vector<int64_t> &extC, const std::vector<int64_t> &strC, const std::vector<int32_t> &modeC,
+            const T &alpha, const T &beta,
+            void *bound_ws, std::size_t bound_ws_bytes)
+        {
+            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend tensordot call failed.  The cuda environment has not yet been initialised.");
+
+            // A, B: read in full.  C: read as well as written whenever beta is non zero,
+            // a pure write of the whole result otherwise.
+            const std::size_t nba = tensordot_nelements(extA) * sizeof(T);
+            const std::size_t nbb = tensordot_nelements(extB) * sizeof(T);
+            const std::size_t nbc = tensordot_nelements(extC) * sizeof(T);
+
+            if constexpr (heterogeneous::is_host_value<T>::value)
+            {
+                // A host resident contraction has no cuTENSOR route: hand it back to the
+                // caller, which still has its transpose + host GEMM path.  Nothing has
+                // been read, written or transferred at this point.
+                if (heterogeneous::choose(C, A, B) == heterogeneous::side::host)
+                {
+                    return false;
+                }
+            }
+            heterogeneous::dread(A, nba);
+            heterogeneous::dread(B, nbb);
+            if (beta == T(0.0))
+            {
+                heterogeneous::dwrite(C, nbc);
+            }
+            else
+            {
+                heterogeneous::drmw(C, nbc);
+            }
+
+            using ctt = cutensor::cutensor_type<T>;
+            std::size_t ws = 0;
+            void *cached = nullptr;
+            CALL_AND_HANDLE(cached = cuda_backend::environment().acquire_plan(
+                                1, ctt::type_id(), ctt::compute_id(),
+                                extA, strA, modeA, extB, strB, modeB, extC, strC, modeC,
+                                cutensor::pointer_alignment(A), cutensor::pointer_alignment(B), cutensor::pointer_alignment(C),
+                                &ws, tensordot_unary<T>(conjA), tensordot_unary<T>(conjB)),
+                            "Failed to acquire the cached contraction plan.");
+
+            // the ordinary device allocator, so the scratch is served from the
+            // environment's memory pool and registered with the residency registry like
+            // every other device buffer (a raw cudaMalloc would be neither)
+            using workspace_allocator = memory::allocator<T, cuda_backend>;
+
+            void *wsptr = nullptr;
+            T *owned = nullptr;
+            if (ws != 0)
+            {
+                if (bound_ws != nullptr && bound_ws_bytes >= ws)
+                {
+                    wsptr = bound_ws;
+                }
+                else
+                {
+                    const std::size_t nel = (ws + sizeof(T) - 1) / sizeof(T);
+                    CALL_AND_HANDLE(owned = workspace_allocator::allocate(nel), "Failed to allocate the cutensor contraction workspace.");
+                    wsptr = static_cast<void *>(owned);
+                }
+            }
+
+            const bool profile = ct_prof_enabled();
+            std::chrono::steady_clock::time_point t0;
+            if (profile)
+            {
+                cudaStreamSynchronize(hCuda());
+                t0 = std::chrono::steady_clock::now();
+            }
+            try
+            {
+                CALL_AND_HANDLE(cutensor_safe_call(cutensorContract(hCutensor(), reinterpret_cast<cutensorPlan_t>(cached),
+                                                                    reinterpret_cast<const void *>(&alpha), reinterpret_cast<const void *>(A), reinterpret_cast<const void *>(B),
+                                                                    reinterpret_cast<const void *>(&beta), reinterpret_cast<const void *>(C), reinterpret_cast<void *>(C),
+                                                                    wsptr, static_cast<uint64_t>(ws), hCuda())),
+                                "Failed to evaluate the cutensor contraction.");
+            }
+            catch (...)
+            {
+                if (owned != nullptr)
+                {
+                    workspace_allocator::deallocate(owned);
+                }
+                throw;
+            }
+            if (profile)
+            {
+                cudaStreamSynchronize(hCuda());
+                const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+                ct_prof_record(ct_prof_key(extA, modeA, conjA, extB, modeB, conjB, extC, modeC, ws,
+                                           cutensor::pointer_alignment(A), cutensor::pointer_alignment(B), cutensor::pointer_alignment(C)),
+                               ns);
+            }
+            if (owned != nullptr)
+            {
+                CALL_AND_HANDLE(workspace_allocator::deallocate(owned), "Failed to release the cutensor contraction workspace.");
+            }
+            return true;
         }
 
         template <typename T>

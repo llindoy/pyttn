@@ -49,7 +49,7 @@ namespace ttns
                 next.resize(cur.hrank(), dims);
 
                 auto pt_3 = next.as_rank_3(mode);
-                CALL_AND_HANDLE(pt_3 = contract(R, 1, pa_3, 1), "Failed to contract carried factor into merged tensor.");
+                CALL_AND_HANDLE(pt_3 = contract_mode(R, pa_3), "Failed to contract carried factor into merged tensor.");
 
                 cur = std::move(next);
             }

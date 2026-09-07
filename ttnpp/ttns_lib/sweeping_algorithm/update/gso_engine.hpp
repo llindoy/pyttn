@@ -18,6 +18,7 @@
 #include <common/omp.hpp>
 
 #include <utils/iterative_linear_algebra/arnoldi.hpp>
+#include "../../core/capacity_basis.hpp"
 #include "simple_update_parameter_list.hpp"
 
 namespace ttns
@@ -56,6 +57,10 @@ namespace ttns
 
         T m_curr_E;
 
+        // See tdvp_engine's single-set specialisation for both of these.
+        bool m_sizing_full = true;
+        size_type m_reserved_capacity = 0;
+
     public:
         gso_engine() : m_curr_E(0) {}
         gso_engine(const ttn_type &A, size_type krylov_dim = 4) : m_curr_E(0)
@@ -67,6 +72,8 @@ namespace ttns
 
         gso_engine &operator=(const gso_engine &o) = default;
         gso_engine &operator=(gso_engine &&o) = default;
+
+        void set_sizing_full(bool full) { m_sizing_full = full; }
 
         void initialise(const ttn_type &A, size_type krylov_dim = 4)
         {
@@ -80,13 +87,14 @@ namespace ttns
                 size_type maxcapacity = 0;
                 for (const auto &a : A)
                 {
-                    size_type capacity = a.buffer_maxcapacity();
+                    size_type capacity = capacity_basis::buffer_capacity(a, m_sizing_full);
                     if (capacity > maxcapacity)
                     {
                         maxcapacity = capacity;
                     }
                 }
                 CALL_AND_HANDLE(m_eigensolver.resize(krylov_dim, maxcapacity), "Failed to initialise the krylov subspace engine object.");
+                m_reserved_capacity = maxcapacity;
 
                 m_eigensolver.mode() = utils::eigenvalue_target::smallest_real;
             }
@@ -100,6 +108,17 @@ namespace ttns
         void initialise(const ttn_type &A, const parameter_list &o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
         void initialise(const ttn_type &A, parameter_list &&o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
 
+        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
+        void grow_to_fit(const capacity_summary &s)
+        {
+            if (s.buffer_maxcapacity <= m_reserved_capacity)
+            {
+                return;
+            }
+            m_reserved_capacity = s.buffer_maxcapacity;
+            CALL_AND_HANDLE(m_eigensolver.resize(m_eigensolver.krylov_dim(), m_reserved_capacity), "Failed to grow the krylov subspace engine object.");
+        }
+
         void clear()
         {
 #ifdef TRACE_LOG
@@ -108,6 +127,7 @@ namespace ttns
             try
             {
                 CALL_AND_HANDLE(m_eigensolver.clear(), "Failed to clear the krylov subspace engine.");
+                m_reserved_capacity = 0;
             }
             catch (const std::exception &ex)
             {
@@ -222,6 +242,10 @@ namespace ttns
         T m_curr_E;
         multiset_update_buffer<T, backend> mbuf;
 
+        // See tdvp_engine's single-set specialisation for both of these.
+        bool m_sizing_full = true;
+        size_type m_reserved_capacity = 0;
+
     public:
         gso_engine() : m_curr_E(0) {}
         gso_engine(const ttn_type &A, size_type krylov_dim = 4) : m_curr_E(0)
@@ -233,6 +257,8 @@ namespace ttns
 
         gso_engine &operator=(const gso_engine &o) = default;
         gso_engine &operator=(gso_engine &&o) = default;
+
+        void set_sizing_full(bool full) { m_sizing_full = full; }
 
         void initialise(const ttn_type &A, size_type krylov_dim = 4)
         {
@@ -246,16 +272,17 @@ namespace ttns
                 size_type maxcapacity = 0;
                 for (const auto &a : A)
                 {
-                    size_type capacity = a.buffer_maxcapacity();
+                    size_type capacity = capacity_basis::buffer_capacity(a, m_sizing_full);
                     if (capacity > maxcapacity)
                     {
                         maxcapacity = capacity;
                     }
                 }
                 CALL_AND_HANDLE(m_eigensolver.resize(krylov_dim, maxcapacity), "Failed to initialise the krylov subspace engine object.");
+                m_reserved_capacity = maxcapacity;
 
                 m_eigensolver.mode() = utils::eigenvalue_target::smallest_real;
-                CALL_AND_RETHROW(mbuf.initialise(A));
+                CALL_AND_RETHROW(mbuf.initialise(A, m_sizing_full));
             }
             catch (const std::exception &ex)
             {
@@ -267,6 +294,17 @@ namespace ttns
         void initialise(const ttn_type &A, const parameter_list &o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
         void initialise(const ttn_type &A, parameter_list &&o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
 
+        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
+        void grow_to_fit(const capacity_summary &s)
+        {
+            if (s.buffer_maxcapacity > m_reserved_capacity)
+            {
+                m_reserved_capacity = s.buffer_maxcapacity;
+                CALL_AND_HANDLE(m_eigensolver.resize(m_eigensolver.krylov_dim(), m_reserved_capacity), "Failed to grow the krylov subspace engine object.");
+            }
+            CALL_AND_HANDLE(mbuf.grow_to_fit(s), "Failed to grow the multiset update buffer to fit the state.");
+        }
+
         void clear()
         {
 #ifdef TRACE_LOG
@@ -276,6 +314,7 @@ namespace ttns
             {
                 mbuf.clear();
                 CALL_AND_HANDLE(m_eigensolver.clear(), "Failed to clear the krylov subspace engine.");
+                m_reserved_capacity = 0;
             }
             catch (const std::exception &ex)
             {

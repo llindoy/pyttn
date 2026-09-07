@@ -28,6 +28,11 @@
 #include <iostream>
 #include <cstdlib>
 #include <cstdint>
+#include <cstddef>
+#include <deque>
+#include <list>
+#include <mutex>
+#include <unordered_map>
 
 #include <cuda_runtime.h>
 
@@ -101,6 +106,161 @@ namespace linalg
         cudaMemPool_t mempool = nullptr;
 #endif
         bool mempool_supported = false;
+
+        //////////////////////////////////////////////////////////////////////
+        //                  cuTENSOR plan cache internals                   //
+        //////////////////////////////////////////////////////////////////////
+        // Everything cutensor typed lives here rather than in the header, which
+        // is included by CPU only translation units through dense.hpp.
+
+        // The plan cache key.  See the discussion in cuda_environment.hpp: it is
+        // everything cuTENSOR consults when it builds the plan, and nothing that
+        // it does not - in particular no data pointers, but the alignment each
+        // operand's descriptor was created with, since that IS baked into the
+        // descriptor and offset pointers are not 256 byte aligned.
+        struct plan_key
+        {
+            int op_kind = 0;
+            int dtype = 0;
+            int compute = 0;
+            std::vector<std::int64_t> extA, strA;
+            std::vector<std::int32_t> modeA;
+            std::vector<std::int64_t> extB, strB;
+            std::vector<std::int32_t> modeB;
+            std::vector<std::int64_t> extC, strC;
+            std::vector<std::int32_t> modeC;
+            std::uint32_t alignA = 0, alignB = 0, alignC = 0;
+            // the elementwise operator each operand enters the operation under
+            // (0 identity, 1 conjugation).  cuTENSOR bakes these into the
+            // operation descriptor, so they are part of the plan, not of the
+            // launch, and therefore part of the key.
+            int unary_a = 0, unary_b = 0;
+            std::size_t workspace_limit = 0;
+
+            bool operator==(const plan_key &o) const
+            {
+                return op_kind == o.op_kind && dtype == o.dtype && compute == o.compute &&
+                       alignA == o.alignA && alignB == o.alignB && alignC == o.alignC &&
+                       unary_a == o.unary_a && unary_b == o.unary_b &&
+                       workspace_limit == o.workspace_limit &&
+                       extA == o.extA && strA == o.strA && modeA == o.modeA &&
+                       extB == o.extB && strB == o.strB && modeB == o.modeB &&
+                       extC == o.extC && strC == o.strC && modeC == o.modeC;
+            }
+        };
+
+        struct plan_key_hash
+        {
+            static void mix(std::size_t &h, std::size_t v)
+            {
+                // the usual boost::hash_combine mixer
+                h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+            }
+            template <typename U>
+            static void mix_vector(std::size_t &h, const std::vector<U> &v)
+            {
+                mix(h, v.size());
+                for (const auto &x : v)
+                {
+                    mix(h, static_cast<std::size_t>(x));
+                }
+            }
+            std::size_t operator()(const plan_key &k) const
+            {
+                std::size_t h = 0xcbf29ce484222325ULL;
+                mix(h, static_cast<std::size_t>(k.op_kind));
+                mix(h, static_cast<std::size_t>(k.dtype));
+                mix(h, static_cast<std::size_t>(k.compute));
+                mix_vector(h, k.extA);
+                mix_vector(h, k.strA);
+                mix_vector(h, k.modeA);
+                mix_vector(h, k.extB);
+                mix_vector(h, k.strB);
+                mix_vector(h, k.modeB);
+                mix_vector(h, k.extC);
+                mix_vector(h, k.strC);
+                mix_vector(h, k.modeC);
+                mix(h, static_cast<std::size_t>(k.alignA));
+                mix(h, static_cast<std::size_t>(k.alignB));
+                mix(h, static_cast<std::size_t>(k.alignC));
+                mix(h, static_cast<std::size_t>(k.unary_a));
+                mix(h, static_cast<std::size_t>(k.unary_b));
+                mix(h, k.workspace_limit);
+                return h;
+            }
+        };
+
+        // A cache entry owns the whole object graph for one plan.  A plan holds a
+        // reference to its operation descriptor and that to its tensor
+        // descriptors, so none of them may be destroyed while the plan lives:
+        // they are created together and destroyed together, innermost last.
+        struct plan_entry
+        {
+            cutensorTensorDescriptor_t descA = nullptr;
+            cutensorTensorDescriptor_t descB = nullptr;
+            cutensorTensorDescriptor_t descC = nullptr;
+            cutensorOperationDescriptor_t op = nullptr;
+            cutensorPlanPreference_t pref = nullptr;
+            cutensorPlan_t plan = nullptr;
+            std::size_t workspace_size = 0;
+            std::list<plan_key>::iterator lru{};
+        };
+
+        static void destroy_plan_entry(plan_entry &e)
+        {
+            if (e.plan != nullptr) { cutensorDestroyPlan(e.plan); e.plan = nullptr; }
+            if (e.pref != nullptr) { cutensorDestroyPlanPreference(e.pref); e.pref = nullptr; }
+            if (e.op != nullptr) { cutensorDestroyOperationDescriptor(e.op); e.op = nullptr; }
+            if (e.descC != nullptr) { cutensorDestroyTensorDescriptor(e.descC); e.descC = nullptr; }
+            if (e.descB != nullptr) { cutensorDestroyTensorDescriptor(e.descB); e.descB = nullptr; }
+            if (e.descA != nullptr) { cutensorDestroyTensorDescriptor(e.descA); e.descA = nullptr; }
+        }
+
+        std::mutex plan_mutex;
+        std::unordered_map<plan_key, plan_entry, plan_key_hash> plans;
+        std::list<plan_key> plan_lru; // front == most recently used
+        // acquire_plan hands out a raw plan pointer that the caller uses (to
+        // launch, and only to launch) after the mutex is released, so an evicted
+        // entry is retired rather than destroyed on the spot; the queue is
+        // drained oldest first once it is deeper than plan_retire_depth, by
+        // which point thousands of plan acquisitions have intervened.  It is
+        // also drained in full by clear_plans(), which destroy() calls while the
+        // cutensor handle is still alive.
+        std::deque<plan_entry> plan_retired;
+        static constexpr std::size_t plan_retire_depth = 256;
+
+        std::size_t plan_capacity = cuda_environment::default_plan_cache_capacity;
+        std::size_t plan_ws_limit = 0;
+        std::size_t plan_hits = 0;
+        std::size_t plan_misses = 0;
+        std::size_t plan_evictions = 0;
+
+        void retire_plan_entry(plan_entry &e)
+        {
+            plan_retired.push_back(e);
+            while (plan_retired.size() > plan_retire_depth)
+            {
+                destroy_plan_entry(plan_retired.front());
+                plan_retired.pop_front();
+            }
+        }
+
+        // Destroy everything the cache owns.  Must run while the cutensor handle
+        // is still alive.
+        void clear_plan_cache()
+        {
+            for (auto &kv : plans)
+            {
+                destroy_plan_entry(kv.second);
+            }
+            plans.clear();
+            plan_lru.clear();
+            for (auto &e : plan_retired)
+            {
+                destroy_plan_entry(e);
+            }
+            plan_retired.clear();
+        }
 
         static thread_local size_t t_current_stream;
 
@@ -292,6 +452,9 @@ void cuda_environment::destroy()
         }
         m_impl->streams.clear();
         m_impl->non_blocking = false;
+        // Every cached plan (and the descriptors it owns) must go before the
+        // handle they were built against.
+        CALL_AND_HANDLE(clear_plans(), "Failed to destroy cuda_environment object.  Error when clearing the cutensor plan cache.");
         CALL_AND_HANDLE(cutensor_safe_call(cutensorDestroy(m_impl->cutensor_handle)), "Failed to initialise cuda_environment object.  Error when destroying cutensor_handle object.");
 
         // Tear down the stream-ordered memory pool.  Synchronise the whole
@@ -449,6 +612,270 @@ void cuda_environment::trim_memory_pool(size_type keep_bytes) const
 #else
     (void)keep_bytes;
 #endif
+}
+
+
+/*
+ *  cuTENSOR plan cache
+ */
+namespace
+{
+    // The header's POD ids, mapped back onto the cutensor enums.  The forward
+    // direction lives in cutensor_wrapper.cuh (cutensor_type<T>::type_id() /
+    // ::compute_id()); the two must agree.
+    cutensorDataType_t map_cutensor_dtype(int id)
+    {
+        ASSERT(id >= 0 && id <= 3, "Failed to build a cutensor plan.  Unrecognised scalar type id.");
+        switch (id)
+        {
+        case 0:
+            return CUTENSOR_R_32F;
+        case 1:
+            return CUTENSOR_R_64F;
+        case 2:
+            return CUTENSOR_C_32F;
+        default:
+            break;
+        }
+        return CUTENSOR_C_64F;
+    }
+
+    // The elementwise operator ids the POD API carries, mapped onto cuTENSOR's
+    // enum.  Only the two an operand of a contraction can enter under are
+    // accepted; anything else is a caller bug rather than a runtime condition.
+    cutensorOperator_t map_cutensor_unary(int id)
+    {
+        ASSERT(id == 0 || id == 1, "Failed to build a cutensor plan.  Unrecognised elementwise operator id (expected 0 for the identity or 1 for conjugation).");
+        return (id == 1) ? CUTENSOR_OP_CONJ : CUTENSOR_OP_IDENTITY;
+    }
+
+    cutensorComputeDescriptor_t map_cutensor_compute(int id)
+    {
+        ASSERT(id >= 0 && id <= 1, "Failed to build a cutensor plan.  Unrecognised compute type id.");
+        if (id == 0)
+        {
+            return CUTENSOR_COMPUTE_DESC_32F;
+        }
+        return CUTENSOR_COMPUTE_DESC_64F;
+    }
+} // namespace
+
+void *cuda_environment::acquire_plan(int op_kind, int dtype, int compute,
+                                     const std::vector<std::int64_t> &extA, const std::vector<std::int64_t> &strA, const std::vector<std::int32_t> &modeA,
+                                     const std::vector<std::int64_t> &extB, const std::vector<std::int64_t> &strB, const std::vector<std::int32_t> &modeB,
+                                     const std::vector<std::int64_t> &extC, const std::vector<std::int64_t> &strC, const std::vector<std::int32_t> &modeC,
+                                     std::uint32_t alignA, std::uint32_t alignB, std::uint32_t alignC,
+                                     std::size_t *workspace_size_out, int unary_a, int unary_b) const
+{
+    ASSERT(m_impl->initialised, "Failed to acquire a cutensor plan.  The cuda_environment has not been initialised.");
+    ASSERT(extA.size() == strA.size() && extA.size() == modeA.size(), "Failed to acquire a cutensor plan.  Operand A's extent, stride and mode arrays have different lengths.");
+    ASSERT(extB.size() == strB.size() && extB.size() == modeB.size(), "Failed to acquire a cutensor plan.  Operand B's extent, stride and mode arrays have different lengths.");
+    ASSERT(extC.size() == strC.size() && extC.size() == modeC.size(), "Failed to acquire a cutensor plan.  Operand C's extent, stride and mode arrays have different lengths.");
+
+    impl::plan_key key;
+    key.op_kind = op_kind;
+    key.dtype = dtype;
+    key.compute = compute;
+    key.extA = extA;
+    key.strA = strA;
+    key.modeA = modeA;
+    key.extB = extB;
+    key.strB = strB;
+    key.modeB = modeB;
+    key.extC = extC;
+    key.strC = strC;
+    key.modeC = modeC;
+    key.alignA = alignA;
+    key.alignB = alignB;
+    key.alignC = alignC;
+    key.unary_a = unary_a;
+    key.unary_b = unary_b;
+
+    std::lock_guard<std::mutex> lock(m_impl->plan_mutex);
+    key.workspace_limit = m_impl->plan_ws_limit;
+
+    auto it = m_impl->plans.find(key);
+    if (it != m_impl->plans.end())
+    {
+        ++m_impl->plan_hits;
+        // move to the front of the LRU list without invalidating the iterator
+        m_impl->plan_lru.splice(m_impl->plan_lru.begin(), m_impl->plan_lru, it->second.lru);
+        it->second.lru = m_impl->plan_lru.begin();
+        if (workspace_size_out != nullptr)
+        {
+            *workspace_size_out = it->second.workspace_size;
+        }
+        return static_cast<void *>(it->second.plan);
+    }
+
+    ++m_impl->plan_misses;
+
+    ASSERT(op_kind == 0 || op_kind == 1, "Failed to build a cutensor plan.  Unrecognised operation kind (expected 0 for a permutation or 1 for a contraction).");
+
+    cutensorHandle_t handle = m_impl->cutensor_handle;
+    impl::plan_entry entry;
+    try
+    {
+        const cutensorDataType_t dt = map_cutensor_dtype(dtype);
+        const cutensorComputeDescriptor_t dc = map_cutensor_compute(compute);
+
+        CALL_AND_HANDLE(cutensor_safe_call(cutensorCreateTensorDescriptor(handle, &entry.descA, static_cast<std::uint32_t>(extA.size()), extA.data(), strA.data(), dt, alignA)), "Failed to create the tensor descriptor for operand A.");
+        CALL_AND_HANDLE(cutensor_safe_call(cutensorCreateTensorDescriptor(handle, &entry.descB, static_cast<std::uint32_t>(extB.size()), extB.data(), strB.data(), dt, alignB)), "Failed to create the tensor descriptor for operand B.");
+        if (!extC.empty())
+        {
+            CALL_AND_HANDLE(cutensor_safe_call(cutensorCreateTensorDescriptor(handle, &entry.descC, static_cast<std::uint32_t>(extC.size()), extC.data(), strC.data(), dt, alignC)), "Failed to create the tensor descriptor for operand C.");
+        }
+
+        if (op_kind == 0)
+        {
+            // permutation: B = alpha * A, with the modes relabelled.  There is
+            // no C operand.
+            ASSERT(extC.empty(), "Failed to build a cutensor permutation plan.  A permutation has no C operand.");
+            CALL_AND_HANDLE(cutensor_safe_call(cutensorCreatePermutation(handle, &entry.op, entry.descA, modeA.data(), CUTENSOR_OP_IDENTITY, entry.descB, modeB.data(), dc)), "Failed to construct the permutation operation descriptor.");
+        }
+        else if (op_kind == 1)
+        {
+            // contraction: D = alpha * op(A) * op(B) + beta * C, with D and C
+            // required by cuTENSOR to share a descriptor and a mode list.  op is
+            // the identity or complex conjugation, which is how the tensordot
+            // expression's conj(...) wrapped operands are expressed (unit D3) -
+            // a conjugated operand costs nothing extra here, in particular no
+            // conjugation workspace.
+            ASSERT(!extC.empty(), "Failed to build a cutensor contraction plan.  A contraction needs a C operand.");
+            CALL_AND_HANDLE(cutensor_safe_call(cutensorCreateContraction(handle, &entry.op,
+                                                                         entry.descA, modeA.data(), map_cutensor_unary(unary_a),
+                                                                         entry.descB, modeB.data(), map_cutensor_unary(unary_b),
+                                                                         entry.descC, modeC.data(), CUTENSOR_OP_IDENTITY,
+                                                                         entry.descC, modeC.data(), dc)),
+                            "Failed to construct the contraction operation descriptor.");
+
+            // The caller passes alpha and beta as a T by address, so the
+            // descriptor's scalar type has to BE T.  cuTENSOR derives it from
+            // the operand types and does not let it be set (setting it is
+            // rejected outright with CUTENSOR_STATUS_INVALID_VALUE), so it is
+            // checked instead: on cuTENSOR 2.0.2 the derived type is exactly
+            // the tensors' own - R_64F for double, C_64F for complex<double> -
+            // and a future release that promoted it would otherwise silently
+            // reinterpret the prefactor's bytes.
+            cutensorDataType_t scalar_type;
+            CALL_AND_HANDLE(cutensor_safe_call(cutensorOperationDescriptorGetAttribute(handle, entry.op, CUTENSOR_OPERATION_DESCRIPTOR_SCALAR_TYPE, &scalar_type, sizeof(scalar_type))), "Failed to read the contraction's scalar type.");
+            ASSERT(scalar_type == dt, "Failed to build a cutensor contraction plan.  cuTENSOR derived a scalar type for alpha/beta that is not the operands' own type, so the prefactor could not be passed by address.");
+        }
+
+        // Algorithm selection and JIT mode are held fixed at the values the
+        // permutation path has always used; changing either would change which
+        // kernel runs.
+        CALL_AND_HANDLE(cutensor_safe_call(cutensorCreatePlanPreference(handle, &entry.pref, CUTENSOR_ALGO_DEFAULT, CUTENSOR_JIT_MODE_NONE)), "Failed to construct the plan preferences.");
+
+        // The limit the plan is built under is the configured one - zero unless
+        // set_plan_workspace_limit says otherwise, which is what the permutation
+        // path has always used.  A contraction is allowed one fallback: if
+        // cuTENSOR cannot serve the operation at all under that limit it is
+        // rebuilt under cuTENSOR's own CUTENSOR_WORKSPACE_MIN estimate, the
+        // smallest limit under which a plan is guaranteed to exist.  (Measured
+        // on cuTENSOR 2.0.2 / A100, no contraction this library issues has
+        // needed the fallback - a zero limit is accepted for all of them - but a
+        // plan built under a zero limit may still REQUIRE workspace, so the
+        // requirement below is the number that matters and is what the caller
+        // must honour.)
+        const std::uint64_t configured = static_cast<std::uint64_t>(key.workspace_limit);
+        cutensorStatus_t plan_status = cutensorCreatePlan(handle, &entry.plan, entry.op, entry.pref, configured);
+        if (plan_status != CUTENSOR_STATUS_SUCCESS && op_kind == 1)
+        {
+            std::uint64_t estimate = 0;
+            CALL_AND_HANDLE(cutensor_safe_call(cutensorEstimateWorkspaceSize(handle, entry.op, entry.pref, CUTENSOR_WORKSPACE_MIN, &estimate)), "Failed to estimate the contraction's workspace requirement.");
+            if (estimate > configured)
+            {
+                plan_status = cutensorCreatePlan(handle, &entry.plan, entry.op, entry.pref, estimate);
+            }
+        }
+        CALL_AND_HANDLE(cutensor_safe_call(plan_status), "Failed to construct the plan.");
+
+        std::uint64_t required = 0;
+        CALL_AND_HANDLE(cutensor_safe_call(cutensorPlanGetAttribute(handle, entry.plan, CUTENSOR_PLAN_REQUIRED_WORKSPACE, &required, sizeof(required))), "Failed to query the plan's required workspace.");
+        entry.workspace_size = static_cast<std::size_t>(required);
+    }
+    catch (const std::exception &ex)
+    {
+        impl::destroy_plan_entry(entry);
+        logging::error(ex.what());
+        RAISE_EXCEPTION("Failed to acquire a cutensor plan.");
+    }
+
+    m_impl->plan_lru.push_front(key);
+    entry.lru = m_impl->plan_lru.begin();
+    void *result = static_cast<void *>(entry.plan);
+    m_impl->plans.emplace(std::move(key), entry);
+
+    // LRU eviction.  Never evicts the entry that was just inserted (it is at the
+    // front), and retires rather than destroys - see impl::retire_plan_entry.
+    while (m_impl->plans.size() > m_impl->plan_capacity && m_impl->plan_lru.size() > 1)
+    {
+        auto vit = m_impl->plans.find(m_impl->plan_lru.back());
+        if (vit != m_impl->plans.end())
+        {
+            m_impl->retire_plan_entry(vit->second);
+            m_impl->plans.erase(vit);
+        }
+        m_impl->plan_lru.pop_back();
+        ++m_impl->plan_evictions;
+    }
+
+    if (workspace_size_out != nullptr)
+    {
+        *workspace_size_out = entry.workspace_size;
+    }
+    return result;
+}
+
+void cuda_environment::set_plan_workspace_limit(std::size_t bytes)
+{
+    std::lock_guard<std::mutex> lock(m_impl->plan_mutex);
+    m_impl->plan_ws_limit = bytes;
+}
+
+std::size_t cuda_environment::plan_workspace_limit() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->plan_mutex);
+    return m_impl->plan_ws_limit;
+}
+
+void cuda_environment::set_plan_cache_capacity(std::size_t entries)
+{
+    std::lock_guard<std::mutex> lock(m_impl->plan_mutex);
+    m_impl->plan_capacity = (entries < 1 ? 1 : entries);
+}
+
+std::size_t cuda_environment::plan_cache_capacity() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->plan_mutex);
+    return m_impl->plan_capacity;
+}
+
+void cuda_environment::clear_plans() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->plan_mutex);
+    m_impl->clear_plan_cache();
+}
+
+cuda_environment::plan_cache_stats cuda_environment::plan_cache_statistics() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->plan_mutex);
+    plan_cache_stats s;
+    s.hits = m_impl->plan_hits;
+    s.misses = m_impl->plan_misses;
+    s.evictions = m_impl->plan_evictions;
+    s.size = m_impl->plans.size();
+    s.bytes_workspace_limit = m_impl->plan_ws_limit;
+    return s;
+}
+
+void cuda_environment::reset_plan_cache_statistics() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->plan_mutex);
+    m_impl->plan_hits = 0;
+    m_impl->plan_misses = 0;
+    m_impl->plan_evictions = 0;
 }
 
 void cuda_environment::set_device() const

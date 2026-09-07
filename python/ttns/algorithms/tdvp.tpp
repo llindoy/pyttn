@@ -18,6 +18,8 @@
 #include "tdvp.hpp"
 #include "common_bindings.hpp"
 #include <type_traits>
+#include <pybind11/stl.h>
+#include <optional>
 
 namespace py = pybind11;
 
@@ -30,13 +32,13 @@ namespace python_bindings
         using _sop = typename Alg::env_type;
         using size_type = typename Alg::size_type;
         cls.def(py::init<>());
-        cls.def(py::init<const _ttn &, const _sop &, size_type, size_type, size_type, size_type>(), 
-            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1, py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1, 
+        cls.def(py::init<const _ttn &, const _sop &, size_type, size_type, size_type, size_type, std::optional<bool>>(),
+            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1, py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1, py::arg("allocate_full") = py::none(),
             docs::constructor(alg_name, false, true).c_str());
-        cls.def("initialise", &Alg::initialise, 
-            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1, py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1,  
+        cls.def("initialise", &Alg::initialise,
+            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1, py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1, py::arg("allocate_full") = py::none(),
             docs::initialise(alg_name, false, true).c_str());
-        
+
     }
     template<typename Alg>
     void bind_tdvp_adaptive_chi(py::class_<Alg>& cls, const std::string& alg_name)
@@ -46,11 +48,11 @@ namespace python_bindings
         using size_type = typename Alg::size_type;
 
         cls.def(py::init<>());
-        cls.def(py::init<const _ttn &, const _sop &, size_type, size_type, size_type, size_type, size_type, size_type>(),
-             py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1,  py::arg("subspace_krylov_dim") = 6, py::arg("subspace_neigs") = 2, py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1, 
+        cls.def(py::init<const _ttn &, const _sop &, size_type, size_type, size_type, size_type, size_type, size_type, std::optional<bool>>(),
+             py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1,  py::arg("subspace_krylov_dim") = 6, py::arg("subspace_neigs") = 2, py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1, py::arg("allocate_full") = py::none(),
              docs::constructor(alg_name, true, true).c_str());
         cls.def("initialise", &Alg::initialise,
-            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1, py::arg("subspace_krylov_dim") = 4, py::arg("subspace_neigs") = 2, py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1,  
+            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1, py::arg("subspace_krylov_dim") = 4, py::arg("subspace_neigs") = 2, py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1, py::arg("allocate_full") = py::none(),
             docs::initialise(alg_name, true, true).c_str());
     }
 }

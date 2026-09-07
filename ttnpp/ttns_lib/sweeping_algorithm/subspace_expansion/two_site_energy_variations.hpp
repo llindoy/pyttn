@@ -16,15 +16,88 @@
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SUBSPACE_EXPANSION_TWO_SITE_ENERGY_VARIATIONS_HPP_
 
 #include <algorithm>
+#include <cstdlib>
+#include <stdexcept>
+#include <mutex>
+#include <set>
+#include <string>
 #include <type_traits>
 
 #include "../../common/kronecker_product_operator_helper.hpp"
+#include "../../core/dense_section_engine.hpp"
 #include "../environment/sum_of_product_operator_env.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
 #include <common/work_dispatcher.hpp>
 
 namespace ttns
 {
+    namespace workspace_reserve
+    {
+        /*
+         * The tensordots that make up the two site energy variance and the mean
+         * field projector bind a workspace slot the caller reserved for them
+         * (matrix_element_buffer::temp2, sized by workspace_size()).  A resize
+         * past that reserve is not incorrect - the buffer simply grows - but it
+         * is a silent mid-sweep REALLOCATION: it costs a pool allocation inside
+         * the sweep and, because it changes which pool blocks the rest of the
+         * sweep is served from, it makes the run's allocation history depend on
+         * the state's shape.  Under lazy allocation the reserve is taken from
+         * the state's CURRENT capacity, so a bond that grew during the run can
+         * outrun it.
+         *
+         * WHAT THESE SITES ACTUALLY ASK FOR (unit E5b, measured on an A100).
+         * The operand half of the requirement is bounded by the tree: every one
+         * of these contractions pairs a rank three view of a node tensor with
+         * another view of a node tensor (for the two site variance, the same
+         * node with its bond mode collapsed to extent one), so the host route's
+         * |X| + |Y| never exceeds 2 * maxcapacity and workspace_size() covers it
+         * exactly.  The DEVICE route asks for something the tree does not bound
+         * at all: cuTENSOR's plan for these shapes declares a required workspace
+         * of its own, 131072 bytes for any contracted extent k >= 16 and zero
+         * below it, whatever the operands' own sizes.  That is what used to fire
+         * here - on a small adaptive tree the operands need a few hundred
+         * elements and the plan wants 8192 - and it is why workspace_size() now
+         * takes the larger of the two (matrix_element_buffer::
+         * contraction_plan_reserve).
+         *
+         * Each site reports the first time it outruns its reserve, with the two
+         * numbers, so an under-reserve is visible rather than silent.  Set
+         * PYTTN_WORKSPACE_RESERVE_FATAL=1 to turn the report into a hard failure
+         * (which is how the full suite gate pins the reserve down).
+         */
+        inline bool fatal()
+        {
+            static const bool f = []() -> bool
+            {
+                const char *v = std::getenv("PYTTN_WORKSPACE_RESERVE_FATAL");
+                return (v != nullptr && v[0] == '1');
+            }();
+            return f;
+        }
+
+        inline void report(std::size_t wsize, std::size_t capacity, const char *site)
+        {
+            if (wsize <= capacity)
+            {
+                return;
+            }
+            static std::mutex m;
+            static std::set<std::string> seen;
+            const std::string msg = std::string("workspace reserve outrun at ") + site + ": tensordot wants " + std::to_string(wsize) + " elements, the bound slot reserves " + std::to_string(capacity) + ".  The buffer will be reallocated mid sweep.";
+            {
+                std::lock_guard<std::mutex> lock(m);
+                if (seen.insert(std::string(site)).second)
+                {
+                    logging::warn(msg);
+                }
+            }
+            if (fatal())
+            {
+                throw std::runtime_error(msg);
+            }
+        }
+    } // namespace workspace_reserve
+
 
     template <typename T, typename backend = linalg::blas_backend>
     class two_site_variations
@@ -38,6 +111,7 @@ namespace ttns
         using spo_core = typename environment_type::spo_core;
         using mfo_core = typename environment_type::mfo_core;
         using kpo = kronecker_product_operator_mel<T, backend>;
+        using dense_engine = dense_section_engine<T, backend>;
 
         using env_container_type = typename environment_type::container_type;
         using env_node_type = typename env_container_type::node_type;
@@ -73,6 +147,36 @@ namespace ttns
         mutable triad m_wacc1;
         mutable triad m_wacc2;
 
+        // What a per-worker slot is reserved at, pushed here by the owning
+        // subspace expansion engine's reserve_buffers() (see set_worker_reserve).
+        // Zero until it is, which is what an object nobody has sized behaves
+        // like: the slots start empty and the first use grows them.
+        size_type m_worker_capacity = 0;
+        size_type m_worker_workspace = 0;
+
+        // Grow every existing worker slot to the current reserve.  Grow only -
+        // reallocate() sets a capacity exactly, so this must not run on a slot
+        // that is already at least that big, or a later shrink of the reserve
+        // would throw the reserve away.
+        void reserve_worker_slots() const
+        {
+            auto reserve = [](triad &buffers, size_type n)
+            {
+                for (auto &b : buffers)
+                {
+                    if (b.capacity() < n)
+                    {
+                        b.reallocate(n);
+                    }
+                }
+            };
+            reserve(m_wt2, m_worker_capacity);
+            reserve(m_wtemp2, m_worker_capacity);
+            reserve(m_wacc1, m_worker_capacity);
+            reserve(m_wacc2, m_worker_capacity);
+            reserve(m_wtemp3, m_worker_workspace);
+        }
+
     public:
         two_site_variations() {}
 
@@ -86,6 +190,38 @@ namespace ttns
         // not one of the two per-axis counts.
         void set_nthreads(size_type n) { m_nthreads = n < 1 ? 1 : n; }
         size_type nthreads() const { return m_nthreads; }
+
+        /*
+         * What the parallel branch of operator() reserves per worker.
+         *
+         * The serial branch binds buffers the CALLER owns - the environment's
+         * matrix_element_buffer - and those are reserved once at initialise();
+         * the parallel branch binds this object's own per-worker slots instead,
+         * and until this is called they are empty and the first contraction on
+         * each worker grows them, which is the same mid-sweep reallocation the
+         * reserve exists to prevent, one per worker.  The engines call this from
+         * reserve_buffers(), so it is re-applied at every growth event too.
+         *
+         * capacity is the largest node tensor (every per-worker operand and
+         * accumulator is one) and workspace is what a bound tensordot slot has
+         * to provide (matrix_element_buffer::workspace_size of that capacity),
+         * which is the reserve m_wtemp3 - the slot the two site contractions
+         * bind - has to carry.  Nothing is allocated here unless the parallel
+         * branch has already been entered: a single threaded run never
+         * materialises a worker slot at all.
+         */
+        void set_worker_reserve(size_type capacity, size_type workspace)
+        {
+            if (capacity > m_worker_capacity)
+            {
+                m_worker_capacity = capacity;
+            }
+            if (workspace > m_worker_workspace)
+            {
+                m_worker_workspace = workspace;
+            }
+            reserve_worker_slots();
+        }
 
     public:
         static inline size_type get_nterms(const sttn_node_data<T, backend> &h)
@@ -125,7 +261,9 @@ namespace ttns
             return n;
         }
 
-        static inline void construct_two_site_energy_terms_lower(hnode &A, const sop_node_type &hinf, const env_node_type &h, const env_type &hprim, triad &res, triad &HA, triad &temp, const linalg::vector<size_type> &hinds, const mat &rmat, size_type nworkers, bool apply_projector = true)
+        static inline void construct_two_site_energy_terms_lower(hnode &A, const sop_node_type &hinf, const env_node_type &h, const env_type &hprim, triad &res, triad &HA, triad &temp,
+                                                                  triad &term_results, triad &term_scratch, triad &operand_stack, size_type kron_batch,
+                                                                  const linalg::vector<size_type> &hinds, const mat &rmat, size_type nworkers, bool apply_projector = true)
         {
 #ifdef TRACE_LOG
             logging::trace("constructing terms required to evaluate the two site energy terms on the node further from the root of the ttn.");
@@ -140,42 +278,8 @@ namespace ttns
                 if (ndense > 0)
                 {
                     ASSERT(!A.is_leaf(), "Failed to construct the two site energy terms.  A leaf node cannot carry a dense section.");
-                    const auto &nd = hinf().dense_tensor();
-                    const auto &dims = hinf().dense_child_dims();
-                    const size_type nrows = nd.shape(0);
-
-                    // The dense coefficients enter only as scalars multiplying a
-                    // backend-resident accumulation, so one host copy of the (small) block
-                    // serves both backends.  from_host() is called explicitly rather than
-                    // relying on the lazy sync inside operator(): that sync fires only once
-                    // per object lifetime, so it would hand back stale values here whenever
-                    // the coefficients have been updated on the device since.
-                    nd.from_host();
-
-                    CALL_AND_HANDLE(HA[0].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    CALL_AND_HANDLE(temp[0].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    for (size_type r = 0; r < ndense; ++r)
-                    {
-                        CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
-                    }
-
-                    std::vector<std::array<size_type, 2>> spinds;
-                    for (size_type flat = 0; flat < nrows; ++flat)
-                    {
-                        CALL_AND_HANDLE(spo_core::dense_row_factors(flat, dims, spinds), "Failed to decode the dense section's child multi-index.");
-                        CALL_AND_HANDLE(kpo::kron_prod([&h](size_t nu, size_t cri)
-                                                       { return h[nu]().spf(cri); },
-                                                       spinds, A(), temp[0], HA[0]),
-                                        "Failed to apply kronecker product operator for a dense section entry.");
-                        for (size_type r = 0; r < ndense; ++r)
-                        {
-                            const T wv = nd(flat, hinds[r]);
-                            if (wv != T(0))
-                            {
-                                CALL_AND_HANDLE(res[r] += wv * HA[0], "Failed to accumulate the dense section contribution.");
-                            }
-                        }
-                    }
+                    CALL_AND_HANDLE(dense_engine::two_site_lower(hinf(), A(), h, res, HA, temp, term_results, term_scratch, operand_stack, hinds, ndense, kron_batch),
+                                    "Failed to construct the dense section's two site energy terms.");
                 }
 
                 ASSERT(nworkers <= HA.size() && nworkers <= temp.size(), "Failed to construct the two site energy terms.  More workers were requested than there are scratch buffer slots.");
@@ -233,7 +337,9 @@ namespace ttns
         }
 
         // `nworkers`: see construct_two_site_energy_terms_lower above.
-        static inline void construct_two_site_energy_terms_upper(hnode &A, const sop_node_type &hinf, const env_node_type &h, rank_4 &res, triad &HA, triad &temp, triad &temp2, const linalg::vector<size_type> &hinds, size_type nworkers, bool apply_projector = true)
+        static inline void construct_two_site_energy_terms_upper(hnode &A, const sop_node_type &hinf, const env_node_type &h, rank_4 &res, triad &HA, triad &temp, triad &temp2,
+                                                                  triad &term_results, triad &term_scratch, triad &operand_stack, size_type kron_batch,
+                                                                  const linalg::vector<size_type> &hinds, size_type nworkers, bool apply_projector = true)
         {
 #ifdef TRACE_LOG
             logging::trace("constructing terms required to evaluate the two site energy terms on the node closer to the root of the ttn.");
@@ -249,94 +355,8 @@ namespace ttns
 
                 if (ndense > 0)
                 {
-                    const auto &nd_p = hinf_p().dense_tensor();
-                    const auto &dims_p = hinf_p().dense_child_dims();
-                    const size_type dwp = hinf_p().dense_width();
-                    const size_type nmodes_p = dims_p.size();
-
-                    ASSERT(dwp > 0 && mode < nmodes_p && dims_p[mode] == dmw,
-                           "Failed to construct the two site energy terms.  The parent's dense block does not match this node's dense mean field width.");
-
-                    // See the matching comment in the spf pass: the coefficients are read as
-                    // scalars, so a single explicit host sync serves both backends.
-                    nd_p.from_host();
-
-                    size_type stride = 1;
-                    for (size_type nu = mode + 1; nu < nmodes_p; ++nu)
-                    {
-                        stride *= dims_p[nu];
-                    }
-                    size_type npre = 1;
-                    for (size_type nu = 0; nu < mode; ++nu)
-                    {
-                        npre *= dims_p[nu];
-                    }
-
-                    CALL_AND_HANDLE(HA[0].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    CALL_AND_HANDLE(temp[0].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    mat Sq(A().size(0), A().size(1));
-                    for (size_type r = 0; r < ndense; ++r)
-                    {
-                        CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
-                    }
-
-                    std::vector<std::array<size_type, 2>> sib;
-                    std::vector<size_type> pc(nmodes_p, 0);
-                    for (size_type pre = 0; pre < npre; ++pre)
-                    {
-                        for (size_type post = 0; post < stride; ++post)
-                        {
-                            sib.clear();
-                            size_type rem = pre;
-                            for (size_type nu = mode; nu-- > 0;)
-                            {
-                                pc[nu] = rem % dims_p[nu];
-                                rem /= dims_p[nu];
-                            }
-                            rem = post;
-                            for (size_type nu = nmodes_p; nu-- > mode + 1;)
-                            {
-                                pc[nu] = rem % dims_p[nu];
-                                rem /= dims_p[nu];
-                            }
-                            for (size_type nu = 0; nu < nmodes_p; ++nu)
-                            {
-                                if (nu != mode)
-                                {
-                                    sib.push_back({{nu, pc[nu]}});
-                                }
-                            }
-
-                            CALL_AND_HANDLE(kpo::kron_prod([&h](size_t nu, size_t cri)
-                                                           { return h.parent()[nu]().spf(cri); },
-                                                           sib, A(), temp[0], HA[0]),
-                                            "Failed to evaluate action of kronecker product operator.");
-
-                            for (size_type q = 0; q < dwp; ++q)
-                            {
-                                if (!hinf_p().is_identity_mf_at(q))
-                                {
-                                    CALL_AND_HANDLE(Sq = HA[0] * trans(h_p().mf(q)), "Failed to apply action of parent mean field operator.");
-                                }
-                                else
-                                {
-                                    CALL_AND_HANDLE(Sq = HA[0], "Failed to apply action of parent mean field operator.");
-                                }
-
-                                for (size_type r = 0; r < ndense; ++r)
-                                {
-                                    // flat_p = (pre * dims_p[mode] + ind) * stride + post
-                                    const size_type flat_p = (pre * dmw + hinds[r]) * stride + post;
-                                    const T wv = nd_p(flat_p, q);
-                                    if (wv != T(0))
-                                    {
-                                        auto rm = res[r].reinterpret_shape(A().shape(0), A().shape(1));
-                                        CALL_AND_HANDLE(rm += wv * Sq, "Failed to accumulate the dense mean field contribution.");
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    CALL_AND_HANDLE(dense_engine::two_site_upper(hinf(), hinf_p(), mode, A(), h, res, HA, temp, term_results, term_scratch, operand_stack, hinds, ndense, kron_batch),
+                                    "Failed to construct the dense section's two site energy terms.");
                 }
 
                 ASSERT(nworkers <= HA.size() && nworkers <= temp.size() && nworkers <= temp2.size(), "Failed to construct the two site energy terms.  More workers were requested than there are scratch buffer slots.");
@@ -381,13 +401,17 @@ namespace ttns
                             auto _temp = temp[ti].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
 
                             CALL_AND_HANDLE(HA[ti].resize(_A.shape(1), _A.shape(1)), "Failed to resize temporary array.");
-                            auto contract_val = contract(res[r], 0, 2, _temp, 0, 2);
-                            if (contract_val.requires_workspace())
+                            auto contract_val = linalg::tensordot(res[r], _temp, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                             {
-                                CALL_AND_HANDLE(temp2[ti].resize(1, contract_val.working_size()), "Failed to resize working buffer.");
+                                const size_type wsize = contract_val.bound_workspace_size();
+                                if (wsize != 0)
+                                {
+                                    workspace_reserve::report(wsize, temp2[ti].capacity(), "two_site_energy_variations.hpp: mean field projector");
+                                    CALL_AND_HANDLE(temp2[ti].resize(1, wsize), "Failed to resize working buffer.");
+                                }
                             }
                             CALL_AND_HANDLE(HA[ti] = contract_val.bind_workspace(temp2[ti]), "Failed when evaluating the final contraction.");
-                            CALL_AND_HANDLE(res[r] -= contract(HA[ti], 1, _A, 1), "Failed to contract the final res array with matrix.");
+                            CALL_AND_HANDLE(res[r] -= contract_mode(HA[ti], _A), "Failed to contract the final res array with matrix.");
                             CALL_AND_HANDLE(HA[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
                         }
                         catch (const std::exception &ex)
@@ -425,7 +449,7 @@ namespace ttns
                 auto rtens = res.reinterpret_shape(h2s1[0].size(0), h2s2[0].size(0), h2s2[0].size(2));
                 for (size_type r = 0; r < h2s1.size(); ++r)
                 {
-                    auto contraction = contract(hcoeff[r] * h2s1[r], 1, h2s2[r], 1);
+                    auto contraction = contract_mode(hcoeff[r] * h2s1[r], h2s2[r]);
                     CALL_AND_HANDLE(ttens += contraction, "Failed to contract element into res.");
                 }
                 rtens = linalg::transpose(ttens, {1, 0, 2});
@@ -446,6 +470,10 @@ namespace ttns
                 m_wtemp3.resize(nworkers);
                 m_wacc1.resize(nworkers);
                 m_wacc2.resize(nworkers);
+                // the slots this just added are empty; give them the reserve the
+                // engine pushed in, so that the first contraction on a new worker
+                // binds a buffer rather than growing one
+                reserve_worker_slots();
             }
         }
 
@@ -491,10 +519,14 @@ namespace ttns
                             auto t2vecw = m_wt2[w].reinterpret_shape(m_wt2[w].shape(0));
                             auto accvecw = m_wacc1[w].reinterpret_shape(m_wacc1[w].shape(0));
 
-                            auto contract_val = contract(op2[r], 0, 2, vtens, 0, 2);
-                            if (contract_val.requires_workspace())
+                            auto contract_val = linalg::tensordot(op2[r], vtens, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                             {
-                                CALL_AND_HANDLE(m_wtemp3[w].resize(1, contract_val.working_size()), "Failed to resize working buffer.");
+                                const size_type wsize = contract_val.bound_workspace_size();
+                                if (wsize != 0)
+                                {
+                                    workspace_reserve::report(wsize, m_wtemp3[w].capacity(), "two_site_energy_variations.hpp: threaded forward two site energy variation");
+                                    CALL_AND_HANDLE(m_wtemp3[w].resize(1, wsize), "Failed to resize working buffer.");
+                                }
                             }
                             CALL_AND_HANDLE(m_wt2[w] = contract_val.bind_workspace(m_wtemp3[w]), "Failed to contract op2 with the tensor representation of the input array.");
                             CALL_AND_HANDLE(accvecw += hcoeff[r] * op1[r] * t2vecw, "Failed to compute the t1 vector.");
@@ -519,7 +551,7 @@ namespace ttns
                             auto t2vecw = m_wt2[w].reinterpret_shape(m_wt2[w].shape(0));
                             auto acctensw = m_wacc2[w].reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
                             CALL_AND_HANDLE(t2vecw = linalg::conj(hcoeff[r]) * (linalg::trans(op1[r]) * linalg::conj(t1vec)).bind_conjugate_workspace(m_wtemp2[w]), "Failed to compute the t2prime vector.");
-                            CALL_AND_HANDLE(acctensw += contract(op2[r], 1, m_wt2[w], 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
+                            CALL_AND_HANDLE(acctensw += contract_mode(op2[r], m_wt2[w], 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
                         });
 
                         for (size_type w = 0; w < nworkers; ++w)
@@ -548,7 +580,7 @@ namespace ttns
                             auto t2vecw = m_wt2[w].reinterpret_shape(m_wt2[w].shape(0));
                             auto acctensw = m_wacc1[w].reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
                             CALL_AND_HANDLE(t2vecw = hcoeff[r] * linalg::trans(op1[r]) * v, "Failed to apply op1 to the input vector.");
-                            CALL_AND_HANDLE(acctensw += contract(op2[r], 1, m_wt2[w], 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
+                            CALL_AND_HANDLE(acctensw += contract_mode(op2[r], m_wt2[w], 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
                         });
 
                         CALL_AND_HANDLE(t1.fill_zeros(), "Failed to zero the t1 vector.");
@@ -559,7 +591,6 @@ namespace ttns
 
                         for (size_type w = 0; w < nworkers; ++w)
                         {
-                            CALL_AND_HANDLE(m_wtemp2[w].resize(op2[0].shape(0) * op2[0].shape(1), op2[0].shape(2)), "Failed to reshape per-worker temporary array.");
                             CALL_AND_HANDLE(m_wacc2[w].resize(op1[0].shape(0), 1), "Failed to resize per-worker accumulator.");
                             CALL_AND_HANDLE(m_wacc2[w].fill_zeros(), "Failed to zero per-worker accumulator.");
                         }
@@ -569,10 +600,17 @@ namespace ttns
                         {
                             auto t2vecw = m_wt2[w].reinterpret_shape(m_wt2[w].shape(0));
                             auto accvecw = m_wacc2[w].reinterpret_shape(m_wacc2[w].shape(0));
-                            auto contract_val = contract(linalg::conj(op2[r]), 0, 2, t1tens, 0, 2, m_wtemp2[w]);
-                            if (contract_val.requires_workspace())
+                            // the conjugation of the left operand is carried by the gemm's op_h flag
+                            // (the operand is transposed into the contraction anyway), so unlike the
+                            // rank 3 rank 3 contraction this replaces, no conjugation buffer is needed.
+                            auto contract_val = linalg::tensordot(linalg::conj(op2[r]), t1tens, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                             {
-                                CALL_AND_HANDLE(m_wtemp3[w].resize(1, contract_val.working_size()), "Failed to resize working buffer.");
+                                const size_type wsize = contract_val.bound_workspace_size();
+                                if (wsize != 0)
+                                {
+                                    workspace_reserve::report(wsize, m_wtemp3[w].capacity(), "two_site_energy_variations.hpp: threaded adjoint two site energy variation");
+                                    CALL_AND_HANDLE(m_wtemp3[w].resize(1, wsize), "Failed to resize working buffer.");
+                                }
                             }
                             CALL_AND_HANDLE(m_wt2[w] = contract_val.bind_workspace(m_wtemp3[w]), "Failed to contract op2 with the tensor representation of the input array.");
                             CALL_AND_HANDLE(accvecw += linalg::conj(hcoeff[r]) * (linalg::conj(op1[r]) * t2vecw), "Failed to contract op1 with temporary array.");
@@ -601,10 +639,14 @@ namespace ttns
 
                         for (size_type r = 0; r < nterms; ++r)
                         {
-                            auto contract_val = contract(op2[r], 0, 2, vtens, 0, 2);
-                            if(contract_val.requires_workspace())
+                            auto contract_val = linalg::tensordot(op2[r], vtens, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                             {
-                                CALL_AND_HANDLE(temp3.resize(1, contract_val.working_size()), "Failed to resize working buffer.");
+                                const size_type wsize = contract_val.bound_workspace_size();
+                                if (wsize != 0)
+                                {
+                                    workspace_reserve::report(wsize, temp3.capacity(), "two_site_energy_variations.hpp: serial forward two site energy variation");
+                                    CALL_AND_HANDLE(temp3.resize(1, wsize), "Failed to resize working buffer.");
+                                }
                             }
 
                             // first apply op2 to the v matrix
@@ -619,7 +661,7 @@ namespace ttns
                         for (size_type r = 0; r < nterms; ++r)
                         {
                             CALL_AND_HANDLE(t2vec = linalg::conj(hcoeff[r]) * (linalg::trans(op1[r]) * linalg::conj(t1vec)).bind_conjugate_workspace(temp2), "Failed to compute the t2prime vector.");
-                            CALL_AND_HANDLE(rtens += contract(op2[r], 1, t2, 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
+                            CALL_AND_HANDLE(rtens += contract_mode(op2[r], t2, 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
                         }
                         res = linalg::conj(res);
                     }
@@ -627,7 +669,6 @@ namespace ttns
                     else
                     {
                         CALL_AND_HANDLE(t1.resize(op2[0].shape(0) * op2[0].shape(2), 1), "Failed to resize t2 vector to the required size");
-                        CALL_AND_HANDLE(temp2.resize(op2[0].shape(0) * op2[0].shape(1), op2[0].shape(2)), "Failed to reshape temp array.");
                         auto t1tens = t1.reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
 
                         t1.fill_zeros();
@@ -636,16 +677,22 @@ namespace ttns
                         for (size_type r = 0; r < nterms; ++r)
                         {
                             CALL_AND_HANDLE(t2vec = hcoeff[r] * linalg::trans(op1[r]) * v, "Failed to apply op1 to the input vector.");
-                            CALL_AND_HANDLE(t1tens += contract(op2[r], 1, t2, 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
+                            CALL_AND_HANDLE(t1tens += contract_mode(op2[r], t2, 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
                         }
 
                         // r = t1 Mconj
                         for (size_type r = 0; r < nterms; ++r)
                         {
-                            auto contract_val =  contract(linalg::conj(op2[r]), 0, 2, t1tens, 0, 2, temp2);
-                            if(contract_val.requires_workspace())
+                            // as in the threaded branch above, op_h carries the conjugation of the
+                            // left operand and no conjugation buffer is needed.
+                            auto contract_val = linalg::tensordot(linalg::conj(op2[r]), t1tens, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                             {
-                                CALL_AND_HANDLE(temp3.resize(1, contract_val.working_size()), "Failed to resize working buffer.");
+                                const size_type wsize = contract_val.bound_workspace_size();
+                                if (wsize != 0)
+                                {
+                                    workspace_reserve::report(wsize, temp3.capacity(), "two_site_energy_variations.hpp: serial adjoint two site energy variation");
+                                    CALL_AND_HANDLE(temp3.resize(1, wsize), "Failed to resize working buffer.");
+                                }
                             }
                             // first apply op2 to the v matrix
                             CALL_AND_HANDLE(t2 = contract_val.bind_workspace(temp3), "Failed to contract op2 with the tensor representation of the input array.");

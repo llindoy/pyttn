@@ -80,6 +80,13 @@ namespace linalg
     {
     };
 
+    class dynamic_type
+    {
+    };
+    class dynamic_dense_tensor_type : public dense_type, public dynamic_type, public generic_tensor_type
+    {
+    };
+
     class hermitian_type
     {
     };
@@ -110,6 +117,12 @@ namespace linalg
     class tensor_base;
     template <typename T, size_t D, typename backend = blas_backend>
     class tensor;
+
+    // dense tensors with rank determined at runtime
+    template <typename impl>
+    class dynTensorBase;
+    template <typename T, typename backend = blas_backend>
+    class dynTensor;
 
     // dense tensor views
     template <typename SliceRef>
@@ -232,8 +245,17 @@ namespace linalg
         class matrix_matrix_product_base;
         template <typename T1, typename T2, class enabled = void>
         class matrix_matrix_product;
-        template <typename a_tensor_type, typename b_tensor_type, size_t D, class enabled = void>
+        // the tensordot expression is parameterised by a format policy which specifies the
+        // storage details (result rank, shape/index containers, result and buffer types) of the
+        // contraction.  The two format policies and the policy selector are declared below.
+        template <typename format, class enabled = void>
         class tensordot_expr;
+        template <typename a_tensor_type, typename b_tensor_type, size_t D>
+        class sta_tensordot_expr_format;
+        template <typename a_tensor_type, typename b_tensor_type>
+        class dyn_tensordot_expr_format;
+        template <typename a_tensor_type, typename b_tensor_type, typename i1_type, typename i2_type>
+        class tensordot_format;
 
         template <typename T1, typename T2>
         class tensor_contraction_1_mt;

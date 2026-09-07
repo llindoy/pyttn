@@ -1160,6 +1160,27 @@ namespace linalg
                 }
             }
         }    
+
+        // Zero the strictly lower triangle of the leading n x n block of a
+        // COLUMN major matrix with leading dimension ldr.  Used by the QR-first
+        // SVD to turn the geqrf output (R on and above the diagonal, the
+        // Householder reflectors below it) into a clean upper triangular R.
+        template <typename T>
+        __global__ void zero_strict_lower_col_major(const size_t n, T *R, const size_t ldr)
+        {
+            size_t tidx = threadIdx.x + static_cast<size_t>(blockDim.x) * blockIdx.x;
+            const size_t stride = static_cast<size_t>(blockDim.x) * gridDim.x;
+            const size_t total = n * n;
+            for (; tidx < total; tidx += stride)
+            {
+                const size_t i = tidx % n;
+                const size_t j = tidx / n;
+                if (i > j)
+                {
+                    R[i + j * ldr] = T(0.0);
+                }
+            }
+        }
     } // namespace cuda_kernels
 
 } // namespace linalg
