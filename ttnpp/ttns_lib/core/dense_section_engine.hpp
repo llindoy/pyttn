@@ -31,111 +31,7 @@
 namespace ttns
 {
 
-    /**
-     * Evaluation of a node's DENSE operator section.
-     *
-     * A dense_section describes a full rectangular grid of terms: every child
-     * mode nu offers child_ranks()[nu] single particle operators, and the
-     * section spans every combination of them.  Row `row` of the grid is the
-     * mixed radix decoding of `row` into per mode operator indices
-     * (dense_section::row_factors, last mode fastest), and each of the
-     * section's width() output indices is a fixed linear combination of the
-     * rows with weights taken from the coefficient block.
-     *
-     * Every routine below is therefore the SAME four step shape, and it is that
-     * shape (rather than the per term loop the sparse section uses) that the
-     * batching work extends:
-     *
-     *   1. walk the grid in REDUCTION chunks of at most `max_rows_per_chunk`
-     *      rows - HEAD semantics, UNCHANGED by unit G3.1: every real caller
-     *      still passes 0 ("all rows in one chunk"), so this is one chunk
-     *      spanning the whole grid, exactly as before;
-     *   2. within a reduction chunk, walk KRON SUB-BATCHES of at most
-     *      `kron_batch` rows (unit G3.1's own, entirely separate, knob - see
-     *      TWO INDEPENDENT CHUNK SIZES below); for each row apply the
-     *      Kronecker product operator built from that row's per mode operators
-     *      and reduce the result to one matrix element block, writing it into
-     *      a STACK of per row results;
-     *   3. combine the WHOLE reduction chunk's stack with its slice of the
-     *      coefficient block in ONE gemm (buffer.coefficient_block times the
-     *      stack, into buffer.combined_results, laid out width x msize) -
-     *      exactly the single gemm HEAD issued per reduction chunk, whatever
-     *      the kron sub-batching inside it did;
-     *   4. scatter the width combined blocks onto the section's output slots.
-     *
-     * The Krylov action inverts steps 2 and 3 - it can pre-combine the
-     * coefficient block with the stacked mean field matrices BEFORE the row
-     * loop, because there the coefficients multiply an operator that does not
-     * depend on the row - but it is the same decomposition.
-     *
-     * TWO INDEPENDENT CHUNK SIZES (unit G3.1).  An earlier version of this unit
-     * used ONE chunk size for both the coefficient reduction (step 3's gemm)
-     * and the Kronecker product batching (step 2), which is wrong: shrinking
-     * the reduction chunk changes step 3's gemm into many smaller gemms with a
-     * DIFFERENT floating point summation order (many K=1 rank one updates
-     * instead of one K=rows_in_chunk gemm), which is not what "batch the
-     * Kronecker product" is supposed to touch.  The two are independent:
-     *
-     *   - `max_rows_per_chunk` is the REDUCTION chunk - how many rows one
-     *     coefficient gemm combines.  Untouched by this unit: every real
-     *     caller still passes 0 (G4's future kwarg is the only way to change
-     *     it), so `rows_per_chunk` below is always the whole grid, exactly the
-     *     single gemm per node HEAD issued.
-     *   - `kron_batch` is `matrix_element_buffer::batch` (Phase G's
-     *     term_batch_size, set at reallocate() time - see clamp_kron_batch),
-     *     read directly off `buffer` rather than threaded as a function
-     *     argument (the environment already threads it into `buffer.batch`
-     *     for the reserve; reading it back here needs no new parameter
-     *     anywhere in the call chain).  It only decides how many rows' worth
-     *     of Kronecker products are computed together BEFORE the (unchanged)
-     *     reduction gemm consumes them.  At the default term_batch_size == 1,
-     *     clamp_kron_batch always returns 1, so every sub-batch has exactly
-     *     one row/post and is always below kron_prod_batched::default_min_
-     *     batch - the per row/post fallback below - so the reduction chunk
-     *     fills up EXACTLY as HEAD filled it, one row/post at a time, in the
-     *     same order, with the same calls.
-     *
-     * BUFFER ROLES (unit G3.1).  Step 2's Kronecker product itself is now the
-     * batched primitive over a kron sub-batch (kron_prod_batched,
-     * kronecker_product_operator_helper.hpp), which needs its OWN |sub-batch| x
-     * |A| ping pong pair - that is what buffer.term_results/term_scratch/
-     * operand_stack now hold (their G2 role: a whole node tensor per chunk
-     * member).  Before G3.1, buffer.term_results held something else at these
-     * sites: the |reduction chunk| x msize (or x |A|, for the two site
-     * routines) stack of already REDUCED per row results step 3's gemm
-     * consumes.  That role has moved to a separate stack, buffer.block_results
-     * (spf, mf) - a new triad added alongside term_results rather than folding
-     * it into combined_results, because combined_results is the gemm's OUTPUT
-     * (width x msize) and cannot alias its own input, and it is sized off the
-     * REDUCTION chunk (not kron_batch), exactly as the old term_results was -
-     * resized on demand, no batch based reserve, since a dense grid's own
-     * width is unrelated to term_batch_size.  The Krylov routine below needs a
-     * third role - the width x msize STACKED mean field matrices it
-     * pre-combines the coefficient block against - which is buffer.
-     * mean_field_stack (also new, also resized on demand for the same reason).
-     * See matrix_element_buffer.hpp for both triads.
-     *
-     * SQUARE ONLY.  Only the bra == ket routines here batch their Kronecker
-     * products (single_particle_square, mean_field, krylov_action, two_site_
-     * lower/upper); the bra != ket generalisations (single_particle's OTHER
-     * overload below, mean_field_cross, krylov_action_cross) are untouched -
-     * kron_prod_batched only supports square operators (see its SCOPE note),
-     * and the rectangular kron is deferred to unit G6.
-     *
-     * SMALL SUB-BATCHES STAY ON THE ORIGINAL CODE.  Every routine below
-     * decides, BEFORE calling kron_prod_batched, whether the current kron
-     * sub-batch has at least kron_prod_batched::default_min_batch members; if
-     * not, it runs the exact per row/post chain this file ran before G3.1
-     * (same calls, same buffers, same order), so a caller that never asks for
-     * batching (term_batch_size == 1, today's only value) never takes a
-     * different code path - see clamp_kron_batch.
-     *
-     * The routines here are moves of code that used to live inline in
-     * single_particle_operator.hpp, mean_field_operator.hpp,
-     * sop_environment_traits.hpp and two_site_energy_variations.hpp; the
-     * arithmetic and the order of the calls, on the per row/post fallback path,
-     * are unchanged.
-     */
+    //evaluate a operators dense section
     template <typename T, typename backend>
     class dense_section_engine
     {
@@ -154,18 +50,8 @@ namespace ttns
         }
 
     protected:
-        /**
-         * The Kronecker product sub-batch size a node's own budget allows:
-         * clamp(batch, 1, budget_elems / |A|) with budget_elems =
-         * matrix_element_buffer::default_term_batch_budget (G4-tunable).
-         * `batch` is matrix_element_buffer::batch (see the class docstring's
-         * TWO INDEPENDENT CHUNK SIZES note) - always >= 1 by construction
-         * (matrix_element_buffer::reallocate clamps it there), so there is no
-         * "0 means unbounded" case here the way there is for the reduction
-         * chunk: an untraded caller (one that never reallocate()s the buffer
-         * with a batch above 1 - multiset's diagonal blocks today, unit G3.6)
-         * simply reads back batch == 1 and never batches.
-         */
+
+        //kronecker product batch size constraint
         static inline size_type clamp_kron_batch(size_type batch, size_type asize)
         {
             const size_type budget = buffer_type::default_term_batch_budget;
@@ -174,53 +60,26 @@ namespace ttns
             return std::min(b, per_node_cap);
         }
 
-        /**
-         * Build the on-the-fly pattern_group a dense grid's row sub-batch
-         * indexes against kron_prod_batched: modes = every child mode (the
-         * dense grid is never identity pruned, unlike a sparse_section term),
-         * one member per row of [row0, row0 + n), operand_index taken straight
-         * off row_factors.  Cheap, and deliberately not cached beyond one call
-         * - see the class docstring.
-         */
-        static inline void build_grid_pattern_group(size_type nmodes, size_type row0, size_type n,
-                                                     const std::vector<size_t> &child_ranks, pattern_group &group)
+        //build pattern group for dense nodes
+        static inline void build_grid_pattern_group(size_type nmodes, size_type row0, size_type n, const std::vector<size_t> &child_ranks, pattern_group &group)
         {
             group.modes.resize(nmodes);
-            for (size_type k = 0; k < nmodes; ++k)
-            {
-                group.modes[k] = k;
-            }
+            for (size_type k = 0; k < nmodes; ++k){group.modes[k] = k;}
             group.members.resize(n);
-            group.operand_index.resize(n * nmodes);
+            group.term_index.resize(n * nmodes);
             std::vector<std::array<size_type, 2>> row_operators;
             for (size_type j = 0; j < n; ++j)
             {
                 row_factors(row0 + j, child_ranks, row_operators);
                 group.members[j] = {{row0 + j, j}};
-                for (size_type k = 0; k < nmodes; ++k)
-                {
-                    group.operand_index[j * nmodes + k] = row_operators[k][1];
-                }
+                for (size_type k = 0; k < nmodes; ++k){group.term_index[j * nmodes + k] = row_operators[k][1];}
             }
         }
 
     public:
-        /**
-         * Bra != ket single particle (spf) environment update for the dense
-         * section.
-         *
-         * `apply` runs the Kronecker product for one grid row into buffer.HA[ti];
-         * the caller supplies it because it differs (bra != ket kron_prod,
-         * identity fallback via spf_id()) from the square case, which has its
-         * own overload below.  `nr` x `nc` is the shape of one matrix element
-         * block.  Untouched by unit G3.1 - see the class docstring's SQUARE ONLY
-         * note; kept exactly as it was before that unit.
-         *
-         * Moved from single_particle_operator_engine::_evaluate_branch_dense.
-         */
+        //evaluate single particle functions for bra != ket
         template <typename cinf_type, typename spfnode, typename Btype, typename buffer_t, typename applyf>
-        static inline void single_particle(const cinf_type &cinf, const Btype &B, buffer_t &buffer, spfnode &hspf,
-                                           size_type nr, size_type nc, size_type ti, size_type max_rows_per_chunk, applyf &&apply)
+        static inline void single_particle(const cinf_type &cinf, const Btype &B, buffer_t &buffer, spfnode &hspf, size_type nr, size_type nc, size_type ti, size_type max_rows_per_chunk, applyf &&apply)
         {
             const auto &coefficients = cinf.dense_tensor();
             const auto &child_ranks = cinf.dense_child_dims();
@@ -228,10 +87,7 @@ namespace ttns
             const size_type nrows = coefficients.shape(0);
             const size_type msize = nr * nc;
 
-            for (size_type ind = 0; ind < width; ++ind)
-            {
-                hspf().spf(ind).fill_zeros();
-            }
+            for (size_type ind = 0; ind < width; ++ind){hspf().spf(ind).fill_zeros();}
 
             const size_type rows_per_chunk = (max_rows_per_chunk == 0 || max_rows_per_chunk > nrows) ? nrows : max_rows_per_chunk;
 
@@ -270,26 +126,9 @@ namespace ttns
             }
         }
 
-        /**
-         * Square (bra == ket) single particle (spf) environment update for the
-         * dense section, batched over row sub-batches via kron_prod_batched
-         * (unit G3.1).
-         *
-         * op(nu, cri) is the child spf matrix functor (single_particle_operator
-         * .hpp's caller passes hspf[nu]().spf(cri)); A is both the Kronecker
-         * product's operand and, via as_matrix(), the projector that reduces
-         * each row's |A| sized result to its nr x nr matrix element block - the
-         * same B == A specialisation the caller already resolves before
-         * reaching here (single_particle_operator.hpp:362).
-         *
-         * See the class docstring's TWO INDEPENDENT CHUNK SIZES and BUFFER
-         * ROLES notes: `max_rows_per_chunk` sizes the outer (unchanged,
-         * HEAD-identical) reduction chunk; `kron_batch`, read off buffer.batch,
-         * sizes the inner Kronecker product sub-batches.
-         */
+        //evaluate single particle functions for bra = ket
         template <typename cinf_type, typename spfnode, typename hdata_type, typename buffer_t, typename opfunc>
-        static inline void single_particle_square(const cinf_type &cinf, const hdata_type &A, buffer_t &buffer, spfnode &hspf,
-                                                   size_type ti, size_type max_rows_per_chunk, opfunc &&op)
+        static inline void single_particle_square(const cinf_type &cinf, const hdata_type &A, buffer_t &buffer, spfnode &hspf, size_type ti, size_type max_rows_per_chunk, opfunc &&op)
         {
             const auto &coefficients = cinf.dense_tensor();
             const auto &child_ranks = cinf.dense_child_dims();
@@ -325,8 +164,7 @@ namespace ttns
                     const size_type sub_n = std::min(kron_batch, rows_in_chunk - sub0);
                     if (sub_n < kpo::default_min_batch)
                     {
-                        // small sub-batch: the untouched per row chain (see SMALL
-                        // SUB-BATCHES STAY ON THE ORIGINAL CODE in the class docstring)
+                        // small sub-batch
                         for (size_type k = 0; k < sub_n; ++k)
                         {
                             const size_type j = sub0 + k;
@@ -341,7 +179,7 @@ namespace ttns
                         pattern_group group;
                         build_grid_pattern_group(nmodes, row0 + sub0, sub_n, child_ranks, group);
                         CALL_AND_HANDLE(mean_field_workspace::report(sub_n * asize, buffer.term_results[ti].capacity(), "dense_section_engine.hpp: spf kron batch"), "Failed to report workspace usage.");
-                        CALL_AND_HANDLE(kpo::kron_prod_batched(op, group, 0, sub_n, A, buffer.term_results[ti], buffer.term_scratch[ti], buffer.operand_stack[ti]),
+                        CALL_AND_HANDLE(kpo::kron_prod_batched(op, group, 0, sub_n, A, buffer.term_results[ti], buffer.term_scratch[ti], buffer.term_stack[ti]),
                                         "Failed to apply the batched kronecker product operator for a dense section sub-batch.");
                         auto &kron_stack = buffer.term_results[ti];
                         for (size_type k = 0; k < sub_n; ++k)
@@ -371,31 +209,7 @@ namespace ttns
             }
         }
 
-        /**
-         * Mean field (mf) environment update for the dense section, bra == ket,
-         * batched over sub-batches of the reduction chunk's distinct `post`
-         * values via kron_prod_batched (unit G3.1).
-         *
-         * The section this node exposes upwards is a SLICE of the PARENT's dense
-         * grid: fixing the parent's mode `mode` to each of this node's mf_width
-         * indices in turn, the remaining parent grid rows factor into the part
-         * before the skipped mode (`pre`) and the part after it (`post`), and
-         * each parent output index `q` then contributes one term.  The (post, q)
-         * pairs are the rows of the block_results stack, but ONLY the sibling
-         * Kronecker product - which depends on (pre, post), not q - is what gets
-         * batched: `post_group_span = kron_batch * parent_width` rows (i.e.
-         * kron_batch WHOLE posts, so a sub-batch boundary is always a post
-         * boundary) become one kron sub-batch, and the q fan-out below reads
-         * its own post's slot of the kron result stack (buffer.term_results)
-         * instead of the single buffer.res[ti] the small sub-batch fallback
-         * still uses.  At kron_batch == 1 a sub-batch is exactly one post's q
-         * run, so the sibling kron is computed exactly once per post, in post
-         * order - the same total work, in the same order, as HEAD's `last_post`
-         * cache produced (see the class docstring's TWO INDEPENDENT CHUNK
-         * SIZES note).
-         *
-         * Moved from mean_field_operator_engine::_evaluate_term_dense.
-         */
+        //dense mfo update bra = ket 
         template <typename cinf_type, typename hdata_type, typename opnode, typename buffer_t>
         static inline void mean_field(const cinf_type &hinf, const cinf_type &hinf_p, size_type mode, const hdata_type &A,
                                       buffer_t &buffer, opnode &h, size_type ti, size_type max_rows_per_chunk)
@@ -410,15 +224,9 @@ namespace ttns
                    "Failed to evaluate the dense mean field contribution.  The parent's dense block does not match this node's dense mean field width.");
 
             size_type npost = 1;
-            for (size_type nu = mode + 1; nu < parent_child_ranks.size(); ++nu)
-            {
-                npost *= parent_child_ranks[nu];
-            }
+            for (size_type nu = mode + 1; nu < parent_child_ranks.size(); ++nu){npost *= parent_child_ranks[nu];}
             size_type npre = 1;
-            for (size_type nu = 0; nu < mode; ++nu)
-            {
-                npre *= parent_child_ranks[nu];
-            }
+            for (size_type nu = 0; nu < mode; ++nu){npre *= parent_child_ranks[nu];}
 
             auto _A = A.as_rank_3(mode);
             const size_type nr = _A.shape(1);
@@ -429,9 +237,7 @@ namespace ttns
             const size_type nterms_per_pre = npost * parent_width;
             const size_type rows_per_chunk = (max_rows_per_chunk == 0 || max_rows_per_chunk > nterms_per_pre) ? nterms_per_pre : max_rows_per_chunk;
             const size_type kron_batch = clamp_kron_batch(buffer.batch, asize);
-            // kron_batch WHOLE posts' worth of rows - a sub-batch boundary is
-            // therefore always a post boundary, whatever rows_per_chunk is (in
-            // practice always nterms_per_pre, itself a multiple of parent_width).
+
             const size_type post_group_span = kron_batch * parent_width;
 
             CALL_AND_HANDLE(buffer.temp[ti].resize(A.size(0), A.size(1)), "failed to resize working buffers.");
@@ -449,10 +255,7 @@ namespace ttns
             auto parent_spf = [&h](size_t nu, size_t cri) -> decltype(auto)
             { return h.parent()[nu]().spf(cri); };
 
-            // finish one row r (already resolved to buffer.HA[ti]) with the
-            // closing {0, 2} contraction, into block_results[r] - identical code
-            // and identical temp2 reuse to the pre G3.1 routine, whichever branch
-            // computed buffer.HA[ti].
+            // finish one row r
             auto finish_row = [&](size_type r)
             {
                 auto _HA = buffer.HA[ti].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
@@ -462,9 +265,6 @@ namespace ttns
                     const size_type wsize = contract_val.bound_workspace_size();
                     if (wsize != 0)
                     {
-                        // temp2 is the kronecker product scratch, dead by the time
-                        // we get here, and reallocate() reserved it the tensordot
-                        // requirement - see matrix_element_buffer::workspace_size.
                         mean_field_workspace::report(wsize, buffer.temp2[ti].capacity(), "dense_section_engine.hpp: dense mean field");
                         CALL_AND_HANDLE(buffer.temp2[ti].resize(1, wsize), "Failed to resize working buffer.");
                     }
@@ -488,8 +288,7 @@ namespace ttns
 
                         if (posts_in_group < kpo::default_min_batch)
                         {
-                            // small: the untouched per (pre, post, q) chain,
-                            // restricted to this sub-range
+                            //for small groups do contractions seriallly
                             size_type last_post = std::numeric_limits<size_type>::max();
                             for (size_type r = sub0; r < sub0 + sub_n_rows; ++r)
                             {
@@ -499,8 +298,7 @@ namespace ttns
                                 if (post != last_post)
                                 {
                                     dense_type::sibling_factors(pre, post, mode, parent_child_ranks, parent_digits, sibling_operators);
-                                    CALL_AND_HANDLE(kpo::kron_prod(parent_spf, sibling_operators, A, buffer.temp2[ti], buffer.res[ti]),
-                                                    "Failed to evaluate action of kronecker product operator.");
+                                    CALL_AND_HANDLE(kpo::kron_prod(parent_spf, sibling_operators, A, buffer.temp2[ti], buffer.res[ti]),"Failed to evaluate action of kronecker product operator.");
                                     last_post = post;
                                 }
 
@@ -518,35 +316,27 @@ namespace ttns
                         }
                         else
                         {
-                            // batched: one kron_prod_batched over this group's
-                            // posts_in_group WHOLE posts, then every row reads
-                            // its own post's slot
+                            //handle the batched contractions
                             pattern_group group;
                             group.modes.resize(parent_nmodes - 1);
                             {
                                 size_type idx = 0;
                                 for (size_type nu = 0; nu < parent_nmodes; ++nu)
                                 {
-                                    if (nu != mode)
-                                    {
-                                        group.modes[idx++] = nu;
-                                    }
+                                    if (nu != mode){group.modes[idx++] = nu;}
                                 }
                             }
                             group.members.resize(posts_in_group);
-                            group.operand_index.resize(posts_in_group * group.modes.size());
+                            group.term_index.resize(posts_in_group * group.modes.size());
                             for (size_type m = 0; m < posts_in_group; ++m)
                             {
                                 const size_type post = post_start + m;
                                 dense_type::sibling_factors(pre, post, mode, parent_child_ranks, parent_digits, sibling_operators);
                                 group.members[m] = {{post, m}};
-                                for (size_type k = 0; k < group.modes.size(); ++k)
-                                {
-                                    group.operand_index[m * group.modes.size() + k] = sibling_operators[k][1];
-                                }
+                                for (size_type k = 0; k < group.modes.size(); ++k){group.term_index[m * group.modes.size() + k] = sibling_operators[k][1];}
                             }
                             CALL_AND_HANDLE(mean_field_workspace::report(posts_in_group * asize, buffer.term_results[ti].capacity(), "dense_section_engine.hpp: mean field kron batch"), "Failed to report workspace usage.");
-                            CALL_AND_HANDLE(kpo::kron_prod_batched(parent_spf, group, 0, posts_in_group, A, buffer.term_results[ti], buffer.term_scratch[ti], buffer.operand_stack[ti]),
+                            CALL_AND_HANDLE(kpo::kron_prod_batched(parent_spf, group, 0, posts_in_group, A, buffer.term_results[ti], buffer.term_scratch[ti], buffer.term_stack[ti]),
                                             "Failed to apply the batched kronecker product operator for a dense mean field sub-batch.");
                             auto &kron_stack = buffer.term_results[ti];
 
@@ -591,14 +381,7 @@ namespace ttns
             }
         }
 
-        /**
-         * Bra != ket generalisation of mean_field above.  Untouched by unit
-         * G3.1 - see the class docstring's SQUARE ONLY note.
-         *
-         * Moved from mean_field_operator_engine::_evaluate_term_dense (the
-         * (B, A) overload).  `reserve_total` and `workspace_reserve_size` are the
-         * caller's rectangular-intermediate sizes, computed there.
-         */
+        //dense mfo update bra != ket 
         template <typename cinf_type, typename hdata_type, typename opnode, typename buffer_t>
         static inline void mean_field_cross(const cinf_type &hinf, const cinf_type &hinf_p, size_type mode, const hdata_type &B, const hdata_type &A,
                                             buffer_t &buffer, opnode &h, size_type ti, size_type max_rows_per_chunk,
@@ -614,15 +397,9 @@ namespace ttns
                    "Failed to evaluate the dense mean field contribution.  The parent's dense block does not match this node's dense mean field width.");
 
             size_type npost = 1;
-            for (size_type nu = mode + 1; nu < parent_child_ranks.size(); ++nu)
-            {
-                npost *= parent_child_ranks[nu];
-            }
+            for (size_type nu = mode + 1; nu < parent_child_ranks.size(); ++nu){npost *= parent_child_ranks[nu];}
             size_type npre = 1;
-            for (size_type nu = 0; nu < mode; ++nu)
-            {
-                npre *= parent_child_ranks[nu];
-            }
+            for (size_type nu = 0; nu < mode; ++nu){npre *= parent_child_ranks[nu];}
 
             auto _A = A.as_rank_3(mode);
             auto _B = B.as_rank_3(mode);
@@ -691,9 +468,6 @@ namespace ttns
                             const size_type wsize = contract_val.bound_workspace_size();
                             if (wsize != 0)
                             {
-                                // temp2 is the kronecker product scratch, dead by the time
-                                // we get here, and reallocate() reserved it the tensordot
-                                // requirement - see matrix_element_buffer::workspace_size.
                                 mean_field_workspace::report(wsize, buffer.temp2[ti].capacity(), "dense_section_engine.hpp: dense mean field cross");
                                 CALL_AND_HANDLE(buffer.temp2[ti].resize(1, wsize), "Failed to resize working buffer.");
                             }
@@ -722,29 +496,7 @@ namespace ttns
             }
         }
 
-        /**
-         * Krylov action (H |v>) of the dense section at a branch node, bra ==
-         * ket, batched over row sub-batches via kron_prod_batched (unit G3.1).
-         *
-         * Here the coefficient combination happens BEFORE the row loop: the
-         * mean field matrices are stacked once into buffer.mean_field_stack
-         * (see the class docstring's BUFFER ROLES note - buffer.term_results is
-         * no longer available for this, it is kron_prod_batched's own stack),
-         * the reduction chunk's coefficient slice multiplies that stack into
-         * one pre-combined matrix per grid row (buffer.combined_results), and
-         * each row then needs a single Kronecker product and a single gemm
-         * against its own pre-combined matrix.  The batched primitive only
-         * replaces WHERE each row's Kronecker product comes from
-         * (buffer.term_results' slot instead of a fresh per row kron_prod,
-         * read in place - no staging copy); the per row accumulation itself
-         * stays a loop - a single gemm over the whole stack is not expressible
-         * with this layout (see kron_prod_batched's NUMERICS note: res += X_j
-         * * trans(N_j) sums over the OPERATOR axis N_j, which is a per row
-         * (p x q) matrix that is not part of the batched stack's own mode
-         * structure).
-         *
-         * Moved from site_action_branch_helper::evaluate_dense.
-         */
+        //evaluation of krylov action (H |v>) of the dense section at a branch node, bra = ket
         template <typename vtype, typename soptype, typename cinf_type, typename buffer_t, typename rtype>
         static inline void krylov_action(const vtype &v, const soptype &h, const cinf_type &cinf, buffer_t &buffer, rtype &res, size_t ti, size_t max_rows_per_chunk)
         {
@@ -766,7 +518,7 @@ namespace ttns
             const size_type kron_batch = clamp_kron_batch(buffer.batch, asize_v);
 
             // term_results holds the stacked mean field matrices here rather than
-            // per row results - it is the operand the coefficient gemm consumes.
+            // per row results - it is the term the coefficient gemm consumes.
             auto &mf_stack = buffer.mean_field_stack[ti];
             auto &combined_mf = buffer.combined_results[ti];
             CALL_AND_HANDLE(mf_stack.resize(width, msize), "Failed to resize the dense section scratch buffer.");
@@ -832,7 +584,7 @@ namespace ttns
                         pattern_group group;
                         build_grid_pattern_group(nmodes, row0 + sub0, sub_n, child_ranks, group);
                         CALL_AND_HANDLE(mean_field_workspace::report(sub_n * asize_v, buffer.term_results[ti].capacity(), "dense_section_engine.hpp: krylov kron batch"), "Failed to report workspace usage.");
-                        CALL_AND_HANDLE(kpo::kron_prod_batched(op, group, 0, sub_n, v, buffer.term_results[ti], buffer.term_scratch[ti], buffer.operand_stack[ti]),
+                        CALL_AND_HANDLE(kpo::kron_prod_batched(op, group, 0, sub_n, v, buffer.term_results[ti], buffer.term_scratch[ti], buffer.term_stack[ti]),
                                         "Failed to apply the batched kronecker product operator for a dense section sub-batch.");
                         auto &kron_stack = buffer.term_results[ti];
                         for (size_type k = 0; k < sub_n; ++k)
@@ -846,15 +598,7 @@ namespace ttns
                 }
             }
         }
-
-        /**
-         * Bra != ket Krylov action of the dense section.  Untouched by unit
-         * G3.1 - see the class docstring's SQUARE ONLY note.
-         *
-         * Moved from site_action_branch_helper::evaluate_dense (the (v, vb)
-         * overload).  An "identity" mean field means the OVERLAP matrix mf_id()
-         * rather than a literal identity here, exactly as in the sparse loop.
-         */
+        //evaluation of krylov action (H |v>) of the dense section at a branch node, bra != ket
         template <typename vtype, typename vbtype, typename soptype, typename cinf_type, typename buffer_t, typename rtype>
         static inline void krylov_action_cross(const vtype &v, const vbtype &vb, const soptype &h, const cinf_type &cinf, buffer_t &buffer, rtype &res, size_t ti, size_t max_rows_per_chunk)
         {
@@ -918,40 +662,10 @@ namespace ttns
             }
         }
 
-        /**
-         * Two site energy variance, contribution of the dense section on the
-         * node FURTHER from the root, batched over Kronecker product
-         * sub-batches via kron_prod_batched (unit G3.1).
-         *
-         * Unlike spf/mf/Krylov above, HEAD never had a reduction chunk here
-         * (no gemm at all - each row was applied and accumulated with a host
-         * read scalar weight, one row at a time), so there is no legacy
-         * gemm-shape to preserve: `kron_batch` alone drives the walk, and the
-         * batched branch below replaces the per row axpy with a coefficient
-         * gemm restricted to the wanted `hinds` columns (host gathered into a
-         * small coefficient block, since the coefficients are still read as
-         * host scalars - see the `from_host` comment); the small sub-batch
-         * fallback keeps the original host scalar axpys verbatim, so at
-         * kron_batch == 1 (default) this is bit identical to HEAD.
-         * `kron_batch_raw` is the caller's buffer's current term batch reserve
-         * (matrix_element_buffer::batch) rather than a value threaded through a
-         * parameter_list, since two_site_variations does not otherwise see the
-         * owning algorithm's term_batch_size - see the call sites in
-         * subspace_expansion.hpp / subspace_expansion_full_two_site.hpp.
-         * `term_results`/`term_scratch`/`operand_stack` are kron_prod_batched's
-         * own stacks; unlike single_particle_square, no separate block_results
-         * triad is needed because two_site_lower's rows are not reduced before
-         * the coefficient combination (its output is the SAME shape as A, just
-         * like the raw kron_prod result), so term_results itself is directly
-         * the gemm operand.  `coeff_host`/`coeff_block`/`combined` are declared
-         * ONCE, sized to the largest sub-batch (kron_batch rows), and reused -
-         * resized down, never reallocated - every sub-batch.
-         *
-         * Moved from two_site_variations::construct_two_site_energy_terms_lower.
-         */
+        //Evaluation of two site energy variance contribution of dense section.  Applied down tree
         template <typename cinf_type, typename hdata_type, typename envnode, typename restype, typename triadtype, typename indextype>
         static inline void two_site_lower(const cinf_type &hinf, const hdata_type &A, const envnode &h, restype &res, triadtype &HA, triadtype &temp,
-                                          triadtype &term_results, triadtype &term_scratch, triadtype &operand_stack,
+                                          triadtype &term_results, triadtype &term_scratch, triadtype &term_stack,
                                           const indextype &hinds, size_type ndense, size_type kron_batch_raw)
         {
             const auto &coefficients = hinf.dense_tensor();
@@ -960,25 +674,13 @@ namespace ttns
             const size_type nmodes = child_ranks.size();
             const size_type asize = A.size(0) * A.size(1);
 
-            // The dense coefficients enter only as scalars multiplying a
-            // backend-resident accumulation, so one host copy of the (small) block
-            // serves both backends.  from_host() is called explicitly rather than
-            // relying on the lazy sync inside operator(): that sync fires only once
-            // per object lifetime, so it would hand back stale values here whenever
-            // the coefficients have been updated on the device since.
             coefficients.from_host();
 
             CALL_AND_HANDLE(HA[0].resize(A.size(0), A.size(1)), "Failed to resize temporary array.");
             CALL_AND_HANDLE(temp[0].resize(A.size(0), A.size(1)), "Failed to resize temporary array.");
-            for (size_type r = 0; r < ndense; ++r)
-            {
-                CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
-            }
+            for (size_type r = 0; r < ndense; ++r){CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");}
 
-            if (ndense == 0)
-            {
-                return;
-            }
+            if (ndense == 0){return;}
 
             const size_type kron_batch = clamp_kron_batch(kron_batch_raw, asize);
             std::vector<std::array<size_type, 2>> row_operators;
@@ -1017,7 +719,7 @@ namespace ttns
                     pattern_group group;
                     build_grid_pattern_group(nmodes, row0, rows_in_chunk, child_ranks, group);
                     CALL_AND_HANDLE(mean_field_workspace::report(rows_in_chunk * asize, term_results[0].capacity(), "dense_section_engine.hpp: two site lower kron batch"), "Failed to report workspace usage.");
-                    CALL_AND_HANDLE(kpo::kron_prod_batched(op, group, 0, rows_in_chunk, A, term_results[0], term_scratch[0], operand_stack[0]),
+                    CALL_AND_HANDLE(kpo::kron_prod_batched(op, group, 0, rows_in_chunk, A, term_results[0], term_scratch[0], term_stack[0]),
                                     "Failed to apply the batched kronecker product operator for a dense section sub-batch.");
                     auto &kron_stack = term_results[0];
 
@@ -1043,31 +745,11 @@ namespace ttns
             }
         }
 
-        /**
-         * Two site energy variance, contribution of the dense section on the
-         * node CLOSER to the root, batched over Kronecker product sub-batches
-         * of the parent grid's distinct `post` values via kron_prod_batched
-         * (unit G3.1) - the same sibling kron batching mean_field above uses.
-         *
-         * The parent grid decomposition is the same one mean_field uses (see
-         * there).  As in two_site_lower, HEAD had no reduction chunk / gemm
-         * here (per (post, q, r) host scalar accumulation), so `kron_batch`
-         * alone drives the post walk; the batched branch below additionally
-         * replaces the per (q, r) host scalar accumulation with a coefficient
-         * gemm over the sub-batch's posts, for each q in turn - `projected`
-         * for one post at fixed q becomes a `posts_in_chunk x asize` stack
-         * (`projected_stack`), then ONE gemm restricted to `hinds` combines it,
-         * exactly mirroring two_site_lower's per row gemm.  Per-r outputs stay
-         * single owner (each res[r] is only ever written inside this one r
-         * loop).  See two_site_lower's docstring for `kron_batch_raw` and the
-         * hoisted scratch pattern.
-         *
-         * Moved from two_site_variations::construct_two_site_energy_terms_upper.
-         */
+        //Evaluation of two site energy variance contribution of dense section.  Applied up tree
         template <typename cinf_type, typename hdata_type, typename envnode, typename restype, typename triadtype, typename indextype>
         static inline void two_site_upper(const cinf_type &hinf, const cinf_type &hinf_p, size_type mode, const hdata_type &A, const envnode &h,
                                           restype &res, triadtype &HA, triadtype &temp,
-                                          triadtype &term_results, triadtype &term_scratch, triadtype &operand_stack,
+                                          triadtype &term_results, triadtype &term_scratch, triadtype &term_stack,
                                           const indextype &hinds, size_type ndense, size_type kron_batch_raw)
         {
             const auto &h_p = h.parent();
@@ -1080,35 +762,22 @@ namespace ttns
             ASSERT(parent_width > 0 && mode < parent_nmodes && parent_child_ranks[mode] == mf_width,
                    "Failed to construct the two site energy terms.  The parent's dense block does not match this node's dense mean field width.");
 
-            // See the matching comment in the spf pass: the coefficients are read as
-            // scalars, so a single explicit host sync serves both backends.
+
             parent_coefficients.from_host();
 
             size_type npost = 1;
-            for (size_type nu = mode + 1; nu < parent_nmodes; ++nu)
-            {
-                npost *= parent_child_ranks[nu];
-            }
+            for (size_type nu = mode + 1; nu < parent_nmodes; ++nu){npost *= parent_child_ranks[nu];}
             size_type npre = 1;
-            for (size_type nu = 0; nu < mode; ++nu)
-            {
-                npre *= parent_child_ranks[nu];
-            }
+            for (size_type nu = 0; nu < mode; ++nu){npre *= parent_child_ranks[nu];}
 
             const size_type asize = A.size(0) * A.size(1);
 
             CALL_AND_HANDLE(HA[0].resize(A.size(0), A.size(1)), "Failed to resize temporary array.");
             CALL_AND_HANDLE(temp[0].resize(A.size(0), A.size(1)), "Failed to resize temporary array.");
             mat projected(A.size(0), A.size(1));
-            for (size_type r = 0; r < ndense; ++r)
-            {
-                CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
-            }
+            for (size_type r = 0; r < ndense; ++r){CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");}
 
-            if (ndense == 0 || npost == 0)
-            {
-                return;
-            }
+            if (ndense == 0 || npost == 0){return;}
 
             std::vector<std::array<size_type, 2>> sibling_operators;
             std::vector<size_type> parent_digits(parent_nmodes, 0);
@@ -1117,10 +786,6 @@ namespace ttns
 
             const size_type kron_batch = clamp_kron_batch(kron_batch_raw, asize);
 
-            // hoisted once - see the class docstring above; projected_stack is
-            // a fresh (unreserved, resized on demand) scratch, not one of the
-            // kron_prod_batched stacks, since its role (a per q projection) has
-            // no batch based reserve of its own.
             linalg::matrix<T, linalg::blas_backend> coeff_host(kron_batch, ndense);
             mat coeff_block(kron_batch, ndense);
             mat combined(ndense, asize);
@@ -1134,8 +799,6 @@ namespace ttns
 
                     if (posts_in_chunk < kpo::default_min_batch)
                     {
-                        // small sub-batch: the untouched per post, per q, per r
-                        // host scalar chain
                         for (size_type dp = 0; dp < posts_in_chunk; ++dp)
                         {
                             const size_type post = post0 + dp;
@@ -1184,18 +847,18 @@ namespace ttns
                             }
                         }
                         group.members.resize(posts_in_chunk);
-                        group.operand_index.resize(posts_in_chunk * group.modes.size());
+                        group.term_index.resize(posts_in_chunk * group.modes.size());
                         for (size_type dp = 0; dp < posts_in_chunk; ++dp)
                         {
                             dense_type::sibling_factors(pre, post0 + dp, mode, parent_child_ranks, parent_digits, sibling_operators);
                             group.members[dp] = {{post0 + dp, dp}};
                             for (size_type k = 0; k < group.modes.size(); ++k)
                             {
-                                group.operand_index[dp * group.modes.size() + k] = sibling_operators[k][1];
+                                group.term_index[dp * group.modes.size() + k] = sibling_operators[k][1];
                             }
                         }
                         CALL_AND_HANDLE(mean_field_workspace::report(posts_in_chunk * asize, term_results[0].capacity(), "dense_section_engine.hpp: two site upper kron batch"), "Failed to report workspace usage.");
-                        CALL_AND_HANDLE(kpo::kron_prod_batched(parent_spf, group, 0, posts_in_chunk, A, term_results[0], term_scratch[0], operand_stack[0]),
+                        CALL_AND_HANDLE(kpo::kron_prod_batched(parent_spf, group, 0, posts_in_chunk, A, term_results[0], term_scratch[0], term_stack[0]),
                                         "Failed to apply the batched kronecker product operator for a dense section sub-batch.");
                         auto &kron_stack = term_results[0];
 

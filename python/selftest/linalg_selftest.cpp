@@ -1041,7 +1041,7 @@ namespace pyttn_selftest
             B(i) = src_b[i];
         }
 
-        // dispatch to the four conj(...)-wrapped operand overloads of the runtime
+        // dispatch to the four conj(...)-wrapped term overloads of the runtime
         // std::vector<int> index form of linalg::tensordot (see
         // overloads/tensor_contractions.hpp) - result rank is only known at runtime so it
         // may only be assigned into a dynTensor.
@@ -1131,7 +1131,7 @@ namespace pyttn_selftest
         py::buffer_info info = arr.request();
         if (static_cast<size_t>(info.ndim) != D)
         {
-            throw std::invalid_argument("subtraction_check: an operand has the wrong number of dimensions");
+            throw std::invalid_argument("subtraction_check: an term has the wrong number of dimensions");
         }
         using tensor_type = linalg::tensor<T, D, linalg::blas_backend>;
         typename tensor_type::shape_type shape;
@@ -1283,7 +1283,7 @@ namespace pyttn_selftest
         // contraction bases above, and had the same subtraction defect: subtraction_applicative
         // forwarded a bare beta = -1 with the expression's own coefficient left unnegated,
         // evaluating expr - res instead of res - expr.  `b` is unused here; the family only
-        // has one operand.  axis selects trans (0, conjugate = false) or adjoint (1,
+        // has one term.  axis selects trans (0, conjugate = false) or adjoint (1,
         // conjugate = true) - both routes go through the one applicative/subtraction_applicative
         // pair, so covering both exercises the fix regardless of the compile time conjugate flag.
         if (family == "transpose")
@@ -1357,7 +1357,7 @@ namespace pyttn_selftest
         dx = hx;
         dy = hy;
 
-        // Generously sized: the conjugating branch only ever needs room for one operand's
+        // Generously sized: the conjugating branch only ever needs room for one term's
         // worth of explicit conjugation.
         linalg::tensor<T, 1, backend> ws(4 * (dA.size() + dx.size()));
 
@@ -1387,16 +1387,16 @@ namespace pyttn_selftest
     }
 
     ///////////////////////////////////////////////////////////////////////////////////////////
-    //  contract_mode(M, X, axis) with every operand form, for the degenerate extent folds
+    //  contract_mode(M, X, axis) with every term form, for the degenerate extent folds
     //  in backend_algebra<cuda_backend>::batched_gemm (unit G-dot2).
     //
     //  contract(M, il, X, ir) is the n mode product that every kron_prod in the sweep is
     //  built from.  With ir == 1 it lowers to ONE batched_gemm whose batch runs over X's
-    //  leading mode, whose m is X's trailing mode and whose operator operand is SHARED
+    //  leading mode, whose m is X's trailing mode and whose operator term is SHARED
     //  across the batch (strideB == 0), and the cuda backend folds the whole batch into a
     //  single gemm whenever an extent degenerates and the per batch blocks are contiguous
     //  in the folded direction.  Which fold - and whether one is legal at all - depends on
-    //  the transform flags the operand form produces, so all five are exercised here:
+    //  the transform flags the term form produces, so all five are exercised here:
     //
     //      kind      expression                       operator op   oracle
     //      "n"       contract(M, 1, X, axis)          op_n          sum_d M[q,d] X[..d..]
@@ -1405,7 +1405,7 @@ namespace pyttn_selftest
     //      "c"       contract(conj(M), 1, X, axis)    op_c          sum_d conj(M[q,d]) X
     //      "xc"      contract(M, 1, conj(X), axis)    tensor op_c   sum_d M[q,d] conj(X)
     //
-    //  op_c is not a cublas operation, so the expression conjugates that operand into a
+    //  op_c is not a cublas operation, so the expression conjugates that term into a
     //  workspace first and issues op_n; the last two therefore need one bound, which is
     //  what the ctor taking `working` does in the library and what is done explicitly here.
     //  axis selects the mode of X: 1 is the batched route, 0 and 2 are the single gemm
@@ -1436,8 +1436,8 @@ namespace pyttn_selftest
         const size_type ax = static_cast<size_type>(axis);
 
         // Generously sized, and bound on every route: op_c is not a cublas operation, so
-        // the expression conjugates that operand into the workspace and issues op_n, and
-        // WHICH operand form produces an op_c depends on the mode as well as the kind -
+        // the expression conjugates that term into the workspace and issues op_n, and
+        // WHICH term form produces an op_c depends on the mode as well as the kind -
         // contract(conj(M), 0, X, 2), for one, reaches it while contract(conj(M), 0, X, 1)
         // does not.  Binding unconditionally keeps the harness from having to know.
         linalg::tensor<T, 1, backend> ws(dX.size() + dM.size() + 1);
@@ -1571,10 +1571,10 @@ namespace pyttn_selftest
     ///////////////////////////////////////////////////////////////////////////////////////////
     //  The contraction plan a tensordot settles on, read out without evaluating anything.
     //
-    //  Everything reported here is fixed by the operand shapes and the contraction indices
+    //  Everything reported here is fixed by the term shapes and the contraction indices
     //  alone, so the expression is built and immediately interrogated.  This exists so that
     //  the python side can assert WHICH route a given contraction pattern takes - the
-    //  general one that materialises a permuted copy of an operand, or the batched one that
+    //  general one that materialises a permuted copy of an term, or the batched one that
     //  copies nothing - rather than only that the answer came out right.
     ///////////////////////////////////////////////////////////////////////////////////////////
     template <typename expr_type>
@@ -1615,7 +1615,7 @@ namespace pyttn_selftest
         dev_tensor dB;
         dB = B;
 
-        // the four conj(...)-wrapped operand overloads do not all return the same expression
+        // the four conj(...)-wrapped term overloads do not all return the same expression
         // type, so each one is interrogated in its own branch.
         if (conj_a && conj_b)
         {
@@ -2754,12 +2754,12 @@ namespace pyttn_selftest
     }
 
     ///////////////////////////////////////////////////////////////////////////////////////////
-    //  Rank 2 operands read out of OFFSET sub-buffers (unit D3).
+    //  Rank 2 terms read out of OFFSET sub-buffers (unit D3).
     //
     //  Every base device allocation is 256 byte aligned, but this library routinely hands
     //  the backend an offset pointer, and cuTENSOR bakes an alignment guarantee into each
-    //  tensor descriptor - so an offset operand has to be described by its REAL alignment or
-    //  the contraction is entitled to fault or to read wrong.  Here the operands are views
+    //  tensor descriptor - so an offset term has to be described by its REAL alignment or
+    //  the contraction is entitled to fault or to read wrong.  Here the terms are views
     //  into a longer buffer starting `off` elements in, which for a complex128 buffer and an
     //  odd offset is a 16 byte aligned pointer, not a 256 byte aligned one.
     ///////////////////////////////////////////////////////////////////////////////////////////
@@ -2771,7 +2771,7 @@ namespace pyttn_selftest
         dyn<T> B = numpy_to_dyn<T>(b);
         if (A.tensor_rank() != 2 || B.tensor_rank() != 2)
         {
-            throw std::invalid_argument("tensordot_offset_check: both operands must be rank 2");
+            throw std::invalid_argument("tensordot_offset_check: both terms must be rank 2");
         }
 
         const size_type na = A.size();
@@ -2779,7 +2779,7 @@ namespace pyttn_selftest
         const size_type oa = static_cast<size_type>(offa < 0 ? 0 : offa);
         const size_type ob = static_cast<size_type>(offb < 0 ? 0 : offb);
 
-        // flat host buffers with the operands' data placed at the requested offset
+        // flat host buffers with the terms' data placed at the requested offset
         linalg::tensor<T, 1, linalg::blas_backend> ha(oa + na, T(0.0));
         for (size_type i = 0; i < na; ++i)
         {
@@ -3330,7 +3330,7 @@ PYBIND11_MODULE(_linalg_selftest, m)
         linalg::tensordot.
 
         Copies ``a`` and ``b`` into dynTensors of the requested backend, evaluates
-        ``linalg::tensordot(A, B, ia, ib)`` - using the ``conj(...)``-wrapped operand
+        ``linalg::tensordot(A, B, ia, ib)`` - using the ``conj(...)``-wrapped term
         overloads when ``conj_a``/``conj_b`` are set - into a fresh dynTensor, and
         copies the result back out to a numpy array.  ``ia``/``ib`` are the runtime
         ``std::vector<int>`` contraction indices, so the result rank is only known at
@@ -3403,13 +3403,13 @@ subtraction through the shared contraction bases so each can be checked against 
 numpy oracle.
 
 family    : "gemm", "gemv", "contract332", "contract_mode" or "transpose".
-a, b      : the two operands.  gemm takes two matrices, gemv a matrix and a vector,
+a, b      : the two terms.  gemm takes two matrices, gemv a matrix and a vector,
             contract332 two rank 3 tensors, contract_mode a matrix and a rank 3 tensor,
             transpose a single matrix (b is ignored).
 c0        : seeds the destination and fixes its shape.
 mode      : "assign", "add" or "sub".
 axis      : the uncontracted index for contract332 (1 is the batched m_outer case), the
-            contracted mode of the rank 3 operand for contract_mode, or for transpose
+            contracted mode of the rank 3 term for contract_mode, or for transpose
             0 (trans) / 1 (adjoint).  Ignored by gemm and gemv.
 backend   : "blas" or "cuda".
 
@@ -3430,8 +3430,8 @@ complex value_type; trans and adjoint are included as controls that the construc
 itself behaves identically with an (unused, for them) working buffer bound.
 
 kind      : "trans", "conj" or "adjoint" - which of A^T, conj(A), A^H multiplies x.
-a         : the matrix operand.
-x         : the vector operand.
+a         : the matrix term.
+x         : the vector term.
 y0        : seeds the destination and fixes its shape.
 mode      : "assign", "add" or "sub".
 backend   : "blas" or "cuda".
@@ -3446,11 +3446,11 @@ Evaluate the n-mode product contract(M, il, X, axis) into a seeded destination.
 
 This is the expression every kron_prod in the sweep is built from.  With ``axis == 1``
 it lowers to ONE strided batched gemm whose batch runs over X's leading mode, whose m
-is X's trailing mode and whose operator operand is shared across the batch; the cuda
+is X's trailing mode and whose operator term is shared across the batch; the cuda
 backend folds that whole batch into a single gemm whenever an extent degenerates and
 the per batch blocks are contiguous in the folded direction (m == 1 at an hrank 1
 node, or a batch of one).  Which fold is legal depends on the transform flags the
-operand form produces, so all five forms are selectable.
+term form produces, so all five forms are selectable.
 
 kind      : "n"  = contract(M, 1, X, axis)         - operator op_n
             "t"  = contract(M, 0, X, axis)         - operator op_t
@@ -3475,7 +3475,7 @@ Returns the destination after the assignment.
         The expression is asked what it needs (``requires_workspace`` / ``working_size``,
         in elements of the value type), a buffer of exactly that size is bound to it, and
         the contraction is then evaluated into a fresh destination.  On the blas backend
-        the size is that of the permuted operand copies; on cuda it is the cuTENSOR plan's
+        the size is that of the permuted term copies; on cuda it is the cuTENSOR plan's
         own workspace requirement, which is usually zero.
 
         :param a: The first input array, dtype float64 or complex128.
@@ -3497,13 +3497,13 @@ Returns the destination after the assignment.
           R"mydelim(
         Read out the contraction plan a tensordot settles on, without evaluating it.
 
-        The plan depends on nothing but the operand shapes, the contraction indices and the
+        The plan depends on nothing but the term shapes, the contraction indices and the
         conjugation flags, so the expression is built and immediately interrogated.  Use it
         to assert which route a contraction pattern takes: ``"materialise_gemm"`` copies
-        whichever operands cannot be handed to a single gemm as they lie, ``"batched_gemm"``
+        whichever terms cannot be handed to a single gemm as they lie, ``"batched_gemm"``
         copies nothing and issues one gemm per batch element.  The batched route is a host
         route only - on cuda the strategy is always ``"materialise_gemm"``, since the
-        contraction is a single cutensorContract over the operands as they lie.
+        contraction is a single cutensorContract over the terms as they lie.
 
         :param a: The first input array, dtype float64 or complex128.
         :type a: numpy.ndarray
@@ -3513,9 +3513,9 @@ Returns the destination after the assignment.
         :type ia: list[int]
         :param ib: The modes of ``b`` to contract, paired index for index with ``ia``.
         :type ib: list[int]
-        :param conj_a: Whether the left operand enters conjugated.
+        :param conj_a: Whether the left term enters conjugated.
         :type conj_a: bool
-        :param conj_b: Whether the right operand enters conjugated.
+        :param conj_b: Whether the right term enters conjugated.
         :type conj_b: bool
         :param backend: Either ``"blas"`` or ``"cuda"``.
         :type backend: str
@@ -3528,9 +3528,9 @@ Returns the destination after the assignment.
     m.def("tensordot_offset_check", &tensordot_offset_check, py::arg("a"), py::arg("b"), py::arg("ia"),
           py::arg("ib"), py::arg("offset_a"), py::arg("offset_b"), py::arg("backend"),
           R"mydelim(
-        Contract two rank 2 operands held in OFFSET sub-buffers, on the cuda backend.
+        Contract two rank 2 terms held in OFFSET sub-buffers, on the cuda backend.
 
-        Each operand is copied into a longer device buffer starting ``offset`` elements in
+        Each term is copied into a longer device buffer starting ``offset`` elements in
         and contracted through a view of that sub-buffer, so the pointer cuTENSOR is handed
         is not the 256 byte aligned base of an allocation.  A descriptor built on an
         assumed alignment rather than the real one is entitled to emit vectorised accesses

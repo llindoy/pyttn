@@ -65,9 +65,6 @@ namespace ttns
             }
         };
 
-        // Whether every node of a state is allocated at its logical maximum - dispatched per
-        // state_type in the same way as matel_buffers above, since multiset_ttn_slice does not
-        // itself forward allocate_full() (it wraps a single set of an ms_ttn, not a whole tree).
         template <typename state_type>
         struct state_allocation_traits;
 
@@ -756,13 +753,6 @@ namespace ttns
                         }
                         else
                         {
-                            // A diagonal block's constant contributes Eshift * <psi_i|psi_i>.  When the
-                            // state is orthogonalised at the root the identity contraction is skipped
-                            // and accum_root takes that overlap to be one - true for a normalised single
-                            // set state, but a root orthogonalised multiset state normalises the TOTAL
-                            // state, so each slice carries its own weight ||psi_i||^2, which is just the
-                            // norm of the root tensor's slice (the same quantity the constant-only path
-                            // above evaluates).
                             T Eweight = Eshift;
                             if (!compute_identity && psi.nset() > 1 && std::abs(Eshift) > 1e-14)
                             {
@@ -816,7 +806,7 @@ namespace ttns
 
                 bool compute_identity = true;
                 T retval = T(0.0) * 0.0;
-                // to do modify this code to handle multiset sops
+
                 for (size_type set_index = 0; set_index < ket.nset(); ++set_index)
                 {
                     for (size_t nr = 0; nr < sop.nrow(set_index); ++nr)
@@ -1001,11 +991,6 @@ namespace ttns
                 ASSERT(has_same_structure(A, B), "The input hierarchical tucker tensors do not have the same topology.");
                 ASSERT(has_same_structure(A, sop.contraction_info()), "The input state and sop operator do not have the same topology.");
 
-                // A lazily allocated state has no logical-maximum-sized capacity to reserve
-                // against, so use_capacity only means anything (and only gets honoured) when
-                // both states are fully allocated - otherwise fall back to sizing from the
-                // states' current physical extent, which resize_to_fit re-does on every call
-                // anyway as the states grow.
                 using alloc = helper::state_allocation_traits<state_type>;
                 use_capacity = use_capacity && alloc::allocate_full(A) && alloc::allocate_full(B);
 
@@ -1024,8 +1009,6 @@ namespace ttns
                     const auto &h = sop.contraction_info()[ind];
                     m_is_identity[ind]() = false;
 
-                    // see the identical reasoning in the single-state operator() overload above -
-                    // this also hard-codes root as the accumulation point.
                     m_matel[ind]().has_identity() = (&A != &B) && A.is_orthogonalised_at_root() && B.is_orthogonalised_at_root();
 
                     size_t nterms = 0;

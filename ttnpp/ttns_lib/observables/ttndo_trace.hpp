@@ -39,8 +39,6 @@ namespace ttns
         using op_base = ops::primitive<T, backend>;
         using state_type = ttn<T, backend>;
 
-        // per-thread work buffer index, clamped so that a single-thread engine may be called from
-        // inside a caller's own parallel region (see matrix_element_engine::thread_slot)
         static inline size_type thread_slot(const triad_type &buffers)
         {
             return std::min(static_cast<size_type>(omp_get_thread_num()), static_cast<size_type>(buffers.size() - 1));
@@ -79,10 +77,6 @@ namespace ttns
                 ASSERT(A.size() >= 3 && (A.size() - 1) % 2 == 0, "Invalid ttndo topology - expected a root with two identically-sized branches.");
                 m_subtree_size = (A.size() - 1) / 2;
 
-                // See matrix_element::resize_to_fit: a lazily allocated state has no
-                // logical-maximum-sized capacity to reserve against, so use_capacity only means
-                // anything (and only gets honoured) when the state is fully allocated - A plays
-                // the role of both bra and ket here, so there is only one state to check.
                 use_capacity = use_capacity && A.allocate_full();
 
                 if (!has_same_structure(A, m_matel))
@@ -172,21 +166,11 @@ namespace ttns
                     const auto &s = A[ind];
                     const auto &t = A[tind];
 
-                    // s and t are exact structural mirrors (same current bond dims), so either's shape suffices here.
                     CALL_AND_RETHROW(m_buf.resize(s(0).shape(0), s(0).shape(1)));
 
-                    if (!s.is_leaf())
-                    {
-                        CALL_AND_HANDLE(compute_branch_ttndo(s(0), t(0), m_buf.HA, m_buf.temp, m_matel[ind], r), "Failed to compute branch contraction.");
-                    }
-                    else if (op != nullptr && s.leaf_index() == mode)
-                    {
-                        CALL_AND_HANDLE(compute_leaf_ttndo(op, s(0), t(0), m_buf.temp, m_matel[ind], r), "Failed to compute leaf contraction.");
-                    }
-                    else
-                    {
-                        CALL_AND_HANDLE(compute_leaf_ttndo(s(0), t(0), m_matel[ind], r), "Failed to compute leaf contraction.");
-                    }
+                    if (!s.is_leaf()){CALL_AND_HANDLE(compute_branch_ttndo(s(0), t(0), m_buf.HA, m_buf.temp, m_matel[ind], r), "Failed to compute branch contraction.");}
+                    else if (op != nullptr && s.leaf_index() == mode){CALL_AND_HANDLE(compute_leaf_ttndo(op, s(0), t(0), m_buf.temp, m_matel[ind], r), "Failed to compute leaf contraction.");}
+                    else{CALL_AND_HANDLE(compute_leaf_ttndo(s(0), t(0), m_matel[ind], r), "Failed to compute leaf contraction.");}
                 }
 
                 {

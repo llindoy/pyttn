@@ -28,7 +28,7 @@ Two independent measurements
 ``--micro`` isolates the cost of *building* a plan from the cost of *running*
 one, per contraction shape, using the opt-in ``pyttn._linalg_selftest`` module
 (configure with ``PYTTN_BUILD_SELFTEST=1``).  Each ``tensordot_check`` call
-copies its operands to the device, contracts, and copies the result back; that
+copies its terms to the device, contracts, and copies the result back; that
 host/device traffic is identical whether or not the plan was already cached, so
 
     miss cost  =  t(first call after clear_plan_cache)  -  t(warm call)
@@ -36,7 +36,7 @@ host/device traffic is identical whether or not the plan was already cached, so
 isolates plan construction exactly, with the transfers cancelling.  That is the
 one quantity here measured without modelling; treat it as the primary number.
 Execution is estimated by subtracting a measured *transfer floor* (an identity
-permutation of one operand: one copy each way over the bus) from the warm call,
+permutation of one term: one copy each way over the bus) from the warm call,
 and ``breakeven_reuses`` is the miss cost over that estimate.  The estimate is
 only meaningful where it comes out comfortably positive - at the large shapes
 the floor and the contraction cost the same order and the subtraction is noise,
@@ -174,12 +174,12 @@ def micro(args):
                 a = _random((chi, d, chi), dtype, rng)
                 b = _random((chi, d, chi), dtype, rng)
 
-                # The harness copies its operands to the device and the result
+                # The harness copies its terms to the device and the result
                 # back on every call, and that traffic dominates the wall time
                 # at these sizes.  It cancels out of the cold-minus-warm miss
                 # cost, but it has to be subtracted before a warm call says
                 # anything about execution, so measure it: an IDENTITY
-                # permutation of one operand is one host-to-device and one
+                # permutation of one term is one host-to-device and one
                 # device-to-host transfer of the same buffer.
                 def floor(a=a):
                     return st.transpose_check(a, [0, 1, 2], "cuda")

@@ -747,7 +747,7 @@ namespace ttns
             { return h[nu]().spf(cri); };
 
             CALL_AND_HANDLE(mean_field_workspace::report(chunk.size() * asize, buffer.term_results[ti].capacity(), "sop_environment_traits.hpp: branch krylov kron batch"), "Failed to report workspace usage.");
-            CALL_AND_HANDLE(kpo::kron_prod_batched(op, group, chunk.begin, chunk.end, v, buffer.term_results[ti], buffer.term_scratch[ti], buffer.operand_stack[ti]),
+            CALL_AND_HANDLE(kpo::kron_prod_batched(op, group, chunk.begin, chunk.end, v, buffer.term_results[ti], buffer.term_scratch[ti], buffer.term_stack[ti]),
                             "Failed to apply the batched kronecker product operator for a term chunk.");
             auto &stack = buffer.term_results[ti];
 
@@ -801,12 +801,6 @@ namespace ttns
 
             CALL_AND_RETHROW(dense_step(v, h, cinf, buffer, tid * opsum_nthreads, max_rows_per_chunk));
 
-            // Unit G3.2: with a term batch size above one (buffer.batch, the
-            // environment's term_batch_size, clamped per node exactly as the
-            // dense engine clamps it) the work items are the chunks of the
-            // sparse section's term partition rather than its terms; at the
-            // default of one every chunk would be one sub-term, so the
-            // per-term path below is kept verbatim there.
             const size_t kron_batch = clamp_kron_batch<buffer_type>(buffer.batch, v.shape(0) * v.shape(1));
             if (kron_batch > 1 && cinf.sparse().has_pattern_index())
             {

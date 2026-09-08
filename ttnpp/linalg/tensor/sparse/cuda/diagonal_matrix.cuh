@@ -51,7 +51,7 @@ namespace linalg
 
         void from_host() const
         {
-            this->_from_host(base_type::m_vals, base_type::m_nnz);
+            this->pull_from_device(base_type::m_vals, base_type::m_nnz);
         }
 
         inline const_reference at(size_t i) const

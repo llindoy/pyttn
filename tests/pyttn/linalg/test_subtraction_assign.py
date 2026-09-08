@@ -105,7 +105,7 @@ def _rand(rng, shape, dtype):
 
 
 # ---------------------------------------------------------------------------------------
-#  Each case names the family, the operand shapes, the axis argument, and a numpy oracle
+#  Each case names the family, the term shapes, the axis argument, and a numpy oracle
 #  for the value of the expression itself (not of the assignment).
 # ---------------------------------------------------------------------------------------
 def _oracle_gemm(a, b, _axis):
@@ -129,7 +129,7 @@ def _oracle_contract_mode(a, b, axis):
 
 def _oracle_transpose(a, b, axis):
     """axis 0 is trans(a), axis 1 is adjoint(a) = conj(a).T.  ``b`` is unused - the
-    transpose family only has one operand, kept as a placeholder so it shares the
+    transpose family only has one term, kept as a placeholder so it shares the
     (family, axis, a, b, c0, oracle) case shape with every other family."""
     del b
     return a.conj().T if axis == 1 else a.T
@@ -167,7 +167,7 @@ _CASE_PARAMS = [
 ]
 
 
-def _operands(case, dtype, seed):
+def _terms(case, dtype, seed):
     _family, axis, ashape, bshape, cshape, oracle = case
     rng = np.random.default_rng(seed)
     a = _rand(rng, ashape, dtype)
@@ -184,7 +184,7 @@ def _operands(case, dtype, seed):
 def test_subtraction_assign_matches_numpy(case, dtype, backend):
     """``res -= expr`` leaves ``res - expr``, not ``expr - res``."""
     family, axis, _as, _bs, _cs, _oracle = case
-    a, b, c0, expected = _operands(case, dtype, seed=20260905)
+    a, b, c0, expected = _terms(case, dtype, seed=20260905)
 
     got = _linalg_selftest.subtraction_check(
         family=family, a=a, b=b, c0=c0, mode="sub", axis=axis, backend=backend
@@ -205,7 +205,7 @@ def test_subtraction_is_not_the_mirrored_difference(case, dtype, backend):
     somewhere downstream.
     """
     family, axis, _as, _bs, _cs, _oracle = case
-    a, b, c0, expected = _operands(case, dtype, seed=20260905)
+    a, b, c0, expected = _terms(case, dtype, seed=20260905)
 
     got = _linalg_selftest.subtraction_check(
         family=family, a=a, b=b, c0=c0, mode="sub", axis=axis, backend=backend
@@ -227,7 +227,7 @@ def test_assign_and_add_are_unaffected(case, dtype, backend):
     so a regression that perturbed these as well would be a different bug.
     """
     family, axis, _as, _bs, _cs, _oracle = case
-    a, b, c0, expected = _operands(case, dtype, seed=20260905)
+    a, b, c0, expected = _terms(case, dtype, seed=20260905)
 
     assigned = _linalg_selftest.subtraction_check(
         family=family, a=a, b=b, c0=c0, mode="assign", axis=axis, backend=backend
@@ -251,7 +251,7 @@ def test_repeated_subtraction_accumulates(dtype, backend):
     through the entry point twice pins the accumulating behaviour itself.
     """
     case = ("contract_mode", 1, (5, 3), (2, 3, 4), (2, 5, 4), _oracle_contract_mode)
-    a, b, c0, expected = _operands(case, dtype, seed=7)
+    a, b, c0, expected = _terms(case, dtype, seed=7)
 
     once = _linalg_selftest.subtraction_check(
         family="contract_mode", a=a, b=b, c0=c0, mode="sub", axis=1, backend=backend

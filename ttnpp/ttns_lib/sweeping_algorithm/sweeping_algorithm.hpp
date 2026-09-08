@@ -144,32 +144,10 @@ namespace ttns
         // the last generation of the ttn state this is compatible with
         size_type m_last_synced_generation = 0;
 
-        /*
-         *  Capacity synchronisation between the state and every buffer sized from it.
-         *
-         *  Every dependent buffer in this engine - the environment's mean field
-         *  workspaces, the update engine's Krylov bases, the subspace expansion
-         *  scratch - is sized once, from the state's PHYSICAL node capacities, at
-         *  initialise().  Under the default allocate_full policy a node's capacity
-         *  is fixed at its logical maximum from construction, so that single sizing
-         *  is good for the whole run; under lazy allocation the nodes grow, and the
-         *  buffers have to be told.
-         *
-         *  These two are the capacity_summary the buffers were last sized for.  They
-         *  are NOT serialised: they describe this engine's buffers, not the archive,
-         *  and after a load they are zero, so the first prepare_environment - which
-         *  always sees a generation mismatch, the generation counters not being
-         *  archived either - reconciles everything through grow_to_fit.
-         */
+        //memory diagnostics
         size_type m_synced_maxcapacity = 0;
         size_type m_synced_buffer_maxcapacity = 0;
-        // and the largest single operator slot of the term batch's gather buffer
-        // (capacity_summary::max_operand).  Read off the mode CAPACITIES, so it
-        // is constant for the whole of a fully allocated run and this never
-        // triggers a growth event on its own there.
-        size_type m_synced_max_operand = 0;
-        // how many times grow_to_fit has actually had to grow something.  A
-        // diagnostic; bounded by ceil(log_{growth_factor}(max / initial)) per run.
+        size_type m_synced_max_term = 0;
         size_type m_ngrowth_events = 0;
 
         //parameters for determining if we can trust the orthogonality centre.
@@ -203,19 +181,6 @@ namespace ttns
         template <typename U>
         static void forward_revived_sets(U *, const std::vector<std::uint8_t> &, long) {}
 
-        /*
-         *  Optional grow_to_fit hook on the update and subspace expansion engines.
-         *
-         *  DECLARATION POINT ONLY.  An engine that has buffers sized from the state's
-         *  capacity opts in simply by declaring
-         *
-         *      void grow_to_fit(const capacity_summary &s);
-         *
-         *  and this forwards to it; an engine that declares no such member gets the
-         *  no-op overload below and is completely unaffected.  Same detection idiom
-         *  as estimate_update / update_bond_selection above, so no engine header has
-         *  to change for this unit to compile, and none of them has been changed.
-         */
         template <typename U, typename S>
         static auto forward_grow_to_fit(U *u, const S &s, int) -> decltype(u->grow_to_fit(s), void())
         {
@@ -224,22 +189,6 @@ namespace ttns
         template <typename U, typename S>
         static void forward_grow_to_fit(U *, const S &, long) {}
 
-        /*
-         *  Optional set_sizing_full hook on the update and subspace expansion engines.
-         *
-         *  DECLARATION POINT ONLY, same idiom as forward_grow_to_fit above.  An
-         *  engine that has buffers sized from the state's capacity opts in simply
-         *  by declaring
-         *
-         *      void set_sizing_full(bool full);
-         *
-         *  and this forwards to it before that engine's own initialise() runs, so
-         *  its very first sizing loop already sees the resolved basis (sop_environment
-         *  / als_environment resolve their own m_sizing_full independently, from
-         *  their own parameter_list, inside their own initialise()).  An engine
-         *  that declares no such member gets the no-op overload and is completely
-         *  unaffected - none of them has to change for this unit to compile.
-         */
         template <typename U>
         static auto forward_set_sizing_full(U *u, bool full, int) -> decltype(u->set_sizing_full(full), void())
         {
@@ -297,10 +246,7 @@ namespace ttns
             set_freezing_base::canonicalise_set_freezing_centre(A, trusted_at, record_trusted);
         }
 
-        void clear_set_freezing(ttn_type &A)
-        {
-            set_freezing_base::clear_set_freezing(A);
-        }
+        void clear_set_freezing(ttn_type &A){set_freezing_base::clear_set_freezing(A);}
 
         bool is_node_frozen(const hnode &n) const { return m_freeze_saturated_nodes && n.is_frozen(); }
 
@@ -321,83 +267,42 @@ namespace ttns
             if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
             {
                 size_type n = 0;
-                for (const auto &d : data)
-                {
-                    n += d.size();
-                }
+                for (const auto &d : data){n += d.size();}
                 return n;
             }
-            else
-            {
-                return data.size();
-            }
+            else{return data.size();}
         }
 
         static const void *node_probe_buffer(const ttn_type &A, size_type id)
         {
             const auto &data = A[id]();
-            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
-            {
-                return (data.empty() ? nullptr : static_cast<const void *>(data[0].buffer()));
-            }
-            else
-            {
-                return static_cast<const void *>(data.buffer());
-            }
+            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value){return (data.empty() ? nullptr : static_cast<const void *>(data[0].buffer()));}
+            else{return static_cast<const void *>(data.buffer());}
         }
 
-        static linalg::residency::side node_side(const ttn_type &A, size_type id)
-        {
-            return residency_policy::effective_side(node_probe_buffer(A, id));
-        }
+        static linalg::residency::side node_side(const ttn_type &A, size_type id){return residency_policy::effective_side(node_probe_buffer(A, id));}
 
-        // The same probe, for a node the caller already holds rather than one
-        // it has to look up by id.
         static const void *node_probe_buffer(const hnode &n)
         {
             const auto &data = n();
-            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
-            {
-                return (data.empty() ? nullptr : static_cast<const void *>(data[0].buffer()));
-            }
-            else
-            {
-                return static_cast<const void *>(data.buffer());
-            }
+            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value){return (data.empty() ? nullptr : static_cast<const void *>(data[0].buffer()));}
+            else{return static_cast<const void *>(data.buffer());}
         }
 
         using side_scope = linalg::residency::current_side_scope<backend>;
 
-        /*
-         * The side one node's local update belongs on.
-         *
-         * The placement the policy asked for, if it named this node; failing
-         * that - a node inside the hysteresis band carries no preference of its
-         * own - wherever its tensor currently is.  Either way the answer is a
-         * definite side, which is the point: the WHOLE of the node's update
-         * runs there, so the working buffers it fills and reads are used on one
-         * side and never have to be moved, and the placement of a node's work
-         * is a property of the node rather than of whichever operand happened
-         * to be the largest.
-         *
-         * none while heterogeneous placement is off, which leaves the registry
-         * on its pre-existing path and the pure device run bit identical.
-         */
+        //whether the local update occurs on GPU or CPU
         linalg::residency::preference node_placement(const hnode &n) const
         {
             if constexpr (residency_backend())
             {
-                if (m_gpu_threshold == 0)
-                {
-                    return linalg::residency::preference::none;
-                }
+                if (m_gpu_threshold == 0){return linalg::residency::preference::none;}
                 const void *buf = node_probe_buffer(n);
+                
                 linalg::residency::preference p = residency_policy::get_preference(buf);
                 if (p == linalg::residency::preference::none || p == linalg::residency::preference::either)
                 {
-                    p = (residency_policy::effective_side(buf) == linalg::residency::side::host
-                             ? linalg::residency::preference::host
-                             : linalg::residency::preference::device);
+                    p = (residency_policy::effective_side(buf) == linalg::residency::side::host ? linalg::residency::preference::host : linalg::residency::preference::device);
                 }
                 return p;
             }
@@ -408,47 +313,28 @@ namespace ttns
             }
         }
 
-        /*
-         * The side of the node whose local update is in progress, so that the
-         * bond update that follows it - which is handed a bond matrix rather
-         * than a node - runs on the same side.  The traversal visits a node and
-         * then the bond leaving it, so the last node placed is the right answer.
-         */
+
         mutable linalg::residency::preference m_node_side = linalg::residency::preference::none;
 
         // The lower edge of the hysteresis band, never above the upper one.
         size_type return_threshold() const { return (m_gpu_return_threshold < m_gpu_threshold ? m_gpu_return_threshold : m_gpu_threshold); }
 
-        void configure_subspace_parallelism()
-        {
-            CALL_AND_RETHROW(subspace_type::set_expansion_nthreads(m_opsum_nthreads, m_set_var_nthreads));
-        }
+        void configure_subspace_parallelism(){CALL_AND_RETHROW(subspace_type::set_expansion_nthreads(m_opsum_nthreads, m_set_var_nthreads));}
 
-        // update engines whose Krylov work runs on the flattened multiset vector expose
-        // set_krylov_nthreads; every other engine has nothing to configure
+
         template <typename U, typename = void>
-        struct has_set_krylov_nthreads : std::false_type
-        {
-        };
+        struct has_set_krylov_nthreads : std::false_type{  };
         template <typename U>
-        struct has_set_krylov_nthreads<U, std::void_t<decltype(std::declval<U &>().set_krylov_nthreads(size_type(1)))>> : std::true_type
-        {
-        };
+        struct has_set_krylov_nthreads<U, std::void_t<decltype(std::declval<U &>().set_krylov_nthreads(size_type(1)))>> : std::true_type{ };
 
         void configure_update_parallelism()
         {
-            if constexpr (has_set_krylov_nthreads<update_type>::value)
-            {
-                update_type::set_krylov_nthreads(m_set_var_nthreads);
-            }
+            if constexpr (has_set_krylov_nthreads<update_type>::value){update_type::set_krylov_nthreads(m_set_var_nthreads);}
         }
 
         void configure_set_parallel_orthogonality(const ttn_type &A, size_type set_var_nthreads)
         {
-            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
-            {
-                A.set_nthreads(set_var_nthreads);
-            }
+            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value){A.set_nthreads(set_var_nthreads);}
         }
 
         // the node where the orthogonality centre must currently rest 
@@ -510,48 +396,20 @@ namespace ttns
         sweeping_algorithm &operator=(sweeping_algorithm &&o) = default;
 
     public:
-        /*
-         *  Re-size every buffer that was sized from the state's node capacities, if
-         *  and only if the state has outgrown what they were last sized for.
-         *
-         *  ONE integer walk of the state (capacity_summary) decides.  In the default
-         *  allocate_full mode a node's physical capacity never changes after
-         *  construction, so this always takes the early return and the default path
-         *  is bit-identical - not one buffer is touched, not one counter moves.
-         *
-         *  When something has grown, the order is: the environment first (its mean
-         *  field / single particle workspaces, which the very next environment
-         *  contraction binds), then the subspace expansion engine and the update
-         *  engine through the optional hooks above.  Growth is geometric at the node
-         *  level, so the number of times this does any work over a whole run is
-         *  logarithmic in the ratio between the final and the initial bond dimension.
-         */
         void grow_to_fit(const ttn_type &A)
         {
             try
             {
                 const auto s = buffer_type::summarise(A);
-                if (s.maxcapacity <= m_synced_maxcapacity && s.buffer_maxcapacity <= m_synced_buffer_maxcapacity && s.max_operand <= m_synced_max_operand)
-                {
-                    return;
-                }
+                if (s.maxcapacity <= m_synced_maxcapacity && s.buffer_maxcapacity <= m_synced_buffer_maxcapacity && s.max_term <= m_synced_max_term){return;}
 
                 CALL_AND_HANDLE(m_env.grow_to_fit(A, s), "Failed to grow the environment buffers to fit the state.");
                 CALL_AND_HANDLE(forward_grow_to_fit(static_cast<subspace_type *>(this), s, 0), "Failed to grow the subspace expansion buffers to fit the state.");
                 CALL_AND_HANDLE(forward_grow_to_fit(static_cast<update_type *>(this), s, 0), "Failed to grow the update engine buffers to fit the state.");
 
-                if (s.maxcapacity > m_synced_maxcapacity)
-                {
-                    m_synced_maxcapacity = s.maxcapacity;
-                }
-                if (s.buffer_maxcapacity > m_synced_buffer_maxcapacity)
-                {
-                    m_synced_buffer_maxcapacity = s.buffer_maxcapacity;
-                }
-                if (s.max_operand > m_synced_max_operand)
-                {
-                    m_synced_max_operand = s.max_operand;
-                }
+                if (s.maxcapacity > m_synced_maxcapacity){m_synced_maxcapacity = s.maxcapacity;}
+                if (s.buffer_maxcapacity > m_synced_buffer_maxcapacity){m_synced_buffer_maxcapacity = s.buffer_maxcapacity;}
+                if (s.max_term > m_synced_max_term){m_synced_max_term = s.max_term;}
                 ++m_ngrowth_events;
             }
             catch (const std::exception &ex)
@@ -561,54 +419,24 @@ namespace ttns
             }
         }
 
-        // How many times grow_to_fit has had to grow a buffer.  Zero for the whole
-        // of a fully allocated run.  Diagnostic only.
+        // How many times grow_to_fit has grown - diagnostic
         size_type capacity_growth_events() const { return m_ngrowth_events; }
 
-        // The (maxcapacity, buffer_maxcapacity) pair the buffers are currently sized
-        // for - the two halves of the capacity_summary grow_to_fit tests against.
-        // See matrix_element_buffer::capacity_summary for the MAX / SUM distinction.
-        std::array<size_type, 2> synced_capacity() const
-        {
-            return std::array<size_type, 2>{{m_synced_maxcapacity, m_synced_buffer_maxcapacity}};
-        }
-
-        // The sizing basis actually resolved for the environment's dependent
-        // buffers by the last initialise() - see sop_environment::sizing_full /
-        // als_environment::sizing_full.  Read only diagnostic: set indirectly
-        // through the algorithm's own allocate_full ctor/initialise argument, or,
-        // if that is left at its default std::nullopt, inherited from the state.
+        // The (maxcapacity, buffer_maxcapacity) the buffers are sized against
+        std::array<size_type, 2> synced_capacity() const{return std::array<size_type, 2>{{m_synced_maxcapacity, m_synced_buffer_maxcapacity}};}
         bool sizing_full() const { return m_env.sizing_full(); }
 
     protected:
-        /*
-         *  Record, without growing, the capacity every buffer has just been sized
-         *  from.  Called at the end of initialise_impl, where the engines were built
-         *  from this very state a few lines earlier: there is nothing to reconcile,
-         *  only a baseline for the later grow_to_fit calls to compare against - and
-         *  going through grow_to_fit here instead would count a growth event that
-         *  did not happen.
-         */
+        //record the capacity every buffer was sized with - used by grow to fit
         void sync_capacity_baseline(const ttn_type &A)
         {
             const auto s = buffer_type::summarise(A);
             m_synced_maxcapacity = s.maxcapacity;
             m_synced_buffer_maxcapacity = s.buffer_maxcapacity;
-            m_synced_max_operand = s.max_operand;
+            m_synced_max_term = s.max_term;
         }
-
-        /*
-         *  The sizing basis a parameter_list resolves to: its own allocate_full
-         *  override if it declares one (every environment_params does), falling
-         *  back to default_full - the state's own policy - otherwise.  SFINAE'd
-         *  on the member's presence, same idiom as forward_grow_to_fit, because
-         *  empty_environment::parameter_list (the no-buffers stub) declares none.
-         */
         template <typename P>
-        static auto resolve_sizing_full(const P &p, bool default_full, int) -> decltype(p.allocate_full.value_or(default_full))
-        {
-            return p.allocate_full.value_or(default_full);
-        }
+        static auto resolve_sizing_full(const P &p, bool default_full, int) -> decltype(p.allocate_full.value_or(default_full)){return p.allocate_full.value_or(default_full);}
         template <typename P>
         static bool resolve_sizing_full(const P &, bool default_full, long) { return default_full; }
 
@@ -622,12 +450,7 @@ namespace ttns
                 m_set_var_nthreads = set_var_nthreads;
                 m_opsum_nthreads = opsum_nthreads < 1 ? 1 : opsum_nthreads;
                 configure_set_parallel_orthogonality(A, set_var_nthreads);
-                // Pushed BEFORE any of the three engines build their buffers, so
-                // their very first sizing loop already sees the resolved basis.
-                // sop_environment / als_environment resolve their own m_sizing_full
-                // independently inside env_init, from their own parameter_list -
-                // this is the same answer whenever their allocate_full override
-                // agrees with (or is absent, and so defers to) the state's.
+
                 CALL_AND_HANDLE(forward_set_sizing_full(static_cast<subspace_type *>(this), sizing_full, 0), "Failed to set the subspace expansion engine's sizing basis.");
                 CALL_AND_HANDLE(forward_set_sizing_full(static_cast<update_type *>(this), sizing_full, 0), "Failed to set the update engine's sizing basis.");
                 CALL_AND_HANDLE(env_init(set_var_nthreads), "Failed to initialise environment object.");
@@ -635,7 +458,7 @@ namespace ttns
                 CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to configure subspace-expansion parallelism.");
                 CALL_AND_HANDLE(upd_init(), "Failed to initialise the update object.");
                 CALL_AND_HANDLE(configure_update_parallelism(), "Failed to configure update-engine parallelism.");
-                // every buffer above was just sized from A - record what from.
+
                 CALL_AND_HANDLE(sync_capacity_baseline(A), "Failed to record the capacity the sweeping algorithm's buffers were sized from.");
             }
             catch (const std::exception &ex)
@@ -653,11 +476,7 @@ namespace ttns
             static constexpr auto log_msg = join_v<class_info, info>;
             logging::trace(log_msg);
 #endif
-            initialise_impl(
-                A, set_var_nthreads, 1, A.allocate_full(),
-                [&](size_type sv_nt) { m_env.initialise(A, ham, m_ham, sv_nt); },
-                [&]() { subspace_type::initialise(A, ham); },
-                [&]() { update_type::initialise(A); });
+            initialise_impl( A, set_var_nthreads, 1, A.allocate_full(), [&](size_type sv_nt) { m_env.initialise(A, ham, m_ham, sv_nt); }, [&]() { subspace_type::initialise(A, ham); }, [&]() { update_type::initialise(A); });
         }
 
         void initialise(const ttn_type &A, const env_type &ham, const update_params &upd, const environment_params &env, const subspace_params &sub, size_type set_var_nthreads = 1)
@@ -667,11 +486,7 @@ namespace ttns
             static constexpr auto log_msg = join_v<class_info, info>;
             logging::trace(log_msg);
 #endif
-            initialise_impl(
-                A, set_var_nthreads, env.opsum_nthreads, resolve_sizing_full(env, A.allocate_full(), 0),
-                [&](size_type sv_nt) { m_env.initialise(A, ham, m_ham, env, sv_nt); },
-                [&]() { subspace_type::initialise(A, ham, sub); },
-                [&]() { update_type::initialise(A, upd); });
+            initialise_impl( A, set_var_nthreads, env.opsum_nthreads, resolve_sizing_full(env, A.allocate_full(), 0), [&](size_type sv_nt) { m_env.initialise(A, ham, m_ham, env, sv_nt); }, [&]() { subspace_type::initialise(A, ham, sub); }, [&]() { update_type::initialise(A, upd); });
         }
 
         void initialise(const ttn_type &A, const env_type &ham, update_params &&upd, environment_params &&env, subspace_params &&sub, size_type set_var_nthreads = 1)
@@ -681,14 +496,7 @@ namespace ttns
             static constexpr auto log_msg = join_v<class_info, info>;
             logging::trace(log_msg);
 #endif
-            // env.opsum_nthreads and its sizing basis are read by value here,
-            // before env is forwarded (and potentially moved from) by the
-            // environment initialiser below.
-            initialise_impl(
-                A, set_var_nthreads, env.opsum_nthreads, resolve_sizing_full(env, A.allocate_full(), 0),
-                [&](size_type sv_nt) { m_env.initialise(A, ham, m_ham, std::forward<environment_params>(env), sv_nt); },
-                [&]() { subspace_type::initialise(A, ham, sub); },
-                [&]() { update_type::initialise(A, upd); });
+            initialise_impl( A, set_var_nthreads, env.opsum_nthreads, resolve_sizing_full(env, A.allocate_full(), 0), [&](size_type sv_nt) { m_env.initialise(A, ham, m_ham, std::forward<environment_params>(env), sv_nt); }, [&]() { subspace_type::initialise(A, ham, sub); }, [&]() { update_type::initialise(A, upd); });
         }
 
         void clear()
@@ -730,9 +538,6 @@ namespace ttns
             
             try
             {
-                // Placed before anything touches the state, so that the
-                // orthogonalisation and the environment build of this step
-                // already happen where the nodes are going to live.
                 CALL_AND_HANDLE(apply_residency_policy(A), "Failed to apply the residency policy to the state.");
 
                 A.setup_orthogonality();
@@ -784,27 +589,6 @@ namespace ttns
                         m_prof_bond_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
 #endif
                     };
-                    /*
-                     *  GROW BEFORE THE NEXT CONTRACTION.
-                     *
-                     *  A subspace expansion is the ONLY thing in a sweep that makes
-                     *  a node's tensor bigger, and under lazy allocation it is the
-                     *  only thing that makes its physical capacity bigger.  Every
-                     *  buffer sized from that capacity therefore has to be grown
-                     *  here, between the expansion and the env_down / env_up
-                     *  contraction that immediately follows it in the sweep loop -
-                     *  which is what keeps E5's workspace invariant
-                     *  ASSERT(wsize <= temp2.capacity()) (mean_field_operator.hpp,
-                     *  five sites) true: the tensordots those contractions issue ask
-                     *  for wsize <= |X| + |Y| <= 2 * maxcapacity, and that is exactly
-                     *  what matrix_element_buffer::workspace_size reserves for temp2
-                     *  and res once grow_to_fit has run.
-                     *
-                     *  In-sweep growth is invisible to the generation counter by
-                     *  design (the sweep runs under a generation_pause_guard), so
-                     *  nothing else will notice it.  ANY new contraction inserted
-                     *  between an expansion and this call would break the invariant.
-                     */
                     auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
                     {
                         bool _expanded = false;
@@ -905,12 +689,7 @@ namespace ttns
             {
                 CALL_AND_HANDLE(m_env.initialise(A, op, m_ham, environment_params(m_opsum_nthreads), m_set_var_nthreads), "Failed to reinitialise environment after external modification of the ttn.");
                 CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to reconfigure subspace-expansion parallelism after reinitialising the environment.");
-                // The environment has just been rebuilt from A, but the update and
-                // subspace engines have not, and the state may have grown outside this
-                // engine entirely (a resize, a deserialisation, another algorithm's
-                // sweep).  This is the reconciliation point for all of them - and the
-                // one a freshly loaded engine, whose synced capacities are zero,
-                // always reaches.
+
                 CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers to fit the state.");
             }
 
@@ -918,10 +697,7 @@ namespace ttns
             {
                 generation_pause_guard guard(A);
 
-                if (op.is_time_dependent())
-                {
-                    CALL_AND_HANDLE(update_type::advance_hamiltonian(A, m_env, m_ham, op), "Failed to update time dependent Hamiltonian.")
-                }
+                if (op.is_time_dependent()){CALL_AND_HANDLE(update_type::advance_hamiltonian(A, m_env, m_ham, op), "Failed to update time dependent Hamiltonian.")}
                 CALL_AND_HANDLE(refresh_frozen_environment(A, op), "Failed to refresh the environment of frozen nodes.");
 
                 // first iterate through the tree computing the single particle Hamiltonians.  Here we do not attempt to do any bond dimension adaptation
@@ -953,27 +729,7 @@ namespace ttns
                 {
                     auto node_noop = [](hnode &, const environment_type &, env_node_type &, env_type &) {};
                     auto r_noop = [](bond_matrix_type &, const environment_type &, env_node_type &, env_type &) {};
-                    /*
-                     *  GROW BEFORE THE NEXT CONTRACTION.
-                     *
-                     *  A subspace expansion is the ONLY thing in a sweep that makes
-                     *  a node's tensor bigger, and under lazy allocation it is the
-                     *  only thing that makes its physical capacity bigger.  Every
-                     *  buffer sized from that capacity therefore has to be grown
-                     *  here, between the expansion and the env_down / env_up
-                     *  contraction that immediately follows it in the sweep loop -
-                     *  which is what keeps E5's workspace invariant
-                     *  ASSERT(wsize <= temp2.capacity()) (mean_field_operator.hpp,
-                     *  five sites) true: the tensordots those contractions issue ask
-                     *  for wsize <= |X| + |Y| <= 2 * maxcapacity, and that is exactly
-                     *  what matrix_element_buffer::workspace_size reserves for temp2
-                     *  and res once grow_to_fit has run.
-                     *
-                     *  In-sweep growth is invisible to the generation counter by
-                     *  design (the sweep runs under a generation_pause_guard), so
-                     *  nothing else will notice it.  ANY new contraction inserted
-                     *  between an expansion and this call would break the invariant.
-                     */
+
                     auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
                     {
                         bool _expanded = false;
@@ -1043,24 +799,12 @@ namespace ttns
                             subspace_expanded_b = backward_loop_step(A, op, node_noop, r_noop, subspace_up, env_down, env_up),
                             "Failed to perform subspace expansion step.");
 
-                        if (subspace_expanded_f || subspace_expanded_b)
-                        {
-                            subspace_expanded = true;
-                        }
-                        if (!subspace_expanded_f && !subspace_expanded_b)
-                        {
-                            attempt_expansion = false;
-                        }
+                        if (subspace_expanded_f || subspace_expanded_b){subspace_expanded = true;}
+                        if (!subspace_expanded_f && !subspace_expanded_b){attempt_expansion = false;}
                     }
                 }
 
-                // The lambdas above already grew after every expansion they made;
-                // this is the belt and braces sweep-level reconciliation, and is a
-                // no-op whenever they did their job.
-                if (subspace_expanded)
-                {
-                    CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after the initial subspace expansion loop.");
-                }
+                if (subspace_expanded){CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after the initial subspace expansion loop.");}
             }
             A.force_mark_modified();
             m_env_set = true;
@@ -1073,20 +817,11 @@ namespace ttns
         // Shift the orthogonality centre to the current frozen boundary updating the Hamiltonian as we do so
         void shift_orthogonality_to_boundary(ttn_type &A, env_type &op)
         {
-            if (!m_freeze_saturated_nodes)
-            {
-                return;
-            }
-            if (!A.has_orthogonality_centre())
-            {
-                CALL_AND_HANDLE(A.orthogonalise(), "Failed to orthogonalise ttn prior to shifting to the frozen boundary.");
-            }
+            if (!m_freeze_saturated_nodes){return;}
+            if (!A.has_orthogonality_centre()){CALL_AND_HANDLE(A.orthogonalise(), "Failed to orthogonalise ttn prior to shifting to the frozen boundary.");}
             size_type target = A.highest_unfrozen_node_id();
             size_type current = A.orthogonality_centre();
-            if (current == target)
-            {
-                return;
-            }
+            if (current == target){return;}
 
             std::list<size_type> bond_path;
             CALL_AND_HANDLE(A.path(current, target, bond_path), "Failed to determine path to the frozen boundary.");
@@ -1160,11 +895,10 @@ namespace ttns
             if (op.is_time_dependent())
             {
                 CALL_AND_HANDLE(update_type::advance_hamiltonian(A, m_env, m_ham, op), "Failed to update time dependent Hamiltonian.")
-            }
-            if (op.is_time_dependent())
-            {
                 CALL_AND_HANDLE(refresh_frozen_environment(A, op), "Failed to refresh the environment of frozen nodes.");
+
             }
+
 
             CALL_AND_HANDLE(
                 subspace_expanded_f = forward_loop_step(A, op, std::forward<NodeFunc>(nf), std::forward<RFunc>(rf), std::forward<SubspaceFuncDown>(sfd), std::forward<EnvFuncDown>(evd), std::forward<EnvFuncUp>(evu)),
@@ -1175,9 +909,6 @@ namespace ttns
             if (op.is_time_dependent())
             {
                 CALL_AND_HANDLE(update_type::advance_hamiltonian(A, m_env, m_ham, op), "Failed to update time dependent Hamiltonian.");
-            }
-            if (op.is_time_dependent())
-            {
                 CALL_AND_HANDLE(refresh_frozen_environment(A, op), "Failed to refresh the environment of frozen nodes.");
             }
 
@@ -1193,10 +924,7 @@ namespace ttns
             {
                 this->m_set_step_selection.validate_after_step(A.orthogonality_centre(), final_centre);
 
-                if (this->set_freezing_was_active() && final_centre != this->m_set_step_selection.initial_centre())
-                {
-                    m_frozen_gauge_stale = true;
-                }
+                if (this->set_freezing_was_active() && final_centre != this->m_set_step_selection.initial_centre()){m_frozen_gauge_stale = true;}
             }
             A.force_set_orthogonality_centre(final_centre);
             return subspace_expanded_f || subspace_expanded_b;
@@ -1491,66 +1219,35 @@ namespace ttns
         {
             if constexpr (residency_backend())
             {
-                // the device only path costs nothing at all, not even a
-                // registry query: it is the pre-residency behaviour verbatim
-                if (m_gpu_threshold == 0)
-                {
-                    return;
-                }
+                // if device only we just skip
+                if (m_gpu_threshold == 0){return;}
                 const size_type lower = return_threshold();
                 for (size_type id = 0; id < A.size(); ++id)
                 {
                     const size_type n = node_element_count(A, id);
                     linalg::residency::preference p = linalg::residency::preference::none;
-                    if (n >= m_gpu_threshold)
-                    {
-                        p = linalg::residency::preference::device;
-                    }
-                    else if (n < lower)
-                    {
-                        p = linalg::residency::preference::host;
-                    }
-                    else
-                    {
-                        continue;
-                    }
+                    if (n >= m_gpu_threshold){p = linalg::residency::preference::device;}
+                    else if (n < lower){p = linalg::residency::preference::host;}
+                    else{continue;}
 
                     const auto &data = A[id]();
                     if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
                     {
-                        for (const auto &d : data)
-                        {
-                            CALL_AND_RETHROW(residency_policy::set_preference(static_cast<const void *>(d.buffer()), p));
-                        }
+                        for (const auto &d : data){CALL_AND_RETHROW(residency_policy::set_preference(static_cast<const void *>(d.buffer()), p));}
                     }
-                    else
-                    {
-                        CALL_AND_RETHROW(residency_policy::set_preference(static_cast<const void *>(data.buffer()), p));
-                    }
+                    else{CALL_AND_RETHROW(residency_policy::set_preference(static_cast<const void *>(data.buffer()), p));}
                 }
             }
-            else
-            {
-                (void)A;
-            }
+            else{(void)A;}
         }
 
-        // The number of nodes whose set-0 allocation would currently be
-        // operated on on the DEVICE: a device preference, or no preference and
-        // a valid device copy.  A node with a host preference, and one with no
-        // preference whose only valid copy is the host mirror, are not counted.
+        // The number of nodes that would be on the device
         size_type device_resident_nodes(const ttn_type &A) const
         {
             if constexpr (residency_backend())
             {
                 size_type count = 0;
-                for (size_type id = 0; id < A.size(); ++id)
-                {
-                    if (node_side(A, id) == linalg::residency::side::device)
-                    {
-                        ++count;
-                    }
-                }
+                for (size_type id = 0; id < A.size(); ++id){if (node_side(A, id) == linalg::residency::side::device){++count;}}
                 return count;
             }
             else
@@ -1570,10 +1267,7 @@ namespace ttns
                 for (size_type id = 1; id < A.size(); ++id)
                 {
                     const size_type parent = A[id].parent().id();
-                    if (node_side(A, id) != node_side(A, parent))
-                    {
-                        ++count;
-                    }
+                    if (node_side(A, id) != node_side(A, parent)){++count;}
                 }
                 return count;
             }
@@ -1583,18 +1277,9 @@ namespace ttns
                 return 0;
             }
         }
-
-        // The standing dispatch preference of node `id`'s set-0 allocation -
-        // what the policy last asked for, as opposed to node_side()'s "where
-        // would this run".  The two differ exactly where the preference has
-        // been lost (a reallocation that failed to carry it over) or has never
-        // been set (a node inside the hysteresis band).
         linalg::residency::preference node_preference(const ttn_type &A, size_type id) const
         {
-            if constexpr (residency_backend())
-            {
-                return residency_policy::get_preference(node_probe_buffer(A, id));
-            }
+            if constexpr (residency_backend()){return residency_policy::get_preference(node_probe_buffer(A, id));}
             else
             {
                 (void)A;
@@ -1603,8 +1288,6 @@ namespace ttns
             }
         }
 
-        // The registry's cumulative host <-> device transfer counters.  These
-        // are process wide, not per object.
         linalg::residency::transfer_stats residency_stats() const { return residency_policy::stats(); }
         void reset_residency_stats() { residency_policy::reset_stats(); }
 
@@ -1656,17 +1339,6 @@ namespace ttns
 
         CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to configure subspace-expansion parallelism after deserialisation.");
         CALL_AND_HANDLE(configure_update_parallelism(), "Failed to configure update-engine parallelism after deserialisation.");
-
-        // The archive format is unchanged by the allocate_full feature: the
-        // environment archives the physical capacity its buffers were sized for,
-        // the state archives its own node capacities, and the two round trip
-        // independently.  What is NOT archived is the synchronisation between them
-        // (m_synced_maxcapacity / m_synced_buffer_maxcapacity, left at zero above),
-        // because the state this engine is resumed against may legitimately have
-        // grown while the engine was on disk.  The first prepare_environment after
-        // a load therefore always sees a generation mismatch - the generation
-        // counters are not archived either - and reconciles every buffer through
-        // grow_to_fit before anything contracts against them.
     }
 #endif
 

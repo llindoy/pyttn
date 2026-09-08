@@ -29,12 +29,7 @@
 
 namespace ttns
 {
-// EXPMVDIAG: per-local-update Arnoldi cost.  expmv reports the Krylov dimension
-// it actually needed (current_order()) and the call returns the matrix-vector
-// evaluation count, so one line per local solve gives the iteration count AND
-// the local problem size -- which is what distinguishes "more updates" from
-// "harder updates".  Enabled only when PYTTN_EXPMVDIAG is set.  Diagnostic
-// only: no behaviour change.  Free function so both engine classes can use it.
+// krylov subspace diagnostics
 inline bool expmvdiag_enabled()
 {
     static const bool on = (std::getenv("PYTTN_EXPMVDIAG") != nullptr);
@@ -71,12 +66,6 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
         using bond_matrix_type = typename ttn_type::bond_matrix_type;
 
         using buffer_type = typename environment_type::buffer_type;
-        // adaptive variant: variable order up to krylov_dim AND adaptive
-        // sub-stepping so the error_tolerance (expmv_tol) is actually
-        // enforced.  The fixed-substep variant (adaptive=false) proceeds
-        // with whatever error the capped order gives, which sprays
-        // population into near-vacuum sets of a multiset state whenever
-        // ||H_eff*dt|| exceeds what the order cap resolves.
         using expmv_type = utils::expmv<T, backend, true>;
 
         using parameter_list = simple_update_parameter_list;
@@ -91,14 +80,7 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
         T m_coeff;
 
         bool m_use_time_dependent_hamiltonian = true;
-
-        // The sizing basis this engine's krylov buffer was last built from (see
-        // core/capacity_basis.hpp) - pushed here from sweeping_algorithm before
-        // initialise() runs.  NOT serialised: like sop_environment::m_sizing_full,
-        // it describes how a fresh build sizes buffers, not archived state.
         bool m_sizing_full = true;
-        // The capacity m_expmv is currently reserved for, so grow_to_fit can tell
-        // whether it actually needs to do anything.
         size_type m_reserved_capacity = 0;
 
     public:
@@ -113,8 +95,6 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
         tdvp_engine &operator=(const tdvp_engine &o) = default;
         tdvp_engine &operator=(tdvp_engine &&o) = default;
 
-        // See sop_environment::set_sizing_full: consulted the next time initialise()
-        // builds this engine's buffer, and by grow_to_fit's caller thereafter.
         void set_sizing_full(bool full) { m_sizing_full = full; }
 
         void initialise(const ttn_type &A, size_type krylov_dim = 16, size_type ndt = 1)
@@ -149,9 +129,6 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
         void initialise(const ttn_type &A, const parameter_list &o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
         void initialise(const ttn_type &A, parameter_list &&o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
 
-        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
-        // Grow-only: a no-op whenever the state has not outgrown what m_expmv was
-        // last sized for, which is always true in the default allocate_full mode.
         void grow_to_fit(const capacity_summary &s)
         {
             if (s.buffer_maxcapacity <= m_reserved_capacity)
@@ -335,12 +312,6 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
         using bond_matrix_type = typename ttn_type::bond_matrix_type;
 
         using buffer_type = typename environment_type::buffer_type;
-        // adaptive variant: variable order up to krylov_dim AND adaptive
-        // sub-stepping so the error_tolerance (expmv_tol) is actually
-        // enforced.  The fixed-substep variant (adaptive=false) proceeds
-        // with whatever error the capped order gives, which sprays
-        // population into near-vacuum sets of a multiset state whenever
-        // ||H_eff*dt|| exceeds what the order cap resolves.
         using expmv_type = utils::expmv<T, backend, true>;
 
         using parameter_list = simple_update_parameter_list;
@@ -356,7 +327,6 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
 
         bool m_use_time_dependent_hamiltonian = true;
 
-        // See the single-set specialisation above for both of these.
         bool m_sizing_full = true;
         size_type m_reserved_capacity = 0;
 
@@ -637,8 +607,6 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
             }
         }
 
-        // Bond matrices do not carry state context; this explicit pointer is
-        // retained solely for that ownership gap.
         void update_bond_tensor(bond_matrix_type &r, const environment_type &env, env_node_type &h, env_type &op, const multiset_action_selection *selection = nullptr)
         {
 #ifdef TRACE_LOG

@@ -57,7 +57,7 @@ namespace ttns
         {
             parameter_list() : opsum_nthreads(1) {}
             parameter_list(size_t nop) : opsum_nthreads(nop) {}
-            // Threaded from the owning algorithm's own trailing allocate_full
+            // threaded from the owning algorithm's own trailing allocate_full
             // ctor/initialise argument - see sweeping_algorithm/als.hpp,
             // parameter_list{opsum_nthreads, allocate_full}.
             parameter_list(size_t nop, std::optional<bool> full) : opsum_nthreads(nop), allocate_full(full) {}
@@ -84,7 +84,7 @@ namespace ttns
         bool m_sizing_full = true;
 
         size_type m_term_batch_size = 1;
-        size_type m_max_operand = 0;
+        size_type m_max_term = 0;
 
     public:
         als_environment() {}
@@ -127,14 +127,14 @@ namespace ttns
                 }
 
                 m_term_batch_size = params.term_batch_size < 1 ? 1 : params.term_batch_size;
-                m_max_operand = buffer_type::summarise(A).max_operand;
+                m_max_term = buffer_type::summarise(A).max_term;
 
                 m_maxcapacity = maxcapacity;
                 m_maxsize = maxsize;
 
                 try
                 {
-                    m_buf.reallocate(maxcapacity, os_nt * sv_nt, m_term_batch_size, m_max_operand);
+                    m_buf.reallocate(maxcapacity, os_nt * sv_nt, m_term_batch_size, m_max_term);
                     m_buf.resize(1, maxsize);
                 }
                 catch (const std::exception &ex)
@@ -221,17 +221,17 @@ namespace ttns
         {
             (void)A;
             bool grown = false;
-            if (s.maxcapacity > m_maxcapacity || s.max_operand > m_max_operand)
+            if (s.maxcapacity > m_maxcapacity || s.max_term > m_max_term)
             {
                 if (s.maxcapacity > m_maxcapacity)
                 {
                     m_maxcapacity = s.maxcapacity;
                 }
-                if (s.max_operand > m_max_operand)
+                if (s.max_term > m_max_term)
                 {
-                    m_max_operand = s.max_operand;
+                    m_max_term = s.max_term;
                 }
-                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_operand), "Failed to grow the internal buffers of the ALS environment.");
+                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_term), "Failed to grow the internal buffers of the ALS environment.");
                 grown = true;
             }
             if (s.maxsize > m_maxsize)

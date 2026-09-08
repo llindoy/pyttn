@@ -57,13 +57,7 @@ namespace ttns
         using triad = std::vector<mat>;
         using rank_4 = std::vector<linalg::tensor<value_type, 3, backend>>;
 
-        /*
-         * TEMPORARY LOCALISATION PROBE (PYTTN_MS_NAN_PROBE=1, default off).
-         * Used together with PYTTN_CUDA_POISON_ALLOC to say which operand of the
-         * multiset two site variance is read before it is written: the poison
-         * makes an unwritten device buffer read back as NaN, and this reports
-         * the first operand at each site that carries one.
-         */
+        //debugging probe
         static inline bool nan_probe_enabled()
         {
             static const bool e = []() -> bool
@@ -77,10 +71,7 @@ namespace ttns
         template <typename MT>
         static inline void nan_probe(const char *site, const MT &m)
         {
-            if (!nan_probe_enabled())
-            {
-                return;
-            }
+            if (!nan_probe_enabled()){return;}
             try
             {
                 mat dev;

@@ -27,7 +27,7 @@ from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 # dense tests are non-vacuous because 100% of the two-site variance there comes
 # from dense columns, so a dense variance that silently evaluated to zero would
 # leave the bond dimension at its starting value.  The hybrid test uses a
-# deliberately LOCAL sparse operand (one leaf, so variance-blind at almost every
+# deliberately LOCAL sparse term (one leaf, so variance-blind at almost every
 # bond) so it cannot mask the dense contribution either.
 #
 # The sharpest check here is test_*_first_sweep_bond_profile_threshold_scan: it
@@ -132,7 +132,7 @@ def _dense_potential_operator(V):
 
 
 def _local_sparse_operator(dims, ref):
-    """A deliberately LOCAL multiset sparse operand: every block acts on leaf 0
+    """A deliberately LOCAL multiset sparse term: every block acts on leaf 0
     only, so it is variance-blind at every bond except the one directly above
     leaf 0.  All nset x nset blocks are populated so its block structure matches
     the (full grid) structure ms_ttn_to_sop produces, as ms_combine requires."""
@@ -336,7 +336,7 @@ def test_multiset_subspace_expansion_on_ms_combined_operator():
     """The hybrid case: an ms_combine()'d dense multiset potential + LOCAL
     sparse multiset kinetic operator, so every internal node's variance carries
     dense-dense, sparse-sparse and dense-sparse cross contributions, and the
-    sparse operand is too local to mask the dense one.
+    sparse term is too local to mask the dense one.
 
     As in the purely-dense test above, dense/sparse agreement is necessary but
     not sufficient: it is checked against the exact diagonalised spectrum of

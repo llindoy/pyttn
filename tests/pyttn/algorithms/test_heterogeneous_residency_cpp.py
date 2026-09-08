@@ -45,7 +45,7 @@ What these tests pin:
 * What runs AFTER a heterogeneous sweep on the state it placed - matrix
   elements and the ttnExpression engines (exact, zipup, cbc, als) - is correct
   and agrees with the pure-device sequence, even though those paths open no
-  side_scope of their own and run under the registry's unscoped operand rules.
+  side_scope of their own and run under the registry's unscoped term rules.
 """
 
 import contextlib
@@ -532,14 +532,14 @@ def test_mixed_threshold_matches_pure_cuda():
 
     _assert_traces_agree(device, mixed, f"mixed threshold {threshold} vs pure cuda", pop_tol=ADAPTIVE_POP_TOL)
 
-    assert stats["bytes_h2d"] > 0, "a mixed placement moved nothing to the device"
-    assert stats["bytes_d2h"] > 0, "a mixed placement moved nothing to the host"
+    assert stats["bytes_host_to_device"] > 0, "a mixed placement moved nothing to the device"
+    assert stats["bytes_device_to_host"] > 0, "a mixed placement moved nothing to the host"
     # both sides were populated at once, at least once - which is what a
     # non-zero boundary edge count means - and neither side was ever empty
     assert max(mixed["boundary_edges"]) > 0, "a mixed placement produced no host/device boundary"
     assert max(mixed["device_nodes"]) > 0, "a mixed placement left no node on the device"
     assert min(mixed["device_nodes"]) < len(sizes), "a mixed placement left no node on the host"
-    print(f"mixed threshold {threshold}: h2d={stats['bytes_h2d']} d2h={stats['bytes_d2h']} "
+    print(f"mixed threshold {threshold}: h2d={stats['bytes_host_to_device']} d2h={stats['bytes_device_to_host']} "
           f"syncs={stats['n_syncs']} device_nodes={mixed['device_nodes']} boundary_edges={mixed['boundary_edges']}")
 
 
@@ -564,12 +564,12 @@ def test_mixed_threshold_adaptive_matches_pure_cuda(case_name):
 
     _assert_traces_agree(device, mixed, f"{case_name}: mixed threshold {threshold} vs pure cuda", pop_tol=ADAPTIVE_POP_TOL)
 
-    summary = (f"{case_name} mixed threshold {threshold}/{ret}: h2d={stats['bytes_h2d']} d2h={stats['bytes_d2h']} "
+    summary = (f"{case_name} mixed threshold {threshold}/{ret}: h2d={stats['bytes_host_to_device']} d2h={stats['bytes_device_to_host']} "
                f"syncs={stats['n_syncs']} scratch_crossings={stats['scratch_crossings']} "
                f"device_nodes={mixed['device_nodes']}/{nnodes} boundary_edges={mixed['boundary_edges']}")
     print(summary)
-    assert stats["bytes_h2d"] > 0, f"a mixed placement moved nothing to the device: {summary}"
-    assert stats["bytes_d2h"] > 0, f"a mixed placement moved nothing to the host: {summary}"
+    assert stats["bytes_host_to_device"] > 0, f"a mixed placement moved nothing to the device: {summary}"
+    assert stats["bytes_device_to_host"] > 0, f"a mixed placement moved nothing to the host: {summary}"
     assert max(mixed["boundary_edges"]) > 0, f"a mixed placement produced no host/device boundary: {summary}"
     assert max(mixed["device_nodes"]) > 0, f"a mixed placement left no node on the device: {summary}"
     assert min(mixed["device_nodes"]) < nnodes, f"a mixed placement left no node on the host: {summary}"
@@ -655,7 +655,7 @@ def test_mixed_threshold_adaptive_lazy_allocation_matches_full(case_name):
     stats = cuda.residency_stats()
 
     summary = (f"{case_name} lazy vs full, mixed threshold {threshold}/{ret}: "
-               f"h2d={stats['bytes_h2d']} d2h={stats['bytes_d2h']} "
+               f"h2d={stats['bytes_host_to_device']} d2h={stats['bytes_device_to_host']} "
                f"device_nodes={lazy['device_nodes']}/{nnodes} "
                f"boundary_edges={lazy['boundary_edges']}")
     print(summary)
@@ -673,8 +673,8 @@ def test_mixed_threshold_adaptive_lazy_allocation_matches_full(case_name):
                          pop_tol=ADAPTIVE_POP_TOL)
 
     # ... and the lazy run is still a genuinely mixed one
-    assert stats["bytes_h2d"] > 0, f"a lazy mixed placement moved nothing to the device: {summary}"
-    assert stats["bytes_d2h"] > 0, f"a lazy mixed placement moved nothing to the host: {summary}"
+    assert stats["bytes_host_to_device"] > 0, f"a lazy mixed placement moved nothing to the device: {summary}"
+    assert stats["bytes_device_to_host"] > 0, f"a lazy mixed placement moved nothing to the host: {summary}"
     assert max(lazy["boundary_edges"]) > 0, f"a lazy mixed placement produced no boundary: {summary}"
     assert max(lazy["device_nodes"]) > 0, f"a lazy mixed placement left no node on the device: {summary}"
     assert min(lazy["device_nodes"]) < nnodes, f"a lazy mixed placement left no node on the host: {summary}"
@@ -710,12 +710,12 @@ def test_time_dependent_mixed_threshold_matches_pure_cuda():
 
     _assert_traces_agree(device, mixed, f"time-dependent mixed threshold {threshold} vs pure cuda")
 
-    assert stats["bytes_h2d"] > 0, "a mixed placement moved nothing to the device"
-    assert stats["bytes_d2h"] > 0, "a mixed placement moved nothing to the host"
+    assert stats["bytes_host_to_device"] > 0, "a mixed placement moved nothing to the device"
+    assert stats["bytes_device_to_host"] > 0, "a mixed placement moved nothing to the host"
     assert max(mixed["boundary_edges"]) > 0, "a mixed placement produced no host/device boundary"
     assert max(mixed["device_nodes"]) > 0, "a mixed placement left no node on the device"
     assert min(mixed["device_nodes"]) < len(sizes), "a mixed placement left no node on the host"
-    print(f"time-dependent mixed threshold {threshold}/{ret}: h2d={stats['bytes_h2d']} d2h={stats['bytes_d2h']} "
+    print(f"time-dependent mixed threshold {threshold}/{ret}: h2d={stats['bytes_host_to_device']} d2h={stats['bytes_device_to_host']} "
           f"syncs={stats['n_syncs']} device_nodes={mixed['device_nodes']} boundary_edges={mixed['boundary_edges']}")
 
 
@@ -851,7 +851,7 @@ def test_multiple_streams_match_single_stream():
 # A node's allocation keeps the preference the sweep gave it after the sweep
 # returns, so anything that then touches the state - matrix_element, the
 # ttnExpression engines (exact / zipup / cbc) - runs against host-preferred
-# allocations under the registry's UNSCOPED operand rules: nothing opens a
+# allocations under the registry's UNSCOPED term rules: nothing opens a
 # side_scope, and each operation lands wherever choose() sends it.  That is not
 # the one-side-per-node-update model the sweeps use (giving those engines their
 # own policy is the P5 follow-on); what is pinned here is only that it is
@@ -1020,9 +1020,9 @@ def test_expressions_after_host_sweep_match_pure_cuda(kind):
         s, m = host["stats"][name], host["mel_stats"][name]
         # the evaluation's own counters, then the (unscoped, P5) matrix
         # elements taken on its result
-        print(f"{kind}/{name} after an all-host sweep: h2d={s['bytes_h2d']} d2h={s['bytes_d2h']} "
+        print(f"{kind}/{name} after an all-host sweep: h2d={s['bytes_host_to_device']} d2h={s['bytes_device_to_host']} "
               f"syncs={s['n_syncs']} scratch_crossings={s['scratch_crossings']} | matrix_element: "
-              f"h2d={m['bytes_h2d']} d2h={m['bytes_d2h']} scratch_crossings={m['scratch_crossings']}")
+              f"h2d={m['bytes_host_to_device']} d2h={m['bytes_device_to_host']} scratch_crossings={m['scratch_crossings']}")
         if name == "als":
             # the fit ran under the same all-host band as the sweep: every node
             # update host scoped, so no scratch buffer ever changed side

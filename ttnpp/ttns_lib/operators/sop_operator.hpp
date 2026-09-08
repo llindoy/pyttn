@@ -57,14 +57,6 @@ namespace ttns
         using sparse_type = sparse_section<T>;
         using dense_type = dense_section<T, backend>;
 
-        /**
-         * A node's terms are split into two sections held side by side.
-         *
-         * The public index space is the CONCATENATION of the two, dense first:
-         * index i < dense.width() names a dense output index, and anything
-         * beyond it names sparse.term(i - dense.width()).  Every accessor below
-         * that takes a term index speaks that concatenated space.
-         */
     protected:
         struct payload
         {
@@ -75,18 +67,6 @@ namespace ttns
             template <typename archive>
             void serialize(archive &ar)
             {
-                /*
-                 * The two sections emit their fields FLAT into this archive,
-                 * under their historical names and in their historical order
-                 * ("terms", then "dense", "dense_child_dims", "dense_mf_width",
-                 * "dense_raw", "dense_time_dependent"), so splitting the payload
-                 * into section objects leaves the archive byte compatible with
-                 * everything written before the split.
-                 *
-                 * sparse's pattern index (G1) is derived state, not archived:
-                 * rebuild it here once the term list has actually been read
-                 * back, rather than leaving it stale/empty on a loaded object.
-                 */
                 CALL_AND_RETHROW(sparse.serialize_fields(ar));
                 CALL_AND_RETHROW(dense.serialize_fields(ar));
                 if (archive::is_loading::value)
@@ -107,10 +87,8 @@ namespace ttns
             return e;
         }
 
-        // read access: never allocates, never detaches
         const payload &rp() const { return m_p ? *m_p : empty_payload(); }
 
-        // write access: allocate on first use; detach (clone) when aliased
         payload &wp()
         {
             if (!m_p)
@@ -159,10 +137,7 @@ namespace ttns
 
         void clear_dense()
         {
-            if (!m_p)
-            {
-                return;
-            }
+            if (!m_p){return;}
             CALL_AND_RETHROW(wp().dense.clear());
         }
 
@@ -173,10 +148,7 @@ namespace ttns
 
         void clear()
         {
-            try
-            {
-                m_p.reset();
-            }
+            try{m_p.reset();}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -186,20 +158,11 @@ namespace ttns
 
         void update_coefficients(real_type t, bool force_update = true)
         {
-            if (!m_p)
-            {
-                return;
-            }
-            if (m_p.use_count() > 1 && !payload_time_dependent())
-            {
-                return;
-            }
+            if (!m_p){return;}
+            if (m_p.use_count() > 1 && !payload_time_dependent()){return;}
             auto &p = wp();
             CALL_AND_RETHROW(p.sparse.update_coefficients(t, force_update));
-            if (p.dense.is_time_dependent() || force_update)
-            {
-                CALL_AND_RETHROW(p.dense.update_coefficients(t, force_update));
-            }
+            if (p.dense.is_time_dependent() || force_update){CALL_AND_RETHROW(p.dense.update_coefficients(t, force_update));}
         }
 
         bool is_dense_time_dependent() const { return rp().dense.is_time_dependent(); }
@@ -254,10 +217,7 @@ namespace ttns
 
         bool is_identity_mf_at(size_t i) const
         {
-            if (i < dense_mf_width())
-            {
-                return false;
-            }
+            if (i < dense_mf_width()){return false;}
             return is_dense_index(i) ? true : term(i).is_identity_mf();
         }
 
@@ -295,10 +255,7 @@ namespace ttns
     {
         // clear traits for the operator node data object
         template <typename T, typename backend>
-        struct clear_traits<sttn_node_data<T, backend>>
-        {
-            void operator()(sttn_node_data<T, backend> &t) { CALL_AND_RETHROW(t.clear()); }
-        };
+        struct clear_traits<sttn_node_data<T, backend>>{void operator()(sttn_node_data<T, backend> &t) { CALL_AND_RETHROW(t.clear()); }};
 
         // assignment traits for the tensor and matrix objects
         template <typename T, typename backend>
@@ -430,10 +387,7 @@ namespace ttns
             return m_contraction_info.root()().nterms() == 0;
         }
 
-        bool is_scalar() const
-        {
-            return m_contraction_info.root()().nterms() == 0;
-        }
+        bool is_scalar() const{return m_contraction_info.root()().nterms() == 0;}
 
         size_t nrow(size_t i) const
         {
@@ -446,43 +400,22 @@ namespace ttns
             return 0;
         }
 
-        const mode_terms_type &operators(size_type nu) const
-        {
-            return m_mode_operators[nu];
-        }
-
-        const mode_terms_type &operator[](size_type nu) const
-        {
-            return m_mode_operators[nu];
-        }
-
-        const mode_terms_type &operator()(size_type nu) const
-        {
-            return m_mode_operators[nu];
-        }
-
-        const element_type &operator()(size_type nu, size_type k) const
-        {
-            return m_mode_operators[nu][k];
-        }
+        const mode_terms_type &operators(size_type nu) const{return m_mode_operators[nu];}
+        const mode_terms_type &operator[](size_type nu) const{return m_mode_operators[nu];}
+        const mode_terms_type &operator()(size_type nu) const{return m_mode_operators[nu];}
+        const element_type &operator()(size_type nu, size_type k) const{return m_mode_operators[nu][k];}
 
         template <typename RT>
         void update(size_type nu, RT t, RT dt)
         {
-            for (size_t term = 0; term < m_mode_operators[nu].size(); ++term)
-            {
-                m_mode_operators[nu][term].update(t, dt);
-            }
+            for (size_t term = 0; term < m_mode_operators[nu].size(); ++term){m_mode_operators[nu][term].update(t, dt);}
         }
 
         void bond_dimensions(hrank_info &binfo) const
         {
             for (const auto &a : m_contraction_info)
             {
-                if (!a.is_root())
-                {
-                    binfo[std::make_pair(a.id(), a.parent().id())] = a().nterms();
-                }
+                if (!a.is_root()){binfo[std::make_pair(a.id(), a.parent().id())] = a().nterms();}
             }
         }
 
@@ -537,18 +470,12 @@ namespace ttns
                             }
                         }
 
-                        if (cinf[ind].time_dependent_coeff())
-                        {
-                            m_time_dependent_coefficients = true;
-                        }
+                        if (cinf[ind].time_dependent_coeff()){m_time_dependent_coefficients = true;}
                         if (!m_time_dependent_coefficients)
                         {
                             for (size_type i = 0; i < cinf[ind].nmf_terms(); ++i)
                             {
-                                if (cinf[ind].time_dependent_mf_coeff(i))
-                                {
-                                    m_time_dependent_coefficients = true;
-                                }
+                                if (cinf[ind].time_dependent_mf_coeff(i)){m_time_dependent_coefficients = true;}
                             }
                         }
 
@@ -585,28 +512,19 @@ namespace ttns
                             }
                         }
 
-                        if (cinf[ind].time_dependent_coeff())
-                        {
-                            m_time_dependent_coefficients = true;
-                        }
+                        if (cinf[ind].time_dependent_coeff()){m_time_dependent_coefficients = true;}
                         if (!m_time_dependent_coefficients)
                         {
                             for (size_type i = 0; i < cinf[ind].nmf_terms(); ++i)
                             {
-                                if (cinf[ind].time_dependent_mf_coeff(i))
-                                {
-                                    m_time_dependent_coefficients = true;
-                                }
+                                if (cinf[ind].time_dependent_mf_coeff(i)){m_time_dependent_coefficients = true;}
                             }
                         }
                         cinf[ind].set_is_time_dependent(time_dependent);
                     }
                 }
             }
-            if (_m_Eshift.is_time_dependent())
-            {
-                m_time_dependent_coefficients = true;
-            }
+            if (_m_Eshift.is_time_dependent()){m_time_dependent_coefficients = true;}
         }
 
         void setup_indexing_tree(SOP<T> &sop, const ttn_type &A, const system_modes &sysinf, bool compress, bool exploit_identity, site_ops_type &site_ops)
@@ -899,15 +817,8 @@ namespace ttns
             // we don't need the rest of the operator to be time dependent to update the Eshift term.
             if (m_time_dependent_coefficients || force_update)
             {
-                if (_m_Eshift.is_time_dependent() || force_update)
-                {
-                    m_Eshift = _m_Eshift(t);
-                }
-
-                for (auto &n : m_contraction_info)
-                {
-                    n().update_coefficients(t, force_update);
-                }
+                if (_m_Eshift.is_time_dependent() || force_update){m_Eshift = _m_Eshift(t);}
+                for (auto &n : m_contraction_info){n().update_coefficients(t, force_update);}
             }
         }
 

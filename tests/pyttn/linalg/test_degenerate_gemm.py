@@ -31,13 +31,13 @@ the batch index into the destination's column index and issues ONE gemm when
     each batch element's result is contiguous in n, and the operator's transform is
     expressible as a cublas op (``op_h`` is not: it would need conjugate-without-
     transpose, which a gemm has no operation for), or
-  * ``n == 1`` with the roles of the two operands exchanged, or
+  * ``n == 1`` with the roles of the two terms exchanged, or
   * ``batch == 1``, which is not a batch at all.
 
 Everything else stays on the batched call.  This module checks the folded and unfolded
-routes give the same answer as numpy, on both backends, for every operand form and every
+routes give the same answer as numpy, on both backends, for every term form and every
 degenerate extent - including the ones that must NOT fold (``op_h``, ``k == 1``, and an
-``n == 1`` whose batched operand is the tensor rather than the operator), which are here
+``n == 1`` whose batched term is the tensor rather than the operator), which are here
 to catch a guard that fires when it should not rather than to exercise a fast path.
 
 The fold is a cuda-backend-only change: the blas backend's strided batch is a loop of
@@ -159,7 +159,7 @@ _SHAPES = {
     # batch == 1: the root's FIRST child mode - a batch of one is a plain gemm
     "batch1": (1, 4, 5, 3),
     "batch1_m1": (1, 4, 5, 1),
-    # n == 1: a result mode of extent one.  The batched operand here is the TENSOR, not
+    # n == 1: a result mode of extent one.  The batched term here is the TENSOR, not
     # the operator, so the n == 1 fold's strideA == 0 precondition does not hold and this
     # must stay on the batched call - it is a guard-does-not-misfire check.
     "n1": (6, 4, 1, 3),
@@ -179,7 +179,7 @@ _SHAPES = {
 @pytest.mark.parametrize("kind", sorted(_KINDS))
 @pytest.mark.parametrize("shape", sorted(_SHAPES))
 def test_contract_mode_degenerate_extents(shape, kind, dtype, backend):
-    """Every degenerate extent, every operand form, both dtypes, both backends."""
+    """Every degenerate extent, every term form, both dtypes, both backends."""
     npre, d, dout, npost = _SHAPES[shape]
     _run(kind, npre, d, dout, npost, dtype, "assign", 1, backend, hash((shape, kind)) % 9973)
 

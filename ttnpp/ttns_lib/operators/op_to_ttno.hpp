@@ -442,9 +442,6 @@ namespace ttns
 
             if (nacted[id] == 0)
             {
-                // Outside the spanning subtree: a single identity term.  This leaves the node's
-                // bond dimension at 1, and the contraction short-circuits identity terms without
-                // ever looking at the spf indexing or the mode operators.
                 terms.push_back(identity_term());
                 cinf.at(id)().set_contraction_info(terms);
                 continue;

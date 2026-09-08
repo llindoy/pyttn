@@ -53,8 +53,8 @@ std::ostream &operator<<(std::ostream &out, const cudaDeviceProp &prop)
     out << "\tPeak Memory Bandwidth (GB/s): " << 2.0 * prop.memoryClockRate * (prop.memoryBusWidth / 8) / 1.0e6 << std::endl
         << std::endl;
     out << "\tWarp Size: " << prop.warpSize << std::endl;
-    out << "\tMaximum Threads Per Block: " << prop.maxThreadsPerBlock << std::endl;
-    out << "\tMaximum Thread Dimensions: (" << prop.maxThreadsDim[0] << ", " << prop.maxThreadsDim[1] << ", " << prop.maxThreadsDim[2] << ")" << std::endl;
+    out << "\tMaximum threads Per Block: " << prop.maxThreadsPerBlock << std::endl;
+    out << "\tMaximum thread Dimensions: (" << prop.maxThreadsDim[0] << ", " << prop.maxThreadsDim[1] << ", " << prop.maxThreadsDim[2] << ")" << std::endl;
     out << "\tMaximum Grid Size: (" << prop.maxGridSize[0] << ", " << prop.maxGridSize[1] << ", " << prop.maxGridSize[2] << ")" << std::endl;
     return out;
 }
@@ -64,13 +64,6 @@ namespace linalg
 
     struct cuda_environment::impl
     {
-        // All resources that need to be distinct per CUDA stream so that
-        // concurrent work issued to different streams never contends on
-        // shared mutable library-handle state.  cutensor is the exception:
-        // its calls take the stream as an explicit argument rather than
-        // having it bound to the handle, so a single cutensor handle is
-        // shared across streams (matches existing cutensor_wrapper.cuh call
-        // sites, which already pass hCuda() explicitly).
         struct stream_resources
         {
             cudaStream_t stream = 0;
@@ -85,39 +78,20 @@ namespace linalg
 
         cudaDeviceProp prop;
 
-        // In the default (blocking) configuration index 0 uses the legacy
-        // default (null) stream, matching the pre-existing single-stream
-        // behaviour exactly, and indices 1..N-1 are ordinary blocking streams.
-        // When non_blocking is set every index, 0 included, holds a stream
-        // created with cudaStreamCreateWithFlags(cudaStreamNonBlocking).  The
-        // currently selected index is tracked per host thread (see
-        // t_current_stream below) so that different threads can safely use
-        // different streams concurrently.
+        // When blocking the code defaults uses the default stream 0
         std::vector<stream_resources> streams;
         bool non_blocking = false;
         cutensorHandle_t cutensor_handle;
 
-        // Stream-ordered memory pool (cudaMallocAsync backend).  Created in
-        // init() when the device supports it, destroyed in destroy().  When
-        // mempool_supported is false the device allocator falls back to plain
-        // cudaMalloc / cudaFree.  See cuda_environment.hpp and
-        // memory_helper.cuh for the rationale.
+        // memory pool accessible by streams
 #if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
         cudaMemPool_t mempool = nullptr;
 #endif
         bool mempool_supported = false;
 
-        //////////////////////////////////////////////////////////////////////
-        //                  cuTENSOR plan cache internals                   //
-        //////////////////////////////////////////////////////////////////////
-        // Everything cutensor typed lives here rather than in the header, which
-        // is included by CPU only translation units through dense.hpp.
+        //cutensor storage and plan cache
 
-        // The plan cache key.  See the discussion in cuda_environment.hpp: it is
-        // everything cuTENSOR consults when it builds the plan, and nothing that
-        // it does not - in particular no data pointers, but the alignment each
-        // operand's descriptor was created with, since that IS baked into the
-        // descriptor and offset pointers are not 256 byte aligned.
+        //key for storing for accessing plan properties in cache.
         struct plan_key
         {
             int op_kind = 0;
@@ -130,10 +104,6 @@ namespace linalg
             std::vector<std::int64_t> extC, strC;
             std::vector<std::int32_t> modeC;
             std::uint32_t alignA = 0, alignB = 0, alignC = 0;
-            // the elementwise operator each operand enters the operation under
-            // (0 identity, 1 conjugation).  cuTENSOR bakes these into the
-            // operation descriptor, so they are part of the plan, not of the
-            // launch, and therefore part of the key.
             int unary_a = 0, unary_b = 0;
             std::size_t workspace_limit = 0;
 
@@ -149,11 +119,11 @@ namespace linalg
             }
         };
 
+        //hash for plan keys
         struct plan_key_hash
         {
             static void mix(std::size_t &h, std::size_t v)
             {
-                // the usual boost::hash_combine mixer
                 h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
             }
             template <typename U>
@@ -190,10 +160,7 @@ namespace linalg
             }
         };
 
-        // A cache entry owns the whole object graph for one plan.  A plan holds a
-        // reference to its operation descriptor and that to its tensor
-        // descriptors, so none of them may be destroyed while the plan lives:
-        // they are created together and destroyed together, innermost last.
+        // A single plan in the plan cache
         struct plan_entry
         {
             cutensorTensorDescriptor_t descA = nullptr;
@@ -218,14 +185,7 @@ namespace linalg
 
         std::mutex plan_mutex;
         std::unordered_map<plan_key, plan_entry, plan_key_hash> plans;
-        std::list<plan_key> plan_lru; // front == most recently used
-        // acquire_plan hands out a raw plan pointer that the caller uses (to
-        // launch, and only to launch) after the mutex is released, so an evicted
-        // entry is retired rather than destroyed on the spot; the queue is
-        // drained oldest first once it is deeper than plan_retire_depth, by
-        // which point thousands of plan acquisitions have intervened.  It is
-        // also drained in full by clear_plans(), which destroy() calls while the
-        // cutensor handle is still alive.
+        std::list<plan_key> plan_lru;   //list of plans
         std::deque<plan_entry> plan_retired;
         static constexpr std::size_t plan_retire_depth = 256;
 
@@ -235,6 +195,7 @@ namespace linalg
         std::size_t plan_misses = 0;
         std::size_t plan_evictions = 0;
 
+        //remove entry from plan cache
         void retire_plan_entry(plan_entry &e)
         {
             plan_retired.push_back(e);
@@ -245,20 +206,13 @@ namespace linalg
             }
         }
 
-        // Destroy everything the cache owns.  Must run while the cutensor handle
-        // is still alive.
+        // Destroy everything plan cache owns
         void clear_plan_cache()
         {
-            for (auto &kv : plans)
-            {
-                destroy_plan_entry(kv.second);
-            }
+            for (auto &kv : plans){destroy_plan_entry(kv.second);}
             plans.clear();
             plan_lru.clear();
-            for (auto &e : plan_retired)
-            {
-                destroy_plan_entry(e);
-            }
+            for (auto &e : plan_retired){destroy_plan_entry(e);}
             plan_retired.clear();
         }
 
@@ -276,8 +230,6 @@ namespace linalg
 
 namespace
 {
-    // Escape hatch allowing the non blocking stream configuration to be turned
-    // on for a whole process without any call site (or python binding) change.
     bool non_blocking_streams_requested_by_environment()
     {
         const char *v = std::getenv("PYTTN_CUDA_NON_BLOCKING_STREAMS");
@@ -349,24 +301,14 @@ void cuda_environment::init(int device_id, int nstreams, bool non_blocking_strea
     CALL_AND_HANDLE(cuda_safe_call(cudaSetDevice(device_id)),
         "Failed to initialise the cuda_environment object.  Error when calling cudaSetDevice.");
 
-    // Create the stream-ordered memory pool used by the device allocator.  This
-    // is a near drop-in replacement for the per-buffer cudaMalloc / cudaFree
-    // that the allocator used to issue on every evaluation pass; the release
-    // threshold is set to the maximum so that freed buffers are retained inside
-    // the pool for reuse rather than handed straight back to the OS (which is
-    // what removes the per-allocation syscall after warm-up).  Everything is
-    // guarded so that a pre-11.2 runtime, or a device without pool support,
-    // simply leaves mempool_supported false and the allocator keeps using plain
-    // cudaMalloc / cudaFree with exactly the previous behaviour.
+    // Create the memory pool if it is supported
     m_impl->mempool_supported = false;
 #if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
     m_impl->mempool = nullptr;
     {
         int pools_supported = 0;
         cudaError_t attr_err = cudaDeviceGetAttribute(&pools_supported, cudaDevAttrMemoryPoolsSupported, device_id);
-        // Clear any error state set by probing the attribute on an old driver
-        // that does not know it, so that it cannot be mistaken for a genuine
-        // failure by a later cuda_safe_call.
+
         cudaGetLastError();
         if (attr_err == cudaSuccess && pools_supported != 0)
         {
@@ -390,11 +332,7 @@ void cuda_environment::init(int device_id, int nstreams, bool non_blocking_strea
     }
 #endif
 
-    // now set up the per-stream resources.  In the default (blocking)
-    // configuration index 0 reuses the legacy default (null) stream so that
-    // nstreams == 1 behaves identically to the pre-existing single-stream
-    // implementation.  In the non blocking configuration every index gets a
-    // real, non blocking stream - see the discussion in cuda_environment.hpp.
+    // set up the resources of each stream
     if (nstreams < 1){nstreams = 1;}
     m_impl->non_blocking = non_blocking_streams || non_blocking_streams_requested_by_environment();
     m_impl->streams.assign(static_cast<size_t>(nstreams), impl::stream_resources());
@@ -426,9 +364,7 @@ void cuda_environment::init(int device_id, int nstreams, bool non_blocking_strea
         CALL_AND_HANDLE(cusolver_safe_call(cusolverDnSetStream(res.cusolver_dn_handle, res.stream)), "Failed to initialise cuda_environment object.  Error when binding cusolver_dn_handle to its stream.");
     }
 
-    // cutensor takes its stream as an explicit per-call argument rather
-    // than binding it to the handle, so a single handle is shared safely
-    // across all streams.
+    // cutensor takes its stream as an explicit per-call argument
     CALL_AND_HANDLE(cutensor_safe_call(cutensorCreate(&m_impl->cutensor_handle)), "Failed to initialise cuda_environment object.  Error when setting up cutensor_handle object.");
     m_impl->initialised = true;
 }
@@ -443,26 +379,16 @@ void cuda_environment::destroy()
             CALL_AND_HANDLE(cublas_safe_call(cublasDestroy(res.cublas_handle)), "Failed to destroy cuda_environment object.  Error when destroying cublas_handle object.");
             CALL_AND_HANDLE(cusolver_safe_call(cusolverDnDestroy(res.cusolver_dn_handle)), "Failed to destroy cuda_environment object.  Error when destroying cusolver_dn_handle object.");
             CALL_AND_HANDLE(cusparse_safe_call(cusparseDestroy(res.cusparse_handle)), "Failed to destroy cuda_environment object.  Error when destroying cusparse_handle object.");
-            // res.stream == 0 is the legacy default stream, which is not ours
-            // to destroy.  Everything else was created by init.
-            if (res.stream != 0)
-            {
-                CALL_AND_HANDLE(cuda_safe_call(cudaStreamDestroy(res.stream)), "Failed to destroy cuda_environment object.  Error when destroying stream objects.");
-            }
+
+            if (res.stream != 0){CALL_AND_HANDLE(cuda_safe_call(cudaStreamDestroy(res.stream)), "Failed to destroy cuda_environment object.  Error when destroying stream objects.");}
         }
         m_impl->streams.clear();
         m_impl->non_blocking = false;
-        // Every cached plan (and the descriptors it owns) must go before the
-        // handle they were built against.
+        // Delete all of the plans then get rid of cutensor
         CALL_AND_HANDLE(clear_plans(), "Failed to destroy cuda_environment object.  Error when clearing the cutensor plan cache.");
         CALL_AND_HANDLE(cutensor_safe_call(cutensorDestroy(m_impl->cutensor_handle)), "Failed to initialise cuda_environment object.  Error when destroying cutensor_handle object.");
 
-        // Tear down the stream-ordered memory pool.  Synchronise the whole
-        // device first so that no stream-ordered free is still pending against
-        // the pool.  Any device tensor buffers still holding pool allocations at
-        // this point keep the pool alive until they are freed (cudaMemPoolDestroy
-        // defers reclamation until the last outstanding allocation is released),
-        // and their eventual cudaFreeAsync remains valid.
+        // Delete the memory pool
 #if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
         if (m_impl->mempool_supported && m_impl->mempool != nullptr)
         {
@@ -604,8 +530,6 @@ void cuda_environment::trim_memory_pool(size_type keep_bytes) const
 #if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
     if (m_impl->initialised && m_impl->mempool_supported && m_impl->mempool != nullptr)
     {
-        // Any outstanding stream-ordered free must have completed before the
-        // pool can hand its retained memory back to the OS.
         CALL_AND_HANDLE(cuda_safe_call(cudaDeviceSynchronize()), "Failed to trim the device memory pool.  Error when synchronising the device.");
         CALL_AND_HANDLE(cuda_safe_call(cudaMemPoolTrimTo(m_impl->mempool, static_cast<std::size_t>(keep_bytes))), "Failed to trim the device memory pool.");
     }
@@ -615,34 +539,27 @@ void cuda_environment::trim_memory_pool(size_type keep_bytes) const
 }
 
 
-/*
- *  cuTENSOR plan cache
- */
 namespace
 {
-    // The header's POD ids, mapped back onto the cutensor enums.  The forward
-    // direction lives in cutensor_wrapper.cuh (cutensor_type<T>::type_id() /
-    // ::compute_id()); the two must agree.
+    //index to cutensor type
     cutensorDataType_t map_cutensor_dtype(int id)
     {
         ASSERT(id >= 0 && id <= 3, "Failed to build a cutensor plan.  Unrecognised scalar type id.");
         switch (id)
         {
-        case 0:
-            return CUTENSOR_R_32F;
-        case 1:
-            return CUTENSOR_R_64F;
-        case 2:
-            return CUTENSOR_C_32F;
-        default:
-            break;
+            case 0:
+                return CUTENSOR_R_32F;
+            case 1:
+                return CUTENSOR_R_64F;
+            case 2:
+                return CUTENSOR_C_32F;
+            default:
+                break;
         }
         return CUTENSOR_C_64F;
     }
 
-    // The elementwise operator ids the POD API carries, mapped onto cuTENSOR's
-    // enum.  Only the two an operand of a contraction can enter under are
-    // accepted; anything else is a caller bug rather than a runtime condition.
+    // operations applied to tensors
     cutensorOperator_t map_cutensor_unary(int id)
     {
         ASSERT(id == 0 || id == 1, "Failed to build a cutensor plan.  Unrecognised elementwise operator id (expected 0 for the identity or 1 for conjugation).");
@@ -652,10 +569,7 @@ namespace
     cutensorComputeDescriptor_t map_cutensor_compute(int id)
     {
         ASSERT(id >= 0 && id <= 1, "Failed to build a cutensor plan.  Unrecognised compute type id.");
-        if (id == 0)
-        {
-            return CUTENSOR_COMPUTE_DESC_32F;
-        }
+        if (id == 0){return CUTENSOR_COMPUTE_DESC_32F;}
         return CUTENSOR_COMPUTE_DESC_64F;
     }
 } // namespace
@@ -698,7 +612,6 @@ void *cuda_environment::acquire_plan(int op_kind, int dtype, int compute,
     if (it != m_impl->plans.end())
     {
         ++m_impl->plan_hits;
-        // move to the front of the LRU list without invalidating the iterator
         m_impl->plan_lru.splice(m_impl->plan_lru.begin(), m_impl->plan_lru, it->second.lru);
         it->second.lru = m_impl->plan_lru.begin();
         if (workspace_size_out != nullptr)
@@ -719,29 +632,23 @@ void *cuda_environment::acquire_plan(int op_kind, int dtype, int compute,
         const cutensorDataType_t dt = map_cutensor_dtype(dtype);
         const cutensorComputeDescriptor_t dc = map_cutensor_compute(compute);
 
-        CALL_AND_HANDLE(cutensor_safe_call(cutensorCreateTensorDescriptor(handle, &entry.descA, static_cast<std::uint32_t>(extA.size()), extA.data(), strA.data(), dt, alignA)), "Failed to create the tensor descriptor for operand A.");
-        CALL_AND_HANDLE(cutensor_safe_call(cutensorCreateTensorDescriptor(handle, &entry.descB, static_cast<std::uint32_t>(extB.size()), extB.data(), strB.data(), dt, alignB)), "Failed to create the tensor descriptor for operand B.");
+        CALL_AND_HANDLE(cutensor_safe_call(cutensorCreateTensorDescriptor(handle, &entry.descA, static_cast<std::uint32_t>(extA.size()), extA.data(), strA.data(), dt, alignA)), "Failed to create the tensor descriptor for term A.");
+        CALL_AND_HANDLE(cutensor_safe_call(cutensorCreateTensorDescriptor(handle, &entry.descB, static_cast<std::uint32_t>(extB.size()), extB.data(), strB.data(), dt, alignB)), "Failed to create the tensor descriptor for term B.");
         if (!extC.empty())
         {
-            CALL_AND_HANDLE(cutensor_safe_call(cutensorCreateTensorDescriptor(handle, &entry.descC, static_cast<std::uint32_t>(extC.size()), extC.data(), strC.data(), dt, alignC)), "Failed to create the tensor descriptor for operand C.");
+            CALL_AND_HANDLE(cutensor_safe_call(cutensorCreateTensorDescriptor(handle, &entry.descC, static_cast<std::uint32_t>(extC.size()), extC.data(), strC.data(), dt, alignC)), "Failed to create the tensor descriptor for term C.");
         }
 
         if (op_kind == 0)
         {
-            // permutation: B = alpha * A, with the modes relabelled.  There is
-            // no C operand.
-            ASSERT(extC.empty(), "Failed to build a cutensor permutation plan.  A permutation has no C operand.");
+            // permutation: B = alpha * A
+            ASSERT(extC.empty(), "Failed to build a cutensor permutation plan.  A permutation has no C term.");
             CALL_AND_HANDLE(cutensor_safe_call(cutensorCreatePermutation(handle, &entry.op, entry.descA, modeA.data(), CUTENSOR_OP_IDENTITY, entry.descB, modeB.data(), dc)), "Failed to construct the permutation operation descriptor.");
         }
         else if (op_kind == 1)
         {
-            // contraction: D = alpha * op(A) * op(B) + beta * C, with D and C
-            // required by cuTENSOR to share a descriptor and a mode list.  op is
-            // the identity or complex conjugation, which is how the tensordot
-            // expression's conj(...) wrapped operands are expressed (unit D3) -
-            // a conjugated operand costs nothing extra here, in particular no
-            // conjugation workspace.
-            ASSERT(!extC.empty(), "Failed to build a cutensor contraction plan.  A contraction needs a C operand.");
+            // contraction: D = alpha * op(A) * op(B) + beta * C
+            ASSERT(!extC.empty(), "Failed to build a cutensor contraction plan.  A contraction needs a C term.");
             CALL_AND_HANDLE(cutensor_safe_call(cutensorCreateContraction(handle, &entry.op,
                                                                          entry.descA, modeA.data(), map_cutensor_unary(unary_a),
                                                                          entry.descB, modeB.data(), map_cutensor_unary(unary_b),
@@ -749,45 +656,21 @@ void *cuda_environment::acquire_plan(int op_kind, int dtype, int compute,
                                                                          entry.descC, modeC.data(), dc)),
                             "Failed to construct the contraction operation descriptor.");
 
-            // The caller passes alpha and beta as a T by address, so the
-            // descriptor's scalar type has to BE T.  cuTENSOR derives it from
-            // the operand types and does not let it be set (setting it is
-            // rejected outright with CUTENSOR_STATUS_INVALID_VALUE), so it is
-            // checked instead: on cuTENSOR 2.0.2 the derived type is exactly
-            // the tensors' own - R_64F for double, C_64F for complex<double> -
-            // and a future release that promoted it would otherwise silently
-            // reinterpret the prefactor's bytes.
             cutensorDataType_t scalar_type;
             CALL_AND_HANDLE(cutensor_safe_call(cutensorOperationDescriptorGetAttribute(handle, entry.op, CUTENSOR_OPERATION_DESCRIPTOR_SCALAR_TYPE, &scalar_type, sizeof(scalar_type))), "Failed to read the contraction's scalar type.");
-            ASSERT(scalar_type == dt, "Failed to build a cutensor contraction plan.  cuTENSOR derived a scalar type for alpha/beta that is not the operands' own type, so the prefactor could not be passed by address.");
+            ASSERT(scalar_type == dt, "Failed to build a cutensor contraction plan.  cuTENSOR derived a scalar type for alpha/beta that is not the terms' own type, so the prefactor could not be passed by address.");
         }
 
-        // Algorithm selection and JIT mode are held fixed at the values the
-        // permutation path has always used; changing either would change which
-        // kernel runs.
         CALL_AND_HANDLE(cutensor_safe_call(cutensorCreatePlanPreference(handle, &entry.pref, CUTENSOR_ALGO_DEFAULT, CUTENSOR_JIT_MODE_NONE)), "Failed to construct the plan preferences.");
 
-        // The limit the plan is built under is the configured one - zero unless
-        // set_plan_workspace_limit says otherwise, which is what the permutation
-        // path has always used.  A contraction is allowed one fallback: if
-        // cuTENSOR cannot serve the operation at all under that limit it is
-        // rebuilt under cuTENSOR's own CUTENSOR_WORKSPACE_MIN estimate, the
-        // smallest limit under which a plan is guaranteed to exist.  (Measured
-        // on cuTENSOR 2.0.2 / A100, no contraction this library issues has
-        // needed the fallback - a zero limit is accepted for all of them - but a
-        // plan built under a zero limit may still REQUIRE workspace, so the
-        // requirement below is the number that matters and is what the caller
-        // must honour.)
+        // setup workspace limits using values set in: set_plan_workspace_limit
         const std::uint64_t configured = static_cast<std::uint64_t>(key.workspace_limit);
         cutensorStatus_t plan_status = cutensorCreatePlan(handle, &entry.plan, entry.op, entry.pref, configured);
         if (plan_status != CUTENSOR_STATUS_SUCCESS && op_kind == 1)
         {
             std::uint64_t estimate = 0;
             CALL_AND_HANDLE(cutensor_safe_call(cutensorEstimateWorkspaceSize(handle, entry.op, entry.pref, CUTENSOR_WORKSPACE_MIN, &estimate)), "Failed to estimate the contraction's workspace requirement.");
-            if (estimate > configured)
-            {
-                plan_status = cutensorCreatePlan(handle, &entry.plan, entry.op, entry.pref, estimate);
-            }
+            if (estimate > configured){plan_status = cutensorCreatePlan(handle, &entry.plan, entry.op, entry.pref, estimate);}
         }
         CALL_AND_HANDLE(cutensor_safe_call(plan_status), "Failed to construct the plan.");
 
@@ -807,8 +690,7 @@ void *cuda_environment::acquire_plan(int op_kind, int dtype, int compute,
     void *result = static_cast<void *>(entry.plan);
     m_impl->plans.emplace(std::move(key), entry);
 
-    // LRU eviction.  Never evicts the entry that was just inserted (it is at the
-    // front), and retires rather than destroys - see impl::retire_plan_entry.
+    // remove plans if we have reached the cache capacity
     while (m_impl->plans.size() > m_impl->plan_capacity && m_impl->plan_lru.size() > 1)
     {
         auto vit = m_impl->plans.find(m_impl->plan_lru.back());
@@ -821,10 +703,7 @@ void *cuda_environment::acquire_plan(int op_kind, int dtype, int compute,
         ++m_impl->plan_evictions;
     }
 
-    if (workspace_size_out != nullptr)
-    {
-        *workspace_size_out = entry.workspace_size;
-    }
+    if (workspace_size_out != nullptr){*workspace_size_out = entry.workspace_size;}
     return result;
 }
 

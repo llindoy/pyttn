@@ -47,10 +47,6 @@ namespace ttns
         struct buffer_type
         {
             using size_type = typename linalg::traits<backend>::size_type;
-            // kept in sync with matrix_element_buffer: sweeping_algorithm reads the
-            // capacity summary of a state through whichever buffer type its
-            // environment names, so the do-nothing environment has to name the
-            // same summary type and provide the same (integer only) walk.
             using capacity_summary = ttns::capacity_summary;
             template <typename state_type>
             static capacity_summary summarise(const state_type &A)

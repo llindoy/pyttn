@@ -71,7 +71,7 @@ namespace linalg
 
         void from_host() const
         {
-            this->_from_host(this->m_buffer, this->m_totsize);
+            this->pull_from_device(this->m_buffer, this->m_totsize);
         }
 
         template <typename... Inds>
@@ -143,7 +143,7 @@ namespace linalg
     
         void from_host() const
         {
-            this->_from_host(this->m_buffer, this->m_totsize);
+            this->pull_from_device(this->m_buffer, this->m_totsize);
         }
 
         inline const_reference operator()(size_t i) const

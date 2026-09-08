@@ -70,7 +70,7 @@ _ATOL = 1e-13
 
 
 def _oracle(a, b, ia, ib, conj_a, conj_b):
-    """The reference result: numpy tensordot of the (possibly conjugated) operands."""
+    """The reference result: numpy tensordot of the (possibly conjugated) terms."""
     a_conj = np.conj(a) if conj_a else a
     b_conj = np.conj(b) if conj_b else b
     return np.tensordot(a_conj, b_conj, axes=(ia, ib))
@@ -80,7 +80,7 @@ def _assert_matches(got, expect):
     """Compare a `tensordot_check` result against numpy's, accounting for the one
     documented shape mismatch between them.
 
-    A full contraction (every axis of both operands paired off) leaves numpy with a
+    A full contraction (every axis of both terms paired off) leaves numpy with a
     genuine 0-d array, but the module's dynamic tensordot format always stores that
     single element as a rank 1, length 1 tensor instead - see
     test_tensordot_check_full_contraction_shape below for why.  Every other case has
@@ -138,7 +138,7 @@ def _random_case(rank_a, rank_b, d, dtype, rng):
 def _base_cases():
     """(rank_a, rank_b, d, dtype) sweep: every rank pair in {1..5}^2, every d from 0
     (outer product) up to min(rank_a, rank_b) (full contraction of the smaller
-    operand), both dtypes.  One random case is drawn per entry below, at test time,
+    term), both dtypes.  One random case is drawn per entry below, at test time,
     from the module level seeded rng - see _BASE_PARAMS.
     """
     cases = []
@@ -213,7 +213,7 @@ _CONJ_IDS = [
 
 @pytest.mark.parametrize("rank_a,rank_b,d,dtype,conj_a,conj_b", _CONJ_CASES, ids=_CONJ_IDS)
 def test_tensordot_check_conjugation_blas(rank_a, rank_b, d, dtype, conj_a, conj_b):
-    """All four conj_a/conj_b combinations, dispatched to the conj(...)-wrapped operand
+    """All four conj_a/conj_b combinations, dispatched to the conj(...)-wrapped term
     overloads of linalg::tensordot, must agree with conjugating in numpy first."""
     rng = np.random.default_rng(
         (_SEED, rank_a, rank_b, d, np.dtype(dtype).num, conj_a, conj_b)
@@ -258,7 +258,7 @@ def test_tensordot_check_outer_product_shape():
 
 
 def test_tensordot_check_full_contraction_shape():
-    """A full contraction (every axis of both operands paired off) leaves no free
+    """A full contraction (every axis of both terms paired off) leaves no free
     indices.  linalg::tensordot's dynamic format stores that single element as a
     rank 1, length 1 tensor - shape (1,) - rather than as a rank 0 object, since an
     empty dynTensor shape vector stores zero elements (see dyn_tensordot_expr_format::
@@ -282,7 +282,7 @@ def test_tensordot_check_pairing_order_matters():
     """The contraction pairs `ia[k]` with `ib[k]` position for position, not by sorted
     index value or set membership.
 
-    Both operands are square here, so both `ib=[0,1]` (elementwise: sum_ij A[i,j]
+    Both terms are square here, so both `ib=[0,1]` (elementwise: sum_ij A[i,j]
     B[i,j]) and `ib=[1,0]` (trace-like: sum_ij A[i,j] B[j,i]) are shape-legal against
     the same `ia=[0,1]` - a bug that contracted "axes 0 and 1" in some canonical order
     regardless of `ib` would return the same number for both and could not be told
@@ -308,8 +308,8 @@ def test_tensordot_check_pairing_order_matters():
 
 # ---------------------------------------------------------------------------------------
 # unit D3: the cuda backend evaluates a tensordot as a single cutensorContract over the
-# operands as they lie, with cuTENSOR's own alpha/beta carrying the scalar prefactor and
-# the accumulation, its own operand operator carrying the conjugation, and its plan (and
+# terms as they lie, with cuTENSOR's own alpha/beta carrying the scalar prefactor and
+# the accumulation, its own term operator carrying the conjugation, and its plan (and
 # every descriptor it owns) coming from the cuda_environment's plan cache.  The checks
 # below are the ones that would not be exercised by the plain-assignment sweeps above.
 #
@@ -381,7 +381,7 @@ def test_tensordot_accumulate_and_scale(backend, mode, scale, rank_a, rank_b, d,
 def test_tensordot_conjugation_full_sweep(backend, conj_a, conj_b, rank_a, rank_b, d):
     """The full conj_a/conj_b sweep on complex128, on both backends.
 
-    On cuda a conjugated operand is CUTENSOR_OP_CONJ on that operand's slot in the
+    On cuda a conjugated term is CUTENSOR_OP_CONJ on that term's slot in the
     contraction descriptor - so it costs no extra pass and no conjugation workspace, and
     it is part of the plan cache key rather than of the launch.  That makes it worth
     sweeping on the device rather than smoke-testing one combination of it.
@@ -401,14 +401,14 @@ def test_tensordot_conjugation_full_sweep(backend, conj_a, conj_b, rank_a, rank_
 @requires_cuda_dyntensor
 @pytest.mark.parametrize("dtype", [np.float64, np.complex128])
 @pytest.mark.parametrize("offset_a,offset_b", [(0, 0), (1, 0), (0, 1), (1, 3), (5, 7)])
-def test_tensordot_unaligned_operands_cuda(dtype, offset_a, offset_b):
-    """Operands read out of offset sub-buffers must still contract correctly.
+def test_tensordot_unaligned_terms_cuda(dtype, offset_a, offset_b):
+    """terms read out of offset sub-buffers must still contract correctly.
 
     Every base device allocation is 256 byte aligned but this library routinely contracts
     a view starting part way into one, and cuTENSOR bakes an alignment guarantee into each
     tensor descriptor - it is entitled to emit vectorised accesses on the strength of it.
     So the descriptor has to declare the pointer's REAL alignment, which is also why the
-    alignment is part of the plan cache key: a plan built for a 256 byte aligned operand
+    alignment is part of the plan cache key: a plan built for a 256 byte aligned term
     must not be handed back for a 16 byte aligned one.
     """
     rng = np.random.default_rng((_SEED, 3, np.dtype(dtype).num, offset_a, offset_b))
@@ -431,8 +431,8 @@ def test_tensordot_bound_workspace_matches_unbound(backend, rank_a, rank_b, d, d
     """A contraction evaluated with a workspace bound to it must match the unbound one.
 
     ``working_size()`` is answerable before the expression has ever been evaluated - it
-    follows from the operand shapes and the contraction indices alone - so a call site can
-    size and bind a buffer up front.  On blas that buffer holds the permuted operand
+    follows from the term shapes and the contraction indices alone - so a call site can
+    size and bind a buffer up front.  On blas that buffer holds the permuted term
     copies; on cuda it holds whatever the cuTENSOR plan asks for, which is usually nothing
     at all, and the two evaluations need not be bit-identical there because cuTENSOR may
     choose a different kernel for a different workspace size.
@@ -525,11 +525,11 @@ def test_tensordot_check_rejects_unknown_backend():
 # The batched gemm strategy.
 #
 # The general host route hands the contraction to a single GEMM over the composite
-# contracted index, which means every operand whose contracted modes are not already a
+# contracted index, which means every term whose contracted modes are not already a
 # block at one end of its index list has to be copied out under a permutation first.  For
 # one family of patterns that copy is pure overhead: when the contracted modes of BOTH
-# operands split into a non-empty leading block and a non-empty trailing block, with the
-# free modes contiguous in between, neither operand is a (free, k) matrix - so the general
+# terms split into a non-empty leading block and a non-empty trailing block, with the
+# free modes contiguous in between, neither term is a (free, k) matrix - so the general
 # route copies both of them - but each one already IS a contiguous batch of row major
 # (free x ktrail) matrices indexed by the leading block, and the contraction is the sum of
 # the batch's individual products.  That is a loop of GEMMs into the same destination with
@@ -542,12 +542,12 @@ def test_tensordot_check_rejects_unknown_backend():
 # through tensordot_plan_check, and that it computes the same thing numpy does.
 #
 # The route is a host one.  On cuda the contraction is a single cutensorContract over the
-# operands as they lie, which already handles an arbitrary mode order, so the strategy
+# terms as they lie, which already handles an arbitrary mode order, so the strategy
 # there is always the general one - which is what test_tensordot_strategy_cuda asserts.
 # ---------------------------------------------------------------------------------------
 
 #: (name, shape_a, ia, shape_b, ib) - patterns whose contracted modes split into a
-#: non-empty leading and a non-empty trailing block on both operands, with the free modes
+#: non-empty leading and a non-empty trailing block on both terms, with the free modes
 #: contiguous in between.  Extents are deliberately all different so that a mix-up of the
 #: batch, the free or the trailing extent cannot go unnoticed.
 _BATCHED_PATTERNS = [
@@ -562,8 +562,8 @@ _BATCHED_PATTERNS = [
 
 #: (name, shape_a, ia, shape_b, ib) - patterns the batched route must NOT claim, each for
 #: a different reason: an end block that the general route can already use as it lies, a
-#: pairing that joins a leading mode of one operand to a trailing mode of the other, a
-#: single contracted mode (which cannot split at all), one operand elidable while the
+#: pairing that joins a leading mode of one term to a trailing mode of the other, a
+#: single contracted mode (which cannot split at all), one term elidable while the
 #: other is not, and contracted modes that are interleaved with free ones.
 _NON_BATCHED_PATTERNS = [
     ("front-block", (2, 3, 4), [0, 1], (2, 3, 5), [0, 1]),
@@ -598,7 +598,7 @@ def test_tensordot_strategy_selected_blas(name, shape_a, ia, shape_b, ib):
     for no transposition scratch at all.
 
     The workspace figure is the point of the whole unit: the general route's requirement
-    for these patterns is the size of BOTH operands, and a call site inside a sweep binds
+    for these patterns is the size of BOTH terms, and a call site inside a sweep binds
     a buffer of exactly that size and pays two copies into it on every evaluation.
     """
     rng = np.random.default_rng((_SEED, 5, len(shape_a), len(shape_b)))
@@ -615,7 +615,7 @@ def test_tensordot_strategy_selected_blas(name, shape_a, ia, shape_b, ib):
     assert not plan["requires_workspace"]
 
     # the batch and the trailing extent have to factor the composite contracted index, and
-    # the two free extents have to be the operands' own free products
+    # the two free extents have to be the terms' own free products
     assert plan["batch"] * plan["kbatch"] == plan["k"], plan
     assert plan["m"] * plan["k"] == a.size, plan
     assert plan["n"] * plan["k"] == b.size, plan
@@ -631,8 +631,8 @@ def test_tensordot_strategy_not_selected_blas(name, shape_a, ia, shape_b, ib):
     """Patterns outside the split-block family must keep the general route.
 
     In particular ``lead-to-trail`` contracts the same modes as ``r3-02-r3-02`` but pairs
-    the leading mode of one operand with the trailing mode of the other, so the two
-    operands do not agree on what the batch index is and the batch form does not apply.
+    the leading mode of one term with the trailing mode of the other, so the two
+    terms do not agree on what the batch index is and the batch form does not apply.
     """
     rng = np.random.default_rng((_SEED, 6, len(shape_a), len(shape_b)))
     a, b = _pattern_case(shape_a, shape_b, np.complex128, rng)
@@ -646,7 +646,7 @@ def test_tensordot_strategy_not_selected_blas(name, shape_a, ia, shape_b, ib):
 @requires_cuda_dyntensor
 @pytest.mark.parametrize("name,shape_a,ia,shape_b,ib", _BATCHED_PATTERNS, ids=_BATCHED_IDS)
 def test_tensordot_strategy_cuda(name, shape_a, ia, shape_b, ib):
-    """cuda never takes the batched route: cuTENSOR contracts the operands as they lie."""
+    """cuda never takes the batched route: cuTENSOR contracts the terms as they lie."""
     rng = np.random.default_rng((_SEED, 7, len(shape_a), len(shape_b)))
     a, b = _pattern_case(shape_a, shape_b, np.complex128, rng)
 
@@ -676,13 +676,13 @@ def test_tensordot_batched_matches_numpy(backend, dtype, name, shape_a, ia, shap
 @pytest.mark.parametrize("conj_a,conj_b", [(False, True), (True, False), (True, True)])
 @pytest.mark.parametrize("name,shape_a,ia,shape_b,ib", _BATCHED_PATTERNS, ids=_BATCHED_IDS)
 def test_tensordot_batched_conjugation(backend, conj_a, conj_b, name, shape_a, ia, shape_b, ib):
-    """Conjugation on either operand, or both, on the batched route.
+    """Conjugation on either term, or both, on the batched route.
 
-    The right operand is transposed into each gemm, so a conjugated right operand costs
-    nothing - it is the op_h flag.  The left operand is not transposed, so a conjugated
-    left operand is op_c, which the backends implement by conjugating that operand into a
+    The right term is transposed into each gemm, so a conjugated right term costs
+    nothing - it is the op_h flag.  The left term is not transposed, so a conjugated
+    left term is op_c, which the backends implement by conjugating that term into a
     workspace first; that is the one case in which the batched route asks for scratch, and
-    the size it asks for is the left operand's own size.
+    the size it asks for is the left term's own size.
     """
     if backend == "cuda" and not _CUDA_RUNNABLE:
         pytest.skip("no usable cuda device on this host")

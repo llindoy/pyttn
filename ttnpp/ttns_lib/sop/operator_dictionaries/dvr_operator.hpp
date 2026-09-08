@@ -32,9 +32,6 @@ namespace ttns
         // The operators available on a mode discretised by a discrete variable representation.
         namespace detail
         {
-
-            // Expands a local N x N matrix acting on primitive mode "index" into the full
-            // occupation number basis of a (possibly composite) mode.
             template <typename T>
             void expand_dense(const linalg::matrix<T> &M, const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat)
             {
@@ -69,15 +66,9 @@ namespace ttns
                             bool all_same = true;
                             for (size_t k = 0; k < op->nmodes(); ++k)
                             {
-                                if (k != index && state_i[k] != state_j[k])
-                                {
-                                    all_same = false;
-                                }
+                                if (k != index && state_i[k] != state_j[k]){all_same = false;}
                             }
-                            if (all_same)
-                            {
-                                mat(i, j) = M(state_i[index], state_j[index]);
-                            }
+                            if (all_same){mat(i, j) = M(state_i[index], state_j[index]);}
                         }
                     }
                 }
@@ -108,10 +99,7 @@ namespace ttns
                 {
                     double x = m_basis->point(i);
                     double res = 1.0;
-                    for (size_t k = 0; k < m_n; ++k)
-                    {
-                        res *= x;
-                    }
+                    for (size_t k = 0; k < m_n; ++k){res *= x;}
                     v[i] = T(res);
                 }
             }

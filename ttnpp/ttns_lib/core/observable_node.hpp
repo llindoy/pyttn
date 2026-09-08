@@ -87,8 +87,7 @@ namespace ttns
             }
         }
 
-        // The largest matrix (in elements) this node will ever be asked to hold.
-        // See m_reserve_ceiling.
+        // The largest matrix this may be asked to hold
         void set_reserve_ceiling(size_type c) { m_reserve_ceiling = c; }
         size_type reserve_ceiling() const { return m_reserve_ceiling; }
 

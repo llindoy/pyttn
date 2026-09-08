@@ -55,15 +55,7 @@ namespace ttns
                 {
                     size_t col = h[row][ci].col();
                     CALL_AND_RETHROW(m_data[row][ci].resize(h[row][ci].nterms()));
-                    /*
-                     * Policy aware initial reserve, exactly as in
-                     * sop_env_node_data::initialise but per (row, col) block:
-                     * hrank_reserve() is the slice's max_hrank when that slice is
-                     * fully allocated - bit-identical to the hrank(true) product
-                     * this always used - and its currently occupied rank when it is
-                     * lazily allocated.  The ceiling stays the logical maximum, so
-                     * the geometric growth in resize_matrices cannot overshoot it.
-                     */
+
                     CALL_AND_RETHROW(m_data[row][ci].set_reserve_ceiling(a(row).hrank(true) * a(col).hrank(true)));
                     CALL_AND_RETHROW(m_data[row][ci].reallocate_matrices(a(row).hrank_reserve() * a(col).hrank_reserve()));
                     CALL_AND_RETHROW(m_data[row][ci].resize_matrices(a(row).hrank(), a(col).hrank()));

@@ -71,7 +71,7 @@ def _dispatch(name, blas_fn, cuda_fn, *ops):
     """
     backends = {op.backend() for op in ops}
     if len(backends) != 1:
-        raise RuntimeError(f"Invalid inputs for {name}.  All operands must share the same backend, got {sorted(backends)}.")
+        raise RuntimeError(f"Invalid inputs for {name}.  All terms must share the same backend, got {sorted(backends)}.")
     backend = backends.pop()
     if backend == "blas":
         return blas_fn(*ops)
@@ -130,9 +130,9 @@ def to_dense_msttno(A):
 def combine(A, B):
     """Returns a new sop_operator representing A + B.  A and B must share the same tree topology.
 
-    :param A: The first operand.
+    :param A: The first term.
     :type A: sop_operator
-    :param B: The second operand.
+    :param B: The second term.
     :type B: sop_operator
     :returns: A new operator representing A + B.
     :rtype: sop_operator
@@ -143,9 +143,9 @@ def combine(A, B):
 def ms_combine(A, B):
     """Returns a new multiset_sop_operator representing A + B.
 
-    :param A: The first operand.
+    :param A: The first term.
     :type A: multiset_sop_operator
-    :param B: The second operand.
+    :param B: The second term.
     :type B: multiset_sop_operator
     :returns: A new multiset operator representing A + B.
     :rtype: multiset_sop_operator

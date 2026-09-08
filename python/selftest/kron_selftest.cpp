@@ -201,11 +201,11 @@ namespace pyttn_kron_selftest
     /*
      * One batch of `count` independent gemms of identical shape, run once
      * through linalg::gemm_ptr_batch and once through a loop of
-     * backend_algebra<backend>::gemm over the same operands, in the same order,
+     * backend_algebra<backend>::gemm over the same terms, in the same order,
      * with the same alpha/beta - so on the blas backend the two are the same
      * calls and any difference at all is a defect.
      *
-     * The operands are three contiguous stacks (one slot per batch element), so
+     * The terms are three contiguous stacks (one slot per batch element), so
      * the pointer arrays this hands the primitive are exactly the kind
      * kron_prod_batched builds, and C is pre-filled and beta is nonzero on the
      * second pass so that the accumulating form is covered too.
@@ -406,7 +406,7 @@ namespace pyttn_kron_selftest
             group.members.push_back({{m, 0}});
             for (size_type k = 0; k < pattern.size(); ++k)
             {
-                group.operand_index.push_back(members[m][k]);
+                group.term_index.push_back(members[m][k]);
             }
         }
 
@@ -430,8 +430,8 @@ namespace pyttn_kron_selftest
         }
 
         // the batched form over the whole chunk at once
-        mat term_results, term_scratch, operand_stack;
-        kpo::kron_prod_batched(op, group, begin, end, A, term_results, term_scratch, operand_stack, min_batch);
+        mat term_results, term_scratch, term_stack;
+        kpo::kron_prod_batched(op, group, begin, end, A, term_results, term_scratch, term_stack, min_batch);
         auto batched = to_host(term_results);
         batched.resize(reference.size());
 
@@ -447,7 +447,7 @@ namespace pyttn_kron_selftest
      * cause (the gather, the pointer array fill and, on cuda, the staging copy
      * are all fixed costs a two term node would otherwise never pay).
      *
-     * Both sides do the same arithmetic on the same operands; the per term side
+     * Both sides do the same arithmetic on the same terms; the per term side
      * is the kron_prod chain every current call site runs, the batched side is
      * kron_prod_batched at the requested min_batch.  Each is repeated and
      * synchronised once at the end, so the reported seconds are per call.
@@ -504,7 +504,7 @@ namespace pyttn_kron_selftest
             group.members.push_back({{m, 0}});
             for (size_type k = 0; k < pattern.size(); ++k)
             {
-                group.operand_index.push_back(members[m][k]);
+                group.term_index.push_back(members[m][k]);
             }
         }
 
@@ -517,14 +517,14 @@ namespace pyttn_kron_selftest
             }
         }
 
-        mat temp, res, term_results, term_scratch, operand_stack;
+        mat temp, res, term_results, term_scratch, term_stack;
 
         // warm up both routes (first touch allocates the buffers)
         for (size_type m = 0; m < members.size(); ++m)
         {
             kpo::kron_prod(op, spinds[m], A, temp, res);
         }
-        kpo::kron_prod_batched(op, group, 0, members.size(), A, term_results, term_scratch, operand_stack, min_batch);
+        kpo::kron_prod_batched(op, group, 0, members.size(), A, term_results, term_scratch, term_stack, min_batch);
         sync_device<backend>();
 
         auto t0 = clock::now();
@@ -539,7 +539,7 @@ namespace pyttn_kron_selftest
         auto t1 = clock::now();
         for (size_type r = 0; r < repeats; ++r)
         {
-            kpo::kron_prod_batched(op, group, 0, members.size(), A, term_results, term_scratch, operand_stack, min_batch);
+            kpo::kron_prod_batched(op, group, 0, members.size(), A, term_results, term_scratch, term_stack, min_batch);
         }
         sync_device<backend>();
         auto t2 = clock::now();
@@ -741,7 +741,7 @@ PYBIND11_MODULE(_kron_selftest, m)
           py::arg("seed") = 12345,
           R"mydelim(
         Run one batch of gemms through linalg::gemm_ptr_batch and through a loop of
-        plain gemm calls over the same operands, and report how far apart the two are.
+        plain gemm calls over the same terms, and report how far apart the two are.
 
         The batch is run twice, once with (alpha, beta) = (1, 0) and once with
         (-0.5, 0.25) so that the accumulating form is covered, and the worst of the
@@ -763,7 +763,7 @@ PYBIND11_MODULE(_kron_selftest, m)
         :type opa: str
         :param opb: Transform applied to B - ``"N"``, ``"T"`` or ``"C"``.
         :type opb: str
-        :param seed: Seed of the operand generator.
+        :param seed: Seed of the term generator.
         :type seed: int
         :return: ``max_diff``, ``scale`` (the largest reference magnitude),
                  ``bit_identical`` and ``nelements``.
@@ -797,7 +797,7 @@ PYBIND11_MODULE(_kron_selftest, m)
                           default here, unlike the library's own 4) forces the
                           batched route at every chunk size.
         :type min_batch: int
-        :param seed: Seed of the operand generator.
+        :param seed: Seed of the term generator.
         :type seed: int
         :return: ``max_diff``, ``scale``, ``bit_identical`` and ``nelements``, over
                  the chunk's members compared one by one.
@@ -833,7 +833,7 @@ PYBIND11_MODULE(_kron_selftest, m)
         :param repeats: How many times each route is run; the reported seconds are
                         per call.
         :type repeats: int
-        :param seed: Seed of the operand generator.
+        :param seed: Seed of the term generator.
         :type seed: int
         :return: ``per_term_seconds``, ``batched_seconds``, ``ratio``,
                  ``nmembers`` and ``repeats``.

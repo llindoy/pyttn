@@ -39,13 +39,8 @@ namespace ttns
         using size_type = typename hdata::size_type;
         using op_base = ops::primitive<T, backend>;
 
-        // index of the per-thread work buffer: omp_get_thread_num() clamped to the buffers
-        // available, so that an engine sized for a single thread can also be called from inside a
-        // caller's own parallel region (the thread ids seen there are not this engine's).
-        static inline size_type thread_slot(const triad_type &buffers)
-        {
-            return std::min(static_cast<size_type>(omp_get_thread_num()), static_cast<size_type>(buffers.size() - 1));
-        }
+        // index of the work buffer
+        static inline size_type thread_slot(const triad_type &buffers){return std::min(static_cast<size_type>(omp_get_thread_num()), static_cast<size_type>(buffers.size() - 1));}
 
     public:
         static inline void compute_leaf(const hdata &p, observable_node &res, size_type r, boolnode &is_identity)
@@ -81,10 +76,7 @@ namespace ttns
 #endif 
             try
             {
-                if (op.is_identity())
-                {
-                    CALL_AND_HANDLE(compute_leaf(p, res, r, is_identity), "Failed to treate the case where the operator is the identity operator.");
-                }
+                if (op.is_identity()){CALL_AND_HANDLE(compute_leaf(p, res, r, is_identity), "Failed to treate the case where the operator is the identity operator.");}
                 else
                 {
                     size_type ti = thread_slot(temp);
@@ -118,10 +110,7 @@ namespace ttns
 #endif 
             try
             {
-                if (op->is_identity())
-                {
-                    CALL_AND_HANDLE(compute_leaf(p, res, r, is_identity), "Failed to treate the case where the operator is the identity operator.");
-                }
+                if (op->is_identity()){CALL_AND_HANDLE(compute_leaf(p, res, r, is_identity), "Failed to treate the case where the operator is the identity operator.");}
                 else
                 {
                     size_type ti = thread_slot(temp);
@@ -155,10 +144,7 @@ namespace ttns
 #endif 
             try
             {
-                if (op.is_identity())
-                {
-                    CALL_AND_HANDLE(compute_leaf(p, res, r, is_identity), "Failed to treate the case where the operator is the identity operator.");
-                }
+                if (op.is_identity()){CALL_AND_HANDLE(compute_leaf(p, res, r, is_identity), "Failed to treate the case where the operator is the identity operator.");}
                 else
                 {
                     size_type ti = thread_slot(temp);
@@ -198,10 +184,7 @@ namespace ttns
                 // check the size of the child nodes and check if all child nodes are identity operators
                 for (size_type i = 0; i < is_identity.size(); ++i)
                 {
-                    if (!is_identity[i]())
-                    {
-                        ASSERT(res[i]()[r].size(0) == res[i]()[r].size(1) && res[i]()[r].size(1) == p.dim(i), "The child operator nodes are not the correct shape.");
-                    }
+                    if (!is_identity[i]()){ASSERT(res[i]()[r].size(0) == res[i]()[r].size(1) && res[i]()[r].size(1) == p.dim(i), "The child operator nodes are not the correct shape.");}
                 }
 
                 // if some of the children are not the identity operators then we need to evaluate the kronecker product operator.
@@ -333,14 +316,8 @@ namespace ttns
 
                 size_type ti = thread_slot(temp);
                 // handle the case where the dimensions of the bra and ket are the same
-                if (b.dims() == k.dims())
-                {
-                    CALL_AND_HANDLE(kpo::apply(res, r, k, temp[ti], HA[ti]), "Failed to apply kronecker product operator.");
-                }
-                else
-                {
-                    CALL_AND_HANDLE(kpo::apply_rectangular(res, r, k, temp[ti], HA[ti]), "Failed to apply kronecker product operator.");
-                }
+                if (b.dims() == k.dims()){CALL_AND_HANDLE(kpo::apply(res, r, k, temp[ti], HA[ti]), "Failed to apply kronecker product operator.");}
+                else{CALL_AND_HANDLE(kpo::apply_rectangular(res, r, k, temp[ti], HA[ti]), "Failed to apply kronecker product operator.");}
 
                 auto _HA = HA[ti].reinterpret_shape(b.shape(0), k.shape(1));
                 CALL_AND_HANDLE(res()[r] = adjoint(bra) * _HA, "Failed to apply matrix product to obtain result.");

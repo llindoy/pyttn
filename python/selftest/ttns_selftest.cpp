@@ -84,7 +84,7 @@ namespace pyttn_selftest
                 members.append(py::make_tuple(m[0], m[1]));
             }
             d["members"] = members;
-            d["operand_index"] = g.operand_index;
+            d["term_index"] = g.term_index;
             d["parent_index"] = g.parent_index;
             out.append(d);
         }
@@ -123,11 +123,11 @@ namespace pyttn_selftest
             py::dict d;
             d["parent_indices"] = e.parent_indices;
             py::list ops;
-            for (const auto &mc : e.child_operands)
+            for (const auto &mc : e.child_terms)
             {
                 ops.append(py::make_tuple(mc[0], mc[1]));
             }
-            d["child_operands"] = ops;
+            d["child_terms"] = ops;
             out.append(d);
         }
         return out;
@@ -236,7 +236,7 @@ namespace pyttn_selftest
 
     // Only legal on a leaf: the index into that mode's own operator list
     // (sop_operator::operators(leaf_index)/nterms(leaf_index)) that a leaf
-    // node's spf_indexing()/child_operands "cri" actually refers to - a
+    // node's spf_indexing()/child_terms "cri" actually refers to - a
     // completely different numbering from the tree's own node ids.
     template <typename T>
     static size_type leaf_index_impl(const ttns::sop_operator<T, backend_type> &op, size_type node_id)
@@ -411,8 +411,8 @@ PYBIND11_MODULE(_ttns_selftest, m)
         :param op: A `sop_operator_real`/`sop_operator_complex` object.
         :param node: A node id from `op`'s `contraction_info()` tree.
         :return: One dict per group: `modes` (list[int]), `members`
-            (list[tuple[int, int]] of `(ind, i)`), `operand_index` (list[int],
-            length `len(members) * len(modes)`, row major - `operand_index[m *
+            (list[tuple[int, int]] of `(ind, i)`), `term_index` (list[int],
+            length `len(members) * len(modes)`, row major - `term_index[m *
             len(modes) + k]` is the `cri` member `m` uses at `modes[k]`).
             `parent_index` is present but meaningless here (always 0).
         :rtype: list[dict]
@@ -459,12 +459,12 @@ PYBIND11_MODULE(_ttns_selftest, m)
     m.def("term_incidence", &term_incidence_impl<double>, py::arg("op"), py::arg("node"),
           R"mydelim(
         sparse_section::term_incidence() for this node: per local sparse term
-        `ind`, the parent-side mf indices it feeds and the child operands it
+        `ind`, the parent-side mf indices it feeds and the child terms it
         consumes.
 
         :return: One dict per sparse term, in `ind` order: `parent_indices`
             (sorted list[int], the union of `mf_indexing()[it].parent_index()`
-            over `it`) and `child_operands` (sorted list[tuple[int, int]], the
+            over `it`) and `child_terms` (sorted list[tuple[int, int]], the
             union of `spf_indexing()[i]` over `i`, each a `(mode, cri)` pair).
         :rtype: list[dict]
         )mydelim");

@@ -170,23 +170,14 @@ namespace ttns
                         size_type bdw = bcinf().dense_width();
                         if (bdw > 0)
                         {
-                            if (bcinf().dense_raw().empty())
-                            {
-                                temp.set_dense(bcinf().dense_tensor(), bcinf().dense_child_dims());
-                            }
-                            else
-                            {
-                                temp.set_dense(bcinf().dense_raw(), bcinf().dense_child_dims(), bdw);
-                            }
+                            if (bcinf().dense_raw().empty()){temp.set_dense(bcinf().dense_tensor(), bcinf().dense_child_dims());}
+                            else{temp.set_dense(bcinf().dense_raw(), bcinf().dense_child_dims(), bdw);}
                         }
                         temp.set_dense_mf_width(bcinf().dense_mf_width());
 
                         std::vector<operator_contraction_info<T>> terms;
                         terms.reserve(bcinf().nterms() - bdw);
-                        for (size_type t = bdw; t < bcinf().nterms(); ++t)
-                        {
-                            terms.push_back(bcinf().term(t));
-                        }
+                        for (size_type t = bdw; t < bcinf().nterms(); ++t){terms.push_back(bcinf().term(t));}
                         temp.set_contraction_info(terms);
                         temp.row() = i;
                         temp.col() = j;
@@ -267,15 +258,8 @@ namespace ttns
                 {
                     if (m_time_dependent_coefficients_set[i][j] || force_update)
                     {
-                        if (_m_Eshift[i][j].is_time_dependent() || force_update)
-                        {
-                            m_Eshift[i][j] = _m_Eshift[i][j](t);
-                        }
-
-                        for (auto &n : m_contraction_info)
-                        {
-                            n()[i][j].update_coefficients(t, force_update);
-                        }
+                        if (_m_Eshift[i][j].is_time_dependent() || force_update){m_Eshift[i][j] = _m_Eshift[i][j](t);}
+                        for (auto &n : m_contraction_info){n()[i][j].update_coefficients(t, force_update);}
                     }
                 }
             }
@@ -345,14 +329,8 @@ namespace ttns
                 for (size_t ci = 0; ci < m_indices[i].size(); ++ci)
                 {
                     const size_t j = m_indices[i][ci];
-                    if (j == i)
-                    {
-                        continue;
-                    }
-                    if (!is_scalar(i, ci) || m_Eshift[i][ci] != T(0))
-                    {
-                        adjacency[i].push_back(j);
-                    }
+                    if (j == i){continue;}
+                    if (!is_scalar(i, ci) || m_Eshift[i][ci] != T(0)){adjacency[i].push_back(j);}
                 }
             }
             return adjacency;
@@ -364,10 +342,7 @@ namespace ttns
             ASSERT(ci < m_indices[row].size(), "Index out of bounds.");
             typename sop_operator<T, backend>::tree_type cinf;
             CALL_AND_HANDLE(cinf.construct_topology(m_contraction_info), "Failed to construct block topology.");
-            for (auto z : common::zip(cinf, m_contraction_info))
-            {
-                std::get<0>(z)() = std::get<1>(z)()[row][ci];
-            }
+            for (auto z : common::zip(cinf, m_contraction_info)){std::get<0>(z)() = std::get<1>(z)()[row][ci];}
             return sop_operator<T, backend>(std::move(cinf), m_mode_operators[row][ci], m_Eshift[row][ci]);
         }
 
@@ -381,8 +356,7 @@ namespace ttns
             {
                 auto &cinf = std::get<0>(z);
                 const auto &bcinf = std::get<1>(z);
-                ASSERT(cinf.id() == bcinf.id() && cinf.is_leaf() == bcinf.is_leaf() && cinf.size() == bcinf.size(),
-                       "Failed to set multiset sop operator block.  The operator tree topologies do not match.");
+                ASSERT(cinf.id() == bcinf.id() && cinf.is_leaf() == bcinf.is_leaf() && cinf.size() == bcinf.size(), "Failed to set multiset sop operator block.  The operator tree topologies do not match.");
                 cinf()[row][ci] = bcinf();
                 cinf()[row][ci].row() = row;
                 cinf()[row][ci].col() = col;
@@ -562,23 +536,14 @@ namespace ttns
             }
         }
 
-        void initialise_impl(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys,
-                             const operator_dictionary<T, backend> *opdict, bool compress,
-                             bool exploit_identity, bool use_sparse, size_type nthreads,
-                             SOP<T> *common_diagonal = nullptr)
+        void initialise_impl(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, const operator_dictionary<T, backend> *opdict, bool compress, bool exploit_identity, bool use_sparse, size_type nthreads, SOP<T> *common_diagonal = nullptr)
         {
             m_nset = sop.nset();
             ASSERT(sys.nmodes() == A.nleaves(), "Failed to construct sop operator.  The ttn object and sys object do not have compatible numbers of modes.");
-            if (opdict != nullptr)
-            {
-                ASSERT(opdict->nmodes() == sys.nmodes(), "Failed to construct sop operator.  opdict does not have a compatible dimension.");
-            }
+            if (opdict != nullptr){ASSERT(opdict->nmodes() == sys.nmodes(), "Failed to construct sop operator.  opdict does not have a compatible dimension.");}
 
             CALL_AND_HANDLE(m_contraction_info.construct_topology(A), "Failed to construct topology of multiset_sop_operator.");
-            for (auto &cinf : m_contraction_info)
-            {
-                cinf().resize(m_nset);
-            }
+            for (auto &cinf : m_contraction_info){cinf().resize(m_nset);}
 
             m_mode_operators.resize(m_nset);
             _m_Eshift.resize(m_nset);
@@ -612,21 +577,12 @@ namespace ttns
                 [&](size_type ordinal, size_type)
                 {
                     auto &item = work[ordinal];
-                    setup_indexing_tree(*item.sop, item.i, item.j, A, sys, compress, exploit_identity,
-                                        item.site_ops, item.contraction_info);
+                    setup_indexing_tree(*item.sop, item.i, item.j, A, sys, compress, exploit_identity, item.site_ops, item.contraction_info);
                     using sop_op_type = sop_operator<T, backend>;
-                    if (opdict == nullptr)
-                    {
-                        CALL_AND_RETHROW(sop_op_type::set_primitive_operators(item.mode_operators, sys, item.site_ops, use_sparse));
-                    }
-                    else
-                    {
-                        CALL_AND_RETHROW(sop_op_type::set_primitive_operators(item.mode_operators, sys, *opdict, item.site_ops, use_sparse));
-                    }
+                    if (opdict == nullptr){CALL_AND_RETHROW(sop_op_type::set_primitive_operators(item.mode_operators, sys, item.site_ops, use_sparse));}
+                    else{CALL_AND_RETHROW(sop_op_type::set_primitive_operators(item.mode_operators, sys, *opdict, item.site_ops, use_sparse));}
                 });
 
-            // Merge strictly in the original multiset_SOP map order.  This
-            // preserves per-row j/index ordering and duplicate behavior.
             for (const auto &item : work)
             {
                 m_indices[item.i].push_back(item.j);
@@ -645,10 +601,7 @@ namespace ttns
                 m_time_dependent_operators_set[item.i].push_back(false);
             }
 
-            if (common_diagonal == nullptr && sop.has_set_identity())
-            {
-                common_diagonal = &sop.set_identity_component();
-            }
+            if (common_diagonal == nullptr && sop.has_set_identity()){common_diagonal = &sop.set_identity_component();}
             if (common_diagonal != nullptr)
             {
                 site_ops_type common_site_ops;
@@ -657,20 +610,10 @@ namespace ttns
                 CALL_AND_HANDLE(setup_indexing_tree(*common_diagonal, 0, 0, A, sys, compress, exploit_identity, common_site_ops, common_cinf),
                                 "Failed to compile the common-diagonal SOP.");
                 using sop_op_type = sop_operator<T, backend>;
-                if (opdict == nullptr)
-                {
-                    CALL_AND_HANDLE(sop_op_type::set_primitive_operators(common_ops, sys, common_site_ops, use_sparse), "Failed to bind primitive operators for the common-diagonal SOP.");
-                }
-                else
-                {
-                    CALL_AND_HANDLE(sop_op_type::set_primitive_operators(common_ops, sys, *opdict, common_site_ops, use_sparse), "Failed to bind primitive operators for the common-diagonal SOP.");
-                }
+                if (opdict == nullptr){CALL_AND_HANDLE(sop_op_type::set_primitive_operators(common_ops, sys, common_site_ops, use_sparse), "Failed to bind primitive operators for the common-diagonal SOP.");}
+                else{CALL_AND_HANDLE(sop_op_type::set_primitive_operators(common_ops, sys, *opdict, common_site_ops, use_sparse), "Failed to bind primitive operators for the common-diagonal SOP.");}
 
-                
-                for (const auto &nd : common_cinf)
-                {
-                    ASSERT(!nd.payload_time_dependent(), "Failed to construct multiset sop operator.  The common-diagonal SOP must not contain time-dependent coefficients.");
-                }
+                for (const auto &nd : common_cinf){ASSERT(!nd.payload_time_dependent(), "Failed to construct multiset sop operator.  The common-diagonal SOP must not contain time-dependent coefficients.");}
 
                 for (size_t alpha = 0; alpha < m_nset; ++alpha)
                 {
@@ -702,10 +645,7 @@ namespace ttns
         {
             const auto &mode_indices = sysinf.mode_indices();
             ASSERT(mode_indices.size() == A.nleaves(), "Failed to setup indexing tree.  Invalid mode_indices array.");
-            for (size_t ii = 0; ii < mode_indices.size(); ++ii)
-            {
-                ASSERT(mode_indices[ii] < mode_indices.size(), "Failed to setup indexing tree. Invalid mode index.");
-            }
+            for (size_t ii = 0; ii < mode_indices.size(); ++ii){ASSERT(mode_indices[ii] < mode_indices.size(), "Failed to setup indexing tree. Invalid mode index.");}
             std::set<size_t> inds(mode_indices.begin(), mode_indices.end());
             ASSERT(inds.size() == mode_indices.size(), "Failed to setup indexing tree. Repeated mode index.");
             tree<auto_sop::node_op_info<T>> bp;

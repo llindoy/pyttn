@@ -29,22 +29,10 @@ namespace
 {
     linalg::residency::preference parse_preference(const std::string &p)
     {
-        if (p == "host")
-        {
-            return linalg::residency::preference::host;
-        }
-        if (p == "device")
-        {
-            return linalg::residency::preference::device;
-        }
-        if (p == "either")
-        {
-            return linalg::residency::preference::either;
-        }
-        if (p == "none")
-        {
-            return linalg::residency::preference::none;
-        }
+        if (p == "host"){return linalg::residency::preference::host;}
+        if (p == "device"){return linalg::residency::preference::device;}
+        if (p == "either"){return linalg::residency::preference::either;}
+        if (p == "none"){return linalg::residency::preference::none;}
         throw std::runtime_error("Invalid residency preference.  Expected one of \"host\", \"device\", \"either\", \"none\".");
     }
 
@@ -75,7 +63,7 @@ namespace
             :param tensor: The cuda tensor whose allocation the preference applies to
             :type tensor: a cuda linalg tensor type
             :param preference: One of "host", "device" or "none" (the default, which leaves the
-                choice to the residency of the operands)
+                choice to the residency of the terms)
             :type preference: str
             )mydelim");
 
@@ -116,18 +104,14 @@ namespace
         using ten3 = tensor<T, 3, backend>;
         using alg = backend_algebra<backend>;
 
-        // the host spelling of a scalar in the device spelling the backend
-        // entry points take
         auto dv = [](const T &v)
         { return linalg::heterogeneous::dval(v); };
 
-        // out(n x m) = alpha * op(in)(n x m) + beta * out, with in m x n
         m.def(
             ("linalg_transpose" + suffix).c_str(), [dv](const mat &in, mat &out, bool conj, T alpha, T beta)
             { CALL_AND_RETHROW(alg::transpose(conj, in.shape(0), in.shape(1), dv(alpha), in.buffer(), dv(beta), out.buffer())); },
             py::arg("input"), py::arg("output"), py::arg("conj") = false, py::arg("alpha") = T(1), py::arg("beta") = T(0));
 
-        // in is (batch, m, n), out is (batch, n, m)
         m.def(
             ("linalg_batched_transpose" + suffix).c_str(), [dv](const ten3 &in, ten3 &out, bool conj, T alpha, T beta)
             { CALL_AND_RETHROW(alg::batched_transpose(conj, in.shape(1), in.shape(2), dv(alpha), in.buffer(), dv(beta), out.buffer(), in.shape(0))); },
@@ -147,7 +131,6 @@ namespace
                 return *reinterpret_cast<T *>(&r); },
             py::arg("x"), py::arg("incx") = 1);
 
-        // y = alpha * op(A) x + beta * y for a csr matrix A
         m.def(
             ("linalg_csrmv" + suffix).c_str(), [dv](const csr_matrix<T, backend> &A, const vec &x, vec &y, const std::string &op, T alpha, T beta)
             {
@@ -159,7 +142,6 @@ namespace
                 CALL_AND_RETHROW(alg::csrmv(opA, false, static_cast<int>(A.nrows()), static_cast<int>(A.ncols()), A.nnz(), dv(alpha), A.buffer(), A.rowptr(), A.colind(), x.buffer(), 1, dv(beta), y.buffer(), 1)); },
             py::arg("A"), py::arg("x"), py::arg("y"), py::arg("op") = "n", py::arg("alpha") = T(1), py::arg("beta") = T(0));
 
-        // real -> complex accumulation, only meaningful for a complex T
         if constexpr (linalg::is_complex<T>::value)
         {
             using rvec = tensor<real_type, 1, backend>;
@@ -173,8 +155,6 @@ namespace
                 py::arg("src"), py::arg("dest"));
         }
 
-        // A = U diag(S) V^H, with V (not V^H) returned in v - the cusolver
-        // gesvdj convention
         m.def(
             ("linalg_gesvdj" + suffix).c_str(), [](mat &A, tensor<real_type, 1, backend> &S, mat &U, mat &V, int econ, bool vectors)
             {
@@ -218,8 +198,8 @@ void initialise_residency_cuda(py::module &m)
         {
             auto s = linalg::residency::registry::stats();
             std::map<std::string, std::uint64_t> r;
-            r["bytes_h2d"] = s.bytes_h2d;
-            r["bytes_d2h"] = s.bytes_d2h;
+            r["bytes_host_to_device"] = s.bytes_host_to_device;
+            r["bytes_device_to_host"] = s.bytes_device_to_host;
             r["n_syncs"] = s.n_syncs;
             r["scratch_crossings"] = s.scratch_crossings;
             r["scoped_fast"] = s.scoped_fast;
@@ -227,7 +207,7 @@ void initialise_residency_cuda(py::module &m)
             return r; },
         R"mydelim(
         :returns: The cumulative host <-> device transfer counters of the residency registry,
-            as a dict with the keys "bytes_h2d", "bytes_d2h", "n_syncs", "scratch_crossings",
+            as a dict with the keys "bytes_host_to_device", "bytes_device_to_host", "n_syncs", "scratch_crossings",
             "scoped_fast" and "host_fast".
         :rtype: dict
         )mydelim");

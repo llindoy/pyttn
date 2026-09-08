@@ -56,20 +56,7 @@ namespace ttns
         mat_type m_trvec;
         mat_type m_trvec2;
 
-        /*
-         * The random trial vector is scratch in the residency sense: it is
-         * dead between expansions, and inside one it is filled on the device
-         * (the curand stream has to be the pure device one), published to the
-         * host mirror when the node is host placed, and read on the node's
-         * side.  Tagging it stops the tree wide allocation from voting on
-         * placement and from being paged in whole.  Re-applied at each use,
-         * exactly as arnoldi_iteration does for its Krylov buffer, so that a
-         * reallocation cannot shed the tag.
-         */
-        void mark_rvec_scratch() const
-        {
-            linalg::residency::mark_scratch<backend>(m_rvec);
-        }
+        void mark_rvec_scratch() const{linalg::residency::mark_scratch<backend>(m_rvec);}
 
         // add in a second set of indices
         linalg::vector<size_type> m_inds;
@@ -98,23 +85,13 @@ namespace ttns
         bool m_eval_but_dont_apply = false;
 
         bool m_energy_variance_expansion_enabled = true;
-        // Growth of the eigenpair request while the variance spectrum is unresolved
-        // below the spawning threshold - see solve_variance_eigenpairs().
         bool m_adaptive_spawn_rank = true;
-        // A round at most doubles the request, so this bounds the request at
-        // 2^m_max_spawn_growth_rounds times the configured value.
         size_type m_max_spawn_growth_rounds = 6;
-        // User-fixed ceiling on the krylov subspace enlargement performed by the
-        // growth loop in solve_variance_eigenpairs() - it bounds only that loop's
-        // enlargement, not the configured base krylov dimension.
         size_type m_max_spawn_krylov_dim = 64;
 
         size_type m_opsum_nthreads = 1;
         size_type m_set_var_nthreads = 1;
 
-        // The sizing basis this engine's scratch was last built from (see
-        // core/capacity_basis.hpp) - pushed here from sweeping_algorithm before
-        // initialise() runs.  NOT serialised, exactly like sop_environment's.
         bool m_sizing_full = true;
 
     private:
@@ -130,16 +107,6 @@ namespace ttns
             m_allocated_neigenvalues = req;
         }
 
-        /*
-         * (Re)size every buffer this engine reserves purely from the node
-         * capacity - shared by initialise(), the cereal load(), and grow_to_fit().
-         * Grow-only: every reallocate() below simply sets a buffer's capacity to
-         * (at least) maxcapacity, so calling this again with an unchanged value
-         * is a correctly-sized no-op.  m_allocated_neigenvalues must already hold
-         * the eigenpair block count this call should reserve (m_neigenvalues at
-         * initialise() time, whatever ensure_eigenpair_capacity() last grew it to
-         * thereafter; 0, a no-op, right after a fresh cereal load - see load()).
-         */
         void reserve_buffers(size_type maxcapacity)
         {
             for (size_type i = 0; i < m_2s_1.size(); ++i)
@@ -152,50 +119,26 @@ namespace ttns
             CALL_AND_HANDLE(m_rvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
             CALL_AND_HANDLE(m_trvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
             CALL_AND_HANDLE(m_trvec2.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
-            // The parallel branch of the two site variance object binds ITS OWN
-            // per-worker slots rather than the environment's buffers, so it has
-            // to be told the same reserve - see two_site_variations::
-            // set_worker_reserve.  Two integers on a single threaded run.
-            CALL_AND_HANDLE(m_twosite.set_worker_reserve(maxcapacity, matrix_element_buffer<T, backend>::workspace_size(maxcapacity)),
-                            "Failed to reserve the two site variance object's per-worker scratch.");
+            CALL_AND_HANDLE(m_twosite.set_worker_reserve(maxcapacity, matrix_element_buffer<T, backend>::workspace_size(maxcapacity)), "Failed to reserve the two site variance object's per-worker scratch.");
             m_maxcapacity = maxcapacity;
         }
 
-        // A request that every computed direction survives leaves the variance spectrum
-        // unresolved below the spawning threshold, so the survivor count is a floor set
-        // by the request rather than a property of the operator.  Returns the enlarged
-        // request, or 0 when the request must not grow any further.
         size_type grown_eigenpair_request(size_type request, size_type nadd, size_type neigs_evaluated, size_type max_request, size_type round) const
         {
-            if (!m_adaptive_spawn_rank || round >= m_max_spawn_growth_rounds)
-            {
-                return 0;
-            }
-            if (neigs_evaluated == 0 || nadd != neigs_evaluated || request >= max_request)
-            {
-                return 0;
-            }
+            if (!m_adaptive_spawn_rank || round >= m_max_spawn_growth_rounds){return 0;}
+            if (neigs_evaluated == 0 || nadd != neigs_evaluated || request >= max_request){return 0;}
             size_type grown = request + (request < 2 ? 2 : request);
             return grown > max_request ? max_request : grown;
         }
 
-        // Compute the dominant eigenpairs of the two site variance operator into vecs,
-        // growing the request while every computed direction survives the spawning
-        // threshold.  Returns the survivor count before the max_add clamp.  The first
-        // solve is exactly the solve the fixed request performs, so a spectrum that is
-        // already resolved below the threshold never enters the growth loop.
+        // Compute the dominant eigenpairs of the two site variance operator 
         template <typename IntegType, typename BufType>
         size_type solve_variance_eigenpairs(mat_type &vecs, size_type neigs_request, size_type max_add, bool mconjm, size_type nterms, IntegType &eigensolver, BufType &buf, real_type svd_scale)
         {
             const size_type solver_dim = eigensolver.dim();
             const size_type initial_krylov_dim = eigensolver.krylov_dim();
-            // The solver cannot return more eigenpairs than the dimension of the vectors
-            // it acts on, and more than max_add of them could never be applied.
             const size_type max_request = m_rvec.size() < max_add ? m_rvec.size() : max_add;
-            if (neigs_request > initial_krylov_dim)
-            {
-                neigs_request = initial_krylov_dim;
-            }
+            if (neigs_request > initial_krylov_dim){neigs_request = initial_krylov_dim;}
 
             size_type nadd = 0;
             for (size_type round = 0;; ++round)
@@ -203,69 +146,31 @@ namespace ttns
                 ensure_eigenpair_capacity(neigs_request);
                 eigensolver.neigs() = neigs_request;
                 CALL_AND_HANDLE(vecs.resize(neigs_request, m_rvec.size()), "Failed to resize eigenvector array.");
-                // Only row 0 seeds the krylov subspace (see
-                // arnoldi_iteration::partial_krylov_step) - the remaining rows are pure
-                // outputs, so a grown solve restarts from the same trial vector rather
-                // than warm starting from the previous ritz vectors.
-                for (size_type i = 0; i < neigs_request; ++i)
-                {
-                    CALL_AND_HANDLE(vecs[i] = m_rvec, "Failed to copy rvec.");
-                }
+
+                for (size_type i = 0; i < neigs_request; ++i){CALL_AND_HANDLE(vecs[i] = m_rvec, "Failed to copy rvec.");}
 
                 size_type neigs_evaluated = 0;
                 CALL_AND_HANDLE(neigs_evaluated = eigensolver(vecs, m_S, m_twosite, m_coeffs, m_2s_1, m_2s_2, nterms, m_trvec, m_trvec2, buf.temp[0], buf.temp2[0], mconjm), "Failed to compute sparse svd.");
-                if (neigs_evaluated > m_S.shape(0))
-                {
-                    neigs_evaluated = m_S.shape(0);
-                }
+                if (neigs_evaluated > m_S.shape(0)){neigs_evaluated = m_S.shape(0);}
                 nadd = twosite::count_truncation_survivors(m_S, neigs_evaluated, m_trunc_mode, svd_scale, m_spawning_threshold);
 
                 size_type grown = grown_eigenpair_request(neigs_request, nadd, neigs_evaluated, max_request, round);
-                if (grown == 0)
-                {
-                    break;
-                }
+                if (grown == 0){break;}
 
-                // The krylov subspace must hold at least as many vectors as eigenpairs
-                // requested; a couple of extra keep the smallest requested ritz value
-                // meaningful.  The subspace is only ever enlarged here.
+                // The krylov subspace must hold at least as many vectors as eigenpairs requested
                 size_type krylov_dim = grown + 2;
-                if (krylov_dim > m_rvec.size())
-                {
-                    krylov_dim = m_rvec.size();
-                }
-                // The user-fixed ceiling bounds only this growth loop's enlargement; it
-                // must never push the subspace below the configured base krylov dim.
-                if (krylov_dim > m_max_spawn_krylov_dim)
-                {
-                    krylov_dim = m_max_spawn_krylov_dim;
-                }
-                if (krylov_dim < eigensolver.krylov_dim())
-                {
-                    krylov_dim = eigensolver.krylov_dim();
-                }
-                if (grown > krylov_dim)
-                {
-                    grown = krylov_dim;
-                }
-                if (grown <= neigs_request)
-                {
-                    break;
-                }
-                if (krylov_dim != eigensolver.krylov_dim())
-                {
-                    CALL_AND_HANDLE(eigensolver.resize(krylov_dim, solver_dim), "Failed to enlarge the subspace eigensolver krylov subspace.");
-                }
+                if (krylov_dim > m_rvec.size()){krylov_dim = m_rvec.size();}
+
+                if (krylov_dim > m_max_spawn_krylov_dim){krylov_dim = m_max_spawn_krylov_dim;}
+                if (krylov_dim < eigensolver.krylov_dim()){krylov_dim = eigensolver.krylov_dim();}
+                if (grown > krylov_dim){grown = krylov_dim;}
+                if (grown <= neigs_request){break;}
+                if (krylov_dim != eigensolver.krylov_dim()){CALL_AND_HANDLE(eigensolver.resize(krylov_dim, solver_dim), "Failed to enlarge the subspace eigensolver krylov subspace.");}
                 neigs_request = grown;
             }
 
-            // The enlargement lasts only for the growth loop - every bond must see the
-            // configured krylov dimension so that its result never depends on what an
-            // earlier bond requested.
-            if (eigensolver.krylov_dim() != initial_krylov_dim)
-            {
-                CALL_AND_HANDLE(eigensolver.resize(initial_krylov_dim, solver_dim), "Failed to restore the subspace eigensolver krylov subspace.");
-            }
+            // The enlargement lasts only for the growth loop 
+            if (eigensolver.krylov_dim() != initial_krylov_dim){CALL_AND_HANDLE(eigensolver.resize(initial_krylov_dim, solver_dim), "Failed to restore the subspace eigensolver krylov subspace.");}
             return nadd;
         }
 
@@ -343,16 +248,9 @@ namespace ttns
             }
         }
 
-        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
-        // Grow-only: a no-op whenever the state has not outgrown what this
-        // engine's scratch was last sized for, which is always true in the
-        // default allocate_full mode.
         void grow_to_fit(const capacity_summary &s)
         {
-            if (s.maxcapacity <= m_maxcapacity)
-            {
-                return;
-            }
+            if (s.maxcapacity <= m_maxcapacity){return;}
             CALL_AND_HANDLE(reserve_buffers(s.maxcapacity), "Failed to grow the subspace expansion engine's buffers to fit the state.");
         }
 
@@ -480,9 +378,9 @@ namespace ttns
                         twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                         // compute the one site objects that are used to compute the two site projected energy
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.term_results, buf.term_scratch, buf.operand_stack, buf.batch, m_inds, r, twosite_workers(buf), true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.term_results, buf.term_scratch, buf.term_stack, buf.batch, m_inds, r, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the lower site.");
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.term_results, buf.term_scratch, buf.operand_stack, buf.batch, m_inds, twosite_workers(buf), true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.term_results, buf.term_scratch, buf.term_stack, buf.batch, m_inds, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the upper site.");
 
                         // now we compute the singular value using the sparse functions
@@ -652,9 +550,9 @@ namespace ttns
                         twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                         // compute the one site objects that are used to compute the two site projected energy
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.term_results, buf.term_scratch, buf.operand_stack, buf.batch, m_inds, twosite_workers(buf), true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.term_results, buf.term_scratch, buf.term_stack, buf.batch, m_inds, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the upper site.");
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.term_results, buf.term_scratch, buf.operand_stack, buf.batch, m_inds, r, twosite_workers(buf), true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.term_results, buf.term_scratch, buf.term_stack, buf.batch, m_inds, r, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the lower site.");
 
                         // CALL_AND_HANDLE(m_twosite.generate_orthogonal_trial_vector(A1(), A1().nmodes(), rng, m_rvec), "Failed to generate othrogonal tensor.");
@@ -859,11 +757,6 @@ namespace ttns
             CALL_AND_HANDLE(m_2s_1.resize(m_max_two_site_energy_terms), "Failed to resize two site spf buffer.");
             CALL_AND_HANDLE(m_2s_2.resize(m_max_two_site_energy_terms), "Failed to resize two site mf buffer.");
 
-            // m_allocated_neigenvalues is not archived and is whatever a fresh
-            // object leaves it at (0), so reserve_buffers leaves m_U/m_V untouched
-            // here exactly as this load() always has - ensure_eigenpair_capacity()
-            // sizes them lazily on first real use, from the m_maxcapacity just
-            // loaded above.
             CALL_AND_HANDLE(reserve_buffers(m_maxcapacity), "Failed to reserve the subspace expansion engine's scratch buffers.");
         }
 #endif

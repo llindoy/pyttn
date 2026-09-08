@@ -96,9 +96,7 @@ namespace ttns
         product_operator &operator=(product_operator &&o) = default;
 
     protected:
-        // function for unpacking a product operator into operators acting on the same modes, preserving the ordering of the modes.
-        // Note that this assumes that operators acting on different modes commute and so will generally give incorrect operators
-        // if applied to a fermionic operator that has not already been mapped to qubit operators
+        // function for unpacking a product operator into operators acting on the same modes
         std::map<size_t, std::list<std::pair<size_t, std::string>>> unpack_pop(const system_modes &sys, const sPOP &pop)
         {
             std::map<size_t, std::list<std::pair<size_t, std::string>>> ret;

@@ -451,11 +451,7 @@ namespace ttns
                     CALL_AND_HANDLE(dense_engine::single_particle(cinf, B, buffer, hspf, B.size(1), A.size(1), ti, max_rows_per_chunk,
                                                                   [&](const std::vector<std::array<size_type, 2>> &sp)
                                                                   {
-                                                                      kpo::kron_prod([&hspf](size_t nu, size_t cri)
-                                                                                     { return hspf[nu]().spf(cri); },
-                                                                                     [&hspf](size_t nu)
-                                                                                     { return hspf[nu]().spf_id(); },
-                                                                                     sp, B, A, buffer.temp[ti], buffer.HA[ti]);
+                                                                      kpo::kron_prod([&hspf](size_t nu, size_t cri){ return hspf[nu]().spf(cri); },[&hspf](size_t nu){ return hspf[nu]().spf_id(); },sp, B, A, buffer.temp[ti], buffer.HA[ti]);
                                                                   }),
                                     "Failed to evaluate the dense section of the single particle operator.");
                 }

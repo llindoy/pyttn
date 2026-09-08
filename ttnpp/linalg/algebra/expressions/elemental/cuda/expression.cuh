@@ -77,7 +77,7 @@ namespace linalg
          * An expression tree is a value: the unary/binary nodes hold their
          * leaves' raw device pointers by value, and the whole object is passed
          * into the evaluation kernel by value.  When the residency registry
-         * decides that a tree's operands are better read on the host, the tree
+         * decides that a tree's terms are better read on the host, the tree
          * therefore does not need to be rebuilt from its tensors - it is enough
          * to make a COPY of it in which every leaf pointer has been replaced by
          * the corresponding pointer into that allocation's host mirror.  The

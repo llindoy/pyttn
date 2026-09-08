@@ -266,21 +266,7 @@ namespace ttns
             return std::max({A.size(0) * A.size(1), B.size(0) * B.size(1), ha_total, btot_total});
         }
 
-        /*
-         * The workspace the closing tensordot of a bra != ket term needs.  It
-         * contracts modes {0, 2} of temp (a |B| element rank 3) against modes
-         * {0, 2} of HA (a B0 x A1 x B2 rank 3); neither operand's contracted
-         * modes are a contiguous end block, so the gemm route materialises both
-         * and asks for the sum.  _bra_ket_reserve bounds each of the two, so
-         * twice it bounds the workspace - and unlike the sop environment, whose
-         * buffers are reserved once at initialise, the bra != ket path is also
-         * driven by ALS with a trial and a reference tree of different shapes,
-         * so it reserves per node here.
-         */
-        static inline size_type _bra_ket_workspace_reserve(const hdata &B, const hdata &A, size_type mode)
-        {
-            return 2 * _bra_ket_reserve(B, A, mode);
-        }
+        static inline size_type _bra_ket_workspace_reserve(const hdata &B, const hdata &A, size_type mode){return 2 * _bra_ket_reserve(B, A, mode);}
 
         template <typename opnode>
         static inline void _evaluate_term_setup(const cinftype &hinf, const cinftype &hinf_p, size_type mode, const hdata &B, const hdata &A, buffer_type &buffer, opnode &h, size_type ti)
@@ -295,10 +281,7 @@ namespace ttns
             {
 
                 const auto &h_p = h.parent();
-                for (size_type ind = 0; ind < dmw; ++ind)
-                {
-                    h().mf(ind).fill_zeros();
-                }
+                for (size_type ind = 0; ind < dmw; ++ind){h().mf(ind).fill_zeros();}
                 const size_type reserve_total = _bra_ket_reserve(B, A, mode);
                 {
                     // resize to maximum possible size - allocations will occur here if needed

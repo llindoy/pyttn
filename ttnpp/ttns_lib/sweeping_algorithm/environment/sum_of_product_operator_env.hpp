@@ -97,7 +97,7 @@ namespace ttns
         //currently not yet implemented - sizing default to maximum tensor size.
         bool m_sizing_full = true;
         size_type m_term_batch_size = 1;
-        size_type m_max_operand = 0;
+        size_type m_max_term = 0;
 
     public:
         sop_environment() {}
@@ -142,14 +142,14 @@ namespace ttns
                         maxcapacity = capacity;
                     }
                 }
-                m_max_operand = buffer_type::summarise(A).max_operand;
+                m_max_term = buffer_type::summarise(A).max_term;
 
                 m_maxcapacity = maxcapacity;
                 m_maxsize = maxsize;
                 // resize the working arrays.
                 try
                 {
-                    m_buf.reallocate(maxcapacity, os_nt*sv_nt, m_term_batch_size, m_max_operand);
+                    m_buf.reallocate(maxcapacity, os_nt*sv_nt, m_term_batch_size, m_max_term);
                     m_buf.resize(1, maxsize);
                     fha = bond_action(os_nt, sv_nt);
                     cel = site_action_leaf(os_nt, sv_nt);
@@ -233,11 +233,11 @@ namespace ttns
         void grow_to_fit(const ttn_type & /*A*/, const typename buffer_type::capacity_summary &s)
         {
             bool grown = false;
-            if (s.maxcapacity > m_maxcapacity || s.max_operand > m_max_operand)
+            if (s.maxcapacity > m_maxcapacity || s.max_term > m_max_term)
             {
                 if (s.maxcapacity > m_maxcapacity){m_maxcapacity = s.maxcapacity;}
-                if (s.max_operand > m_max_operand){m_max_operand = s.max_operand;}
-                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_operand), "Failed to grow the internal buffers of the sop environment.");
+                if (s.max_term > m_max_term){m_max_term = s.max_term;}
+                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_term), "Failed to grow the internal buffers of the sop environment.");
                 grown = true;
             }
             if (s.maxsize > m_maxsize)
@@ -281,7 +281,7 @@ namespace ttns
 
         try
         {
-            m_buf.reallocate(m_maxcapacity, m_opsum_nthreads*m_set_var_nthreads, m_term_batch_size, m_max_operand);
+            m_buf.reallocate(m_maxcapacity, m_opsum_nthreads*m_set_var_nthreads, m_term_batch_size, m_max_term);
             m_buf.resize(1, m_maxsize);
             fha = bond_action( m_opsum_nthreads, m_set_var_nthreads);
             cel = site_action_leaf( m_opsum_nthreads, m_set_var_nthreads);

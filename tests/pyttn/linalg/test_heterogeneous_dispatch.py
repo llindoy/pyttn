@@ -13,13 +13,13 @@
 """Heterogeneous CPU/GPU dispatch for the cuda backend.
 
 Every entry point of ``backend_algebra<cuda_backend>`` asks the residency
-registry which side its operands live on and, when the answer is the host, runs
+registry which side its terms live on and, when the answer is the host, runs
 the same operation through ``backend_algebra<blas_backend>`` on the
 allocations' host mirrors.  These tests drive that from both ends:
 
   * with no preference set anywhere the registry is quiet, every operation takes
     its device fast path, and the results are the reference;
-  * with one operand marked host preferred the same operation runs on the host,
+  * with one term marked host preferred the same operation runs on the host,
     which is checked BOTH by the numbers agreeing with the device reference and
     by the output allocation ending up host valid and device invalid - the
     latter is what distinguishes "ran on the host" from "the preference was
@@ -259,7 +259,7 @@ def test_unrelated_preference_leaves_device_results_identical():
 
     host_state_count() stops being zero, so every choose() and every acquire in
     the library does real work instead of returning after one atomic load.  None
-    of that may change a bit of an operation whose own operands are device
+    of that may change a bit of an operation whose own terms are device
     resident.
     """
     r = _rng(17)
@@ -294,7 +294,7 @@ def test_device_preference_pins_to_the_device():
 
 
 def test_host_dispatch_is_reversible():
-    """A host dispatched result is usable as a device operand again."""
+    """A host dispatched result is usable as a device term again."""
     r = _rng(23)
     an = r.random((8, 8))
     bn = r.random((8, 8))
@@ -319,8 +319,8 @@ def test_transfers_are_accounted():
     with preference(A, "host"):
         _np(A @ B)
     after = cuda.residency_stats()
-    # running on the host has to have paged the operands across at least once
-    assert after["bytes_d2h"] > before["bytes_d2h"]
+    # running on the host has to have paged the terms across at least once
+    assert after["bytes_device_to_host"] > before["bytes_device_to_host"]
     assert after["n_syncs"] > before["n_syncs"]
 
 
@@ -441,7 +441,7 @@ def _cplx(r, shape, dtype):
 def test_transpose_beta_matches_blas_semantics(dtype, beta):
     """out = alpha*in^T + beta*OUT, not beta*IN.
 
-    The geam call used to pass `in` as its beta operand, so a nonzero beta added
+    The geam call used to pass `in` as its beta term, so a nonzero beta added
     a scaled copy of the INPUT rather than accumulating into the output.
     """
     hook = getattr(cuda, "linalg_transpose" + _suffix(dtype))
@@ -493,7 +493,7 @@ def test_batched_transpose_uses_each_batch(dtype, beta):
     """Every batch must transpose ITS OWN block.
 
     The geam loop used to pass `in` rather than `in + bskip` as the transposed
-    operand, so every batch transposed block 0.  The blocks here are all
+    term, so every batch transposed block 0.  The blocks here are all
     different, so that failure mode cannot pass.
     """
     hook = getattr(cuda, "linalg_batched_transpose" + _suffix(dtype))
@@ -665,11 +665,11 @@ def test_csrmv_all_operators(dtype, op):
 
 @pytest.mark.parametrize("dtype", ["real", "complex"])
 def test_same_backend_copy_follows_the_placement(dtype):
-    """A device-to-device copy must not drag its operands back to the device.
+    """A device-to-device copy must not drag its terms back to the device.
 
     It carries no arithmetic, so where it runs looks like it cannot matter.  It
     does: a copy issued on the device leaves BOTH allocations device-only, and
-    choose()'s "wherever the most operand bytes already are" rule then sends
+    choose()'s "wherever the most term bytes already are" rule then sends
     every later operation on them to the device too.  A placement therefore
     stops propagating at the first copy - which is how a run that asked for a
     host placement ended up alternating between the two backends for the same

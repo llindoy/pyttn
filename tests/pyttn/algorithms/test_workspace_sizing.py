@@ -21,7 +21,7 @@ workspace that ``sop_environment::initialise`` used to size the whole
 and sized the buffers from what the tensordot at each converted mean field site
 actually asks for instead (``matrix_element_buffer::workspace_size``)::
 
-    HA, temp        ->  max_node |node|          (operands only)
+    HA, temp        ->  max_node |node|          (terms only)
     temp2, res      ->  2 * max_node |node|      (the tensordot workspace:
                                                   |left| + |right|, both at the
                                                   largest node capacity; res is
@@ -92,21 +92,21 @@ NMODES = 4
 #: bytes per complex128 element
 ELEM = 16
 
-#: The scratch the DEVICE contraction route asks for on top of the operands, in
+#: The scratch the DEVICE contraction route asks for on top of the terms, in
 #: bytes - unit E5b.  On cuda a tensordot is one ``cutensorContract`` over the
-#: operands as they lie, but the PLAN cuTENSOR builds for it declares a required
+#: terms as they lie, but the PLAN cuTENSOR builds for it declares a required
 #: workspace of its own, and ``tensordot_expr::working_size()`` reports that.
 #: Measured on cuTENSOR 2.0.2 / A100 over ~3000 shapes of the two-site variance
 #: and mean-field patterns (both dtypes, both conjugation flags, base and offset
-#: operand pointers, plan workspace limits of 0 / 1 MiB / 64 MiB) it is exactly
+#: term pointers, plan workspace limits of 0 / 1 MiB / 64 MiB) it is exactly
 #: 0 for a contracted extent ``k <= 8`` and exactly this many bytes for every
-#: ``k >= 16``, whatever the operands' own sizes.
+#: ``k >= 16``, whatever the terms' own sizes.
 #:
 #: That is a property of cuTENSOR's kernel selection, not of the tree, so no
 #: formula over node capacities bounds it - which is why
 #: ``matrix_element_buffer::workspace_size`` takes the larger of it and the
-#: operand term rather than the operand term alone.  It bites only where the
-#: operands are SMALL: it is 8192 complex128 elements, so it changes nothing for
+#: term term rather than the term term alone.  It bites only where the
+#: terms are SMALL: it is 8192 complex128 elements, so it changes nothing for
 #: any tree whose largest node holds more than 4096 of them (this module's
 #: synthetic case holds 65536 / 131072).  This constant is not read from the
 #: library - it is the number the reserve has to cover, transcribed, and
@@ -191,25 +191,25 @@ def _old_maximum_dimension(A):
 
 def _workspace_bytes(A, backend):
     """What one bound tensordot slot (temp2, and its ``kron_prod`` ping-pong
-    partner res) is reserved at: the operand term ``2 * max node capacity``, or
+    partner res) is reserved at: the term term ``2 * max node capacity``, or
     the device contraction plan's own scratch where that is larger.  See
     ``matrix_element_buffer::workspace_size`` / ``contraction_plan_reserve``."""
     cap = max(_node_capacities(A))
-    operands = 2 * cap * ELEM
+    terms = 2 * cap * ELEM
     plan = DEVICE_PLAN_RESERVE_BYTES if backend == "cuda" else 0
-    return max(operands, plan)
+    return max(terms, plan)
 
 
-#: capacity_summary::max_operand's own bound (matrix_element_buffer.hpp) and
+#: capacity_summary::max_term's own bound (matrix_element_buffer.hpp) and
 #: default_term_batch_budget, transcribed - see _predicted_buffer_bytes.
 TERM_BATCH_BUDGET_ELEMS = 4 << 20
 
 
-def _max_operand(A):
+def _max_term(A):
     """``max_{node, mode} max_dim(mode)^2`` - what
-    ``capacity_summary::max_operand`` (matrix_element_buffer.hpp) maximises
+    ``capacity_summary::max_term`` (matrix_element_buffer.hpp) maximises
     over: the largest d x d operator slot the batched Kronecker product's
-    operand stack can be asked to gather at any node."""
+    term stack can be asked to gather at any node."""
     out = 0
 
     def rec(node):
@@ -249,11 +249,11 @@ def _predicted_buffer_bytes(A, backend="blas", batch=None):
     Unit G3.1 adds a term batch reserve when PYTTN_TERM_BATCH_SIZE > 1
     (matrix_element_buffer::reallocate's ``if (batch > 1)`` block): term_results
     and term_scratch at ``batch_workspace_size(cap, batch)`` each, and
-    operand_stack at ``min(batch * max_operand, TERM_BATCH_BUDGET_ELEMS)`` - see
-    the comment at that reallocate() call site for why operand_stack is clamped
+    term_stack at ``min(batch * max_term, TERM_BATCH_BUDGET_ELEMS)`` - see
+    the comment at that reallocate() call site for why term_stack is clamped
     by the budget rather than scaled by ``batch`` directly (capacity_summary::
-    max_operand has no per-node relationship to that node's own capacity the
-    way maxcapacity does, so an unclamped ``batch * max_operand`` can - and on
+    max_term has no per-node relationship to that node's own capacity the
+    way maxcapacity does, so an unclamped ``batch * max_term`` can - and on
     this test's own large-leaf-small-bond case, did - ask for orders of
     magnitude more than any node needs)."""
     cap = max(_node_capacities(A))
@@ -265,8 +265,8 @@ def _predicted_buffer_bytes(A, backend="blas", batch=None):
         return base
 
     stack = min(max(batch * cap, cap), TERM_BATCH_BUDGET_ELEMS)
-    operand_reserve = min(batch * _max_operand(A), TERM_BATCH_BUDGET_ELEMS)
-    return base + 2 * stack * ELEM + operand_reserve * ELEM
+    term_reserve = min(batch * _max_term(A), TERM_BATCH_BUDGET_ELEMS)
+    return base + 2 * stack * ELEM + term_reserve * ELEM
 
 
 def _old_buffer_bytes(A):
@@ -441,7 +441,7 @@ def test_device_bytes_after_initialise_match_the_prediction():
 #: An ADAPTIVE run, single-set and multiset, on trees small enough that the
 #: device contraction plan's scratch is the binding term (see
 #: DEVICE_PLAN_RESERVE_BYTES): every node here holds a few hundred elements, so
-#: the operand term ``2 * maxcapacity`` is a couple of hundred bytes against the
+#: the term term ``2 * maxcapacity`` is a couple of hundred bytes against the
 #: plan's 128 KiB.  Run as a subprocess so that PYTTN_WORKSPACE_RESERVE_FATAL is
 #: read by a fresh process - ``workspace_reserve::fatal()`` latches the
 #: environment on first use - and so that a site which outran its reserve is a
@@ -585,12 +585,12 @@ def _run_adaptive_under_fatal(backend):
 
 def test_the_device_plan_scratch_is_the_binding_term_on_a_small_tree():
     """Pure arithmetic: on the small adaptive trees the E5b report fired on, the
-    operand term is a couple of hundred bytes and the device plan's scratch is
+    term term is a couple of hundred bytes and the device plan's scratch is
     128 KiB, so the reserve HAS to be the larger of the two.
 
     Stated separately from the run below so that the run's teeth are explicit:
     if a future ``ntreeBuilder`` change made these cases big enough for the
-    operand term to dominate, this fails rather than the FATAL run quietly
+    term term to dominate, this fails rather than the FATAL run quietly
     ceasing to exercise anything.
     """
     N, dim, chi0, chi = 6, 3, 2, 8
@@ -600,18 +600,18 @@ def test_the_device_plan_scratch_is_the_binding_term_on_a_small_tree():
         dtype=np.complex128,
     )
     cap = max(_node_capacities(A))
-    operands = 2 * cap * ELEM
+    terms = 2 * cap * ELEM
 
-    assert operands < DEVICE_PLAN_RESERVE_BYTES, (
-        f"the small adaptive case's operand term is {operands} bytes, already at or "
+    assert terms < DEVICE_PLAN_RESERVE_BYTES, (
+        f"the small adaptive case's term term is {terms} bytes, already at or "
         f"above the {DEVICE_PLAN_RESERVE_BYTES} byte device plan scratch; the case no "
         "longer exercises the E5b floor"
     )
     assert _workspace_bytes(A, "cuda") == DEVICE_PLAN_RESERVE_BYTES
-    assert _workspace_bytes(A, "blas") == operands
+    assert _workspace_bytes(A, "blas") == terms
 
     # and the synthetic case of this module is the other regime, where the
-    # operand term dominates and the floor changes nothing at all
+    # term term dominates and the floor changes nothing at all
     big = ttn(ntreeBuilder.mlmctdh_tree([D_FOR["cuda"]] * NMODES, 2, CHI), dtype=np.complex128)
     assert _workspace_bytes(big, "cuda") == 2 * max(_node_capacities(big)) * ELEM
 

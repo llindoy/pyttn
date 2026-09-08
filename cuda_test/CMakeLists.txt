@@ -3,7 +3,7 @@ project(operator_test)
 
 include(CheckIPOSupported)
 
-find_package(Threads REQUIRED)
+find_package(threads REQUIRED)
 
 get_property(dirs DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY INCLUDE_DIRECTORIES)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
@@ -140,7 +140,7 @@ target_include_directories(cuda_stream_test.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp  
         $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
 set_target_properties(cuda_stream_test.x PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
 target_include_directories(cuda_stream_test.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
-target_link_libraries(cuda_stream_test.x PUBLIC ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} Threads::Threads CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart )
+target_link_libraries(cuda_stream_test.x PUBLIC ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} threads::threads CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart )
 
 if(ipo)
 set_property(TARGET cuda_stream_test.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)

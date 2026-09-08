@@ -64,7 +64,7 @@ from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 # of the two as its worker budget.  Combinations with both counts above one are
 # rejected outright by dmrg.hpp / tdvp.hpp, so the sweep reaches budgets
 # 1, 2, 4 and 8 via one axis at a time.
-THREADS = [(1, 1), (2, 1), (1, 2), (4, 1), (1, 4), (8, 1), (1, 8)]
+threadS = [(1, 1), (2, 1), (1, 2), (4, 1), (1, 4), (8, 1), (1, 8)]
 
 I2 = np.eye(2, dtype=complex)
 SX = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=complex)
@@ -203,7 +203,7 @@ def test_dense_matrix_and_operator_agree_on_the_same_state():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_multiset_tdvp_matches_exact_propagator(num_threads, set_var_num_threads):
     """The sharpest available check on the flattened site/bond actions: at full
     rank the TDVP manifold is the whole space, so the Krylov propagator - which
@@ -220,7 +220,7 @@ def test_multiset_tdvp_matches_exact_propagator(num_threads, set_var_num_threads
     )
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_multiset_tdvp_is_thread_count_independent(num_threads, set_var_num_threads):
     """Not bit-exact: these sites are genuine reductions, so both the worker
     count and the resulting summation order change the result at the ULP
@@ -248,7 +248,7 @@ def test_multiset_tdvp_is_thread_count_independent(num_threads, set_var_num_thre
 SINGLE_ROW_TERMS = [(0, 0, TERMS[0][2] + TERMS[1][2] + TERMS[2][2])]
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_single_row_many_terms_matches_exact_propagator(num_threads, set_var_num_threads):
     A, h = _problem(nset=1, terms=SINGLE_ROW_TERMS)
     psi0 = _state_vector(A)
@@ -356,7 +356,7 @@ def test_hand_derived_propagator_agrees_with_the_assembled_matrix():
         np.testing.assert_allclose(_analytic_propagator(t), reference, atol=1e-13)
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_multiset_tdvp_matches_hand_derived_propagator(num_threads, set_var_num_threads):
     A, h = _analytic_problem()
     psi0 = _state_vector(A)
@@ -423,7 +423,7 @@ def _run_frozen(num_threads, set_var_num_threads, nsteps=4):
     return np.asarray(sweep.frozen_set_mask, dtype=bool), _state_vector(A)
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_frozen_set_evolution_is_thread_count_independent(num_threads, set_var_num_threads):
     """Set freezing binds a multiset_step_selection, which is what routes the
     actions through their selection-restricted variants - including rows the
@@ -482,7 +482,7 @@ def _dense_state(seed=97):
     return A
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_dense_section_evolution_matches_sparse_oracle(num_threads, set_var_num_threads):
     H_dense = _dense_potential_operator()
     H_sparse = to_sparse_msttno(H_dense)

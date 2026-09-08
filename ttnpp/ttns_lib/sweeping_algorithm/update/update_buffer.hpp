@@ -47,10 +47,7 @@ protected:
     template <typename buftype>
     void setup(const std::vector<buftype> &A)
     {
-        if (m_res.size() != A.size())
-        {
-            m_res.resize(A.size());
-        }
+        if (m_res.size() != A.size()){m_res.resize(A.size());}
         size_t size = 0;
         m_offsets.resize(A.size());
         for (size_t i = 0; i < m_res.size(); ++i)
@@ -67,16 +64,6 @@ protected:
         mark_buffers_scratch();
     }
 
-    /*
-     * The flattened node the update evolves, the copy of it kept for the sets a
-     * selection does not touch, and the unpack targets are all SCRATCH: setup()
-     * re-flattens the current node into m_Abuf and re-takes m_original from it
-     * before every use, and the result leaves through ttn_type::unpack into the
-     * real node.  Nothing reads across a node boundary through them.  On the
-     * A100 this one buffer was the whole story of the multiset case: eight of
-     * its transfer sites, all of the same 1 MB allocation, moved 11.1 GB of the
-     * 19.1 GB a mixed holstein step moved.
-     */
     void mark_buffers_scratch() const
     {
         using namespace linalg::residency;
@@ -100,15 +87,8 @@ protected:
         }
     }
 
-    void unpack_results()
-    {
-      CALL_AND_HANDLE(ttn_type::unpack(m_resbuf, m_res),
-                      "Failed to unpack buffer.");
-    }
+    void unpack_results(){CALL_AND_HANDLE(ttn_type::unpack(m_resbuf, m_res), "Failed to unpack buffer.");}
 
-    // allocate_full follows the state by default (see core/capacity_basis.hpp);
-    // the owning update engine passes its own resolved m_sizing_full once that
-    // exists (sweeping_algorithm pushes it before initialise() runs).
     void initialise(const ms_ttn<T, backend> &A, bool allocate_full = true)
     {
         clear();
@@ -118,41 +98,22 @@ protected:
         for (const auto &a : A)
         {
             size_type capacity = capacity_basis::buffer_capacity(a, allocate_full);
-            if (capacity > maxcapacity)
-            {
-                maxcapacity = capacity;
-            }
+            if (capacity > maxcapacity){maxcapacity = capacity;}
             for (size_t i = 0; i < A.nset(); ++i)
             {
                 size_type scap = allocate_full ? a()[i].logical_capacity() : a()[i].capacity();
-                if (scap > m_set_capacity[i])
-                {
-                    m_set_capacity[i] = scap;
-                }
+                if (scap > m_set_capacity[i]){m_set_capacity[i] = scap;}
             }
         }
 
         m_maxcapacity = maxcapacity;
-        CALL_AND_HANDLE(m_Abuf.reallocate(maxcapacity),
-                        "Failed to reserve storage for internal types.");
-        CALL_AND_HANDLE(m_resbuf.reallocate(maxcapacity),
-                        "Failed to reserve storage for internal types.");
+        CALL_AND_HANDLE(m_Abuf.reallocate(maxcapacity), "Failed to reserve storage for internal types.");
+        CALL_AND_HANDLE(m_resbuf.reallocate(maxcapacity), "Failed to reserve storage for internal types.");
         m_res.resize(A.nset());
-        for (size_t i = 0; i < A.nset(); ++i)
-        {
-            m_res[i].reallocate(m_set_capacity[i]);
-        }
+        for (size_t i = 0; i < A.nset(); ++i){m_res[i].reallocate(m_set_capacity[i]);}
         mark_buffers_scratch();
     }
 
-    // Optional grow_to_fit hook, called explicitly by the owning update engine's
-    // own grow_to_fit (this buffer has no SFINAE hook of its own into
-    // sweeping_algorithm - it is a member, not one of the three engines).
-    // Grow-only, and conservative for the per-set matrices: s.maxcapacity bounds
-    // every set's per-node capacity everywhere in the tree (it is a MAX over
-    // nodes of a MAX over sets - see matrix_element_buffer::capacity_summary),
-    // so growing every m_res[i] to it is always sufficient, even though a
-    // particular set may not itself have grown that far.
     void grow_to_fit(const capacity_summary &s)
     {
         if (s.buffer_maxcapacity > m_maxcapacity)
@@ -179,10 +140,7 @@ protected:
         m_Abuf.clear();
         m_original.clear();
         m_resbuf.clear();
-        for (size_t i = 0; i < m_res.size(); ++i)
-        {
-            m_res[i].clear();
-        }
+        for (size_t i = 0; i < m_res.size(); ++i){m_res[i].clear();}
         m_res.clear();
         m_offsets.clear();
     }
@@ -210,16 +168,10 @@ protected:
         CALL_AND_HANDLE(ar(cereal::make_nvp("maxcapacity", m_maxcapacity)), "Failed to serialise multiset update buffer.  Failed to serialise max capacity.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("set_capacity", m_set_capacity)), "Failed to serialise multiset update buffer.  Failed to serialise set capacity.");
 
-
-        CALL_AND_HANDLE(m_Abuf.reallocate(m_maxcapacity),
-                        "Failed to reserve storage for internal types.");
-        CALL_AND_HANDLE(m_resbuf.reallocate(m_maxcapacity),
-                        "Failed to reserve storage for internal types.");
+        CALL_AND_HANDLE(m_Abuf.reallocate(m_maxcapacity), "Failed to reserve storage for internal types.");
+        CALL_AND_HANDLE(m_resbuf.reallocate(m_maxcapacity), "Failed to reserve storage for internal types.");
         m_res.resize(m_set_capacity.size());
-        for (size_t i = 0; i < m_set_capacity.size(); ++i)
-        {
-            m_res[i].reallocate(m_set_capacity[i]);
-        }
+        for (size_t i = 0; i < m_set_capacity.size(); ++i){m_res[i].reallocate(m_set_capacity[i]);}
     }
 #endif
 

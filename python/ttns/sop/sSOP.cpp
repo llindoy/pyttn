@@ -474,7 +474,7 @@ void initialise_sSOP(py::module &m)
         using namespace ttns;
         // symbolic set-identity: promotes single-set expressions to
         // identity-only multiset objects (multiset_sSOP for string
-        // expressions, multiset_SOP for compiled SOP operands)
+        // expressions, multiset_SOP for compiled SOP terms)
         py::class_<set_identity>(m, "set_identity")
             .def(py::init())
             .def("__mul__", [](const set_identity &s, const sOP &o) { return s * o; })

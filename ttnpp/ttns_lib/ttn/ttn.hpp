@@ -832,11 +832,7 @@ namespace ttns
                 ASSERT(op.dims()[i] == m_dim_sizes[op.indices()[i]], "Failed to apply operator to ttn. Incompatible dimensions.");
             }
 
-            // This member handles the one- and two-body cases in place.  Operators acting on more
-            // modes are decomposed into a ttno over the subtree spanning the leaves they act on -
-            // see ttns::apply_operator in operators/apply_op.hpp, which is what the python
-            // apply_operator binds to.  It lives outside this class because building the ttno
-            // needs sop_operator and ttnExpression, both of which depend on ttn.
+            // Handles the one- and two-body cases in place.  
             if (op.ndim() == 1)
             {
                 CALL_AND_RETHROW(_apply_one_body_operator(op(), m_leaf_indices[op.indices()[0]], true));
@@ -895,15 +891,9 @@ namespace ttns
                 for (size_t j = 0; j < m_dim_sizes[i]; ++j)
                 {
                     // if we aren't in the measured state send to zero
-                    if (j != ind)
-                    {
-                        a[j] *= 0.0;
-                    }
+                    if (j != ind){a[j] *= 0.0;}
                     // otherwise divide by the probability of observing this state to ensure correct normalisation.
-                    else
-                    {
-                        a[j] /= std::sqrt(pi[j]);
-                    }
+                    else{a[j] /= std::sqrt(pi[j]);}
                 }
                 pitot *= (pi[ind] / pisum);
                 this->force_set_orthogonality_centre(m_leaf_indices[i]);

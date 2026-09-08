@@ -73,17 +73,17 @@ namespace linalg
 
                     // m_Asize and m_Bsize size the buffers m_Abuffer and m_Bbuffer point
                     // at - which is what applicative() conjugates into the workspace when an
-                    // operand carries op_c - and only case 2 below leaves the two arguments
-                    // in that order.  Cases 0 and 1 put the rank 2 operand in m_Abuffer and
+                    // term carries op_c - and only case 2 below leaves the two arguments
+                    // in that order.  Cases 0 and 1 put the rank 2 term in m_Abuffer and
                     // the rank 3 one in m_Bbuffer, so they swap the sizes back.  Leaving
                     // them as set here paired each size with the WRONG buffer in those two
                     // cases: an op_c operator was conjugated over the rank 3 tensor's
                     // element count (an out of bounds read, or a partial conjugation when
                     // the tensor is the smaller of the two) and an op_c tensor over the
                     // operator's, silently leaving the tail of the tensor unconjugated.  No
-                    // call site in ttns_lib conjugates either operand of a contract_mode, so
+                    // call site in ttns_lib conjugates either term of a contract_mode, so
                     // this was only ever reachable through the library's own overloads;
-                    // tests/pyttn/linalg/test_degenerate_gemm.py covers all five operand
+                    // tests/pyttn/linalg/test_degenerate_gemm.py covers all five term
                     // forms, both backends and all three modes of the rank 3 tensor.
                     m_Asize = A.size();
                     m_Bsize = B.size();
@@ -93,7 +93,7 @@ namespace linalg
                     {
                         // in this case we have to evaluate R = op(B^T) A (with possible conjugations of B and A)
                         m_batched = false;
-                        // the rank 2 operand is m_Abuffer here, the rank 3 one m_Bbuffer
+                        // the rank 2 term is m_Abuffer here, the rank 3 one m_Bbuffer
                         m_Asize = B.size();
                         m_Bsize = A.size();
                         m_opA = ((Bind == 0) ? (conjB ? backend_type::op_h : backend_type::op_t) : (conjB ? backend_type::op_c : backend_type::op_n));
@@ -117,7 +117,7 @@ namespace linalg
                     {
                         // set up the batch parameters
                         m_batched = true;
-                        // the rank 2 operand is m_Abuffer here, the rank 3 one m_Bbuffer
+                        // the rank 2 term is m_Abuffer here, the rank 3 one m_Bbuffer
                         m_Asize = B.size();
                         m_Bsize = A.size();
                         m_t = A.shape(0);

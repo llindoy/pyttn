@@ -46,7 +46,7 @@ namespace linalg
         //  deliberately not added to any traits<> specialisation.                              //
         //////////////////////////////////////////////////////////////////////////////////////////
 
-        // format policy used whenever both operands have their rank known at compile time and
+        // format policy used whenever both terms have their rank known at compile time and
         // the contraction indices are passed as fixed size arrays.
         template <typename a_type, typename b_type, size_t D>
         class sta_tensordot_expr_format
@@ -80,7 +80,7 @@ namespace linalg
 
             static shape_type initial_shape() { return shape_type{{}}; }
 
-            // a contraction over every index of both operands leaves no free indices at all.
+            // a contraction over every index of both terms leaves no free indices at all.
             // For the static format the result rank is then 0 and the shape array is empty,
             // which is exactly the representation of a scalar, so there is nothing to fix up
             // here.  (No static destination of rank 0 exists, so this case is unreachable
@@ -91,7 +91,7 @@ namespace linalg
             static size_type tensor_rank_b(const b_tensor_type & /*B*/) { return traits<b_tensor_type>::rank; }
         };
 
-        // format policy used whenever either of the operands only has its rank determined at
+        // format policy used whenever either of the terms only has its rank determined at
         // runtime, or whenever the contraction indices are passed as runtime sized containers.
         template <typename a_type, typename b_type>
         class dyn_tensordot_expr_format
@@ -122,7 +122,7 @@ namespace linalg
 
             static shape_type initial_shape() { return shape_type(); }
 
-            // a contraction over every index of both operands leaves no free indices at all.
+            // a contraction over every index of both terms leaves no free indices at all.
             // A dynamic rank tensor whose shape vector is empty stores no elements - the total
             // size of an empty shape is 0 and no buffer is allocated for it - so the single
             // element of a fully contracted product is stored as a rank 1, length 1 tensor
@@ -136,14 +136,14 @@ namespace linalg
         //////////////////////////////////////////////////////////////////////////////////////////
         //  How a tensordot contraction is carried out on the host.                              //
         //                                                                                      //
-        //  materialise_gemm is the general route: whichever operands do not already present     //
+        //  materialise_gemm is the general route: whichever terms do not already present     //
         //  their contracted modes as a block at one end of their index list are copied out      //
         //  under a permutation that makes them do so, and the contraction is then a single      //
         //  GEMM over the composite contracted index.                                            //
         //                                                                                      //
         //  batched_gemm covers the one pattern for which that copy is pure overhead: the        //
-        //  contracted modes of BOTH operands split into a non empty leading block and a non     //
-        //  empty trailing block with the free modes contiguous in between.  Neither operand     //
+        //  contracted modes of BOTH terms split into a non empty leading block and a non     //
+        //  empty trailing block with the free modes contiguous in between.  Neither term     //
         //  is then a (free, k) or (k, free) matrix - so the general route copies both of them   //
         //  - but each one already is a contiguous batch of row major (free x ktrail) matrices,  //
         //  indexed by the leading block.  The contraction is the sum of the batch's individual  //
@@ -157,7 +157,7 @@ namespace linalg
         //  that matters; rank 4 {0, 3} and rank 4 {0, 1, 3} are covered by the same rule.       //
         //                                                                                      //
         //  This is the host route only.  On cuda the contraction is a single cutensorContract   //
-        //  over the operands as they lie, which already handles an arbitrary mode order, so     //
+        //  over the terms as they lie, which already handles an arbitrary mode order, so     //
         //  the strategy is never anything but materialise_gemm there.                           //
         //////////////////////////////////////////////////////////////////////////////////////////
         enum class tensordot_strategy
@@ -170,9 +170,9 @@ namespace linalg
         //  A non owning, runtime shaped window onto a slice of a bound workspace buffer.        //
         //                                                                                      //
         //  When a workspace has been bound to a tensordot expression the permuted copy of an    //
-        //  operand is written into that buffer rather than into a buffer that the expression    //
+        //  term is written into that buffer rather than into a buffer that the expression    //
         //  allocated for itself.  A transposition destination has to report a buffer, a shape   //
-        //  and a stride, and the shape has to be at the rank of the operand - which, for the    //
+        //  and a stride, and the shape has to be at the rank of the term - which, for the    //
         //  dynamic rank format, is only known at runtime, so none of the fixed rank views can   //
         //  serve both formats.  This is the smallest object that satisfies the transposition:   //
         //  it owns nothing, allocates nothing and simply describes a contiguous, row major      //
@@ -256,7 +256,7 @@ namespace linalg
             // the arithmetic type of the contraction.  This is the value type of the single
             // gemm the expression maps onto, and so also the type of the scalar prefactor and
             // of any workspace bound to the expression.  It is never const qualified, even
-            // when the operands themselves are const views.
+            // when the terms themselves are const views.
             using value_type = typename format::value_type;
 
             using result_type = typename format::result_type;
@@ -266,24 +266,24 @@ namespace linalg
             using b_tensor_trans_type = typename format::b_tensor_trans_type;
 
             // the element type as the backend stores it, and the corresponding pointer types.
-            // The two operands are constrained to share a value type, so a single set of
+            // The two terms are constrained to share a value type, so a single set of
             // typedefs covers both of them as well as the workspace.
             using work_value_type = typename device_type<value_type, backend_type>::type;
             using work_pointer = typename std::add_pointer<work_value_type>::type;
             using const_work_pointer = typename std::add_pointer<typename std::add_const<work_value_type>::type>::type;
 
-            // the window type used to materialise an operand into a bound workspace
+            // the window type used to materialise an term into a bound workspace
             using workspace_view_type = tensordot_workspace_view<value_type, backend_type>;
 
-            // the rank 2 views the two operands are handed to the gemm through.  These are
-            // exactly the types the operands' own reinterpret_shape produces, so the
+            // the rank 2 views the two terms are handed to the gemm through.  These are
+            // exactly the types the terms' own reinterpret_shape produces, so the
             // materialised and the elided routes end up in the same gemm instantiation.
             using a_mat_type = decltype(std::declval<const a_tensor_type &>().reinterpret_shape(std::declval<size_type>(), std::declval<size_type>()));
             using b_mat_type = decltype(std::declval<const b_tensor_type &>().reinterpret_shape(std::declval<size_type>(), std::declval<size_type>()));
             using product_type = matrix_matrix_product<a_mat_type, b_mat_type>;
             using product_value_type = typename product_type::value_type;
 
-            // The buffers a permuted operand is written into when no workspace has been bound.
+            // The buffers a permuted term is written into when no workspace has been bound.
             // These are owned by the expression object and are only ever touched on that
             // fallback path - a bound workspace leaves them empty.
             a_tensor_trans_type _trans_a;
@@ -353,7 +353,7 @@ namespace linalg
                     }
                 }
 
-                // a full contraction of both operands leaves no free indices.  How that scalar
+                // a full contraction of both terms leaves no free indices.  How that scalar
                 // result is stored depends on the format - see set_scalar_shape.
                 if (counter == 0)
                 {
@@ -361,7 +361,7 @@ namespace linalg
                 }
 
                 // Everything about how the contraction will be carried out follows from the
-                // operand shapes and the contraction indices alone, so it is settled here
+                // term shapes and the contraction indices alone, so it is settled here
                 // rather than at evaluation.  That is what lets requires_workspace() and
                 // working_size() be answered before the expression has ever been evaluated.
                 CALL_AND_HANDLE(compute_plan(arank, brank), "Failed to construct tensordot_expr object.  Failed to plan the contraction.");
@@ -369,7 +369,7 @@ namespace linalg
 
             // copy with an additional scalar prefactor folded into the expression.  The
             // permuted copy buffers are scratch and are deliberately not carried over; any
-            // bound workspace is, since the copy contracts exactly the same operands in
+            // bound workspace is, since the copy contracts exactly the same terms in
             // exactly the same way and so needs exactly the same amount of scratch.
             tensordot_expr(const tensordot_expr &o, const value_type &factor)
                 : base_type(o.shape()), _A(o._A), _B(o._B), _Ainds(o._Ainds), _Binds(o._Binds), _D(o._D), _conjA(o._conjA), _conjB(o._conjB), m_coeff(o.m_coeff * factor), m_working(o.m_working), m_working_size(o.m_working_size), m_conj_working(o.m_conj_working), m_conj_working_size(o.m_conj_working_size), m_plan(o.m_plan)
@@ -390,7 +390,7 @@ namespace linalg
             //////////////////////////////////////////////////////////////////////////////////////
             //  Record of how this expression carries the contraction out.                       //
             //                                                                                   //
-            //  needs_transpose_a / needs_transpose_b say whether the corresponding operand has  //
+            //  needs_transpose_a / needs_transpose_b say whether the corresponding term has  //
             //  to be materialised as a permuted copy, opA / opB are the GEMM operation flags    //
             //  that the two matrix views are handed to the backend with, and m, n, k are the    //
             //  extents of the single GEMM.  Nothing in the evaluation reads any of this back -  //
@@ -401,7 +401,7 @@ namespace linalg
             //  Every field below is filled in by the constructor and is meaningful straight     //
             //  away.  The two exceptions are evaluated, which stays false until the expression  //
             //  has actually been applied to a destination, and a_buffer / b_buffer, which       //
-            //  record the buffers the last GEMM read its operands out of and are null until     //
+            //  record the buffers the last GEMM read its terms out of and are null until     //
             //  then.                                                                            //
             //////////////////////////////////////////////////////////////////////////////////////
             struct contraction_plan
@@ -415,7 +415,7 @@ namespace linalg
                 size_type n = 0;
                 size_type k = 0;
 
-                // whether each operand enters the gemm transposed, and the extents of the two
+                // whether each term enters the gemm transposed, and the extents of the two
                 // rank 2 views as they are handed to it
                 bool transA = true;
                 bool transB = false;
@@ -424,9 +424,9 @@ namespace linalg
                 size_type brows = 0;
                 size_type bcols = 0;
 
-                // the number of elements each operand stores.  arows*acols == asize and
+                // the number of elements each term stores.  arows*acols == asize and
                 // brows*bcols == bsize always hold - the two views are reinterpretations of
-                // the whole of their operand.
+                // the whole of their term.
                 size_type asize = 0;
                 size_type bsize = 0;
 
@@ -435,11 +435,11 @@ namespace linalg
                 //  batched route needs.                                                 //
                 //                                                                      //
                 //  For materialise_gemm every field below is zero and none of them is   //
-                //  read.  For batched_gemm the two operands are left where they lie -   //
+                //  read.  For batched_gemm the two terms are left where they lie -   //
                 //  needs_transpose_a and needs_transpose_b are both false and the        //
                 //  permutation vectors below stay empty - and each is treated as        //
                 //  `batch` contiguous row major matrices, (m x kbatch) for the left     //
-                //  operand and (n x kbatch) for the right, `stride_a` and `stride_b`    //
+                //  term and (n x kbatch) for the right, `stride_a` and `stride_b`    //
                 //  elements apart.  k == batch * kbatch always holds: the composite     //
                 //  contracted index of the general route splits into the leading block  //
                 //  that indexes the batch and the trailing block that each individual   //
@@ -452,15 +452,15 @@ namespace linalg
                 size_type stride_b = 0;
 
                 // whether the single gemm needs a conjugation workspace, and if so whether it
-                // holds the left or the right operand.  Only exactly one operand flagged op_c
+                // holds the left or the right term.  Only exactly one term flagged op_c
                 // needs one: two of them are handled by conjugating the result instead, and
                 // for a real value type the flag is a no-op that the product drops.
                 bool conj_workspace = false;
                 bool conj_workspace_on_a = false;
 
-                // the permutation each materialised operand is written out under, and the
+                // the permutation each materialised term is written out under, and the
                 // shape and (contiguous, row major) stride it ends up with.  All of them are
-                // empty for an elided operand.  The strides are kept here rather than worked
+                // empty for an elided term.  The strides are kept here rather than worked
                 // out at evaluation so that describing the destination of a transposition
                 // costs no allocation.
                 std::vector<size_type> aperm;
@@ -470,8 +470,8 @@ namespace linalg
                 std::vector<size_type> astride;
                 std::vector<size_type> bstride;
 
-                // the buffers the last evaluation actually read the two operands out of.  For
-                // an elided operand this is the operand's own buffer; for a materialised one
+                // the buffers the last evaluation actually read the two terms out of.  For
+                // an elided term this is the term's own buffer; for a materialised one
                 // it is either the bound workspace or the expression's own transposition
                 // buffer, which is what makes it possible to check that a bound workspace was
                 // really used in place of an allocation.
@@ -483,11 +483,11 @@ namespace linalg
                 //                                                                      //
                 //  These are filled in only for the cuda backend (they stay empty, and  //
                 //  so allocate nothing, on blas) and they describe the contraction over //
-                //  the operands AS THEY LIE: extents and row major strides of the two   //
-                //  operands and of the result, and a mode label per index.  The labels  //
+                //  the terms AS THEY LIE: extents and row major strides of the two   //
+                //  terms and of the result, and a mode label per index.  The labels  //
                 //  are what carry the contraction - a label shared between A and B is a //
                 //  contracted pair, a label that survives into C is a free index - so   //
-                //  no operand has to be permuted first and none of the transposition    //
+                //  no term has to be permuted first and none of the transposition    //
                 //  fields above are consulted on that path.                             //
                 //                                                                      //
                 //  cmodeC lists A's free indices in order followed by B's, which is the //
@@ -517,12 +517,12 @@ namespace linalg
             //  A single bound buffer serves the whole contraction.  It is carved up in this     //
             //  order, and only the blocks that are actually needed are present:                 //
             //                                                                                   //
-            //      [ permuted A : asize ][ permuted B : bsize ][ conjugated operand : csize ]   //
+            //      [ permuted A : asize ][ permuted B : bsize ][ conjugated term : csize ]   //
             //                                                                                   //
-            //  The first block is present only when the left operand has to be materialised,    //
+            //  The first block is present only when the left term has to be materialised,    //
             //  the second only when the right one has, and the third only when the gemm needs   //
             //  a conjugation workspace - in which case csize is asize or bsize according to     //
-            //  which of the two operands carries the op_c flag.                                 //
+            //  which of the two terms carries the op_c flag.                                 //
             //                                                                                   //
             //  A conjugation workspace may instead be bound separately, in which case the       //
             //  third block is taken from it and the main buffer only has to cover the first     //
@@ -533,7 +533,7 @@ namespace linalg
             //  nothing bound behaves exactly as it did before the protocol existed.             //
             //                                                                                   //
             //  ON THE CUDA BACKEND NONE OF THAT APPLIES.  There the contraction is a            //
-            //  single cutensorContract over the operands as they lie (see                       //
+            //  single cutensorContract over the terms as they lie (see                       //
             //  apply_contraction_cutensor below): nothing is permuted, nothing is               //
             //  conjugated into a buffer, and the only scratch anybody needs is whatever         //
             //  cuTENSOR's own plan asks for - usually none.  working_size() therefore           //
@@ -545,7 +545,7 @@ namespace linalg
             //  the normal state of affairs on cuda - is simply not used by it.                  //
             //////////////////////////////////////////////////////////////////////////////////////
 
-            // elements needed for the permuted copies of the operands, on the gemm route
+            // elements needed for the permuted copies of the terms, on the gemm route
             size_type gemm_transposition_working_size() const
             {
                 return (m_plan.needs_transpose_a ? m_plan.asize : 0) + (m_plan.needs_transpose_b ? m_plan.bsize : 0);
@@ -600,7 +600,7 @@ namespace linalg
             //                                                                                    //
             //  working_size() is the requirement of the route the expression normally takes -    //
             //  the cuTENSOR plan's own scratch on cuda, the transposition and conjugation        //
-            //  buffers on blas.  A cuda contraction whose operands happen to be host resident    //
+            //  buffers on blas.  A cuda contraction whose terms happen to be host resident    //
             //  declines the device route (see apply_contraction_cutensor) and falls back to      //
             //  the gemm route, which asks for gemm_working_size() instead, and a buffer sized    //
             //  only for the cuTENSOR plan does not cover it.  On every other backend the two     //
@@ -710,26 +710,26 @@ namespace linalg
             //  Transpose elision.                                                               //
             //                                                                                   //
             //  The contraction is a single GEMM over the composite index k that runs over the   //
-            //  contracted modes of both operands.  The order in which the individual modes are  //
+            //  contracted modes of both terms.  The order in which the individual modes are  //
             //  enumerated inside k is free - it is only a summation order - as long as the two  //
-            //  operands agree on it.  order below is that choice, expressed as a permutation    //
-            //  of the contraction pairs, and it is picked so that as many operands as possible  //
+            //  terms agree on it.  order below is that choice, expressed as a permutation    //
+            //  of the contraction pairs, and it is picked so that as many terms as possible  //
             //  can be handed to the GEMM without being copied first.                            //
             //                                                                                   //
-            //  An operand can be used directly, out of its own buffer, when its contracted      //
+            //  An term can be used directly, out of its own buffer, when its contracted      //
             //  modes already form a contiguous block, in the chosen order, at one end of its    //
             //  index list:                                                                      //
             //    - block at the FRONT: the buffer already is the (k, free) row major matrix,    //
-            //      so the operand enters the GEMM transposed;                                   //
+            //      so the term enters the GEMM transposed;                                   //
             //    - block at the BACK : the buffer already is the (free, k) row major matrix,    //
-            //      so the operand enters the GEMM untransposed.                                 //
+            //      so the term enters the GEMM untransposed.                                 //
             //  Either way the free modes are left in increasing order, which is exactly the     //
             //  numpy result ordering that the constructor assumed when it built the result      //
             //  shape.  Anything else still needs the permuted copy.                             //
             //////////////////////////////////////////////////////////////////////////////////////
 
-            // If the contracted indices of an operand are exactly the block
-            // [offset, offset + D) of that operand's index list, this fills order with the
+            // If the contracted indices of an term are exactly the block
+            // [offset, offset + D) of that term's index list, this fills order with the
             // unique permutation of the contraction pairs that lists them in increasing order
             // and returns true.  Otherwise it returns false and order is left unusable.
             static bool block_order(const inds_type &cinds, size_type D, size_type offset, std::vector<size_type> &order)
@@ -755,7 +755,7 @@ namespace linalg
             }
 
             // whether, when the contraction pairs are enumerated in the given order, the
-            // contracted indices of an operand are the increasing block [offset, offset + D).
+            // contracted indices of an term are the increasing block [offset, offset + D).
             static bool is_block(const inds_type &cinds, const std::vector<size_type> &order, size_type D, size_type offset)
             {
                 for (size_type i = 0; i < D; ++i)
@@ -769,17 +769,17 @@ namespace linalg
             }
 
             //////////////////////////////////////////////////////////////////////////////////////
-            //  The batched gemm pattern, one operand at a time.                                 //
+            //  The batched gemm pattern, one term at a time.                                 //
             //                                                                                   //
             //  Returns the size p of the leading contracted block when the contracted modes of  //
-            //  an operand of rank trank are exactly [0, p) together with [trank - q, trank),    //
+            //  an term of rank trank are exactly [0, p) together with [trank - q, trank),    //
             //  with p >= 1, q = D - p >= 1 and at least one free mode left between them.  That  //
-            //  is precisely the shape for which the operand's own buffer is a contiguous batch  //
+            //  is precisely the shape for which the term's own buffer is a contiguous batch  //
             //  of row major (free x trailing) matrices and no permuted copy is needed.          //
             //                                                                                   //
             //  Returns 0 for anything else, INCLUDING the two cases in which the contracted     //
             //  modes are an end block on their own (p == 0 or p == D): those are exactly the    //
-            //  operands the general route can already use out of their own buffer, so they      //
+            //  terms the general route can already use out of their own buffer, so they      //
             //  belong to it and not here.                                                       //
             //////////////////////////////////////////////////////////////////////////////////////
             static size_type split_block(const inds_type &cinds, size_type D, size_type trank)
@@ -821,11 +821,11 @@ namespace linalg
             }
 
             //////////////////////////////////////////////////////////////////////////////////////
-            //  Whether the two operands' splits describe the SAME batch and the same trailing   //
+            //  Whether the two terms' splits describe the SAME batch and the same trailing   //
             //  summation index.                                                                 //
             //                                                                                   //
-            //  Both operands present their contracted modes as a leading block [0, p) and a     //
-            //  trailing block at the end.  For the batch index of the left operand to be the    //
+            //  Both terms present their contracted modes as a leading block [0, p) and a     //
+            //  trailing block at the end.  For the batch index of the left term to be the    //
             //  batch index of the right one, every contraction pair has to join a leading mode  //
             //  to a leading mode (and a trailing to a trailing), and the two blocks have to     //
             //  enumerate their modes in the same order.  Since the leading modes are exactly    //
@@ -853,7 +853,7 @@ namespace linalg
                     }
                     else
                     {
-                        // equal offsets from the end of each operand
+                        // equal offsets from the end of each term
                         if (arank - acinds[i] != brank - bcinds[i])
                         {
                             return false;
@@ -864,7 +864,7 @@ namespace linalg
             }
 
             // Whether the batched route exists on this backend at all.  It is the host gemm
-            // route specialised to one operand layout, and cuda never takes the gemm route
+            // route specialised to one term layout, and cuda never takes the gemm route
             // except as a host residency fallback - where the general route is the one that
             // has always run - so it is disabled there outright.
             static constexpr bool batched_strategy_available()
@@ -878,15 +878,15 @@ namespace linalg
                 return true;
             }
 
-            // The permutation that brings the contracted indices of an operand to the front of
+            // The permutation that brings the contracted indices of an term to the front of
             // the tensor - enumerated in the given pair order - leaving the uncontracted
             // indices behind them in their original order.  Applying this permutation makes
-            // the operand a (k x free) row major matrix that the GEMM consumes directly, and it
+            // the term a (k x free) row major matrix that the GEMM consumes directly, and it
             // is what makes the uncontracted indices of the result come out in the numpy order
             // that the constructor assumed when it built the result shape.
             //
             // This is deliberately kept separate from the materialisation of the permuted copy:
-            // an operand is only pushed through here when the elision analysis above has
+            // an term is only pushed through here when the elision analysis above has
             // decided that its own buffer cannot be used as it stands.
             static std::vector<size_type> contraction_first_order(const inds_type &cinds, const std::vector<size_type> &order, size_type D, size_type trank)
             {
@@ -909,7 +909,7 @@ namespace linalg
             //////////////////////////////////////////////////////////////////////////////////////
             //  Planning of the contraction.                                                     //
             //                                                                                   //
-            //  This depends on nothing but the shapes of the two operands and the contraction    //
+            //  This depends on nothing but the shapes of the two terms and the contraction    //
             //  indices, all of which the constructor already has, so it is done once there.      //
             //  The evaluation then only has to materialise whatever the plan says has to be      //
             //  materialised and issue the GEMM.                                                  //
@@ -917,9 +917,9 @@ namespace linalg
             void compute_plan(size_type arank, size_type brank)
             {
                 // the extent of the contracted block, and with it the two free extents.  The
-                // agreement of the two operands on the contracted extents is a property of the
+                // agreement of the two terms on the contracted extents is a property of the
                 // shapes rather than of the plan and is checked at evaluation, where it always
-                // was; k is well defined from the left operand alone.
+                // was; k is well defined from the left term alone.
                 size_type k = 1;
                 for (size_type i = 0; i < _D; ++i)
                 {
@@ -942,9 +942,9 @@ namespace linalg
                     order[i] = i;
                 }
 
-                // the orders, if any, that would let each operand be used out of its own
-                // buffer.  At most one such order exists per operand: the front and the back
-                // blocks only coincide when the operand is contracted over every one of its
+                // the orders, if any, that would let each term be used out of its own
+                // buffer.  At most one such order exists per term: the front and the back
+                // blocks only coincide when the term is contracted over every one of its
                 // indices, and then they are the same order anyway.
                 std::vector<size_type> aorder, border;
                 const bool a_elidable = block_order(_Ainds, _D, 0, aorder) || block_order(_Ainds, _D, arank - _D, aorder);
@@ -952,7 +952,7 @@ namespace linalg
 
                 if (a_elidable && b_elidable)
                 {
-                    // both operands could be used directly, but only if they agree on the
+                    // both terms could be used directly, but only if they agree on the
                     // enumeration order.  When they disagree only one of the two copies can be
                     // skipped, so skip the larger one.
                     order = (aorder == border || m >= n) ? aorder : border;
@@ -966,8 +966,8 @@ namespace linalg
                     order = border;
                 }
 
-                // step 2 - the layout of each operand under that order.  A materialised
-                // operand always ends up with its contracted block at the front, so it shares
+                // step 2 - the layout of each term under that order.  A materialised
+                // term always ends up with its contracted block at the front, so it shares
                 // the front layout.
                 const bool a_front = is_block(_Ainds, order, _D, 0);
                 const bool a_back = !a_front && is_block(_Ainds, order, _D, arank - _D);
@@ -985,15 +985,15 @@ namespace linalg
                 m_plan.brows = m_plan.transB ? n : k;
                 m_plan.bcols = m_plan.transB ? k : n;
 
-                // step 2b - the batched route.  When BOTH operands split into a leading and a
+                // step 2b - the batched route.  When BOTH terms split into a leading and a
                 // trailing contracted block around a contiguous run of free modes, and the two
-                // splits describe the same batch, neither operand has to be copied: each one
+                // splits describe the same batch, neither term has to be copied: each one
                 // already is a contiguous batch of row major matrices and the contraction is
                 // the sum of their individual products.  See tensordot_strategy above.
                 //
                 // Nothing that the general route can already elide reaches this - split_block
                 // rejects an end block outright - so this only ever replaces a route that would
-                // have materialised BOTH operands.
+                // have materialised BOTH terms.
                 m_plan.strategy = tensordot_strategy::materialise_gemm;
                 m_plan.batch = 0;
                 m_plan.kbatch = 0;
@@ -1020,7 +1020,7 @@ namespace linalg
                             m_plan.batch = nbatch;
                             m_plan.kbatch = k / nbatch;
 
-                            // neither operand is copied, and each enters its gemm as a
+                            // neither term is copied, and each enters its gemm as a
                             // (free x kbatch) row major matrix: the left one untransposed and
                             // the right one transposed, which is the (m, kbatch) x (kbatch, n)
                             // product the destination wants.
@@ -1040,11 +1040,11 @@ namespace linalg
 
                 // step 3 - the operation flags.  The backends carry four of them rather than
                 // the three of a plain BLAS gemm: op_n, op_t, op_h (conjugate transpose) and
-                // op_c (conjugate, no transposition).  A conjugated operand that the GEMM
+                // op_c (conjugate, no transposition).  A conjugated term that the GEMM
                 // already transposes is therefore free - it becomes op_h.  A conjugated
-                // operand that the GEMM does not transpose becomes op_c, which
-                // matrix_matrix_product implements by conjugating that operand into a bound
-                // workspace first (one extra pass over it), or, when both operands are op_c at
+                // term that the GEMM does not transpose becomes op_c, which
+                // matrix_matrix_product implements by conjugating that term into a bound
+                // workspace first (one extra pass over it), or, when both terms are op_c at
                 // once, by conjugating the result of the unconjugated product instead, which
                 // needs no workspace at all.  A conjugation is never dropped and never
                 // silently forces a materialisation.
@@ -1057,8 +1057,8 @@ namespace linalg
                 m_plan.conj_workspace_on_a = a_needs_workspace;
 
                 // step 4 - the permutations, and the shapes they produce, for whichever
-                // operands cannot be used out of their own buffer.  Note that the operands
-                // need not be dynamic rank tensors themselves - a static rank operand
+                // terms cannot be used out of their own buffer.  Note that the terms
+                // need not be dynamic rank tensors themselves - a static rank term
                 // transposes just as well, the transpose expression is generic in the rank of
                 // its argument.
                 m_plan.aperm.clear();
@@ -1069,7 +1069,7 @@ namespace linalg
                 m_plan.bstride.clear();
                 if (m_plan.needs_transpose_a)
                 {
-                    CALL_AND_HANDLE(m_plan.aperm = contraction_first_order(_Ainds, order, _D, arank), "Failed to compute tensordot.  Failed to construct the permutation of the left operand.");
+                    CALL_AND_HANDLE(m_plan.aperm = contraction_first_order(_Ainds, order, _D, arank), "Failed to compute tensordot.  Failed to construct the permutation of the left term.");
                     m_plan.ashape.resize(arank);
                     for (size_type i = 0; i < arank; ++i)
                     {
@@ -1079,7 +1079,7 @@ namespace linalg
                 }
                 if (m_plan.needs_transpose_b)
                 {
-                    CALL_AND_HANDLE(m_plan.bperm = contraction_first_order(_Binds, order, _D, brank), "Failed to compute tensordot.  Failed to construct the permutation of the right operand.");
+                    CALL_AND_HANDLE(m_plan.bperm = contraction_first_order(_Binds, order, _D, brank), "Failed to compute tensordot.  Failed to construct the permutation of the right term.");
                     m_plan.bshape.resize(brank);
                     for (size_type i = 0; i < brank; ++i)
                     {
@@ -1125,7 +1125,7 @@ namespace linalg
             //      result order the constructor already built m_shape under, so no permutation   //
             //      of the result is needed either.                                               //
             //                                                                                   //
-            //  Because the labels carry the whole contraction, both operands are described       //
+            //  Because the labels carry the whole contraction, both terms are described       //
             //  exactly as they lie in memory - their own extents, contiguous row major strides   //
             //  - and no permutation buffer exists on this route.                                 //
             //////////////////////////////////////////////////////////////////////////////////////
@@ -1225,8 +1225,8 @@ namespace linalg
             //
             // Degenerate cases fall out of the same code.  D == 0 (an outer product) gives
             // k == 1 and an empty contracted block that is trivially at the front of both
-            // operands, so the GEMM is an uncopied rank 1 update of shape (m, n).  A full
-            // contraction of both operands gives m == n == 1 and a (k x 1)^T (k x 1) product
+            // terms, so the GEMM is an uncopied rank 1 update of shape (m, n).  A full
+            // contraction of both terms gives m == n == 1 and a (k x 1)^T (k x 1) product
             // into the length 1 result that dyn_tensordot_expr_format::set_scalar_shape asked
             // for.
             template <typename array_type>
@@ -1253,7 +1253,7 @@ namespace linalg
 
 #ifdef PYTTN_BUILD_CUDA
                 // The cuda route.  It declines - and says so, rather than throwing - when
-                // the operands are currently host resident, in which case the contraction
+                // the terms are currently host resident, in which case the contraction
                 // falls through to the gemm route below and is dispatched to the host
                 // exactly as it was before, so the heterogeneous residency behaviour of a
                 // tensordot is unchanged.
@@ -1276,9 +1276,9 @@ namespace linalg
             //                                                                                   //
             //      res = coeff*coeff_scale * op(A) op(B) + beta * res                            //
             //                                                                                   //
-            //  is a single cuTENSOR contraction over the operands as they lie.  The contraction  //
+            //  is a single cuTENSOR contraction over the terms as they lie.  The contraction  //
             //  itself is carried by the mode labels (see compute_cutensor_description), the      //
-            //  conjugation of either operand by cuTENSOR's own elementwise operand operator -    //
+            //  conjugation of either term by cuTENSOR's own elementwise term operator -    //
             //  so no conjugation workspace exists here - and the accumulation by cuTENSOR's own  //
             //  beta, so res += / res -= is the SAME single call rather than a contraction into   //
             //  a temporary followed by an addition.  The subtraction convention is the one the   //
@@ -1288,13 +1288,13 @@ namespace linalg
             //  workspace when one is bound and large enough, and otherwise allocated - and       //
             //  released - by the backend.                                                        //
             //                                                                                   //
-            //  @return false when the operands are host resident and the caller must use the    //
+            //  @return false when the terms are host resident and the caller must use the    //
             //      gemm route instead; true when the contraction has been issued.               //
             //////////////////////////////////////////////////////////////////////////////////////
             template <typename array_type>
             bool apply_contraction_cutensor(array_type &res, value_type beta, value_type coeff_scale)
             {
-                // A degenerate operand (an extent of zero anywhere) has no cuTENSOR
+                // A degenerate term (an extent of zero anywhere) has no cuTENSOR
                 // description worth building - it contracts to nothing - so it is left to
                 // the gemm route, which already handles it as a zero sized gemm.
                 if (m_plan.asize == 0 || m_plan.bsize == 0)
@@ -1328,7 +1328,7 @@ namespace linalg
             }
 
             // The plan's workspace requirement, in elements of value_type, memoised on
-            // first query.  It depends on the shapes and on the operands' alignment, all
+            // first query.  It depends on the shapes and on the terms' alignment, all
             // of which are fixed at construction; the destination's alignment is not known
             // until evaluation, so this asks for the 256 byte alignment of a base
             // allocation, which is what a whole-tensor destination has.
@@ -1379,8 +1379,8 @@ namespace linalg
             //  floating point result - is that one.                                              //
             //                                                                                   //
             //  Conjugation is carried by the operation flags wherever a flag can carry it.  The  //
-            //  right operand is transposed into the gemm, so a conjugated right operand is       //
-            //  op_h and costs nothing.  The left operand is not, so a conjugated left operand is //
+            //  right term is transposed into the gemm, so a conjugated right term is       //
+            //  op_h and costs nothing.  The left term is not, so a conjugated left term is //
             //  op_c, which the backends do not implement directly: it is conjugated into a       //
             //  workspace of its own size first, which is what gemm_conjugation_working_size()    //
             //  reports and what the workspace protocol above hands out.  A real value type       //
@@ -1397,7 +1397,7 @@ namespace linalg
                 const_work_pointer aptr = _A.buffer();
                 const_work_pointer bptr = _B.buffer();
 
-                // op_c on the left operand: conjugate it into a workspace and hand the gemm the
+                // op_c on the left term: conjugate it into a workspace and hand the gemm the
                 // conjugated copy untransposed.  A separately bound conjugate workspace wins,
                 // then the main workspace (whose transposition block is empty on this route, so
                 // the conjugation block starts at its front), and failing both the expression
@@ -1422,7 +1422,7 @@ namespace linalg
                             CALL_AND_HANDLE(conj_owned.resize(csize), "Failed to compute tensordot.  Failed to allocate the conjugation workspace.");
                             cbuff = conj_owned.buffer();
                         }
-                        CALL_AND_HANDLE(backend_algebra<backend_type>::complex_conjugate(csize, aptr, cbuff), "Failed to compute tensordot.  Failed to conjugate the left operand.");
+                        CALL_AND_HANDLE(backend_algebra<backend_type>::complex_conjugate(csize, aptr, cbuff), "Failed to compute tensordot.  Failed to conjugate the left term.");
                         aptr = static_cast<const_work_pointer>(cbuff);
                     }
                     opA = backend_type::op_n;
@@ -1432,9 +1432,9 @@ namespace linalg
                 m_plan.a_buffer = static_cast<const void *>(aptr);
                 m_plan.b_buffer = static_cast<const void *>(bptr);
 
-                // The backends express this as a column major product, so the two operands go in
-                // the other way round: the (n x kbatch) right operand transposed against the
-                // (m x kbatch) left operand, into the (m, n) row major destination whose leading
+                // The backends express this as a column major product, so the two terms go in
+                // the other way round: the (n x kbatch) right term transposed against the
+                // (m x kbatch) left term, into the (m, n) row major destination whose leading
                 // dimension is therefore n.  This is exactly the call the rank 3 rank 3
                 // contraction makes.
                 const work_value_type alpha_dev = to_device_scalar(coeff);
@@ -1487,7 +1487,7 @@ namespace linalg
                 const size_type off_b = copy_a ? m_plan.asize : 0;
                 const size_type off_conj = gemm_transposition_working_size();
 
-                // step 1 - materialise only the operands whose own buffer cannot be used.
+                // step 1 - materialise only the terms whose own buffer cannot be used.
                 // With a workspace bound this writes into a window of it and allocates
                 // nothing; without one it falls back to a buffer of the expression's own.
                 const_work_pointer aptr = nullptr;
@@ -1498,12 +1498,12 @@ namespace linalg
                     if (working != nullptr)
                     {
                         workspace_view_type win(working, m_plan.ashape, m_plan.astride, m_plan.asize);
-                        CALL_AND_HANDLE(tensor_transpose_expression<a_tensor_type>(_A, m_plan.aperm).applicative(win), "Failed to compute tensordot.  Failed to permute the left operand.");
+                        CALL_AND_HANDLE(tensor_transpose_expression<a_tensor_type>(_A, m_plan.aperm).applicative(win), "Failed to compute tensordot.  Failed to permute the left term.");
                         aptr = win.buffer();
                     }
                     else
                     {
-                        CALL_AND_HANDLE(_trans_a = tensor_transpose_expression<a_tensor_type>(_A, m_plan.aperm), "Failed to compute tensordot.  Failed to permute the left operand.");
+                        CALL_AND_HANDLE(_trans_a = tensor_transpose_expression<a_tensor_type>(_A, m_plan.aperm), "Failed to compute tensordot.  Failed to permute the left term.");
                         aptr = _trans_a.buffer();
                     }
                 }
@@ -1517,12 +1517,12 @@ namespace linalg
                     if (working != nullptr)
                     {
                         workspace_view_type win(working + off_b, m_plan.bshape, m_plan.bstride, m_plan.bsize);
-                        CALL_AND_HANDLE(tensor_transpose_expression<b_tensor_type>(_B, m_plan.bperm).applicative(win), "Failed to compute tensordot.  Failed to permute the right operand.");
+                        CALL_AND_HANDLE(tensor_transpose_expression<b_tensor_type>(_B, m_plan.bperm).applicative(win), "Failed to compute tensordot.  Failed to permute the right term.");
                         bptr = win.buffer();
                     }
                     else
                     {
-                        CALL_AND_HANDLE(_trans_b = tensor_transpose_expression<b_tensor_type>(_B, m_plan.bperm), "Failed to compute tensordot.  Failed to permute the right operand.");
+                        CALL_AND_HANDLE(_trans_b = tensor_transpose_expression<b_tensor_type>(_B, m_plan.bperm), "Failed to compute tensordot.  Failed to permute the right term.");
                         bptr = _trans_b.buffer();
                     }
                 }
@@ -1531,7 +1531,7 @@ namespace linalg
                     bptr = _B.buffer();
                 }
 
-                // step 2 - the rank 2 views handed to the GEMM.  Both operands are
+                // step 2 - the rank 2 views handed to the GEMM.  Both terms are
                 // reinterpretations of the whole of a buffer of their own value type, so the
                 // materialised and the elided routes produce the same view type.
                 a_mat_type amat(m_plan.asize, true, aptr, arows, acols);
@@ -1615,9 +1615,9 @@ namespace linalg
         }; // tensordot
 
         //////////////////////////////////////////////////////////////////////////////////////////
-        //  Selection of the format policy to use for a given pair of operands and a given pair  //
+        //  Selection of the format policy to use for a given pair of terms and a given pair  //
         //  of contraction index containers.  The static format is only used when the indices    //
-        //  are passed as fixed size arrays and both operands have a compile time rank.          //
+        //  are passed as fixed size arrays and both terms have a compile time rank.          //
         //                                                                                       //
         //  A tensordot_expr built on the dynamic format can only be assigned to a dynamic rank  //
         //  destination.  The traits below give such an expression a static rank of 0, and the   //

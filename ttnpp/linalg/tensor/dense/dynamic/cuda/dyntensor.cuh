@@ -66,15 +66,12 @@ namespace linalg
             return *this;
         }
 
-        void from_host() const{this->_from_host(this->m_buffer, this->m_totsize);}
+        void from_host() const{this->pull_from_device(this->m_buffer, this->m_totsize);}
 
         // accessors which access the tensor as a 1d array
         inline const_reference operator()(size_type index) const
         {
-            if (!this->m_copied_from_host)
-            {
-                this->from_host();
-            }
+            if (!this->m_copied_from_host){this->from_host();}
             return this->m_host_buffer[index];
         }
 

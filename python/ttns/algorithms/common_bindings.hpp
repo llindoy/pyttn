@@ -216,14 +216,14 @@ namespace python_bindings
                 {
                     const auto s = o.residency_stats();
                     std::map<std::string, std::uint64_t> r;
-                    r["bytes_h2d"] = s.bytes_h2d;
-                    r["bytes_d2h"] = s.bytes_d2h;
+                    r["bytes_host_to_device"] = s.bytes_host_to_device;
+                    r["bytes_device_to_host"] = s.bytes_device_to_host;
                     r["n_syncs"] = s.n_syncs;
                     r["scratch_crossings"] = s.scratch_crossings;
                     r["scoped_fast"] = s.scoped_fast;
                     r["host_fast"] = s.host_fast;
                     return r; },
-                "The residency registry's cumulative host <-> device transfer counters (process wide, not per object), as a dict with the keys \"bytes_h2d\", \"bytes_d2h\", \"n_syncs\", \"scratch_crossings\", \"scoped_fast\" and \"host_fast\".");
+                "The residency registry's cumulative host <-> device transfer counters (process wide, not per object), as a dict with the keys \"bytes_host_to_device\", \"bytes_device_to_host\", \"n_syncs\", \"scratch_crossings\", \"scoped_fast\" and \"host_fast\".");
 
             cls.def(
                 "reset_residency_stats", [](Alg &o)

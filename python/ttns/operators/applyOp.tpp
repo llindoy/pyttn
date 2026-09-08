@@ -91,7 +91,7 @@ void init_apply_op(py::module &m, const std::string &label)
     BIND_RW_PROPERTY(app, app_type, size_t, nsweeps, "Number of sweeps used by eval_mode.als.");
     BIND_RW_PROPERTY(app, app_type, eval_mode, als_guess, "How the eval_mode.als trial is initialised.");
     BIND_RW_PROPERTY(app, app_type, bool, full_contraction, "Whether to merge every term in one pass rather than pairwise.");
-    BIND_RW_PROPERTY(app, app_type, size_t, nthreads, "Threads used by the evaluation.");
+    BIND_RW_PROPERTY(app, app_type, size_t, nthreads, "threads used by the evaluation.");
 }
 
 template <typename real_type, typename backend>

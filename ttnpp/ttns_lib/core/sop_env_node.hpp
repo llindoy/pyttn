@@ -50,20 +50,6 @@ namespace ttns
             {
                 CALL_AND_HANDLE(resize(h.nterms()), "Failed to resize matrix element container.");
             }
-            /*
-             * The initial reserve follows the node's allocation policy.
-             *
-             * hrank_reserve() is the node's max_hrank when it is fully allocated -
-             * so this reserves maxhrank(true) squared, bit-identically to what it
-             * has always done - and the node's CURRENTLY occupied rank when it is
-             * lazily allocated, which is the whole point: an adaptive run starting
-             * at chi = 4 in a chi = 256 capacity tree should not pay 256 squared
-             * per environment block from its first step.
-             *
-             * The ceiling is the logical maximum either way, so the geometric
-             * growth in observable_node_data::resize_matrices never overshoots what
-             * a fully allocated node would have reserved up front.
-             */
             const size_type reserve = a().hrank_reserve() * a().hrank_reserve();
             const size_type ceiling = a.maxhrank(true) * a.maxhrank(true);
             CALL_AND_HANDLE(set_reserve_ceiling(ceiling), "Failed to set the reserve ceiling of the mel tensors.");
@@ -105,9 +91,7 @@ namespace ttns
             CALL_AND_RETHROW(m_mf.reallocate_matrices(capacity));
         }
 
-        // The largest matrix either block will ever be asked to hold - the ceiling
-        // the geometric growth in resize_matrices clamps to.  See
-        // observable_node_data::m_reserve_ceiling.
+        // The largest matrix either spf or mf will need to hold
         void set_reserve_ceiling(size_type c)
         {
             CALL_AND_RETHROW(m_spf.set_reserve_ceiling(c));
@@ -122,10 +106,7 @@ namespace ttns
                 linalg::matrix<T, linalg::blas_backend> ch(id.size(0), id.size(1));
                 for (size_type i = 0; i < id.size(0); ++i)
                 {
-                    for (size_type j = 0; j < id.size(1); ++j)
-                    {
-                        ch(i, j) = (i == j ? T(1.0) : T(0.0));
-                    }
+                    for (size_type j = 0; j < id.size(1); ++j){ch(i, j) = (i == j ? T(1.0) : T(0.0));}
                 }
                 id = ch;
             }
@@ -154,18 +135,6 @@ namespace ttns
 
         size_type size() const { return m_spf.size(); }
 
-        /*
-         * The two operator sections' index ranges within the CONCATENATED term
-         * index space this block is indexed by: [0, dense_width) names the dense
-         * section's outputs and [dense_width, nterms) the sparse terms.
-         *
-         * The split is a property of the OPERATOR node, not of this one - this
-         * class stores one spf/mf matrix per concatenated index and keeps no
-         * width of its own (deliberately: a cached copy would be one more thing
-         * to keep in step across load, resize and multiset payload sharing) - so
-         * the operator node data is passed in.  sttn_node_data carries the same
-         * two accessors without an argument.
-         */
         template <typename cinftype>
         static std::array<size_type, 2> dense_range(const cinftype &h) { return {{size_type(0), size_type(h.dense_width())}}; }
 

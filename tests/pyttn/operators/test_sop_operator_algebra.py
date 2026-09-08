@@ -132,7 +132,7 @@ def _densify(op, basis):
             [(0.7, [("sx", 0)])],
             [(0.5, [("sx", 0), ("sx", 1)])],
         ),
-        # both operands carry two distinct non-identity operators per site:
+        # both terms carry two distinct non-identity operators per site:
         # three site operators per mode against only two bond terms.
         (
             "two operators per site",
@@ -143,7 +143,7 @@ def _densify(op, basis):
         ),
     ],
 )
-def test_combine_matches_sum_of_densified_operands(label, N, topo, sopA_terms, sopB_terms):
+def test_combine_matches_sum_of_densified_terms(label, N, topo, sopA_terms, sopB_terms):
     def build(terms):
         s = SOP(N)
         for coeff, ops in terms:

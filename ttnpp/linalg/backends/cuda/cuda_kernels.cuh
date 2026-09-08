@@ -57,17 +57,8 @@ namespace linalg
             T local = 0;
             for(size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x*gridDim.x)
             {
-                // A[i*incx], matching eblas_kernels::trace - the caller passes the
-                // stride BETWEEN diagonal elements, not the row length
                 local += A[i*incx];
             }
-
-            // extern __shared__ arrays share one symbol across every instantiation of
-            // every kernel in this translation unit regardless of element type, so a
-            // dynamic-shared-memory array must always be declared with the same
-            // (byte) type here and reinterpret_cast to whatever T this instantiation
-            // actually needs - otherwise mixing e.g. T=complex<float> and
-            // T=complex<double> kernels in one build is a hard compile error.
             extern __shared__ unsigned char sdata_raw[];
             T *sdata = reinterpret_cast<T *>(sdata_raw);
             int tid = threadIdx.x;
@@ -82,8 +73,6 @@ namespace linalg
 
             if(tid == 0)
             {
-                // atomic_add_helper rather than atomicAdd: there is no atomicAdd for
-                // cuda::std::complex, and the helper does the two component adds
                 atomic_add_helper(out, sdata[0]);
             }
         }
@@ -110,39 +99,12 @@ namespace linalg
 
             if(w < W && h < iadd && d < D)
             {
-                // The padding buffer is candidate-major: row h holds one padding
-                // vector of length D*W, so the source index is (h*D + d)*W + w --
-                // matching the blas reference pad[(j*n1 + i)*n3 + k].  The previous
-                // (d*H + h)*W + w read scrambled slices of the candidate matrix
-                // (and used the old bond dimension H as a stride into a buffer
-                // whose layout does not involve H at all), silently appending
-                // garbage vectors on the cuda backend.
                 dst[ (d*Hout + (h + H))*W+w] = src[ (h*D + d)*W + w];
             }
         }
 
-        // ---------------------------------------------------------------------------------
-        // Kernel metadata parameter structs.
-        //
-        // The index metadata these kernels need (dims/strides/offsets) is a handful of
-        // arrays of at most MAX_D words, rebuilt on the host for every single call.  Passing
-        // it through device pointers forced each launch site to cudaMalloc + a *blocking*
-        // cudaMemcpy + cudaFree per array - profiling a half-second circuit run measured
-        // ~10k cudaMalloc/cudaFree pairs and ~11k H2D copies averaging 44 bytes, roughly a
-        // third of the wall time, and every blocking copy is an implicit stream sync that
-        // also blocks any attempt at stream parallelism.
-        //
-        // Instead the metadata is bundled into a POD struct passed to the kernel BY VALUE,
-        // which the driver places in the kernel's constant parameter space.  That space is
-        // 4 kB; the largest struct below is 1032 bytes (four MAX_D=32 size_t arrays plus the
-        // rank) giving ~1056 bytes of total parameters for copy_tensor_subblock_nd, so a
-        // single MAX_D = 32 instantiation covers the whole supported rank range with no need
-        // for a narrower fast path.  The device-side index algebra is unchanged: `dims[d]`
-        // simply became `meta.dims[d]`.
-        // ---------------------------------------------------------------------------------
-
         // Metadata for copy_tensor_subblock_nd: the source strides/dims, the destination
-        // strides, and the per-axis destination offset ("skip"), all length D, plus the rank.
+        // strides, and the destination offset ("skip"), all length D, plus the rank.
         template <size_t MAX_D = 32>
         struct subblock_meta
         {
@@ -169,10 +131,6 @@ namespace linalg
             size_t tmp = idx;
             for(size_t id = 0; id < D; ++id)
             {
-                // peel off axes fastest-varying first (row-major unravelling, matching
-                // set_tensor_block's stride convention where the last axis has stride 1):
-                // id=0 -> d=D-1, id=D-1 -> d=0.  The previous "id-(D+1)" formula underflowed
-                // (size_t is unsigned and id < D+1), reading/writing far out of bounds.
                 size_t d = D-1-id;
                 coord[d] = tmp % meta.src_dims[d];
                 tmp /= meta.src_dims[d];
@@ -190,29 +148,13 @@ namespace linalg
             dst[dst_off] = src[src_off];
         }
 
-        // CUDA's native atomicAdd has no overload for cuda::std::complex<T> - decompose into two
-        // real atomicAdd calls against the real/imaginary parts, relying on the same
-        // guaranteed-contiguous two-scalars layout std::complex itself guarantees.  Real T
-        // (the non-complex overload) just forwards straight to the native atomicAdd.
-
-        // Exact zero test, mirroring the host-side `wv == T(0)` skips in
-        // sop_ttn_contraction.hpp - cuda::std::complex has no operator== against a scalar
-        // literal usable in device code here, so test the components.
         template <typename T>
-        __device__ inline bool is_zero_helper(const T& val)
-        {
-            return val == T(0);
-        }
+        __device__ inline bool is_zero_helper(const T& val){return val == T(0);}
 
         template <typename T>
-        __device__ inline bool is_zero_helper(const cuda::std::complex<T>& val)
-        {
-            return val.real() == T(0) && val.imag() == T(0);
-        }
+        __device__ inline bool is_zero_helper(const cuda::std::complex<T>& val){return val.real() == T(0) && val.imag() == T(0);}
 
-        // Metadata for scatter_accumulate_block.  dest_stride carries N+1 entries (the trailing
-        // one is the stride of Ai's column index), hence the MAX_D+1 array bound.  Passed by
-        // value for the reasons documented on subblock_meta above; 528 bytes at MAX_D = 32.
+        // Metadata for scatter_accumulate_block
         template <size_t MAX_D = 32>
         struct scatter_block_meta
         {
@@ -223,19 +165,9 @@ namespace linalg
             size_t N;
         };
 
-        // GPU port of sop_ttn_contraction.hpp's add_block: scatter-accumulates lcoeff*Ai(ad,ah) into
-        // dest[coeff_index + matrix_index] for every (ad, ah) in Ai (shape Ai_rows x Ai_cols), where
-        // matrix_index is computed from Ai's row index `ad` unravelled into Aind[0..N-1] (odometer
-        // over Adims[0..N-1], same row-major/last-axis-fastest convention as copy_tensor_subblock_nd
-        // above - reused verbatim) plus Aind[N]=ah, dotted against dest_stride.  Different calls (one
-        // per (ind,ri) sparse operator term, from the host-side loop in sop_ttn_contraction_branch)
-        // can legitimately target the same dest index, so this must accumulate atomically, not just
-        // scatter-place - see sop_ttn_contraction.hpp's own comment on why add_block's `+=` is a real
-        // accumulation.
+        // GPU port of sop_ttn_contraction.hpp's add_block
         template <typename T, size_t MAX_D = 32>
-        __global__ void scatter_accumulate_block(const T* __restrict__ Ai, size_t Ai_rows, size_t Ai_cols,
-            scatter_block_meta<MAX_D> meta,
-            T lcoeff, size_t coeff_index, T* __restrict__ dest)
+        __global__ void scatter_accumulate_block(const T* __restrict__ Ai, size_t Ai_rows, size_t Ai_cols, scatter_block_meta<MAX_D> meta, T lcoeff, size_t coeff_index, T* __restrict__ dest)
         {
             size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
             size_t nelem = Ai_rows * Ai_cols;
@@ -256,16 +188,12 @@ namespace linalg
             }
 
             size_t matrix_index = ah * meta.dest_stride[N];
-            for (size_t d = 0; d < N; ++d)
-            {
-                matrix_index += coord[d] * meta.dest_stride[d];
-            }
+            for (size_t d = 0; d < N; ++d){matrix_index += coord[d] * meta.dest_stride[d];}
 
             atomic_add_helper(dest + (coeff_index + matrix_index), lcoeff * Ai[ad * Ai_cols + ah]);
         }
 
-        // Metadata for scatter_accumulate_dense_block: scatter_block_meta plus the dense
-        // section's own child dimensions.  784 bytes at MAX_D = 32, passed by value.
+        // Metadata for scatter_accumulate_dense_block.
         template <size_t MAX_D = 32>
         struct scatter_dense_block_meta
         {
@@ -277,19 +205,9 @@ namespace linalg
             size_t N;
         };
 
-        // GPU port of sop_ttn_contraction.hpp's add_dense_block.  Where scatter_accumulate_block
-        // above places one sparse term, this places a node's whole dense section in a single
-        // launch: the destination index for (flat, o, ad, ah) is
-        //     base0 + cbase(flat) + adoff(ad) + o*Ai_cols + ah
-        // with cbase unravelling `flat` over the dense child dims and adoff unravelling `ad` over
-        // Adims, both last-axis-fastest exactly as scatter_accumulate_block does, and the value
-        // added is rcoeff * w[flat*dw + o] * Ai(ad, ah).  Distinct (flat, o) pairs can land on the
-        // same destination, so this accumulates atomically for the same reason add_block does.
+        //GPU port of scatter_accumulate_dense_block
         template <typename T, size_t MAX_D = 32>
-        __global__ void scatter_accumulate_dense_block(const T* __restrict__ Ai, size_t Ai_rows, size_t Ai_cols,
-            const T* __restrict__ w, size_t nrows, size_t dw,
-            scatter_dense_block_meta<MAX_D> meta,
-            T rcoeff, size_t base0, T* __restrict__ dest)
+        __global__ void scatter_accumulate_dense_block(const T* __restrict__ Ai, size_t Ai_rows, size_t Ai_cols, const T* __restrict__ w, size_t nrows, size_t dw, scatter_dense_block_meta<MAX_D> meta, T rcoeff, size_t base0, T* __restrict__ dest)
         {
             size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
             size_t nelem = nrows * dw * Ai_rows * Ai_cols;
@@ -334,10 +252,7 @@ namespace linalg
         __global__ void compare(const T *a, const T* b, const size_t n, bool *out)
         {
             unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
-            if(tidx < n)
-            {
-                out[tidx] = (a[tidx] == b[tidx]);
-            }
+            if(tidx < n){out[tidx] = (a[tidx] == b[tidx]);}
         }
 
         template <typename T>
@@ -347,10 +262,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] += in[tidx];
-            }
+            for (; tidx < n; tidx += stride){out[tidx] += in[tidx];}
         }
 
         template <typename T>
@@ -360,10 +272,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] -= in[tidx];
-            }
+            for (; tidx < n; tidx += stride){out[tidx] -= in[tidx];}
         }
     
         template <typename T>
@@ -373,10 +282,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] = cuda::std::complex<T>(in[tidx], 0.0);
-            }
+            for (; tidx < n; tidx += stride){out[tidx] = cuda::std::complex<T>(in[tidx], 0.0);}
         }
 
         template <typename T>
@@ -386,10 +292,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] += cuda::std::complex<T>(in[tidx], 0.0);
-            }
+            for (; tidx < n; tidx += stride){out[tidx] += cuda::std::complex<T>(in[tidx], 0.0);}
         }
 
         template <typename T>
@@ -399,10 +302,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] -= cuda::std::complex<T>(in[tidx], 0.0);
-            }
+            for (; tidx < n; tidx += stride){out[tidx] -= cuda::std::complex<T>(in[tidx], 0.0);}
         }
 
         template <typename T>
@@ -419,22 +319,13 @@ namespace linalg
                 {
                     for (tidy = threadIdx.y + blockDim.y * blockIdx.y; tidy < n2; tidy += stridey)
                     {
-                        if (tidy < n1)
-                        {
-                            dest[tidx * n2 + tidy] = src[tidx * n1 + tidy];
-                        }
-                        else
-                        {
-                            dest[tidx * n2 + tidy] = T(0);
-                        }
+                        if (tidy < n1){dest[tidx * n2 + tidy] = src[tidx * n1 + tidy];}
+                        else{dest[tidx * n2 + tidy] = T(0);}
                     }
                 }
                 else
                 {
-                    for (tidy = threadIdx.y + blockDim.y * blockIdx.y; tidy < n2; tidy += stridey)
-                    {
-                        dest[tidx * n2 + tidy] = T(0);
-                    }
+                    for (tidy = threadIdx.y + blockDim.y * blockIdx.y; tidy < n2; tidy += stridey){dest[tidx * n2 + tidy] = T(0);}
                 }
             }
         }
@@ -446,10 +337,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] = conj(in[tidx]);
-            }
+            for (; tidx < n; tidx += stride){out[tidx] = conj(in[tidx]);}
         }
 
         template <typename T>
@@ -462,18 +350,12 @@ namespace linalg
             if (A == T(1.0))
             {
 #pragma unroll
-                for (; tidx < N; tidx += stride)
-                {
-                    Y[tidx * INCY] = X[tidx * INCX];
-                }
+                for (; tidx < N; tidx += stride){Y[tidx * INCY] = X[tidx * INCX];}
             }
             else
             {
 #pragma unroll
-                for (; tidx < N; tidx += stride)
-                {
-                    Y[tidx * INCY] = A * X[tidx * INCX];
-                }
+                for (; tidx < N; tidx += stride){Y[tidx * INCY] = A * X[tidx * INCX];}
             }
         }
 
@@ -484,10 +366,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] = conj(in[tidx]);
-            }
+            for (; tidx < n; tidx += stride){out[tidx] = conj(in[tidx]);}
         }
 
 
@@ -498,10 +377,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                res[tidx * resstride] = op[tidx];
-            }
+            for (; tidx < n; tidx += stride){res[tidx * resstride] = op[tidx];}
         }
 
         template <typename T, typename expr>
@@ -511,10 +387,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                res[tidx * resstride] -= op[tidx];
-            }
+            for (; tidx < n; tidx += stride){res[tidx * resstride] -= op[tidx];}
         }
 
         template <typename T, typename expr>
@@ -524,10 +397,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                res[tidx * resstride] += op[tidx];
-            }
+            for (; tidx < n; tidx += stride){res[tidx * resstride] += op[tidx];}
         }
 
         template <typename T, typename expr>
@@ -537,10 +407,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                res[tidx] = op[tidx];
-            }
+            for (; tidx < n; tidx += stride){res[tidx] = op[tidx];}
         }
 
         template <typename T, typename expr>
@@ -550,10 +417,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                res[tidx] += op[tidx];
-            }
+            for (; tidx < n; tidx += stride){res[tidx] += op[tidx];}
         }
 
         template <typename T, typename expr>
@@ -563,10 +427,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                res[tidx] -= op[tidx];
-            }
+            for (; tidx < n; tidx += stride){res[tidx] -= op[tidx];}
         }
 
         // kernel for filling an array with a value
@@ -577,10 +438,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < m; tidx += stride)
-            {
-                devPtr[tidx] = val;
-            }
+            for (; tidx < m; tidx += stride){devPtr[tidx] = val;}
         }
 
         template <typename T>
@@ -590,10 +448,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < m; tidx += stride)
-            {
-                devPtr[tidx * inc] = val;
-            }
+            for (; tidx < m; tidx += stride){devPtr[tidx * inc] = val;}
         }
 
 
@@ -604,10 +459,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < m; tidx += stride)
-            {
-                devPtr[tidx] = f(tidx, args...);
-            }
+            for (; tidx < m; tidx += stride){devPtr[tidx] = f(tidx, args...);}
         }
 
         template <typename T, typename Func, typename... Args>
@@ -1001,10 +853,7 @@ namespace linalg
 #pragma unroll
             for (size_t j = 0; j < TILE_DIM; j += BLOCK_ROWS)
             {
-                if (y + j < m && x < min_kn)
-                {
-                    alocal[(threadIdx.y + j) * sstr + threadIdx.x] = A[(y + j) * lda + x];
-                }
+                if (y + j < m && x < min_kn){alocal[(threadIdx.y + j) * sstr + threadIdx.x] = A[(y + j) * lda + x];}
             }
 
             // read the B array to shared memory
@@ -1012,17 +861,11 @@ namespace linalg
             {
                 if (alpha != T1(1.0))
                 {
-                    if (x < min_kn)
-                    {
-                        blocal[threadIdx.x] = alpha * opb(B[x * incb]);
-                    }
+                    if (x < min_kn){blocal[threadIdx.x] = alpha * opb(B[x * incb]);}
                 }
                 else
                 {
-                    if (x < min_kn)
-                    {
-                        blocal[threadIdx.x] = opb(B[x * incb]);
-                    }
+                    if (x < min_kn){blocal[threadIdx.x] = opb(B[x * incb]);}
                 }
             }
 

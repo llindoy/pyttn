@@ -17,11 +17,7 @@
 
 #include "backends/cuda/cuda_backend.hpp"
 #include "backends/cuda/cuda_algebra.cuh"
-// the cuda specialisation of the pointer array batched gemm; included here, at
-// the top of every cuda translation unit, so that it is declared before any
-// header that could instantiate a call to it (ttns_lib's batched kronecker
-// product).  The blas one comes in with linalg.hpp.
-#include "backends/gemm_ptr_batch.cuh"
+#include "backends/cuda/gemm_ptr_batch.cuh"
 #include "linalg_forward_decl.hpp"
 
 #include "dense.cuh"

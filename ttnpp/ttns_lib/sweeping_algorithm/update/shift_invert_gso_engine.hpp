@@ -28,18 +28,7 @@ namespace ttns
     template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
     class shift_invert_gso_engine;
 
-    /*
-     * A local update engine for computing interior eigenstates of a (generally
-     * non-Hermitian) operator by shift-invert Arnoldi iteration.  At each site the
-     * local eigenproblem is solved for the eigenvalue of the effective operator
-     * H_eff nearest to -shift: the Arnoldi eigensolver is run in invert mode on the
-     * operator (H_eff + shift)^{-1}, whose action on a Krylov vector is evaluated
-     * iteratively with a BiCGSTAB(l) linear solver using the same environment
-     * contractions as the standard gso_engine.  The dominant use case is the
-     * stationary state of a Liouville-space generator: passing the operator iG and
-     * a small shift targets the eigenvalue of smallest magnitude, which plain Ritz
-     * targeting cannot isolate from the surrounding slowly-decaying coherences.
-     */
+    //for computing interior eigenstates using shift-invert arnoldi
     template <typename T, typename backend>
     class shift_invert_gso_engine<T, backend, ttn, sop_environment>
     {
@@ -72,12 +61,7 @@ namespace ttns
         static constexpr std::string_view class_info{"shift invert gso:"};
 
     protected:
-        /*
-         * Applies r = (H_eff + shift) v where the H_eff action is supplied by one of
-         * the environment site-action functors.  The incoming vector is a rank-1 view
-         * of a linear-solver work row, so it is staged through owned matrix scratch of
-         * the current site shape rather than reinterpreted in place.
-         */
+         // evaluate r = (H_eff + shift) v
         template <typename action_type>
         struct shifted_action
         {
@@ -98,10 +82,8 @@ namespace ttns
             }
         };
 
-        /*
-         * Applies r = (H_eff + shift)^{-1} v by BiCGSTAB(l), for use as the operator
-         * action inside the Arnoldi iteration.
-         */
+         // evaluate r = (H_eff + shift)^{-1} v using BICGSTAB(l)
+
         template <typename action_type>
         struct inverse_action
         {
@@ -150,15 +132,6 @@ namespace ttns
                 RAISE_EXCEPTION("The shift-invert linear solve failed to converge; increase linear_solver_max_iter, loosen linear_solver_tol, or increase the shift.");
             }
 
-            // Asking for a tolerance below what the shifted system can deliver makes the
-            // solve stall at the floating point noise floor, and the iterate it returns can
-            // be non-finite - reported as converged or not, since the residual it tested is
-            // itself noise.  Letting that through silently poisons the state and turns every
-            // later sweep's eigenvalue into nan, so check unconditionally and fall back to
-            // the right hand side (the node's current tensor): the sweep then makes no
-            // progress here rather than destroying the state.  The achievable floor is
-            // backend dependent - cuda's is roughly a decade looser than blas's - so this
-            // cannot be pinned to a fixed tolerance.
             real_type xnrm = std::sqrt(std::real(linalg::dot_product(linalg::conj(m_x), m_x)));
             if (!std::isfinite(xnrm))
             {
@@ -222,9 +195,7 @@ namespace ttns
                 CALL_AND_HANDLE(m_eigensolver.resize(krylov_dim, maxcapacity), "Failed to initialise the krylov subspace engine object.");
                 m_reserved_capacity = maxcapacity;
 
-                // the arnoldi iteration runs on (H_eff + shift)^{-1}: its dominant
-                // (largest magnitude) eigenvalue corresponds to the eigenvalue of
-                // H_eff nearest -shift, and invert mode reports it back inverted
+                // the arnoldi iteration runs on (H_eff + shift)^{-1}:
                 m_eigensolver.mode() = utils::eigenvalue_target::largest_magnitude;
                 m_eigensolver.invert_mode() = true;
 
@@ -292,8 +263,7 @@ namespace ttns
         const size_type &restarts() const { return m_eigensolver.max_iter(); }
         size_type &restarts() { return m_eigensolver.max_iter(); }
 
-        // the spectral shift: the local solves target the eigenvalue of the
-        // effective operator nearest to -shift
+        // the spectral shift
         const T &shift() const { return m_shift; }
         T &shift() { return m_shift; }
 
@@ -362,20 +332,13 @@ namespace ttns
 #endif
 
     protected:
-        // linear solver defaults applied at initialise time; BiCGSTAB(l) with a
-        // modest l and a tolerance well below the Arnoldi residual target
+        // default BICGSTAB(l) params
         size_t m_linsolver_L = 2;
         size_t m_linsolver_max_iter = 200;
         real_type m_linsolver_tol = real_type(1e-10);
 
     }; // class shift_invert_gso_engine
 
-    /*
-     * The multiset specialisation: identical shift-invert local updates, run on the
-     * flattened multiset site vector exactly as the multiset gso_engine does - the
-     * multiset site-action functors consume the flat vector directly, so the staging
-     * scratch is rank-1 rather than the single-set matrix staging.
-     */
     template <typename T, typename backend>
     class shift_invert_gso_engine<T, backend, ms_ttn, sop_environment>
     {
@@ -475,15 +438,6 @@ namespace ttns
                 RAISE_EXCEPTION("The shift-invert linear solve failed to converge; increase linear_solver_max_iter, loosen linear_solver_tol, or increase the shift.");
             }
 
-            // Asking for a tolerance below what the shifted system can deliver makes the
-            // solve stall at the floating point noise floor, and the iterate it returns can
-            // be non-finite - reported as converged or not, since the residual it tested is
-            // itself noise.  Letting that through silently poisons the state and turns every
-            // later sweep's eigenvalue into nan, so check unconditionally and fall back to
-            // the right hand side (the node's current tensor): the sweep then makes no
-            // progress here rather than destroying the state.  The achievable floor is
-            // backend dependent - cuda's is roughly a decade looser than blas's - so this
-            // cannot be pinned to a fixed tolerance.
             real_type xnrm = std::sqrt(std::real(linalg::dot_product(linalg::conj(m_x), m_x)));
             if (!std::isfinite(xnrm))
             {

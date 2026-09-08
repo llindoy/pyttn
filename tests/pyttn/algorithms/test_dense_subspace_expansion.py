@@ -22,10 +22,10 @@ from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 #     goes entirely through the long-standing, independently verified sparse path
 #     - in both converged energy AND the bond dimensions expansion grows to;
 #   * expansion genuinely depends on the dense contributions, by using a sparse
-#     operand that is variance-blind at almost every bond (a single local term),
+#     term that is variance-blind at almost every bond (a single local term),
 #     so that without the dense section nothing spawns at all.  Without this
 #     negative-control framing the check is masked: with a fully connected sparse
-#     operand, expansion saturates the bond capacity from the sparse terms alone
+#     term, expansion saturates the bond capacity from the sparse terms alone
 #     and the result is identical whether or not the dense contributions are
 #     counted.
 
@@ -53,7 +53,7 @@ def _make_dense_potential():
 
 
 def _local_sparse_operator(dims, ref):
-    """A deliberately LOCAL sparse operand: it acts on leaf 0 only, so every one
+    """A deliberately LOCAL sparse term: it acts on leaf 0 only, so every one
     of its terms has an identity mean field at every bond except the one directly
     above leaf 0, and therefore contributes no two-site variance there."""
     n = len(dims)
@@ -141,9 +141,9 @@ def test_subspace_expansion_on_purely_dense_operator():
 def test_subspace_expansion_on_combined_dense_and_sparse_operator():
     """The genuinely hybrid case: a combine()'d dense potential + sparse kinetic
     operator, where every internal node's variance has dense-dense, sparse-sparse
-    and dense-sparse cross contributions.  The sparse operand is local, so the
+    and dense-sparse cross contributions.  The sparse term is local, so the
     expansion that happens here is driven by the dense section - see the module
-    docstring on why a fully connected sparse operand masks this check."""
+    docstring on why a fully connected sparse term masks this check."""
     V = _make_dense_potential()
     dims = list(V.mode_dimensions())
 
@@ -163,8 +163,8 @@ def test_subspace_expansion_on_combined_dense_and_sparse_operator():
     assert abs(E_dense - E_sparse) < 1e-10, f"dense-path energy {E_dense} != sparse oracle {E_sparse}"
 
 
-def test_subspace_expansion_dense_matches_sparse_with_fully_connected_operand():
-    """Same, with a fully connected sparse operand and a topology whose bonds do
+def test_subspace_expansion_dense_matches_sparse_with_fully_connected_term():
+    """Same, with a fully connected sparse term and a topology whose bonds do
     saturate - a weaker check on its own (expansion succeeds either way) but it
     exercises many more simultaneously active dense and sparse variance terms per
     bond, and pins the converged energy to exact diagonalisation."""
@@ -280,7 +280,7 @@ def test_tdvp_subspace_expansion_on_combined_dense_and_sparse_operator():
     """The hybrid case, via TDVP: combine()'d dense potential + LOCAL sparse
     kinetic term (variance-blind at almost every bond, so - per the module
     docstring - expansion here is genuinely driven by the dense contributions,
-    not masked by a fully connected sparse operand)."""
+    not masked by a fully connected sparse term)."""
     V = _make_dense_potential()
     dims = list(V.mode_dimensions())
 

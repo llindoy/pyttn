@@ -77,7 +77,7 @@ namespace linalg
 
         void from_host() const
         {
-            this->_from_host(slice_base::m_buffer, slice_base::size());
+            this->pull_from_device(slice_base::m_buffer, slice_base::size());
         }
 
         template <typename... Inds>
@@ -144,7 +144,7 @@ namespace linalg
 
         void from_host() const
         {
-            this->_from_host(slice_base::m_buffer, slice_base::size());
+            this->pull_from_device(slice_base::m_buffer, slice_base::size());
         }
 
         inline const_reference operator()(size_type i) const

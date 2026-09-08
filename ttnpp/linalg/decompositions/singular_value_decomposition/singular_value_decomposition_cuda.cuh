@@ -203,19 +203,13 @@ namespace linalg
             tensor<int, 1> m_cpu_info;
             tensor<value_type, 1, backend_type> m_nref;
 
-            // QR-first tall skinny SVD scratch (unit G-svd): the Householder
-            // scalars, the n x n R, and the n x n factors of its small SVD.
-            // All are sized from resize() and only grow if a larger matrix
-            // arrives, so a pre-sized sweep never allocates here.
+            // QR-first tall skinny SVD scratch
             tensor<value_type, 1, backend_type> m_tau;
             tensor<value_type, 2, backend_type> m_r;
             tensor<value_type, 2, backend_type> m_ur;
             tensor<value_type, 2, backend_type> m_vr;
 
-            // A gesvdjInfo_t with value semantics: a copy of the engine gets its
-            // own (lazily created) handle rather than sharing one, since the
-            // handle also carries per call results and the per thread engines of
-            // an orthogonality object are copies of one another.
+            // gesvdjInfo_t 
             struct gesvdj_info_holder
             {
                 gesvdjInfo_t params = nullptr;
@@ -254,20 +248,10 @@ namespace linalg
             gesvdj_info_holder m_gesvdj;
 
         public:
-            ///////////////////////////////////////////////////////////////////////////////
-            //  QR-first policy knobs (unit G-svd).  All are read once from the process   //
-            //  environment: PYTTN_NO_QR_FIRST=1 is the A/B kill switch that restores the //
-            //  whole-matrix gesvd for every shape and mode; PYTTN_QR_FIRST_ASPECT=<x>    //
-            //  overrides the m >= x * n eligibility threshold (default 1.5); and         //
-            //  PYTTN_QR_FIRST_SMALL_SVD=gesvdj selects the Jacobi solver for the n x n   //
-            //  R (default: gesvd, which hands back V^H directly).                        //
-            ///////////////////////////////////////////////////////////////////////////////
+            //environment flag for turning off QR First
             static bool qr_first_enabled()
             {
-                static const bool on = []() {
-                    const char *e = std::getenv("PYTTN_NO_QR_FIRST");
-                    return !(e != nullptr && e[0] != '\0' && e[0] != '0');
-                }();
+                static const bool on = []() { const char *e = std::getenv("PYTTN_NO_QR_FIRST"); return !(e != nullptr && e[0] != '\0' && e[0] != '0');}();
                 return on;
             }
             static double qr_first_aspect()
@@ -277,10 +261,7 @@ namespace linalg
                     if (e != nullptr && e[0] != '\0')
                     {
                         const double v = std::atof(e);
-                        if (v >= 1.0)
-                        {
-                            return v;
-                        }
+                        if (v >= 1.0){return v;}
                     }
                     return 1.5;
                 }();
@@ -288,19 +269,13 @@ namespace linalg
             }
             static bool qr_first_small_svd_jacobi()
             {
-                static const bool j = []() {
-                    const char *e = std::getenv("PYTTN_QR_FIRST_SMALL_SVD");
-                    return (e != nullptr && std::string(e) == "gesvdj");
-                }();
+                static const bool j = []() { const char *e = std::getenv("PYTTN_QR_FIRST_SMALL_SVD"); return (e != nullptr && std::string(e) == "gesvdj");}();
                 return j;
             }
-            // whether a cusolver side m x n (m >= n) economy factorisation goes QR-first
+
             static bool qr_first_eligible(size_type m, size_type n)
             {
-                if (!qr_first_enabled() || n == 0)
-                {
-                    return false;
-                }
+                if (!qr_first_enabled() || n == 0){return false;}
                 return static_cast<double>(m) >= qr_first_aspect() * static_cast<double>(n);
             }
 
@@ -468,19 +443,13 @@ namespace linalg
                 }
             }
 
-            // The pre G-svd signature.  Routes through the QR-first factorisation
-            // for an eligible tall matrix (same outputs at round off); the
-            // singular values are always valid on return.
             template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
             valid_decomp_func<matrix_type, mat_type, void, validate_real_vals_vecs_rl_type, vals_type, uvecs_type, vvecs_type> operator()(const mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh, bool compute_full = true)
             {
                 CALL_AND_RETHROW(operator()(mat, S, U, Vh, compute_full, svd_mode::qr_first));
             }
 
-            // Mode aware entry (unit G-svd).  Returns true when S holds the
-            // singular values of mat, false when the qr_only request was honoured
-            // and S is only the norm preserving placeholder described in
-            // svd_mode.  gesvd and qr_first always return true.
+            // Mode aware entry - returns true when S holds the
             template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
             valid_decomp_func<matrix_type, mat_type, bool, validate_real_vals_vecs_rl_type, vals_type, uvecs_type, vvecs_type> operator()(const mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh, bool compute_full, svd_mode mode)
             {
@@ -491,9 +460,7 @@ namespace linalg
 
                     size_type MM = mat.shape(0);
                     size_type NN = mat.shape(1);
-                    //cusolverDn<X>gesvd only supports m>=n.  This is for column major matrices
-                    //Here we work with row-major matrices so we are inherently working with transpose matrices
-                    //as such the call will fail if N < M and we need to transpose the input matrix.  This gives us the matrix
+
                     if (NN < MM)
                     {
                         if (compute_full)
@@ -512,23 +479,6 @@ namespace linalg
                     }
                     else
                     {
-                        // No transpose needed here: the row-major R x C input is already the
-                        // C x R column major matrix cusolver wants, and C >= R satisfies its
-                        // m >= n restriction.  Because cusolver therefore sees mat^T, the two
-                        // output slots are swapped below - our Vh buffer receives cusolver's U
-                        // and our U buffer receives cusolver's V^H - which is why no transpose
-                        // is applied to the results afterwards.
-                        //
-                        // Economy ('S') is honoured here as well as in the transposed branch
-                        // above.  It yields cusolver U = C x min(C,R) = C x R into our Vh
-                        // (validated to R x C row major, ld = Vh.shape(1) = C) and cusolver
-                        // V^H = R x R into our U (validated R x R, ld = U.shape(1) = R), so
-                        // every leading dimension still satisfies ldu >= m, ldvt >= min(m,n).
-                        // It also drops the internal m_mat from max(m,n)^2 to m x n, since
-                        // validate_minimal resizes with requires_square_matrix = false.
-                        // 'S'/'S' is not a new cusolver code path: the transposed branch above
-                        // has always used it, and that is the branch every orthogonality sweep
-                        // takes (decomposition_engine passes compute_full = rows < cols).
                         if (compute_full)
                         {
                             CALL_AND_RETHROW(validate(mat, S, U, Vh));
@@ -549,12 +499,6 @@ namespace linalg
                     CALL_AND_HANDLE(worksize = query_work_space(m_mat, S), "Failed to query the optimal worksize of the input array.");
                     CALL_AND_HANDLE(resize_work_space(worksize), "Failed tor resize workspace buffer.");
 
-                    // cusolver sees m_mat (row major M x N) as the column major N x M
-                    // matrix, N >= M.  Its two output slots are U (N x M or N x N) and
-                    // V^H (M x M); which of our buffers they land in depends on the
-                    // branch (see the comments in the two arms above).  The QR-first
-                    // route replaces exactly the economy gesvd call on that column major
-                    // matrix, with the same slots, so everything after it is unchanged.
                     const int_type cm = static_cast<int_type>(N);
                     const int_type cn = static_cast<int_type>(M);
                     const bool economy_job = (jobu == 'S');
@@ -566,10 +510,6 @@ namespace linalg
                     bool done = false;
                     if (economy_job && mode != svd_mode::gesvd && qr_first_eligible(N, M))
                     {
-                        // qr_only is only meaningful where OUR left factor is the
-                        // isometry Q, which is the transposed (row major tall) branch;
-                        // in the other branch Q lands in the right factor, so the
-                        // request degrades to qr_first (singular values valid).
                         const bool qr_only = (mode == svd_mode::qr_only) && (NN < MM);
                         CALL_AND_HANDLE(done = qr_first_svd(cm, cn, m_mat.buffer(), static_cast<int_type>(m_mat.shape(1)), S.buffer(), Uslot, ldu, VTslot, ldvt, qr_only, s_valid), "Failed to evaluate the QR-first singular value decomposition.");
                     }
@@ -609,34 +549,14 @@ namespace linalg
             }
 
         protected:
-            /*
-             * The QR-first factorisation of the column major m x n (m >= n) matrix A
-             * (leading dimension lda), economy job, cusolver slot conventions:
-             *
-             *   A = Q R                      geqrf (Householder; CholeskyQR would lose
-             *                                the small singular values the unoccupied
-             *                                spawning criterion depends on)
-             *   R = U_R S V_R^H              gesvd or gesvdj on the n x n R
-             *   U = Q U_R                    ormqr on [U_R; 0] - Q is never formed
-             *
-             * so U (m x n, ldu), S (n) and V^H (n x n, ldvt) are what gesvd('S', 'S')
-             * would have written.  With qr_only: U <- Q (orgqr), V^H slot <- R and
-             * S <- ||R||_F / sqrt(n) in every entry, so that sum S_i^2 = ||A||_F^2 is
-             * preserved for the one reader (the multiset expansion's total norm) that
-             * sums populations without first checking capacity; s_valid then reports
-             * false.  A is destroyed.
-             *
-             * Returns false, having done nothing, when the residency of the operands
-             * resolves to the host - the gesvd entry point then runs the host LAPACK
-             * gesvd, which QR-preprocesses on its own.
-             */
+            //QR first factorisation of column major A matrix
             template <typename Tp, typename Rp>
             bool qr_first_svd(int_type m, int_type n, Tp *A, int_type lda, Rp *S, Tp *Uslot, int_type ldu, Tp *VTslot, int_type ldvt, bool qr_only, bool &s_valid)
             {
                 using alg = backend_algebra<backend_type>;
                 {
-                    const void *operands[5] = {static_cast<const void *>(A), static_cast<const void *>(S), static_cast<const void *>(Uslot), static_cast<const void *>(VTslot), static_cast<const void *>(m_gpu_info.buffer())};
-                    if (heterogeneous::choose_list(operands, 5) == heterogeneous::side::host)
+                    const void *terms[5] = {static_cast<const void *>(A), static_cast<const void *>(S), static_cast<const void *>(Uslot), static_cast<const void *>(VTslot), static_cast<const void *>(m_gpu_info.buffer())};
+                    if (heterogeneous::choose_list(terms, 5) == heterogeneous::side::host)
                     {
                         return false;
                     }
@@ -646,26 +566,21 @@ namespace linalg
                 auto *tau = m_tau.buffer();
                 auto *R = m_r.buffer();
 
-                // A <- (R above the diagonal | reflectors below), tau
                 CALL_AND_HANDLE(alg::geqrf(m, n, A, lda, tau, m_work.buffer(), lwork, m_gpu_info.buffer()), "geqrf failed.");
                 CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy geqrf status to host.");
                 CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(0), "geqrf"), "Cusolver geqrf call failed.");
 
-                // R <- the leading n x n block of A, lower triangle cleared.  In the
-                // row major spelling the backend copy uses, A is n rows of lda and R
-                // is n rows of n, and the block is the first n entries of each row.
                 CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, A, lda, R, n), "Failed to extract R.");
                 CALL_AND_HANDLE(alg::zero_strict_lower_col_major(n, R, n), "Failed to clear the lower triangle of R.");
 
                 if (qr_only)
                 {
-                    // V^H slot <- R
                     CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, R, n, VTslot, ldvt), "Failed to store R.");
-                    // S <- ||R||_F / sqrt(n) everywhere: sum of squares preserved
+
                     auto rr = alg::dot(true, static_cast<int_type>(n) * static_cast<int_type>(n), R, 1, R, 1);
                     const real_type fro = std::sqrt(static_cast<real_type>(real_part(rr)));
                     CALL_AND_HANDLE(alg::fill_n(S, static_cast<size_type>(n), static_cast<Rp>(fro / std::sqrt(static_cast<real_type>(n)))), "Failed to fill the placeholder singular values.");
-                    // U slot <- the thin Q, formed in place over A
+
                     CALL_AND_HANDLE(alg::orgqr(m, n, n, A, lda, tau, m_work.buffer(), lwork, m_gpu_info.buffer()), "orgqr failed.");
                     CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy orgqr status to host.");
                     CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(0), "orgqr"), "Cusolver orgqr call failed.");
@@ -674,7 +589,7 @@ namespace linalg
                     return true;
                 }
 
-                // small SVD of R: U_R into m_ur (ld n), V^H straight into the slot
+                // small SVD of R
                 auto *UR = m_ur.buffer();
                 if (qr_first_small_svd_jacobi())
                 {
@@ -682,8 +597,6 @@ namespace linalg
                     CALL_AND_HANDLE(alg::gesvdj(eig_mode::vectors, 1, n, n, R, n, S, UR, n, VR, n, m_work.buffer(), lwork, m_gpu_info.buffer(), static_cast<void *>(m_gesvdj.get())), "gesvdj failed.");
                     CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy gesvdj status to host.");
                     CALL_AND_HANDLE(cusolver::gesvdj_error_handling(m_cpu_info(0), 'a'), "Cusolver gesvdj call failed.");
-                    // gesvdj hands back V; the slot wants V^H.  Read as row major n x n
-                    // tensors the buffers hold V^T and (V^H)^T = conj(V), i.e. adjoint(V^T).
                     CALL_AND_HANDLE(m_r = adjoint(m_vr), "Failed to form V^H.");
                     CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, R, n, VTslot, ldvt), "Failed to store V^H.");
                 }
@@ -694,8 +607,7 @@ namespace linalg
                     CALL_AND_HANDLE(cusolver::gesvd_error_handling(m_cpu_info(0), 'a'), "Cusolver gesvd call failed.");
                 }
 
-                // U slot <- Q [U_R; 0]: zero the m x n slot, drop U_R in its top block,
-                // and apply the reflectors from the left
+                // U <- Q [U_R; 0]
                 CALL_AND_HANDLE(alg::fill_n(Uslot, static_cast<size_type>(ldu) * static_cast<size_type>(n), Tp(0.0)), "Failed to zero the U slot.");
                 CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, UR, n, Uslot, ldu), "Failed to place U_R.");
                 CALL_AND_HANDLE(alg::ormqr_left(m, n, n, A, lda, tau, Uslot, ldu, m_work.buffer(), lwork, m_gpu_info.buffer()), "ormqr failed.");
@@ -710,15 +622,6 @@ namespace linalg
             static auto real_part(const C &v) -> decltype(v.real()) { return v.real(); }
 
         public:
-
-#ifdef RSITHUR
-            template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
-            valid_mutable_decomp_func<matrix_type, mat_type, void, validate_real_vals_vecs_rl_type, vals_type, uvecs_type, vvecs_type> operator()(mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh, bool compute_full = true, bool keep_inputs = true)
-            {
-                CALL_AND_RETHROW(operator()(mat, S, U, Vh, compute_full));
-            }
-
-#endif
             //////////////////////////////////////////////////////////////////////////////////////////
             //  Functions for determining the optimal workspace for singular values decomposition   //
             //////////////////////////////////////////////////////////////////////////////////////////
@@ -734,10 +637,7 @@ namespace linalg
                 const int_type cm = (N < M) ? M : N;
                 const int_type cn = (N < M) ? N : M;
                 CALL_AND_HANDLE(gesvd_buff::eval(cm, cn, worksize), "Failed to determine optimal buffer size for cusolver gesvd call.");
-                // The QR-first route runs its pieces one after another out of the same
-                // workspace, so the requirement is the largest of them.  These are pure
-                // size queries: cusolver's *_bufferSize inspect the shapes only, and the
-                // pointer they are handed (the engine's own matrix buffer) is never read.
+
                 if (qr_first_eligible(static_cast<size_type>(cm), static_cast<size_type>(cn)))
                 {
                     using alg = backend_algebra<backend_type>;

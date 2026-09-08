@@ -26,7 +26,7 @@ namespace linalg
     /*
      * The apply() overloads below are __host__ __device__ rather than
      * __device__ only: the same expression tree is evaluated on the host when
-     * the residency registry places its operands there (see
+     * the residency registry places its terms there (see
      * backend_algebra<cuda_backend>::evaluate_expression_tree), and that
      * evaluation reads the tree through these same operators over the
      * allocations' host mirrors.

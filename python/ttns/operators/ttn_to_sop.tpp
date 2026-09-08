@@ -111,9 +111,9 @@ void init_ttn_to_sop_materialise(py::module &m)
         R"mydelim(
           Returns a new sop_operator representing A + B. A and B must share the same tree topology 
 
-          :param A: The first operand.
+          :param A: The first term.
           :type A: sop_operator_complex
-          :param B: The second operand.
+          :param B: The second term.
           :type B: sop_operator_complex
           :returns: A new operator representing A + B.
           :rtype: sop_operator_complex
@@ -165,9 +165,9 @@ void init_ttn_to_sop_materialise(py::module &m)
           R"mydelim(
           Returns a new multiset_sop_operator representing A + B
           
-          :param A: The first operand.
+          :param A: The first term.
           :type A: multiset_sop_operator_complex
-          :param B: The second operand.
+          :param B: The second term.
           :type B: multiset_sop_operator_complex
           :returns: A new multiset operator representing A + B.
           :rtype: multiset_sop_operator_complex

@@ -24,8 +24,7 @@
 namespace linalg
 {
 
-    // Computes exp(scale*A) for a small dense matrix A via classical scaling-and-squaring with a degree-6 Pade rational approximant
-    // (Higham, "The Scaling and Squaring Method for the Matrix Exponential Revisited", 2005)
+    // Computes exp(scale*A) for a small dense matrix A via  scaling-and-squaring with a degree-6 Pade rational approximant (Higham, "The Scaling and Squaring Method for the Matrix Exponential Revisited", 2005)
     template <typename T, typename backend = blas_backend>
     class pade_matrix_exponential
     {
@@ -44,27 +43,18 @@ namespace linalg
             auto fact = [](int n) -> double
             {
                 double r = 1.0;
-                for (int i = 2; i <= n; ++i)
-                {
-                    r *= i;
-                }
+                for (int i = 2; i <= n; ++i){r *= i;}
                 return r;
             };
             std::array<real_type, 7> c;
             double f2m = fact(2 * m);
             double fm = fact(m);
-            for (int k = 0; k <= m; ++k)
-            {
-                c[static_cast<size_t>(k)] = static_cast<real_type>(fact(2 * m - k) * fm / (f2m * fact(k) * fact(m - k)));
-            }
+            for (int k = 0; k <= m; ++k){c[static_cast<size_t>(k)] = static_cast<real_type>(fact(2 * m - k) * fm / (f2m * fact(k) * fact(m - k)));}
             return c;
         }
 
-        // conservative squaring threshold for degree-6 Pade
-        static real_type theta6()
-        {
-            return real_type(1.0);
-        }
+        // squaring threshold for degree-6 Pade
+        static real_type theta6(){return real_type(1.0);}
 
         static real_type one_norm(const mat_type &A)
         {
@@ -73,14 +63,8 @@ namespace linalg
             for (size_type j = 0; j < A.shape(1); ++j)
             {
                 real_type colsum = 0;
-                for (size_type i = 0; i < A.shape(0); ++i)
-                {
-                    colsum += abs(A(i, j));
-                }
-                if (colsum > nrm)
-                {
-                    nrm = colsum;
-                }
+                for (size_type i = 0; i < A.shape(0); ++i){colsum += abs(A(i, j));}
+                if (colsum > nrm){nrm = colsum;}
             }
             return nrm;
         }
@@ -89,10 +73,7 @@ namespace linalg
         {
             mat_type I(n, n);
             I.fill_zeros();
-            for (size_type i = 0; i < n; ++i)
-            {
-                I(i, i) = value_type(1.0);
-            }
+            for (size_type i = 0; i < n; ++i){I(i, i) = value_type(1.0);}
             return I;
         }
 
@@ -103,10 +84,7 @@ namespace linalg
             {
                 ASSERT(A.shape(0) == A.shape(1), "Failed to compute matrix exponential.  The matrix is not square.");
                 size_type n = A.shape(0);
-                if (n == 0)
-                {
-                    return mat_type(0, 0);
-                }
+                if (n == 0){return mat_type(0, 0);}
 
                 mat_type B0;
                 CALL_AND_HANDLE(B0 = A * scale, "Failed to scale input matrix.");
@@ -122,14 +100,8 @@ namespace linalg
                 }
 
                 mat_type B;
-                if (s > 0)
-                {
-                    CALL_AND_HANDLE(B = B0 * (real_type(1.0) / std::pow(real_type(2.0), s)), "Failed to scale matrix for squaring.");
-                }
-                else
-                {
-                    B = B0;
-                }
+                if (s > 0){CALL_AND_HANDLE(B = B0 * (real_type(1.0) / std::pow(real_type(2.0), s)), "Failed to scale matrix for squaring.");}
+                else{B = B0;}
 
                 std::array<real_type, 7> c = pade6_coefficients();
                 mat_type I = identity(n);

@@ -17,7 +17,7 @@ against an independent formula:
 
 * ``linalg::gemm_ptr_batch`` (ttnpp/linalg/backends/gemm_ptr_batch.hpp / .cuh), the
   pointer array batched gemm, against a loop of plain ``gemm`` calls over the same
-  operands;
+  terms;
 * ``kronecker_product_operator_mel::kron_prod_batched``
   (ttnpp/ttns_lib/core/kronecker_product_operator_helper.hpp), the batched Kronecker
   product over a chunk of one pattern group's terms, against the per term

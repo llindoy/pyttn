@@ -50,22 +50,16 @@ namespace ttns
 
         bool A_dense = has_dense_section(A);
         bool B_dense = has_dense_section(B);
-        ASSERT(!(A_dense && B_dense), "Failed to combine sop_operator objects.  combine() cannot yet fuse two operators that both carry a dense section - call to_sparse_ttno() on at least one operand first.");
+        ASSERT(!(A_dense && B_dense), "Failed to combine sop_operator objects.  combine() cannot yet fuse two operators that both carry a dense section - call to_sparse_ttno() on at least one term first.");
 
         const sop_operator<T, backend> &P = B_dense ? B : A;
         const sop_operator<T, backend> &Q = B_dense ? A : B;
 
         std::vector<size_type> offset(P.contraction_info().size(), 0);
-        for (const auto &p : P.contraction_info())
-        {
-            offset[p.id()] = p().nterms();
-        }
+        for (const auto &p : P.contraction_info()){offset[p.id()] = p().nterms();}
 
         std::vector<size_type> mode_offset(P.mode_operators().size(), 0);
-        for (size_type nu = 0; nu < P.mode_operators().size(); ++nu)
-        {
-            mode_offset[nu] = P.mode_operators()[nu].size();
-        }
+        for (size_type nu = 0; nu < P.mode_operators().size(); ++nu){mode_offset[nu] = P.mode_operators()[nu].size();}
 
         tree_type cinf;
         cinf.construct_topology(P.contraction_info());
@@ -75,36 +69,23 @@ namespace ttns
             auto &c = std::get<0>(z);
             auto &p = std::get<1>(z);
             auto &q = std::get<2>(z);
-            ASSERT(p.id() == q.id() && p.is_leaf() == q.is_leaf() && p.size() == q.size(),
-                   "Failed to combine sop_operator objects.  The operator tree topologies do not match.");
+            ASSERT(p.id() == q.id() && p.is_leaf() == q.is_leaf() && p.size() == q.size(), "Failed to combine sop_operator objects.  The operator tree topologies do not match.");
 
             std::vector<size_type> child_ids(p.size());
-            for (size_type ci = 0; ci < p.size(); ++ci)
-            {
-                child_ids[ci] = p[ci].id();
-            }
+            for (size_type ci = 0; ci < p.size(); ++ci){child_ids[ci] = p[ci].id();}
             std::vector<size_type> parent_child_ids;
             if (!p.is_root())
             {
                 auto &pp = p.parent();
                 parent_child_ids.resize(pp.size());
-                for (size_type ci = 0; ci < pp.size(); ++ci)
-                {
-                    parent_child_ids[ci] = pp[ci].id();
-                }
+                for (size_type ci = 0; ci < pp.size(); ++ci){parent_child_ids[ci] = pp[ci].id();}
             }
 
             size_type p_dense_width = p().dense_width();
             if (p_dense_width > 0)
             {
-                if (p().dense_raw().empty())
-                {
-                    c().set_dense(p().dense_tensor(), p().dense_child_dims());
-                }
-                else
-                {
-                    c().set_dense(p().dense_raw(), p().dense_child_dims(), p_dense_width);
-                }
+                if (p().dense_raw().empty()){c().set_dense(p().dense_tensor(), p().dense_child_dims());}
+                else{c().set_dense(p().dense_raw(), p().dense_child_dims(), p_dense_width);}
             }
 
             c().set_dense_mf_width(p().dense_mf_width());
@@ -112,10 +93,7 @@ namespace ttns
             std::vector<cinf_type> terms;
             terms.reserve((p().nterms() - p_dense_width) + q().nterms());
 
-            for (size_type i = p_dense_width; i < p().nterms(); ++i)
-            {
-                terms.push_back(p().term(i));
-            }
+            for (size_type i = p_dense_width; i < p().nterms(); ++i){terms.push_back(p().term(i));}
 
             for (size_type i = 0; i < q().nterms(); ++i)
             {
@@ -131,20 +109,14 @@ namespace ttns
                             ASSERT(pair[0] < mode_offset.size(), "Failed to combine sop_operator objects.  A leaf spf index refers to a mode that is out of range.");
                             pair[1] += mode_offset[pair[0]];
                         }
-                        else
-                        {
-                            pair[1] += offset[child_ids[pair[0]]];
-                        }
+                        else{pair[1] += offset[child_ids[pair[0]]];}
                     }
                 }
 
                 auto mf = qt.mf_indexing();
                 for (auto &mfi : mf)
                 {
-                    if (!p.is_root())
-                    {
-                        mfi.parent_index() += offset[p.parent().id()];
-                    }
+                    if (!p.is_root()){mfi.parent_index() += offset[p.parent().id()];}
                     for (size_type s = 0; s < mfi.sibling_indices().size(); ++s)
                     {
                         auto sib = mfi.sibling_index(s);
@@ -161,10 +133,7 @@ namespace ttns
         container_type mode_ops = P.mode_operators();
         for (size_type nu = 0; nu < mode_ops.size(); ++nu)
         {
-            for (const auto &op : Q.mode_operators()[nu])
-            {
-                mode_ops[nu].push_back(op);
-            }
+            for (const auto &op : Q.mode_operators()[nu]){mode_ops[nu].push_back(op);}
         }
 
         T Eshift = P.Eshift() + Q.Eshift();

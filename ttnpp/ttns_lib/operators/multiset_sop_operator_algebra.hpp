@@ -38,8 +38,7 @@ namespace ttns
             for (size_type ci = 0; ci < A.nrow(i); ++ci)
             {
                 ASSERT(A.column_index(i, ci) == B.column_index(i, ci), "Failed to combine multiset_sop_operator objects.  The operators do not share the same block structure.");
-                CALL_AND_HANDLE(res.set_block(i, ci, combine(A.block(i, ci), B.block(i, ci))),
-                                "Failed to combine a multiset_sop_operator block.");
+                CALL_AND_HANDLE(res.set_block(i, ci, combine(A.block(i, ci), B.block(i, ci))), "Failed to combine a multiset_sop_operator block.");
             }
         }
         return res;

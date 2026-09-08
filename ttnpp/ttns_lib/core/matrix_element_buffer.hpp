@@ -35,22 +35,10 @@ namespace ttns
 
     namespace mean_field_workspace
     {
-        /*
-         * The mean field closing tensordots bind matrix_element_buffer::temp2,
-         * whose reserve is a probe of the cuTENSOR plan family (unit E5b).  A
-         * shape the probe does not represent - or a raised
-         * cuda::set_plan_workspace_limit, which widens the family cuTENSOR
-         * plans for - can outrun it.  Growing the buffer is not incorrect, only
-         * a silent mid sweep reallocation, so these sites resize and report
-         * once rather than aborting the run, which is what the two site sites
-         * already do (two_site_energy_variations.hpp, workspace_reserve).
-         */
+        //reporting of mean field workspace
         inline void report(std::size_t wsize, std::size_t capacity, const char *site)
         {
-            if (wsize <= capacity)
-            {
-                return;
-            }
+            if (wsize <= capacity){return;}
             static const bool fatal = []() -> bool
             {
                 const char *v = std::getenv("PYTTN_WORKSPACE_RESERVE_FATAL");
@@ -61,49 +49,24 @@ namespace ttns
             const std::string msg = std::string("workspace reserve outrun at ") + site + ": the mean field tensordot wants " + std::to_string(wsize) + " elements, the bound slot reserves " + std::to_string(capacity) + ".  The buffer will be reallocated mid sweep.";
             {
                 std::lock_guard<std::mutex> lock(m);
-                if (seen.insert(std::string(site)).second)
-                {
-                    logging::warn(msg);
-                }
+                if (seen.insert(std::string(site)).second){logging::warn(msg);}
             }
-            if (fatal)
-            {
-                throw std::runtime_error(msg);
-            }
+            if (fatal){throw std::runtime_error(msg);}
         }
     } // namespace mean_field_workspace
 
-    /*
-     * parameter_list::term_batch_size's default (unit G3.1/G4).  Read
-     * PYTTN_TERM_BATCH_SIZE with std::getenv EVERY call - deliberately not
-     * memoised in a static - because a parameter_list is constructed once per
-     * algorithm object and tests set the environment variable per algorithm
-     * object (monkeypatch.setenv before constructing each one), so a cached
-     * first answer would leak across them.  Unset or invalid (non positive,
-     * unparsable) both mean 1, the unbatched path.  G4 replaces this
-     * diagnostic with a Python kwarg; until then it is the only way to ask
-     * for a term batch size other than 1.
-     */
+    //term batch size used for benchmarking
     inline std::size_t default_term_batch_size()
     {
         const char *v = std::getenv("PYTTN_TERM_BATCH_SIZE");
-        if (v == nullptr)
-        {
-            return 1;
-        }
+        if (v == nullptr){return 1;}
         try
         {
             long val = std::stol(v);
-            if (val < 1)
-            {
-                return 1;
-            }
+            if (val < 1){return 1;}
             return static_cast<std::size_t>(val);
         }
-        catch (...)
-        {
-            return 1;
-        }
+        catch (...){return 1;}
     }
 
     namespace helper
@@ -116,10 +79,7 @@ namespace ttns
             static size_t _contraction_capacity(const ttn_node_data<T, BE1> &a, const ttn_node_data<U, BE2> &b)
             {
                 size_t capacity = 1;
-                for (size_t nm = 0; nm < a.nmodes(); ++nm)
-                {
-                    capacity *= std::max(a.max_dim(nm), b.max_dim(nm));
-                }
+                for (size_t nm = 0; nm < a.nmodes(); ++nm){capacity *= std::max(a.max_dim(nm), b.max_dim(nm));}
                 return capacity;
             }
 
@@ -132,10 +92,7 @@ namespace ttns
                 for (size_t i = 0; i < A.nset(); ++i)
                 {
                     size_t mcap = _contraction_capacity(A(i), B(i));
-                    if (mcap > capacity)
-                    {
-                        capacity = mcap;
-                    }
+                    if (mcap > capacity){capacity = mcap;}
                 }
                 return capacity;
             }
@@ -143,53 +100,15 @@ namespace ttns
 
     }
 
-    /*
-     * The three integers every dependent buffer in a sweeping algorithm is
-     * sized from, read off a state in ONE integer walk.
-     *
-     * maxsize            max over nodes of the node's OCCUPIED element count.
-     * maxcapacity        max over nodes of the node's PHYSICAL capacity.  For a
-     *                    multiset node this is the max over its sets, because
-     *                    the buffers it sizes (the mean field / single particle
-     *                    workspaces) hold ONE set slice at a time.
-     * buffer_maxcapacity max over nodes of the SUM over that node's sets, because
-     *                    the buffers it sizes (the update engines' Krylov bases,
-     *                    update_buffer's packed A / result buffers) hold a whole
-     *                    multiset node at once.
-     *
-     * The MAX / SUM distinction is exactly the distinction the node level
-     * accessors maxcapacity() and buffer_maxcapacity() already draw, and both
-     * are tracked here because different consumers need different ones - sizing
-     * everything from the sum would over allocate the mean field workspace by
-     * nset, and everything from the max would under allocate the Krylov bases.
-     * For a single set state the two coincide.
-     *
-     * Nothing here touches a buffer: it is a walk over already computed
-     * integers, cheap enough to run at every expansion event.
-     */
+    // buffers for sizing 
     struct capacity_summary
     {
         std::size_t maxsize = 0;
         std::size_t maxcapacity = 0;
         std::size_t buffer_maxcapacity = 0;
-        /*
-         * max over nodes and modes of max_dim(mode)^2: the size of ONE operator
-         * slot of the batched Kronecker product's operand stack (unit G2).  The
-         * operators kron_prod contracts at mode nu are square d x d blocks with
-         * d = the node's dimension there, so this bounds the gather buffer at
-         * every node the batched path can be asked about.
-         *
-         * Read off the mode CAPACITIES rather than the current dimensions, on
-         * both sizing bases: it is a handful of elements next to a node's own
-         * capacity (d^2 against prod(dims) * hrank), so a second sizing basis
-         * would buy nothing, and taking the logical maximum means a lazily
-         * allocated tree does not trigger a growth event for it as its bonds
-         * grow.
-         */
-        std::size_t max_operand = 0;
+        std::size_t max_term = 0;
     };
 
-    // TODO: Implement matrix element evaluation for sop_operator.  This will require a modification of the underlying datastructures for storing elements slightly
     template <typename T, typename backend = linalg::blas_backend>
     struct matrix_element_buffer
     {
@@ -202,26 +121,11 @@ namespace ttns
         matrix_element_buffer(matrix_element_buffer &&o) = default;
         matrix_element_buffer &operator=(matrix_element_buffer &&o) = default;
 
-        /*
-         * A copy carries the RESERVE, not the contents.
-         *
-         * Everything in here is scratch (see mark_buffers_scratch below): every
-         * use resizes a buffer and writes it before it reads it, so no copy has
-         * ever needed the bytes.  What a copy does need is the capacity
-         * reallocate() set aside, and a defaulted copy silently loses it -
-         * linalg::matrix's copy constructor allocates only what the source's
-         * CURRENT shape needs, so copying a buffer reserved at 2 * maxcapacity
-         * but currently shaped to maxsize hands back a buffer of maxsize.  The
-         * next tensordot to bind it then reallocates in the middle of a sweep,
-         * which is exactly the memory surprise this sizing exists to prevent.
-         */
-        matrix_element_buffer(const matrix_element_buffer &o) { CALL_AND_RETHROW(reallocate(o.cap, o.buf, o.batch, o.operand)); }
+        //copy just allocates storage.
+        matrix_element_buffer(const matrix_element_buffer &o) { CALL_AND_RETHROW(reallocate(o.cap, o.buf, o.batch, o.term)); }
         matrix_element_buffer &operator=(const matrix_element_buffer &o)
         {
-            if (this != &o)
-            {
-                CALL_AND_RETHROW(reallocate(o.cap, o.buf, o.batch, o.operand));
-            }
+            if (this != &o){CALL_AND_RETHROW(reallocate(o.cap, o.buf, o.batch, o.term));}
             return *this;
         }
 
@@ -233,7 +137,7 @@ namespace ttns
         // Scratch space for dense subblocks
         mutable triad_type term_results;
         mutable triad_type term_scratch;
-        mutable triad_type operand_stack;
+        mutable triad_type term_stack;
         mutable triad_type combined_results;
         mutable triad_type coefficient_block;
 
@@ -248,21 +152,21 @@ namespace ttns
 
         //parameters for batching kron prods
         mutable size_t batch = 1;
-        mutable size_t operand = 0;
+        mutable size_t term = 0;
 
-        void reallocate(size_t maxcapacity, size_t nbuffers, size_t batch_size = 1, size_t max_operand = 0)
+        void reallocate(size_t maxcapacity, size_t nbuffers, size_t batch_size = 1, size_t max_term = 0)
         {
             cap = maxcapacity;
             buf = nbuffers;
             batch = batch_size < 1 ? 1 : batch_size;
-            operand = max_operand;
+            term = max_term;
             CALL_AND_HANDLE(HA.resize(nbuffers), "Failed to resize the opA array.");
             CALL_AND_HANDLE(temp.resize(nbuffers), "Failed to resize the temporary matrix.");
             CALL_AND_HANDLE(temp2.resize(nbuffers), "Failed to resize the temporary matrix.");
             CALL_AND_HANDLE(res.resize(nbuffers), "Failed to resize the temporary matrix.");
             CALL_AND_HANDLE(term_results.resize(nbuffers), "Failed to resize the dense section scratch.");
             CALL_AND_HANDLE(term_scratch.resize(nbuffers), "Failed to resize the term batch scratch.");
-            CALL_AND_HANDLE(operand_stack.resize(nbuffers), "Failed to resize the term batch operand stack.");
+            CALL_AND_HANDLE(term_stack.resize(nbuffers), "Failed to resize the term batch term stack.");
             CALL_AND_HANDLE(combined_results.resize(nbuffers), "Failed to resize the dense section scratch.");
             CALL_AND_HANDLE(coefficient_block.resize(nbuffers), "Failed to resize the dense section scratch.");
             CALL_AND_HANDLE(block_results.resize(nbuffers), "Failed to resize the dense section scratch.");
@@ -280,12 +184,12 @@ namespace ttns
             if (batch > 1)
             {
                 const size_t stack = batch_workspace_size(maxcapacity, batch);
-                const size_t operands = (batch * operand < default_term_batch_budget) ? (batch * operand) : default_term_batch_budget;
+                const size_t terms = (batch * term < default_term_batch_budget) ? (batch * term) : default_term_batch_budget;
                 for (size_t i = 0; i < term_results.size(); ++i)
                 {
                     CALL_AND_HANDLE(term_results[i].reallocate(stack), "Failed to reserve the term batch result stack.");
                     CALL_AND_HANDLE(term_scratch[i].reallocate(stack), "Failed to reserve the term batch scratch stack.");
-                    CALL_AND_HANDLE(operand_stack[i].reallocate(operands), "Failed to reserve the term batch operand stack.");
+                    CALL_AND_HANDLE(term_stack[i].reallocate(terms), "Failed to reserve the term batch term stack.");
                 }
             }
             mark_buffers_scratch();
@@ -300,7 +204,7 @@ namespace ttns
             mark_scratch_each<backend>(res);
             mark_scratch_each<backend>(term_results);
             mark_scratch_each<backend>(term_scratch);
-            mark_scratch_each<backend>(operand_stack);
+            mark_scratch_each<backend>(term_stack);
             mark_scratch_each<backend>(combined_results);
             mark_scratch_each<backend>(coefficient_block);
             mark_scratch_each<backend>(block_results);
@@ -369,7 +273,7 @@ namespace ttns
             {
                 CALL_AND_HANDLE(term_results[i].clear(), "Failed to clear a temporary working array tree.");
                 CALL_AND_HANDLE(term_scratch[i].clear(), "Failed to clear a temporary working array tree.");
-                CALL_AND_HANDLE(operand_stack[i].clear(), "Failed to clear a temporary working array tree.");
+                CALL_AND_HANDLE(term_stack[i].clear(), "Failed to clear a temporary working array tree.");
                 CALL_AND_HANDLE(combined_results[i].clear(), "Failed to clear a temporary working array tree.");
                 CALL_AND_HANDLE(coefficient_block[i].clear(), "Failed to clear a temporary working array tree.");
                 CALL_AND_HANDLE(block_results[i].clear(), "Failed to clear a temporary working array tree.");
@@ -377,7 +281,7 @@ namespace ttns
             }
             CALL_AND_HANDLE(term_results.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(term_scratch.clear(), "Failed to clear a temporary working array tree.");
-            CALL_AND_HANDLE(operand_stack.clear(), "Failed to clear a temporary working array tree.");
+            CALL_AND_HANDLE(term_stack.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(combined_results.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(coefficient_block.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(block_results.clear(), "Failed to clear a temporary working array tree.");
@@ -394,7 +298,7 @@ namespace ttns
             cap = 0;
             buf = 0;
             batch = 1;
-            operand = 0;
+            term = 0;
         }
 
         template <typename state_type>
@@ -474,9 +378,9 @@ namespace ttns
 
         static size_t workspace_size(size_t maxcapacity)
         {
-            const std::size_t operands = 2 * maxcapacity;
+            const std::size_t terms = 2 * maxcapacity;
             const std::size_t plan = contraction_plan_reserve();
-            return operands > plan ? operands : plan;
+            return terms > plan ? terms : plan;
         }
 
         static constexpr std::size_t default_term_batch_budget = 4ull << 20;
@@ -528,9 +432,9 @@ namespace ttns
                     for (size_t nu = 0; nu < a.nmodes(); ++nu)
                     {
                         const size_t d = a.max_dim(nu);
-                        if (d * d > s.max_operand)
+                        if (d * d > s.max_term)
                         {
-                            s.max_operand = d * d;
+                            s.max_term = d * d;
                         }
                     }
                 }

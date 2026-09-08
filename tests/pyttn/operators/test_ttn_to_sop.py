@@ -239,7 +239,7 @@ def test_ttn_to_sop_combine_dmrg_matches_dense_diagonalisation():
 # Hybrid sparse/dense sop_operator work (Phase 6 of
 # /home/lachlan/.claude/plans/quiet-sprouting-eclipse.md): ttn_to_sop_options.dense,
 # to_sparse_ttno(), and combine()'s support for fusing one dense-mode
-# operand with a fully sparse one.
+# term with a fully sparse one.
 # ---------------------------------------------------------------------------
 
 
@@ -310,8 +310,8 @@ def _make_hopping_sop_operator(dims, ref):
 
 
 def test_combine_dense_and_sparse_matches_reference_either_order():
-    """combine() must support fusing a dense=True operand with a fully sparse
-    one, in EITHER argument order - the operand carrying the dense section is
+    """combine() must support fusing a dense=True term with a fully sparse
+    one, in EITHER argument order - the term carrying the dense section is
     always treated as the internally-unshifted one, regardless of whether it
     was passed as the first or second argument (A+B == B+A)."""
     V = _make_real_ttn()
@@ -340,7 +340,7 @@ def test_combine_dense_and_sparse_matches_reference_either_order():
     assert float(np.max(np.abs(dense_VT - dense_ref))) < 1e-10
 
 
-def test_combine_two_dense_operands_raises():
+def test_combine_two_dense_terms_raises():
     V = _make_real_ttn()
     opt_dense = ttn_to_sop_options()
     opt_dense.dense = True
@@ -370,7 +370,7 @@ def test_dmrg_on_combined_dense_and_sparse_operator():
     op_V_dense = ttn_to_sop(V, opt_dense)
 
     H_dense = combine(op_T, op_V_dense)  # keeps its dense section
-    # Reference: the SAME Hamiltonian built entirely from sparse operands.
+    # Reference: the SAME Hamiltonian built entirely from sparse terms.
     H_ref = combine(ttn_to_sop(V), op_T)
     # And via to_sparse_ttno(H_dense) - this used to differ from H_ref: an
     # earlier version of to_sparse_ttno() rebuilt mf assuming every parent

@@ -52,7 +52,7 @@ from pyttn import (
 # The (1, k) rows are the ones that pin the new product semantics for the
 # single set path in particular: the set-variable count used to be ignored
 # there entirely, so those runs used to be serial and are now k-way parallel.
-THREADS = [(1, 1), (2, 1), (1, 2), (4, 1), (1, 4), (8, 1), (1, 8)]
+threadS = [(1, 1), (2, 1), (1, 2), (4, 1), (1, 4), (8, 1), (1, 8)]
 
 I2 = np.eye(2, dtype=complex)
 SX = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=complex)
@@ -265,7 +265,7 @@ def _analytic_problem(chi=8):
     return A, ms_sop_operator(H, A, modes)
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_multiset_analytic_ground_state(num_threads, set_var_num_threads):
     """Pins the flattened dispatch against a closed-form answer requiring no
     numerical reference at all - see the derivation above."""
@@ -306,7 +306,7 @@ def test_multiset_ground_state_matches_dense_reference():
     assert got.real == pytest.approx(exact, abs=1e-8)
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_single_set_energy_is_thread_count_independent(
     num_threads, set_var_num_threads
 ):
@@ -326,7 +326,7 @@ def test_single_set_energy_is_thread_count_independent(
     )
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_multiset_energy_is_thread_count_independent(
     num_threads, set_var_num_threads
 ):
@@ -345,7 +345,7 @@ def test_multiset_energy_is_thread_count_independent(
     )
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_multiset_ground_state_matches_dense_reference_at_all_thread_counts(
     num_threads, set_var_num_threads
 ):

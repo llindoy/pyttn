@@ -46,14 +46,8 @@ namespace ttns
         {
             for (size_type j = 0; j < nset; ++j)
             {
-                if (report != nullptr)
-                {
-                    blocks[i][j] = ttn_to_sop(V(i, j), opt, &block_reports[i * nset + j]);
-                }
-                else
-                {
-                    blocks[i][j] = ttn_to_sop(V(i, j), opt);
-                }
+                if (report != nullptr){blocks[i][j] = ttn_to_sop(V(i, j), opt, &block_reports[i * nset + j]);}
+                else{blocks[i][j] = ttn_to_sop(V(i, j), opt);}
             }
         }
 
@@ -82,8 +76,7 @@ namespace ttns
         {
             for (size_type ci = 0; ci < A.nrow(i); ++ci)
             {
-                CALL_AND_HANDLE(res.set_block(i, ci, to_sparse_ttno(A.block(i, ci))),
-                                "Failed to materialise a multiset sop_operator block to sparse form.");
+                CALL_AND_HANDLE(res.set_block(i, ci, to_sparse_ttno(A.block(i, ci))), "Failed to materialise a multiset sop_operator block to sparse form.");
             }
         }
         return res;
@@ -98,8 +91,7 @@ namespace ttns
         {
             for (size_type ci = 0; ci < A.nrow(i); ++ci)
             {
-                CALL_AND_HANDLE(res.set_block(i, ci, to_dense_ttno(A.block(i, ci))),
-                                "Failed to convert a multiset sop_operator block to dense form.");
+                CALL_AND_HANDLE(res.set_block(i, ci, to_dense_ttno(A.block(i, ci))), "Failed to convert a multiset sop_operator block to dense form.");
             }
         }
         return res;

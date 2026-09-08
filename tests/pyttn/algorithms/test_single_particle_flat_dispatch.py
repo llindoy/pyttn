@@ -52,7 +52,7 @@ from pyttn import (
 # of the two as its worker budget.  Combinations with both counts above one are
 # still rejected outright by dmrg.hpp / tdvp.hpp, so the sweep reaches budgets
 # 1, 2, 4 and 8 via one axis at a time.
-THREADS = [(1, 1), (2, 1), (1, 2), (4, 1), (1, 4), (8, 1), (1, 8)]
+threadS = [(1, 1), (2, 1), (1, 2), (4, 1), (1, 4), (8, 1), (1, 8)]
 
 I2 = np.eye(2, dtype=complex)
 SX = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=complex)
@@ -289,7 +289,7 @@ def test_multiset_ground_state_matches_dense_reference():
     assert got.real == pytest.approx(exact, abs=1e-8)
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_multiset_analytic_ground_state(num_threads, set_var_num_threads):
     """Pins the flattened dispatch against a closed-form answer - see above."""
     A, h = _analytic_problem()
@@ -307,7 +307,7 @@ def test_multiset_analytic_ground_state(num_threads, set_var_num_threads):
     assert got.real == pytest.approx(ANALYTIC_E0, abs=1e-10)
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_single_set_energy_is_thread_count_independent(
     num_threads, set_var_num_threads
 ):
@@ -323,7 +323,7 @@ def test_single_set_energy_is_thread_count_independent(
     )
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_multiset_energy_is_thread_count_independent(
     num_threads, set_var_num_threads
 ):
@@ -336,7 +336,7 @@ def test_multiset_energy_is_thread_count_independent(
     )
 
 
-@pytest.mark.parametrize("num_threads,set_var_num_threads", THREADS)
+@pytest.mark.parametrize("num_threads,set_var_num_threads", threadS)
 def test_multiset_tdvp_is_thread_count_independent(
     num_threads, set_var_num_threads
 ):

@@ -38,7 +38,7 @@ flag, which opts into the planned ``(32768, 16384)`` band (``gpu_only=False``) a
 not be combined with an explicit ``--gpu-threshold``.  These are silently unused on
 the blas backend (a single memory space has no such policy).  After the warmup steps
 the residency registry's transfer counters are reset; the timed portion then reports
-``sweep.residency_stats()`` (cumulative ``bytes_h2d``/``bytes_d2h``/``n_syncs``) and
+``sweep.residency_stats()`` (cumulative ``bytes_host_to_device``/``bytes_device_to_host``/``n_syncs``) and
 ``sweep.device_resident_nodes(A)``/``sweep.number_boundary_edges(A)`` as measured after
 the last timed step, and adds them (blank on blas) plus ``nnodes`` (the tree's node
 count) to the CSV row.
@@ -368,8 +368,8 @@ def main():
                 row.update(
                     device_nodes=sweep.device_resident_nodes(A),
                     boundary_edges=sweep.number_boundary_edges(A),
-                    bytes_h2d=after["bytes_h2d"] - before["bytes_h2d"],
-                    bytes_d2h=after["bytes_d2h"] - before["bytes_d2h"],
+                    bytes_host_to_device=after["bytes_host_to_device"] - before["bytes_host_to_device"],
+                    bytes_device_to_host=after["bytes_device_to_host"] - before["bytes_device_to_host"],
                     n_syncs=after["n_syncs"] - before["n_syncs"],
                     scratch_crossings=after["scratch_crossings"] - before["scratch_crossings"],
                 )
@@ -378,7 +378,7 @@ def main():
                          f"  n_syncs={row['n_syncs']}"
                          f"  scratch_crossings={row['scratch_crossings']}")
             else:
-                row.update(device_nodes="", boundary_edges="", bytes_h2d="", bytes_d2h="",
+                row.update(device_nodes="", boundary_edges="", bytes_host_to_device="", bytes_device_to_host="",
                            n_syncs="", scratch_crossings="")
             step_rows.append(row)
         print(f"step {i:3d}  {ti:9.4f} s  obs={obs:+.10f}  maxchi={maxchi}{extra}",
@@ -408,13 +408,13 @@ def main():
         gpu_return_threshold = sweep.gpu_return_threshold
         print(f"residency  gpu_threshold={gpu_threshold}  gpu_return_threshold={gpu_return_threshold}  "
               f"device_nodes={device_nodes}  boundary_edges={boundary_edges}  "
-              f"bytes_h2d={residency_stats['bytes_h2d']}  bytes_d2h={residency_stats['bytes_d2h']}  "
+              f"bytes_host_to_device={residency_stats['bytes_host_to_device']}  bytes_device_to_host={residency_stats['bytes_device_to_host']}  "
               f"n_syncs={residency_stats['n_syncs']}  "
               f"scratch_crossings={residency_stats['scratch_crossings']}  "
               f"scoped_fast={residency_stats['scoped_fast']}  "
               f"host_fast={residency_stats['host_fast']}", flush=True)
     else:
-        residency_stats = {"bytes_h2d": "", "bytes_d2h": "", "n_syncs": "", "scratch_crossings": "",
+        residency_stats = {"bytes_host_to_device": "", "bytes_device_to_host": "", "n_syncs": "", "scratch_crossings": "",
                            "scoped_fast": "", "host_fast": ""}
         device_nodes = ""
         boundary_edges = ""
@@ -432,7 +432,7 @@ def main():
         obs=f"{obs:.12f}", tag=args.tag,
         gpu_threshold=gpu_threshold, gpu_return_threshold=gpu_return_threshold,
         device_nodes=device_nodes, boundary_edges=boundary_edges,
-        bytes_h2d=residency_stats["bytes_h2d"], bytes_d2h=residency_stats["bytes_d2h"],
+        bytes_host_to_device=residency_stats["bytes_host_to_device"], bytes_device_to_host=residency_stats["bytes_device_to_host"],
         n_syncs=residency_stats["n_syncs"],
         scratch_crossings=residency_stats["scratch_crossings"],
         scoped_fast=residency_stats["scoped_fast"],

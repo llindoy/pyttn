@@ -22,12 +22,12 @@
  *
  * mkl_wrapper.hpp already wraps the STRIDED form (cblas_?gemm_batch_strided),
  * which is what backend_algebra<blas_backend>::batched_gemm lowers to.  That
- * form can only express a batch whose per element operands sit at a constant
+ * form can only express a batch whose per element terms sit at a constant
  * stride from one another, and the batched Kronecker product of Phase G needs
  * one that cannot: the term index and the npre index of a middle mode step are
- * two batch levels with different operand strides (the operator is constant
+ * two batch levels with different term strides (the operator is constant
  * across npre and varies across terms).  The group form below takes an explicit
- * array of pointers per operand instead, with group_count = 1 - one group whose
+ * array of pointers per term instead, with group_count = 1 - one group whose
  * every element shares the same transforms, extents and leading dimensions.
  *
  * Each element of the batch is an INDEPENDENT gemm - MKL makes no statement

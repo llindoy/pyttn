@@ -601,7 +601,7 @@ namespace ttns
 
         template <typename opfunc, typename Atype>
         static void kron_prod_batched(const opfunc &op, const pattern_group &group, size_type member_begin, size_type member_end,
-                                      const Atype &A, mat &term_results, mat &term_scratch, mat &operand_stack,
+                                      const Atype &A, mat &term_results, mat &term_scratch, mat &term_stack,
                                       size_type min_batch = default_min_batch)
         {
             try
@@ -619,16 +619,14 @@ namespace ttns
                     return;
                 }
 
-                // a chunk too small to be worth batching runs the per term chain
-                // into the same stacks - see SMALL CHUNKS above
+                // small chunks run in serial
                 const bool per_term = (nchunk < (min_batch < 1 ? 1 : min_batch));
 
                 const size_type asize = A.shape(0) * A.shape(1);
                 CALL_AND_HANDLE(term_results.resize(nchunk, asize), "Failed to resize the batched kronecker product result stack.");
                 CALL_AND_HANDLE(term_scratch.resize(nchunk, asize), "Failed to resize the batched kronecker product scratch stack.");
 
-                // src/dst alternate between the two stacks; the first step reads A
-                // itself, which every member shares.
+                // src/dst alternate between the two two buffers
                 mat *src = &term_scratch;
                 mat *dst = &term_results;
 
@@ -652,14 +650,12 @@ namespace ttns
                     {
                         for (size_type m = member_begin; m < member_end; ++m)
                         {
-                            const auto &opm = op(nu, group.operand(m, k));
+                            const auto &opm = op(nu, group.term(m, k));
                             ASSERT(opm.shape(0) == d && opm.shape(1) == d, "The batched kronecker product only supports square (bra == ket) operators.");
                             const size_type slot = m - member_begin;
                             CALL_AND_HANDLE(linalg::backend_algebra<backend>::batched_gemm(
-                                                backend::op_n, backend::op_n, npost, d, d, one,
-                                                chunk_src + slot * chunk_stride, npost, d * npost,
-                                                static_cast<const dvt *>(opm.buffer()), d, 0,
-                                                zero, chunk_dst + slot * asize, npost, d * npost, npre),
+                                                backend::op_n, backend::op_n, npost, d, d, one, chunk_src + slot * chunk_stride, npost, d * npost, 
+                                                static_cast<const dvt *>(opm.buffer()), d, 0, zero, chunk_dst + slot * asize, npost, d * npost, npre),
                                             "Failed to compute a per term kronecker product mode step.");
                         }
                         mat *next_pt = (k == 0) ? &term_scratch : src;
@@ -669,19 +665,14 @@ namespace ttns
                     }
 
                     // does every member of the chunk use the same operator here?
-                    const size_type cri0 = group.operand(member_begin, k);
+                    const size_type cri0 = group.term(member_begin, k);
                     bool shared = true;
-                    for (size_type m = member_begin + 1; m < member_end && shared; ++m)
-                    {
-                        shared = (group.operand(m, k) == cri0);
-                    }
+                    for (size_type m = member_begin + 1; m < member_end && shared; ++m){shared = (group.term(m, k) == cri0);}
 
                     const dvt *src_base = chunk_src;
                     const size_type src_member_stride = chunk_stride;
                     dvt *dst_base = chunk_dst;
 
-                    // the operator operand: either the shared matrix itself, or the
-                    // chunk's operators gathered back to back into operand_stack
                     const auto &op0 = op(nu, cri0);
                     ASSERT(op0.shape(0) == d && op0.shape(1) == d, "The batched kronecker product only supports square (bra == ket) operators.");
 
@@ -694,27 +685,21 @@ namespace ttns
                     }
                     else
                     {
-                        CALL_AND_HANDLE(operand_stack.resize(nchunk, d * d), "Failed to resize the batched kronecker product operand stack.");
+                        CALL_AND_HANDLE(term_stack.resize(nchunk, d * d), "Failed to resize the batched kronecker product term stack.");
                         for (size_type m = member_begin; m < member_end; ++m)
                         {
-                            const auto &opm = op(nu, group.operand(m, k));
+                            const auto &opm = op(nu, group.term(m, k));
                             ASSERT(opm.shape(0) == d && opm.shape(1) == d, "The batched kronecker product only supports square (bra == ket) operators.");
-                            CALL_AND_HANDLE(linalg::backend_algebra<backend>::copy(opm.buffer(), d * d, operand_stack.buffer() + (m - member_begin) * d * d),
-                                            "Failed to gather a chunk's operators into the operand stack.");
+                            CALL_AND_HANDLE(linalg::backend_algebra<backend>::copy(opm.buffer(), d * d, term_stack.buffer() + (m - member_begin) * d * d),
+                                            "Failed to gather a chunk's operators into the term stack.");
                         }
-                        op_base = static_cast<const dvt *>(operand_stack.buffer());
+                        op_base = static_cast<const dvt *>(term_stack.buffer());
                         op_stride = d * d;
                     }
 
-                    // the strided routes: a shared operator over a contiguous stack,
-                    // or the single term chain exactly as the per term path issues it
                     if (shared && (!first || nchunk == 1))
                     {
-                        CALL_AND_HANDLE(linalg::backend_algebra<backend>::batched_gemm(
-                                            backend::op_n, backend::op_n, npost, d, d, one,
-                                            src_base, npost, d * npost,
-                                            op_base, d, 0,
-                                            zero, dst_base, npost, d * npost, nchunk * npre),
+                        CALL_AND_HANDLE(linalg::backend_algebra<backend>::batched_gemm( backend::op_n, backend::op_n, npost, d, d, one, src_base, npost, d * npost, op_base, d, 0, zero, dst_base, npost, d * npost, nchunk * npre),
                                         "Failed to compute a batched kronecker product mode step.");
                     }
                     else
@@ -762,13 +747,8 @@ namespace ttns
                     dst = next;
                 }
 
-                // src now points at the stack holding the result; if that is the
-                // scratch, swap the whole stacks so the caller always finds it in
-                // term_results (the batched form of finalise()'s res.swap_buffer).
-                if (src != &term_results)
-                {
-                    CALL_AND_HANDLE(term_results.swap_buffer(term_scratch), "Failed to swap the batched kronecker product stacks.");
-                }
+                // src now points at result
+                if (src != &term_results){CALL_AND_HANDLE(term_results.swap_buffer(term_scratch), "Failed to swap the batched kronecker product stacks.");}
             }
             catch (const std::exception &ex)
             {
@@ -778,9 +758,6 @@ namespace ttns
         }
 
     private:
-        // Per thread scratch for the pointer arrays of one gemm_ptr_batch call.
-        // A member of the enclosing class template, so one set per (T, backend),
-        // and thread_local because chunks are dispatched to opsum workers.
         struct pointer_array_scratch
         {
             std::vector<const typename linalg::traits<mat>::device_value_type *> a;

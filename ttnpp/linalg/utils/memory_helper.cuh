@@ -217,7 +217,7 @@ namespace linalg
                 using size_type = typename traits<cuda_backend>::size_type;
 
                 template <typename T, typename size_type>
-                static inline bool acquire_operands(const T *const src, size_type n, T *const dest, cudaMemcpyKind type)
+                static inline bool acquire_terms(const T *const src, size_type n, T *const dest, cudaMemcpyKind type)
                 {
                     const std::size_t nbytes = static_cast<std::size_t>(n) * sizeof(T);
                     if (type == cudaMemcpyDeviceToHost)
@@ -294,7 +294,7 @@ namespace linalg
                 static inline void copy(const T *const src, size_type n, T *const dest, cudaMemcpyKind type)
                 {
                     bool served = false;
-                    CALL_AND_HANDLE(served = acquire_operands(src, n, dest, type), "Failed to resolve the residency of a memory transfer's operands.");
+                    CALL_AND_HANDLE(served = acquire_terms(src, n, dest, type), "Failed to resolve the residency of a memory transfer's terms.");
                     if (served){return;}
                     cudaStream_t stream = reinterpret_cast<cudaStream_t>(const_cast<void *>(cuda_backend::environment().current_stream()));
                     CALL_AND_HANDLE(cuda_safe_call(cudaMemcpyAsync(dest, src, n * sizeof(T), type, stream)), "cudaMemcpyAsync call failed.");
@@ -313,7 +313,7 @@ namespace linalg
                 static inline void copy(const T *const src, size_type n, T *const dest, cudaMemcpyKind type, cudaStream_t stream)
                 {
                     bool served = false;
-                    CALL_AND_HANDLE(served = acquire_operands(src, n, dest, type), "Failed to resolve the residency of a memory transfer's operands.");
+                    CALL_AND_HANDLE(served = acquire_terms(src, n, dest, type), "Failed to resolve the residency of a memory transfer's terms.");
                     if (served){return;}
                     CALL_AND_HANDLE(cuda_safe_call(cudaMemcpyAsync(dest, src, n * sizeof(T), type, stream)), "cudaMemcpyAsync call failed.");
                     if (type == cudaMemcpyHostToDevice && residency::registry::poison())

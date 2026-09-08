@@ -19,7 +19,7 @@ adds a DERIVED index grouping a node's sub-terms by contraction pattern ahead
 of the batched kron_prod work that later units build on it - grouping only,
 no evaluation code reads it yet, so this suite checks the index's own
 bookkeeping, not physics: every non-identity sub-term lands in exactly one
-group, `operand_index` round-trips to the raw `spf_indexing`/`mf_indexing`
+group, `term_index` round-trips to the raw `spf_indexing`/`mf_indexing`
 data pyttn already computes, `partition()` covers every member with bounded
 chunks, `term_incidence()`'s parent/child references are in range, the index
 is rebuilt (not archived) across a pickle round trip, and multiset
@@ -144,8 +144,8 @@ def _expected_spf_groups(raw):
                 identity.append((ind, i))
                 continue
             modes = tuple(mc[0] for mc in subterm)
-            operands = tuple(mc[1] for mc in subterm)
-            groups.setdefault(modes, []).append(((ind, i), operands))
+            terms = tuple(mc[1] for mc in subterm)
+            groups.setdefault(modes, []).append(((ind, i), terms))
     return groups, identity
 
 
@@ -159,9 +159,9 @@ def _expected_mf_groups(raw):
                 identity.append((ind, it))
                 continue
             modes = tuple(mc[0] for mc in sib)
-            operands = tuple(mc[1] for mc in sib)
+            terms = tuple(mc[1] for mc in sib)
             key = (mfi["parent_index"], modes)
-            groups.setdefault(key, []).append(((ind, it), operands))
+            groups.setdefault(key, []).append(((ind, it), terms))
     return groups, identity
 
 
@@ -177,7 +177,7 @@ def test_spf_pattern_groups_cover_every_nonidentity_subterm(fixture):
         for g in got:
             assert len(g["modes"]) > 0, f"{fixture} node {node}: empty-mode group should not exist"
             assert list(g["modes"]) == sorted(g["modes"]), f"{fixture} node {node}: group modes not ascending"
-            assert len(g["operand_index"]) == len(g["members"]) * len(g["modes"])
+            assert len(g["term_index"]) == len(g["members"]) * len(g["modes"])
 
         # coverage: exactly the same set of (ind, i) pairs, no more, no less
         got_members = set()
@@ -197,15 +197,15 @@ def test_spf_pattern_groups_cover_every_nonidentity_subterm(fixture):
         for key, glist in got_by_modes.items():
             assert len(glist) == 1, f"{fixture} node {node}: pattern {key} split across {len(glist)} groups"
 
-        # operand_index round-trips to spf_indexing, member by member
+        # term_index round-trips to spf_indexing, member by member
         for key, members in expected.items():
             (g,) = got_by_modes[key]
             member_index = {tuple(m): idx for idx, m in enumerate(g["members"])}
             nmodes = len(g["modes"])
-            for mi, operands in members:
+            for mi, terms in members:
                 idx = member_index[mi]
-                got_ops = tuple(g["operand_index"][idx * nmodes:(idx + 1) * nmodes])
-                assert got_ops == operands, f"{fixture} node {node} member {mi}: operand_index {got_ops} != spf_indexing {operands}"
+                got_ops = tuple(g["term_index"][idx * nmodes:(idx + 1) * nmodes])
+                assert got_ops == terms, f"{fixture} node {node} member {mi}: term_index {got_ops} != spf_indexing {terms}"
 
         # identity members: exactly the empty-pattern sub-terms, nothing lost
         got_identity = set(map(tuple, selftest.identity_spf_members(op, node)))
@@ -223,7 +223,7 @@ def test_mf_pattern_groups_cover_every_nonidentity_subterm(fixture):
         for g in got:
             assert len(g["modes"]) > 0
             assert list(g["modes"]) == sorted(g["modes"])
-            assert len(g["operand_index"]) == len(g["members"]) * len(g["modes"])
+            assert len(g["term_index"]) == len(g["members"]) * len(g["modes"])
 
         got_members = set()
         got_by_key = {}
@@ -244,10 +244,10 @@ def test_mf_pattern_groups_cover_every_nonidentity_subterm(fixture):
             (g,) = got_by_key[key]
             member_index = {tuple(m): idx for idx, m in enumerate(g["members"])}
             nmodes = len(g["modes"])
-            for mi, operands in members:
+            for mi, terms in members:
                 idx = member_index[mi]
-                got_ops = tuple(g["operand_index"][idx * nmodes:(idx + 1) * nmodes])
-                assert got_ops == operands
+                got_ops = tuple(g["term_index"][idx * nmodes:(idx + 1) * nmodes])
+                assert got_ops == terms
 
         got_identity = set(map(tuple, selftest.identity_mf_members(op, node)))
         assert got_identity == set(expected_identity)
@@ -333,13 +333,13 @@ def test_term_incidence_parent_and_child_indices_are_in_range(fixture):
                 # parent_index there is a dummy value, not a real reference.
                 pass
 
-            for mode, cri in entry["child_operands"]:
+            for mode, cri in entry["child_terms"]:
                 if is_leaf:
                     leaf_idx = selftest.leaf_index(op, node)
-                    assert mode == leaf_idx, f"{fixture} leaf node {node}: child_operands mode {mode} != leaf_index {leaf_idx}"
+                    assert mode == leaf_idx, f"{fixture} leaf node {node}: child_terms mode {mode} != leaf_index {leaf_idx}"
                     assert 0 <= cri < op.nterms(mode), f"{fixture} leaf node {node}: cri {cri} out of range for mode {mode}"
                 else:
-                    assert 0 <= mode < len(children), f"{fixture} node {node}: child_operands mode {mode} out of range ({len(children)} children)"
+                    assert 0 <= mode < len(children), f"{fixture} node {node}: child_terms mode {mode} out of range ({len(children)} children)"
                     child_nterms = selftest.nterms_sparse(op, children[mode])
                     assert 0 <= cri < child_nterms, f"{fixture} node {node}: cri {cri} out of range for child {children[mode]} ({child_nterms} terms)"
 

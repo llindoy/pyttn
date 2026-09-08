@@ -40,8 +40,8 @@
 extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 extern "C" void goto_set_num_threads(int) __attribute__((weak));
 extern "C" void bli_thread_set_num_threads(long) __attribute__((weak));
-#define PYTTN_WEAK_OPENBLAS_THREAD_CONTROL 1
-#define PYTTN_WEAK_BLIS_THREAD_CONTROL 1
+#define PYTTN_WEAK_OPENBLAS_thread_CONTROL 1
+#define PYTTN_WEAK_BLIS_thread_CONTROL 1
 #endif
 
 // fix up the const correctness here
@@ -56,11 +56,11 @@ namespace linalg
 #ifdef USE_MKL
             mkl_set_num_threads(n);
 #endif
-#ifdef PYTTN_WEAK_OPENBLAS_THREAD_CONTROL
+#ifdef PYTTN_WEAK_OPENBLAS_thread_CONTROL
             if (openblas_set_num_threads){openblas_set_num_threads(n);}
             else if (goto_set_num_threads){goto_set_num_threads(n);}
 #endif
-#ifdef PYTTN_WEAK_BLIS_THREAD_CONTROL
+#ifdef PYTTN_WEAK_BLIS_thread_CONTROL
             if (bli_thread_set_num_threads){bli_thread_set_num_threads(static_cast<long>(n));}
 #endif
             (void)n;

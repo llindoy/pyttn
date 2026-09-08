@@ -24,13 +24,7 @@
 namespace ttns
 {
 
-    //! Knobs for applying an operator to a state.
-    //!
-    //! The state-side knobs (mode, nbond, tol, ...) are exactly those of ttnExpression, since
-    //! that is what performs the contraction.  The operator-side knobs live in `op_opts` and
-    //! are kept separate on purpose: `nbond`/`tol` approximate the *result*, whereas
-    //! `op_opts.nbond_op`/`tol_op` approximate the *operator* itself, which for a unitary gate
-    //! also destroys its unitarity.
+    //setting options for applying an operator to a ttn
     template <typename T>
     struct apply_options
     {
@@ -43,9 +37,6 @@ namespace ttns
         eval_mode als_guess = eval_mode::none;
         bool full_contraction = false;
         std::size_t nthreads = 1;
-
-        //! Route one- and two-body operators through the ttno path as well, rather than the
-        //! specialised in-place paths.  Used to cross-validate the two against each other.
         bool force_ttno = false;
 
         op_ttno_options<T> op_opts = op_ttno_options<T>();
@@ -54,7 +45,7 @@ namespace ttns
     namespace apply_detail
     {
 
-        //! Contract a prepared ttno onto `A`, in the manner the options ask for.
+        //! Contract a ttno onto A
         template <typename T, typename backend>
         void apply_ttno(ttn<T, backend> &A, const sop_operator<T, backend> &W, const apply_options<T> &o)
         {
@@ -73,8 +64,6 @@ namespace ttns
             CALL_AND_HANDLE(expr.evaluate(B), "Failed to evaluate the operator application.");
 
             // ttnExpression leaves the result without an orthogonality centre - unlike
-            // sop_ttn_contraction_engine, none of its evaluation paths orthogonalise.  Anything
-            // downstream that needs a norm or a well defined gauge requires this.
             CALL_AND_HANDLE(B.orthogonalise(), "Failed to orthogonalise after the operator application.");
             A = std::move(B);
         }
@@ -82,11 +71,6 @@ namespace ttns
     } // namespace apply_detail
 
     //! Apply a dense operator acting on any number of modes to a state.
-    //!
-    //! One- and two-body operators keep using the existing in-place paths unless `force_ttno`
-    //! asks otherwise; anything larger is decomposed into a ttno over the subtree spanning the
-    //! acted-on leaves and contracted through ttnExpression, which is what makes the choice of
-    //! evaluation mode and the truncation knobs available.
     template <typename T, typename backend>
     ttn<T, backend> &apply_operator(ttn<T, backend> &A, const Op<T, backend> &op,
                                     const apply_options<T> &o = apply_options<T>())
@@ -105,29 +89,15 @@ namespace ttns
     }
 
     //! Apply an ordered product of operators as a single ttno, in one sweep.
-    //!
-    //! `ops[0]` acts first.  Operators acting on disjoint modes commute, so combining them costs
-    //! nothing beyond the bond dimension they genuinely need - and nothing at all where their
-    //! paths through the tree do not overlap.  Operators sharing a mode are fused densely over
-    //! the union of their supports, which is where the ordering is honoured.
     template <typename T, typename backend>
     ttn<T, backend> &apply_operators(ttn<T, backend> &A, const std::vector<Op<T, backend>> &ops,
                                      const apply_options<T> &o = apply_options<T>())
     {
-        if (ops.empty())
-        {
-            return A;
-        }
-        if (ops.size() == 1)
-        {
-            CALL_AND_RETHROW(return apply_operator(A, ops[0], o));
-        }
+        if (ops.empty()){return A;}
+        if (ops.size() == 1){CALL_AND_RETHROW(return apply_operator(A, ops[0], o));}
 
         op_layer<T, backend> layer;
-        for (const auto &op : ops)
-        {
-            CALL_AND_HANDLE(layer.append(op), "Failed to add an operator to the layer.");
-        }
+        for (const auto &op : ops){CALL_AND_HANDLE(layer.append(op), "Failed to add an operator to the layer.");}
 
         sop_operator<T, backend> W;
         CALL_AND_HANDLE((W = layer.build(A, o.op_opts)), "Failed to build a ttno from the layer of operators.");
@@ -135,17 +105,7 @@ namespace ttns
         return A;
     }
 
-    //! A deferred application of a product of operators to a state.
-    //!
-    //! This is the gate-layer counterpart of ttnExpression: `op @ psi` inside a lazy scope
-    //! builds one of these instead of applying immediately, further operators accumulate onto
-    //! it, and nothing is contracted until evaluate() - at which point the whole layer goes on
-    //! in a single sweep.
-    //!
-    //! Unlike ttnExpression's terms, this holds the state through a shared pointer rather than
-    //! by reference.  `op @ psi` routinely binds a temporary, and the application has to copy the
-    //! state anyway, so one shared copy at construction removes every lifetime hazard and makes
-    //! accumulating further operators cheap.
+    //A lazy class for storing the application of an operator to a TTN.
     template <typename T, typename backend>
     class op_application
     {
@@ -163,7 +123,6 @@ namespace ttns
         explicit op_application(const ttn<T, backend> &A)
             : m_state(std::make_shared<const ttn<T, backend>>(A)) {}
 
-        //! Add an operator that acts *after* everything already accumulated.
         op_application &append(const Op<T, backend> &op)
         {
             CALL_AND_HANDLE(m_layer.append(op), "Failed to add an operator to a deferred application.");
@@ -187,8 +146,7 @@ namespace ttns
         size_type size() const { return m_layer.size(); }
         const op_layer<T, backend> &layer() const { return m_layer; }
 
-        //! Build the layer's ttno without applying it, so it can be reused or placed into a
-        //! larger expression as an ordinary operator term.
+        // Build the layer's ttno without applying it
         sop_operator<T, backend> ttno() const
         {
             ASSERT(m_state != nullptr, "Failed to build the ttno of a deferred operator application.  No state is bound.");

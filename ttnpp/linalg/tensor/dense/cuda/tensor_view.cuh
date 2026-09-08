@@ -67,7 +67,7 @@ namespace linalg
 
         void from_host() const
         {
-            this->_from_host(this->m_buffer, this->m_totsize);
+            this->pull_from_device(this->m_buffer, this->m_totsize);
         }
     public:
         // accessor operator[] for returning slices
@@ -125,7 +125,7 @@ namespace linalg
     public:
         void from_host() const
         {
-            this->_from_host(this->m_buffer, this->m_totsize);
+            this->pull_from_device(this->m_buffer, this->m_totsize);
         }
 
         template <typename... Args>

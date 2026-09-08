@@ -36,7 +36,7 @@ Two independent things have to hold and are checked separately here.
     through the library's own ``linalg::tensordot`` (via the opt-in
     ``pyttn._linalg_selftest`` module), against both ``numpy.tensordot`` and an
     explicit transcription of the batched form above - including the
-    conjugated-operand variants that the two site variance uses.  This is the
+    conjugated-term variants that the two site variance uses.  This is the
     part that a mis-ordered index list would break, and it is checked at the
     shapes the converted call sites actually produce.
 
@@ -121,16 +121,16 @@ _SELFTEST_BACKENDS = ["blas"] + (["cuda"] if _selftest_cuda_available() else [])
 #: ``(npre, na, nb, npost)`` triples covering the shapes the converted sites
 #: produce.  ``npre`` is the product of the mode dimensions before the mode
 #: being contracted out, ``npost`` the product of those after it (times the
-#: hrank), and ``na``/``nb`` the free mode dimension of each operand - equal at
+#: hrank), and ``na``/``nb`` the free mode dimension of each term - equal at
 #: the symmetric (bra == ket) sites, different at the bra != ket ones.  The
 #: degenerate ``na`` or ``nb`` == 1 rows are the two site variance matvec, whose
-#: right operand is a single vector reshaped to ``(npre, 1, npost)``.
+#: right term is a single vector reshaped to ``(npre, 1, npost)``.
 _SHAPES = [
     (1, 4, 4, 6),      # a node at the top of its subtree: nothing before the mode
     (3, 5, 5, 1),      # a node at the bottom: nothing after it but the hrank
     (2, 3, 4, 5),      # bra != ket, everything non trivial
-    (4, 1, 3, 2),      # left operand degenerate
-    (4, 3, 1, 2),      # right operand degenerate (the variance matvec)
+    (4, 1, 3, 2),      # left term degenerate
+    (4, 3, 1, 2),      # right term degenerate (the variance matvec)
     (2, 6, 6, 7),      # square and larger than the batch extent
 ]
 
@@ -143,7 +143,7 @@ def _batched_reference(a, b, conj_a, conj_b):
 
         C[x, y] = sum_t sum_k A[t, x, k] B[t, y, k]
 
-    with each operand conjugated where the call asked for it.  Written out as a
+    with each term conjugated where the call asked for it.  Written out as a
     loop over the batch here so that it shares no code - and no summation order
     - with either the library or ``numpy.tensordot``.
     """
@@ -155,7 +155,7 @@ def _batched_reference(a, b, conj_a, conj_b):
     return out
 
 
-def _random_operands(npre, na, nb, npost, dtype, seed):
+def _random_terms(npre, na, nb, npost, dtype, seed):
     rng = np.random.default_rng(seed)
 
     def draw(shape):
@@ -178,7 +178,7 @@ def test_tensordot_index_map_matches_contraction_332(backend, conj_a, conj_b, np
     tolerance is a floating point one - the three differ only in summation order
     - and is scaled by the length of the contracted index.
     """
-    a, b = _random_operands(npre, na, nb, npost, np.complex128, seed=20260904 + npre * 97 + na * 13 + nb)
+    a, b = _random_terms(npre, na, nb, npost, np.complex128, seed=20260904 + npre * 97 + na * 13 + nb)
 
     got = _linalg_selftest.tensordot_check(a, b, [0, 2], [0, 2], conj_a, conj_b, backend)
 
@@ -202,7 +202,7 @@ def test_tensordot_workspace_is_sized_from_shapes_alone(backend, npre, na, nb, n
     unit E5 size ``matrix_element_buffer`` from the shapes at ``initialise``
     time - so a bound-workspace evaluation has to agree with an unbound one.
     """
-    a, b = _random_operands(npre, na, nb, npost, np.complex128, seed=770 + npre * 31 + na)
+    a, b = _random_terms(npre, na, nb, npost, np.complex128, seed=770 + npre * 31 + na)
 
     unbound = _linalg_selftest.tensordot_check(a, b, [0, 2], [0, 2], False, False, backend)
     bound, working_size, requires = _linalg_selftest.tensordot_workspace_check(a, b, [0, 2], [0, 2], backend)
@@ -210,10 +210,10 @@ def test_tensordot_workspace_is_sized_from_shapes_alone(backend, npre, na, nb, n
     assert np.max(np.abs(bound - unbound)) < 1e-13 * max(1.0, float(npre * npost))
     assert requires == (working_size != 0)
     if backend == "blas":
-        # Neither operand's contracted modes {0, 2} form a block at either end of its
+        # Neither term's contracted modes {0, 2} form a block at either end of its
         # index list, so the general route would materialise BOTH of them - the sum of
-        # the two operand sizes, copied on every evaluation.  This is exactly the
-        # pattern the batched gemm strategy claims instead: each operand already is a
+        # the two term sizes, copied on every evaluation.  This is exactly the
+        # pattern the batched gemm strategy claims instead: each term already is a
         # contiguous batch of row major (free x npost) matrices indexed by npre, so the
         # contraction is a loop of gemms into the same destination and needs no
         # transposition scratch at all.  Zero is therefore the whole requirement here,

@@ -74,7 +74,7 @@ def test_stream_id_is_thread_local():
         barrier.wait()
         seen[idx] = backend.stream_id()
 
-    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    threads = [threading.thread(target=worker, args=(i,)) for i in range(4)]
     for th in threads:
         th.start()
     for th in threads:

@@ -608,7 +608,7 @@ namespace linalg
          * buffers.  These are the same index algebra expressed against the same
          * (buffer, dims, strides) signature as the cuda entry points, so that
          * the cuda backend's host dispatch has a same-named function to call
-         * when the operands are host resident; see cuda_kernels.cuh's
+         * when the terms are host resident; see cuda_kernels.cuh's
          * scatter_accumulate_block for the derivation of the index.
          *
          * Both ACCUMULATE into Bv: different terms can legitimately target the

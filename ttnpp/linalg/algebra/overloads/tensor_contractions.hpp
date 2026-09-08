@@ -333,7 +333,7 @@ namespace linalg
     namespace internal
     {
         // the tensordot expression type obtained when contracting T1 and T2 over D indices
-        // supplied as fixed size arrays.  The format policy is selected from the operand and
+        // supplied as fixed size arrays.  The format policy is selected from the term and
         // index container types.
         template <typename T1, typename T2, size_t D>
         using tensordot_expr_type = expression_templates::tensordot_expr<
@@ -341,7 +341,7 @@ namespace linalg
 
         // the tensordot expression type obtained when contracting T1 and T2 over a set of
         // indices whose size is only known at runtime.  Runtime sized index containers always
-        // select the dynamic format regardless of the operands - contracting two fixed rank
+        // select the dynamic format regardless of the terms - contracting two fixed rank
         // tensors over runtime indices is perfectly legal and simply produces a dynamic rank
         // result, since the number of indices left over cannot be known until the call is made.
         template <typename T1, typename T2>

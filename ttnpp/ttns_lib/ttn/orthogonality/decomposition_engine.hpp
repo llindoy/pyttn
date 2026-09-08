@@ -37,11 +37,9 @@ namespace ttns
         };
 
         // How the site decompositions factorise a node tensor 
-        //
         //   gesvd    - svd
         //   qr_first - Householder QR then SVD of R matrix - only useful for cuda
-        //
-        // The default.  PYTTN_NO_QR_FIRST=1 forces gesvd  - remove when working correctly
+        //PYTTN_NO_QR_FIRST=1 forces gesvd  - remove when working correctly
         enum decomposition_mode
         {
             gesvd = 0,
@@ -262,11 +260,7 @@ namespace ttns
                     m_temp2.fill_zeros();
                     linalg::backend_algebra<backend>::copy_matrix_subblock(U.shape(0), U.shape(1), U.buffer(), U.shape(1), m_temp2.buffer(), n);
                 }
-                else
-                {
-                    // now copy the linalg::backend_algebra<backend>:: subblock of U into temp2
-                    linalg::backend_algebra<backend>::copy_matrix_subblock(U.shape(0), n, U.buffer(), U.shape(1), m_temp2.buffer(), n);
-                }
+                else{linalg::backend_algebra<backend>::copy_matrix_subblock(U.shape(0), n, U.buffer(), U.shape(1), m_temp2.buffer(), n);}
 
                 // and overwrite U with m_temp2
                 CALL_AND_HANDLE(U = m_temp2, "Failed to copy U from m_temp2");

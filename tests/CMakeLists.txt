@@ -41,11 +41,11 @@ else()
             
 
             #if we are using clang then find threads
-            set(CMAKE_THREAD_LIBS_INIT "-lpthread")
+            set(CMAKE_thread_LIBS_INIT "-lpthread")
             set(CMAKE_HAVE_THREADS_LIBRARY 1)
             set(CMAKE_USE_WIN32_THREADS_INIT 0)
-            set(CMAKE_USE_PTHREADS_INIT 1)
-            set(THREADS_PREFER_PTHREAD_FLAG ON)
+            set(CMAKE_USE_PthreadS_INIT 1)
+            set(threadS_PREFER_Pthread_FLAG ON)
 
             set(CMAKE_CXX_FLAGS "-stdlib=libc++ ${CMAKE_CXX_FLAGS}")
             set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -stdlib=libc++ ")

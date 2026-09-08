@@ -31,33 +31,7 @@
 namespace ttns
 {
 
-    /**
-     * The dense section of a node's sum-of-product operator.
-     *
-     * Where the sparse section lists terms one at a time, the dense section
-     * describes a whole rectangular block of them at once.  Every child mode nu
-     * of the node contributes a fixed number of single particle operators,
-     * m_child_ranks[nu], and the section spans the FULL grid of child operator
-     * choices: one row per element of the cartesian product
-     *
-     *     (r_0, r_1, ..., r_{n-1}),  0 <= r_nu < m_child_ranks[nu]
-     *
-     * flattened row-major (last mode fastest - see row_factors).  Each of the
-     * width() output indices of the section is then a linear combination of
-     * those rows, and m_coefficients holds the (prod m_child_ranks) x width()
-     * matrix of the combination weights.  Evaluating the section therefore
-     * means: form the Kronecker product operator for every row, stack the
-     * results, and multiply the stack by m_coefficients - one gemm instead of
-     * (rows x width) separate term evaluations.
-     *
-     * m_raw_coefficients, when non empty, holds the same block as unevaluated
-     * (possibly time dependent) coefficient expressions in the same row major
-     * order; update_coefficients re-evaluates them into m_coefficients.
-     *
-     * m_mf_width is a property of the section as seen from the CHILD side: it
-     * is the number of dense mean field indices this node exposes to its
-     * parent, and equals the parent's m_child_ranks entry for this node.
-     */
+    //class representing the dense section of a nodes ttno representation
     template <typename T, typename backend = linalg::blas_backend>
     class dense_section
     {
@@ -164,12 +138,7 @@ namespace ttns
             }
             else
             {
-                // The coefficients are host objects and the target is device-resident, and a
-                // device tensor exposes no non-const element accessor - so evaluate the whole
-                // block on the host and cross-assign it in one transfer.  A partial update is
-                // not expressible here, so every entry is evaluated regardless of
-                // force_update; the block is small (width() columns) and this only runs
-                // when the node actually carries time-dependent coefficients.
+                // The coefficients are host objects and need to be transferred to the device
                 linalg::matrix<T, linalg::blas_backend> staging(nrow, ncol);
                 for (size_t row = 0; row < nrow; ++row)
                 {
@@ -182,21 +151,7 @@ namespace ttns
             }
         }
 
-        /**
-         * Decode a flattened row of the child operator grid into the
-         * {mode, operator index} list the Kronecker product helper consumes.
-         *
-         * The row index is a mixed radix number whose digits are the per mode
-         * operator indices and whose radices are child_ranks, with the LAST
-         * mode varying fastest:
-         *
-         *     row = ((r_0 * d_1 + r_1) * d_2 + r_2) ... * d_{n-1} + r_{n-1}
-         *
-         * so the digits come out by repeated division from the last mode
-         * backwards.  Every mode appears in the output (the dense grid is never
-         * identity pruned), already sorted ascending by mode, which is what
-         * kron_prod expects.
-         */
+        //convert a flattened index to the list needed for kronecker product evaluation
         static inline void row_factors(size_type row, const std::vector<size_t> &child_ranks, std::vector<std::array<size_type, 2>> &spinds)
         {
             size_type nmodes = child_ranks.size();
@@ -216,18 +171,8 @@ namespace ttns
             CALL_AND_RETHROW(row_factors(row, m_child_ranks, spinds));
         }
 
-        /**
-         * Decode a PARENT dense grid row into the {mode, operator index} list
-         * of the siblings of child mode `mode`, i.e. every mode of the parent
-         * grid except `mode` itself.
-         *
-         * A parent row is split into the part before the skipped mode ("pre",
-         * radices child_ranks[0..mode)) and the part after it ("post", radices
-         * child_ranks(mode..n)), exactly the pair the mean field loops iterate
-         * over.  The output is sorted ascending by mode with `mode` omitted.
-         */
-        static inline void sibling_factors(size_type pre, size_type post, size_type mode, const std::vector<size_t> &child_ranks,
-                                           std::vector<size_type> &digits, std::vector<std::array<size_type, 2>> &sib)
+        //convert a flattened index of a parent (skipping the current nodes index) into the sibling indices
+        static inline void sibling_factors(size_type pre, size_type post, size_type mode, const std::vector<size_t> &child_ranks, std::vector<size_type> &digits, std::vector<std::array<size_type, 2>> &sib)
         {
             const size_type nmodes = child_ranks.size();
             sib.clear();
@@ -246,30 +191,19 @@ namespace ttns
             }
             for (size_type nu = 0; nu < nmodes; ++nu)
             {
-                if (nu != mode)
-                {
-                    sib.push_back({{nu, digits[nu]}});
-                }
+                if (nu != mode){sib.push_back({{nu, digits[nu]}});}
             }
         }
 
         static inline size_t grid_size(const std::vector<size_t> &child_ranks)
         {
             size_t ret = 1;
-            for (auto d : child_ranks)
-            {
-                ret *= d;
-            }
+            for (auto d : child_ranks){ret *= d;}
             return ret;
         }
 
 #ifdef CEREAL_LIBRARY_FOUND
     public:
-        /*
-         * As in sparse_section: a FLAT emission of the section's fields under
-         * their historical names, in their historical order, so that
-         * sttn_node_data's payload archive is unchanged by this class existing.
-         */
         template <typename archive>
         void serialize_fields(archive &ar)
         {

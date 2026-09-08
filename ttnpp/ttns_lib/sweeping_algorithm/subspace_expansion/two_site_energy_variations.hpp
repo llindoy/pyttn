@@ -33,38 +33,7 @@ namespace ttns
 {
     namespace workspace_reserve
     {
-        /*
-         * The tensordots that make up the two site energy variance and the mean
-         * field projector bind a workspace slot the caller reserved for them
-         * (matrix_element_buffer::temp2, sized by workspace_size()).  A resize
-         * past that reserve is not incorrect - the buffer simply grows - but it
-         * is a silent mid-sweep REALLOCATION: it costs a pool allocation inside
-         * the sweep and, because it changes which pool blocks the rest of the
-         * sweep is served from, it makes the run's allocation history depend on
-         * the state's shape.  Under lazy allocation the reserve is taken from
-         * the state's CURRENT capacity, so a bond that grew during the run can
-         * outrun it.
-         *
-         * WHAT THESE SITES ACTUALLY ASK FOR (unit E5b, measured on an A100).
-         * The operand half of the requirement is bounded by the tree: every one
-         * of these contractions pairs a rank three view of a node tensor with
-         * another view of a node tensor (for the two site variance, the same
-         * node with its bond mode collapsed to extent one), so the host route's
-         * |X| + |Y| never exceeds 2 * maxcapacity and workspace_size() covers it
-         * exactly.  The DEVICE route asks for something the tree does not bound
-         * at all: cuTENSOR's plan for these shapes declares a required workspace
-         * of its own, 131072 bytes for any contracted extent k >= 16 and zero
-         * below it, whatever the operands' own sizes.  That is what used to fire
-         * here - on a small adaptive tree the operands need a few hundred
-         * elements and the plan wants 8192 - and it is why workspace_size() now
-         * takes the larger of the two (matrix_element_buffer::
-         * contraction_plan_reserve).
-         *
-         * Each site reports the first time it outruns its reserve, with the two
-         * numbers, so an under-reserve is visible rather than silent.  Set
-         * PYTTN_WORKSPACE_RESERVE_FATAL=1 to turn the report into a hard failure
-         * (which is how the full suite gate pins the reserve down).
-         */
+        //debugging to ensure correct reserve sizes
         inline bool fatal()
         {
             static const bool f = []() -> bool
@@ -128,46 +97,24 @@ namespace ttns
         using dmat_type = linalg::diagonal_matrix<real_type, backend>;
 
     protected:
-        // Worker budget for the term-axis dispatch inside operator() below.
-        // Set from the subspace-expansion engine, which in turn gets it from
-        // sweeping_algorithm's two user-facing knobs (num_threads /
-        // set_var_num_threads) via ttns::total_worker_count - the same single
-        // flattened budget every other migrated site uses.  Defaults to 1, so
-        // an unconfigured object behaves exactly as before.
         size_type m_nthreads = 1;
 
-        // Per-worker scratch for the parallel branch of operator().  Held here
-        // (rather than allocated per call) in keeping with the persistent
-        // buffer convention the rest of this code follows; `mutable` because
-        // operator() is const - it is passed to the Krylov engine by const
-        // reference.  Empty until the first parallel call.
+        // Scatch space for two site energy varaince
         mutable triad m_wt2;
         mutable triad m_wtemp2;
         mutable triad m_wtemp3;
         mutable triad m_wacc1;
         mutable triad m_wacc2;
-
-        // What a per-worker slot is reserved at, pushed here by the owning
-        // subspace expansion engine's reserve_buffers() (see set_worker_reserve).
-        // Zero until it is, which is what an object nobody has sized behaves
-        // like: the slots start empty and the first use grows them.
         size_type m_worker_capacity = 0;
         size_type m_worker_workspace = 0;
 
-        // Grow every existing worker slot to the current reserve.  Grow only -
-        // reallocate() sets a capacity exactly, so this must not run on a slot
-        // that is already at least that big, or a later shrink of the reserve
-        // would throw the reserve away.
         void reserve_worker_slots() const
         {
             auto reserve = [](triad &buffers, size_type n)
             {
                 for (auto &b : buffers)
                 {
-                    if (b.capacity() < n)
-                    {
-                        b.reallocate(n);
-                    }
+                    if (b.capacity() < n){b.reallocate(n);}
                 }
             };
             reserve(m_wt2, m_worker_capacity);
@@ -186,40 +133,12 @@ namespace ttns
         two_site_variations &operator=(two_site_variations &&o) = default;
 
     public:
-        // `n` is the total flattened worker budget (see total_worker_count),
-        // not one of the two per-axis counts.
         void set_nthreads(size_type n) { m_nthreads = n < 1 ? 1 : n; }
         size_type nthreads() const { return m_nthreads; }
-
-        /*
-         * What the parallel branch of operator() reserves per worker.
-         *
-         * The serial branch binds buffers the CALLER owns - the environment's
-         * matrix_element_buffer - and those are reserved once at initialise();
-         * the parallel branch binds this object's own per-worker slots instead,
-         * and until this is called they are empty and the first contraction on
-         * each worker grows them, which is the same mid-sweep reallocation the
-         * reserve exists to prevent, one per worker.  The engines call this from
-         * reserve_buffers(), so it is re-applied at every growth event too.
-         *
-         * capacity is the largest node tensor (every per-worker operand and
-         * accumulator is one) and workspace is what a bound tensordot slot has
-         * to provide (matrix_element_buffer::workspace_size of that capacity),
-         * which is the reserve m_wtemp3 - the slot the two site contractions
-         * bind - has to carry.  Nothing is allocated here unless the parallel
-         * branch has already been entered: a single threaded run never
-         * materialises a worker slot at all.
-         */
         void set_worker_reserve(size_type capacity, size_type workspace)
         {
-            if (capacity > m_worker_capacity)
-            {
-                m_worker_capacity = capacity;
-            }
-            if (workspace > m_worker_workspace)
-            {
-                m_worker_workspace = workspace;
-            }
+            if (capacity > m_worker_capacity){m_worker_capacity = capacity;}
+            if (workspace > m_worker_workspace){m_worker_workspace = workspace;}
             reserve_worker_slots();
         }
 
@@ -262,7 +181,7 @@ namespace ttns
         }
 
         static inline void construct_two_site_energy_terms_lower(hnode &A, const sop_node_type &hinf, const env_node_type &h, const env_type &hprim, triad &res, triad &HA, triad &temp,
-                                                                  triad &term_results, triad &term_scratch, triad &operand_stack, size_type kron_batch,
+                                                                  triad &term_results, triad &term_scratch, triad &term_stack, size_type kron_batch,
                                                                   const linalg::vector<size_type> &hinds, const mat &rmat, size_type nworkers, bool apply_projector = true)
         {
 #ifdef TRACE_LOG
@@ -278,7 +197,7 @@ namespace ttns
                 if (ndense > 0)
                 {
                     ASSERT(!A.is_leaf(), "Failed to construct the two site energy terms.  A leaf node cannot carry a dense section.");
-                    CALL_AND_HANDLE(dense_engine::two_site_lower(hinf(), A(), h, res, HA, temp, term_results, term_scratch, operand_stack, hinds, ndense, kron_batch),
+                    CALL_AND_HANDLE(dense_engine::two_site_lower(hinf(), A(), h, res, HA, temp, term_results, term_scratch, term_stack, hinds, ndense, kron_batch),
                                     "Failed to construct the dense section's two site energy terms.");
                 }
 
@@ -338,7 +257,7 @@ namespace ttns
 
         // `nworkers`: see construct_two_site_energy_terms_lower above.
         static inline void construct_two_site_energy_terms_upper(hnode &A, const sop_node_type &hinf, const env_node_type &h, rank_4 &res, triad &HA, triad &temp, triad &temp2,
-                                                                  triad &term_results, triad &term_scratch, triad &operand_stack, size_type kron_batch,
+                                                                  triad &term_results, triad &term_scratch, triad &term_stack, size_type kron_batch,
                                                                   const linalg::vector<size_type> &hinds, size_type nworkers, bool apply_projector = true)
         {
 #ifdef TRACE_LOG
@@ -355,7 +274,7 @@ namespace ttns
 
                 if (ndense > 0)
                 {
-                    CALL_AND_HANDLE(dense_engine::two_site_upper(hinf(), hinf_p(), mode, A(), h, res, HA, temp, term_results, term_scratch, operand_stack, hinds, ndense, kron_batch),
+                    CALL_AND_HANDLE(dense_engine::two_site_upper(hinf(), hinf_p(), mode, A(), h, res, HA, temp, term_results, term_scratch, term_stack, hinds, ndense, kron_batch),
                                     "Failed to construct the dense section's two site energy terms.");
                 }
 
@@ -470,9 +389,6 @@ namespace ttns
                 m_wtemp3.resize(nworkers);
                 m_wacc1.resize(nworkers);
                 m_wacc2.resize(nworkers);
-                // the slots this just added are empty; give them the reserve the
-                // engine pushed in, so that the first contraction on a new worker
-                // binds a buffer rather than growing one
                 reserve_worker_slots();
             }
         }
@@ -600,9 +516,7 @@ namespace ttns
                         {
                             auto t2vecw = m_wt2[w].reinterpret_shape(m_wt2[w].shape(0));
                             auto accvecw = m_wacc2[w].reinterpret_shape(m_wacc2[w].shape(0));
-                            // the conjugation of the left operand is carried by the gemm's op_h flag
-                            // (the operand is transposed into the contraction anyway), so unlike the
-                            // rank 3 rank 3 contraction this replaces, no conjugation buffer is needed.
+
                             auto contract_val = linalg::tensordot(linalg::conj(op2[r]), t1tens, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                             {
                                 const size_type wsize = contract_val.bound_workspace_size();
@@ -683,8 +597,6 @@ namespace ttns
                         // r = t1 Mconj
                         for (size_type r = 0; r < nterms; ++r)
                         {
-                            // as in the threaded branch above, op_h carries the conjugation of the
-                            // left operand and no conjugation buffer is needed.
                             auto contract_val = linalg::tensordot(linalg::conj(op2[r]), t1tens, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                             {
                                 const size_type wsize = contract_val.bound_workspace_size();
@@ -766,14 +678,8 @@ namespace ttns
                         sv = sv * scale * scale;
                     }
                 }
-                // isfinite rather than !isnan: an overflowed eigensolver can hand
-                // back +inf or absurd-but-finite magnitudes; neither is evidence of
-                // real variance.  Anything beyond a generous physical ceiling is
-                // treated as numerically meaningless rather than as a spawn signal.
-                if (std::isfinite(sv) && sv < real_type(1e50) && sv > threshold)
-                {
-                    ++nadd;
-                }
+
+                if (std::isfinite(sv) && sv < real_type(1e50) && sv > threshold){++nadd;}
             }
             return nadd;
         }
