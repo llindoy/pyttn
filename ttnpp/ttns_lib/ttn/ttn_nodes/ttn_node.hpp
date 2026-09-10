@@ -1644,6 +1644,9 @@ namespace ttns
         template <template <typename, typename> class nt, typename U, typename be>
         friend class ttn_base;
 
+        mutable linalg::residency::preference m_preference = linalg::residency::preference::none;
+
+
         class orthogonality_type
         {
         public:
@@ -2022,6 +2025,24 @@ namespace ttns
             CALL_AND_RETHROW(m_data.setup_data_from_topology_node(tree_iter, capacity_iter, ndims, purification, allocate_full));
         }
 
+    public:
+        using residency_policy = linalg::residency::policy<backend>;
+        static constexpr bool residency_backend()
+        {
+#ifdef PYTTN_BUILD_CUDA
+            return std::is_same<backend, linalg::cuda_backend>::value;
+#else
+            return false;
+#endif
+        }
+
+        void set_preference( linalg::residency::preference p) const
+        {
+            
+            if constexpr (residency_backend()){m_preference = p; CALL_AND_RETHROW(residency_policy::set_preference(static_cast<const void *>(m_data.buffer()), p));}
+        }
+
+        linalg::residency::preference residency_preference() const{return m_preference;}
     public:
         void set_node_identity(size_type /*  set_index */ = 0) { m_data.set_identity(); }
         void set_interior_identity_random(size_type /*  set_index */, linalg::random_engine<backend> &rng)

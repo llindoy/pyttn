@@ -292,29 +292,23 @@ namespace ttns
         using side_scope = linalg::residency::current_side_scope<backend>;
 
         //whether the local update occurs on GPU or CPU
-        linalg::residency::preference node_placement(const hnode &n) const
+        linalg::residency::preference node_placement(const hnode &node) const noexcept
         {
             if constexpr (residency_backend())
             {
                 if (m_gpu_threshold == 0){return linalg::residency::preference::none;}
-                const void *buf = node_probe_buffer(n);
-                
-                linalg::residency::preference p = residency_policy::get_preference(buf);
-                if (p == linalg::residency::preference::none || p == linalg::residency::preference::either)
-                {
-                    p = (residency_policy::effective_side(buf) == linalg::residency::side::host ? linalg::residency::preference::host : linalg::residency::preference::device);
-                }
-                return p;
+
+                const auto preference = node.residency_preference();
+                ASSERT(preference == linalg::residency::preference::host || preference == linalg::residency::preference::device, "The active node does not have a concrete residency preference.");
+                return preference;
             }
             else
             {
-                (void)n;
+                (void)node;
                 return linalg::residency::preference::none;
             }
         }
 
-
-        mutable linalg::residency::preference m_node_side = linalg::residency::preference::none;
 
         // The lower edge of the hysteresis band, never above the upper one.
         size_type return_threshold() const { return (m_gpu_return_threshold < m_gpu_threshold ? m_gpu_return_threshold : m_gpu_threshold); }
@@ -563,8 +557,6 @@ namespace ttns
 #ifdef PYTTN_PROFILE_SWEEP
                         auto _t0 = std::chrono::high_resolution_clock::now();
 #endif
-                        m_node_side = node_placement(_A);
-                        side_scope _side(m_node_side);
                         CALL_AND_RETHROW(static_cast<update_type *>(this)->update_site_tensor(_A, _env, _h, _op));
 #ifdef PYTTN_PROFILE_SWEEP
                         m_prof_update_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
@@ -574,16 +566,10 @@ namespace ttns
                     auto bond_update = [this, &A](bond_matrix_type &_r, const environment_type &_env, env_node_type &_h, env_type &_op)
                     {
                         const multiset_action_selection *selection = nullptr;
-                        if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
-                        {
-                            selection = this->set_bond_selection().bound() ? &this->set_bond_selection() : A.active_selection();
-                        }
+                        if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value){selection = this->set_bond_selection().bound() ? &this->set_bond_selection() : A.active_selection();}
 #ifdef PYTTN_PROFILE_SWEEP
                         auto _t0 = std::chrono::high_resolution_clock::now();
 #endif
-                        // the bond leaving the node just updated, so it belongs
-                        // on that node's side
-                        side_scope _side(m_node_side);
                         CALL_AND_RETHROW(update_bond_selection(static_cast<update_type *>(this), _r, _env, _h, _op, selection, 0));
 #ifdef PYTTN_PROFILE_SWEEP
                         m_prof_bond_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
@@ -592,29 +578,15 @@ namespace ttns
                     auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
                     {
                         bool _expanded = false;
-                        {
-                            m_node_side = node_placement(_a1);
-                            side_scope _side(m_node_side);
-                            CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng));
-                        }
-                        if (_expanded)
-                        {
-                            CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");
-                        }
+                        CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        if (_expanded){CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");}
                         return _expanded;
                     };
                     auto subspace_up = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
                     {
                         bool _expanded = false;
-                        {
-                            m_node_side = node_placement(_a1);
-                            side_scope _side(m_node_side);
-                            CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng));
-                        }
-                        if (_expanded)
-                        {
-                            CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");
-                        }
+                        CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        if (_expanded){CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");}
                         return _expanded;
                     };
                     auto env_down = [this](env_type &_op, hnode &_a1, env_node_type &_h)
@@ -622,8 +594,6 @@ namespace ttns
 #ifdef PYTTN_PROFILE_SWEEP
                         auto _t0 = std::chrono::high_resolution_clock::now();
 #endif
-                        m_node_side = node_placement(_a1);
-                        side_scope _side(m_node_side);
                         CALL_AND_RETHROW(this->m_env.update_env_down(_op, _a1, _h));
 #ifdef PYTTN_PROFILE_SWEEP
                         m_prof_env_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
@@ -635,8 +605,6 @@ namespace ttns
 #ifdef PYTTN_PROFILE_SWEEP
                         auto _t0 = std::chrono::high_resolution_clock::now();
 #endif
-                        m_node_side = node_placement(_a1);
-                        side_scope _side(m_node_side);
                         CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h));
 #ifdef PYTTN_PROFILE_SWEEP
                         m_prof_env_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
@@ -733,11 +701,7 @@ namespace ttns
                     auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
                     {
                         bool _expanded = false;
-                        {
-                            m_node_side = node_placement(_a1);
-                            side_scope _side(m_node_side);
-                            CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng));
-                        }
+                        CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng));
                         if (_expanded)
                         {
                             CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");
@@ -747,11 +711,7 @@ namespace ttns
                     auto subspace_up = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
                     {
                         bool _expanded = false;
-                        {
-                            m_node_side = node_placement(_a1);
-                            side_scope _side(m_node_side);
-                            CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng));
-                        }
+                        CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng));
                         if (_expanded)
                         {
                             CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");
@@ -763,8 +723,6 @@ namespace ttns
 #ifdef PYTTN_PROFILE_SWEEP
                         auto _t0 = std::chrono::high_resolution_clock::now();
 #endif
-                        m_node_side = node_placement(_a1);
-                        side_scope _side(m_node_side);
                         CALL_AND_RETHROW(this->m_env.update_env_down(_op, _a1, _h));
 #ifdef PYTTN_PROFILE_SWEEP
                         m_prof_env_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
@@ -776,8 +734,6 @@ namespace ttns
 #ifdef PYTTN_PROFILE_SWEEP
                         auto _t0 = std::chrono::high_resolution_clock::now();
 #endif
-                        m_node_side = node_placement(_a1);
-                        side_scope _side(m_node_side);
                         CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h));
 #ifdef PYTTN_PROFILE_SWEEP
                         m_prof_env_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
@@ -788,16 +744,12 @@ namespace ttns
                     while (attempt_expansion)
                     {
                         bool subspace_expanded_f = false;
-                        CALL_AND_HANDLE(
-                            subspace_expanded_f = forward_loop_step(A, op, node_noop, r_noop, subspace_down, env_down, env_up),
-                            "Failed to perform backward branch of expansion step.");
+                        CALL_AND_HANDLE(subspace_expanded_f = forward_loop_step(A, op, node_noop, r_noop, subspace_down, env_down, env_up), "Failed to perform backward branch of expansion step.");
 
                         // now perform the backwards loop step but without any evolution of nodes.  Here we apply the subspace expansion in order to
                         // construct optimal unoccupied SPFs used for the first step of the evolution
                         bool subspace_expanded_b = false;
-                        CALL_AND_HANDLE(
-                            subspace_expanded_b = backward_loop_step(A, op, node_noop, r_noop, subspace_up, env_down, env_up),
-                            "Failed to perform subspace expansion step.");
+                        CALL_AND_HANDLE(subspace_expanded_b = backward_loop_step(A, op, node_noop, r_noop, subspace_up, env_down, env_up) ,"Failed to perform subspace expansion step.");
 
                         if (subspace_expanded_f || subspace_expanded_b){subspace_expanded = true;}
                         if (!subspace_expanded_f && !subspace_expanded_b){attempt_expansion = false;}
@@ -864,7 +816,7 @@ namespace ttns
             {
                 const auto &a = std::get<0>(z);
                 auto &hmf = std::get<1>(z);
-                // refresh MF for EVERY node whose parent is frozen
+                // refresh MF for every node whose parent is frozen
                 if (!a.is_root() && is_node_frozen(a.parent()))
                 {
                     side_scope _side(node_placement(a.parent()));
@@ -953,6 +905,9 @@ namespace ttns
 
                 size_type times_visited = psi.euler_tour().times_visited(id);
                 psi.euler_tour().visit(id);
+                
+                //set the host device scope based on where A is located
+                side_scope node_scope(node_placement(A));
 
                 // If this isn't our last time visiting we will need to apply a root to leaf node decomposition to
                 // it so that we can propagate factors down the tree structure to its children.
@@ -1082,6 +1037,9 @@ namespace ttns
                 size_type times_visited = psi.euler_tour().times_visited(id);
                 psi.euler_tour().visit(id);
 
+                //set the host device scope based on where A is located
+                side_scope node_scope(node_placement(A));
+
                 // if it is not our last time visiting the node we only need to update the single hole decomposition and mean field Hamiltonian
                 if (!psi.euler_tour().last_visit(id))
                 {
@@ -1195,10 +1153,7 @@ namespace ttns
         void gpu_threshold(size_type v)
         {
             m_gpu_threshold = v;
-            if (v != 0 && m_gpu_return_threshold > v)
-            {
-                m_gpu_return_threshold = v;
-            }
+            if (v != 0 && m_gpu_return_threshold > v){m_gpu_return_threshold = v;}
         }
 
         size_type gpu_return_threshold() const { return m_gpu_return_threshold; }
@@ -1212,9 +1167,7 @@ namespace ttns
         // device only step it was before the policy existed.
         bool gpu_only() const { return m_gpu_threshold == 0; }
 
-        /*
-         * Place every node of A on the side its size calls for.
-         */
+        //Place every node of A on the side its size calls for.
         void apply_residency_policy(const ttn_type &A)
         {
             if constexpr (residency_backend())
@@ -1230,12 +1183,7 @@ namespace ttns
                     else if (n < lower){p = linalg::residency::preference::host;}
                     else{continue;}
 
-                    const auto &data = A[id]();
-                    if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
-                    {
-                        for (const auto &d : data){CALL_AND_RETHROW(residency_policy::set_preference(static_cast<const void *>(d.buffer()), p));}
-                    }
-                    else{CALL_AND_RETHROW(residency_policy::set_preference(static_cast<const void *>(data.buffer()), p));}
+                    A[id].set_preference(p);
                 }
             }
             else{(void)A;}
