@@ -19,10 +19,6 @@ from pyttn.ttnpp import (
     multiset_one_site_tdvp_complex,
     one_site_tdvp_complex,
 )
-from pyttn.ttns.algorithms._residency_kwargs import (
-    apply_residency_kwargs,
-    pop_residency_kwargs,
-)
 from pyttn.ttns.algorithms._thread_kwargs import resolve_set_var_num_threads
 from pyttn.ttns.operators.mssopOperatorExt import ms_sop_operator
 from pyttn.ttns.operators.sopOperatorExt import sop_operator
@@ -65,7 +61,6 @@ def _one_site_tdvp_cuda(A, H, **kwargs):
 
 
 def _one_site_tdvp(A, H, **kwargs):
-    residency = pop_residency_kwargs(A.backend(), kwargs)
     resolve_set_var_num_threads(A, kwargs)
     if A.backend() == "blas" and H.backend() == "blas":
         obj = _one_site_tdvp_blas(A, H, **kwargs)
@@ -73,7 +68,7 @@ def _one_site_tdvp(A, H, **kwargs):
         obj = _one_site_tdvp_cuda(A, H, **kwargs)
     else:
         raise RuntimeError("Invalid backend arguments.")
-    return apply_residency_kwargs(obj, residency)
+    return obj
 
 
 def _subspace_tdvp_blas(A, H, **kwargs):
@@ -111,7 +106,6 @@ def _subspace_tdvp_cuda(A, H, **kwargs):
 
 
 def _subspace_tdvp(A, H, **kwargs):
-    residency = pop_residency_kwargs(A.backend(), kwargs)
     resolve_set_var_num_threads(A, kwargs)
     if A.backend() == "blas":
         obj = _subspace_tdvp_blas(A, H, **kwargs)
@@ -119,7 +113,7 @@ def _subspace_tdvp(A, H, **kwargs):
         obj = _subspace_tdvp_cuda(A, H, **kwargs)
     else:
         raise RuntimeError("Backend not recognised.")
-    return apply_residency_kwargs(obj, residency)
+    return obj
 
 
 class TDVP(metaclass=ABCMeta):
@@ -150,9 +144,9 @@ class TDVP(metaclass=ABCMeta):
             - **subspace_neigs** (int, optional): Only when expansion="subspace".The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
             - **set_var_num_threads** (int, optional): The number of openmp threads to be used by the solver for parallelising over the set variable.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
             - **allocate_full** (bool, optional): Which capacity the environment/Krylov/subspace-expansion/orthogonality scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events, so an adaptive run starting well below its cap does not pay full-capacity memory from step 0; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)
-            - **gpu_threshold** (int, optional): cuda backend only. The number of tensor elements at or above which a node is placed on the GPU. 0 disables the heterogeneous residency policy entirely, running every operation on the device exactly as if this kwarg did not exist: heterogeneous placement is opt-in. Popped from `**kwargs` and applied to the constructed engine's `gpu_threshold` property after construction, since the C++ constructor does not accept it. (Default: 0)
-            - **gpu_return_threshold** (int, optional): cuda backend only. The number of tensor elements below which a node is placed on the host. Set only when explicitly given; otherwise the C++ default (16384) is left untouched. (Default: None, i.e. unset)
-            - **gpu_only** (bool, optional): A convenience alias for the two thresholds above. `True` is equivalent to `gpu_threshold=0` (the residency policy off); passing it together with an explicit nonzero `gpu_threshold` raises `ValueError`. `False` opts into the planned heterogeneous band (`gpu_threshold=1<<15`, `gpu_return_threshold=1<<14`) unless `gpu_threshold` is already nonzero. On the blas backend, which has no residency policy (a single memory space), `gpu_only=True`/`gpu_threshold=0` are accepted and silently ignored (so a script can flip `backend=` without editing its kwargs), while `gpu_only=False` or a nonzero `gpu_threshold` raise `ValueError`. (Default: None)
+
+        .. note::
+           The heterogeneous residency placement policy is a property of the state, not of this engine: set `A.gpu_threshold` (and, if wanted, `A.gpu_return_threshold`) on the ttn/ms_ttn before constructing the engine.  Passing them here raises `TypeError`.
 
         .. note::
            A numpy array obtained from a node's `as_matrix()` accessor is a zero-copy view over that node's buffer.  Any bond growth - an ordinary resize or a lazy-allocation grow-to-fit event - may reallocate the underlying buffer, invalidating a previously obtained array.  Re-fetch the view after any operation that can grow the tree.

@@ -82,8 +82,7 @@ def _run_shift_invert(shift, backend, chi=32, nsweep=25, seed=1, tol=1e-8):
     # (which is 0, but is the user's to change).  The heterogeneous placement of
     # the same solve is covered by test_heterogeneous_residency_cpp.py
     # ::test_shift_invert_all_host_matches_pure_device, at this same tolerance.
-    if hasattr(sweep, "gpu_threshold"):
-        sweep.gpu_threshold = 0
+    A.gpu_threshold = 0
 
     for _ in range(nsweep):
         sweep(A, h)
@@ -114,8 +113,7 @@ def _run_adaptive_shift_invert(shift, backend, chi0=4, chi=32, nsweep=25, seed=1
     # (which is 0, but is the user's to change).  The heterogeneous placement of
     # the same solve is covered by test_heterogeneous_residency_cpp.py
     # ::test_shift_invert_all_host_matches_pure_device, at this same tolerance.
-    if hasattr(sweep, "gpu_threshold"):
-        sweep.gpu_threshold = 0
+    A.gpu_threshold = 0
 
     for _ in range(nsweep):
         sweep(A, h)

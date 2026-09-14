@@ -21,6 +21,7 @@
 #include <pybind11/stl.h>
 
 #include <map>
+#include <memory>
 #include <string>
 
 namespace py = pybind11;
@@ -31,50 +32,35 @@ namespace
     {
         if (p == "host"){return linalg::residency::preference::host;}
         if (p == "device"){return linalg::residency::preference::device;}
-        if (p == "either"){return linalg::residency::preference::either;}
         if (p == "none"){return linalg::residency::preference::none;}
-        throw std::runtime_error("Invalid residency preference.  Expected one of \"host\", \"device\", \"either\", \"none\".");
+        RAISE_EXCEPTION("Invalid residency side.  Expected one of \"host\", \"device\", \"none\".");
     }
 
-    std::string preference_name(linalg::residency::preference p)
+    //A python context manager wrapping a node update scope, so that the side every
+    //operation inside the with block runs on can be driven from python exactly as the
+    //sweeping algorithm drives it from C++.
+    class residency_side_scope
     {
-        switch (p)
+    public:
+        explicit residency_side_scope(const std::string &p) : m_preference(parse_preference(p)) {}
+
+        void enter()
         {
-        case linalg::residency::preference::host:
-            return "host";
-        case linalg::residency::preference::device:
-            return "device";
-        case linalg::residency::preference::either:
-            return "either";
-        default:
-            return "none";
+            ASSERT(m_scope == nullptr, "Failed to enter a residency side scope.  It has already been entered.");
+            CALL_AND_HANDLE(m_scope = std::make_unique<scope_type>(m_preference), "Failed to enter a residency side scope.");
         }
-    }
+
+        void exit() { m_scope.reset(); }
+
+    private:
+        using scope_type = linalg::residency::current_side_scope<linalg::cuda_backend>;
+        linalg::residency::preference m_preference;
+        std::unique_ptr<scope_type> m_scope;
+    };
 
     template <typename ttype>
     void bind_for(py::module &m)
     {
-        m.def(
-            "residency_set_preference", [](const ttype &t, const std::string &p)
-            { linalg::residency::registry::set_preference(static_cast<const void *>(t.buffer()), parse_preference(p)); },
-            py::arg("tensor"), py::arg("preference"), R"mydelim(
-            Ask that operations on this tensor's allocation be dispatched to a particular side.
-
-            :param tensor: The cuda tensor whose allocation the preference applies to
-            :type tensor: a cuda linalg tensor type
-            :param preference: One of "host", "device" or "none" (the default, which leaves the
-                choice to the residency of the terms)
-            :type preference: str
-            )mydelim");
-
-        m.def(
-            "residency_get_preference", [](const ttype &t)
-            { return preference_name(linalg::residency::registry::get_preference(static_cast<const void *>(t.buffer()))); },
-            py::arg("tensor"), R"mydelim(
-            :returns: The standing dispatch preference of this tensor's allocation.
-            :rtype: str
-            )mydelim");
-
         m.def(
             "residency_is_host_valid", [](const ttype &t)
             { return linalg::residency::registry::is_valid_on(static_cast<const void *>(t.buffer()), linalg::residency::side::host); },
@@ -179,8 +165,6 @@ void initialise_residency_cuda(py::module &m)
     using complex_type = std::complex<pyttn_real_type>;
     using linalg::cuda_backend;
 
-    static_cast<void>(linalg::residency::detail::install_fatal_handler_if_asked());
-
     bind_for<linalg::tensor<pyttn_real_type, 1, cuda_backend>>(m);
     bind_for<linalg::tensor<pyttn_real_type, 2, cuda_backend>>(m);
     bind_for<linalg::tensor<pyttn_real_type, 3, cuda_backend>>(m);
@@ -193,6 +177,20 @@ void initialise_residency_cuda(py::module &m)
     bind_hooks<pyttn_real_type>(m, "_real");
     bind_hooks<complex_type>(m, "_complex");
 
+    py::class_<residency_side_scope>(m, "residency_side_scope", R"mydelim(
+        A context manager that fixes the side every operation inside the with block runs
+        on, exactly as a node update of the sweeping algorithm does.
+
+        :param side: One of "host", "device" or "none" (no scope at all, so operations run
+            on the device)
+        :type side: str
+        )mydelim")
+        .def(py::init<const std::string &>(), py::arg("side"))
+        .def("__enter__", [](residency_side_scope &s)
+             { s.enter(); return &s; }, py::return_value_policy::reference)
+        .def("__exit__", [](residency_side_scope &s, const py::object &, const py::object &, const py::object &)
+             { s.exit(); return false; });
+
     m.def(
         "residency_stats", []()
         {
@@ -202,13 +200,15 @@ void initialise_residency_cuda(py::module &m)
             r["bytes_device_to_host"] = s.bytes_device_to_host;
             r["n_syncs"] = s.n_syncs;
             r["scratch_crossings"] = s.scratch_crossings;
-            r["scoped_fast"] = s.scoped_fast;
-            r["host_fast"] = s.host_fast;
+            r["slow_resolutions"] = s.slow_resolutions;
+            r["cache_hits"] = s.cache_hits;
             return r; },
         R"mydelim(
-        :returns: The cumulative host <-> device transfer counters of the residency registry,
-            as a dict with the keys "bytes_host_to_device", "bytes_device_to_host", "n_syncs", "scratch_crossings",
-            "scoped_fast" and "host_fast".
+        :returns: The cumulative transfer and lookup counters of the residency registry, as a dict
+            with the keys "bytes_host_to_device", "bytes_device_to_host", "n_syncs" (the number of
+            host <-> device transfers, each of which synchronises the device), "scratch_crossings"
+            (cross side reads of scratch buffers), "slow_resolutions" (lookups that took the
+            registry lock) and "cache_hits" (lookups answered from the thread local cache).
         :rtype: dict
         )mydelim");
 
@@ -219,82 +219,11 @@ void initialise_residency_cuda(py::module &m)
         )mydelim");
 
     m.def(
-        "residency_poison", [](bool enable)
-        { linalg::residency::registry::set_poison(enable); },
-        py::arg("enable"), R"mydelim(
-        Enable or disable the debug poisoning of the stale side of an allocation.  Also settable
-        for a whole process with the PYTTN_RESIDENCY_POISON environment variable.
-
-        :param enable: Whether to poison
-        :type enable: bool
-        )mydelim");
-
-    m.def(
-        "residency_poison_enabled", []()
-        { return linalg::residency::registry::poison(); }, R"mydelim(
-        :returns: Whether stale side poisoning is currently enabled.
-        :rtype: bool
-        )mydelim");
-
-    m.def(
         "residency_host_state_count", []()
         { return linalg::residency::registry::host_state_count(); }, R"mydelim(
-        :returns: The number of allocations that are currently host valid or carry a dispatch
-            preference.  Zero means every backend operation takes its device fast path.
+        :returns: The number of allocations that currently own a host mirror.  Zero means every
+            backend operation takes its device fast path.
         :rtype: int
-        )mydelim");
-
-    m.def(
-        "residency_install_fatal_handler", []()
-        { linalg::residency::registry::install_fatal_handler(); }, R"mydelim(
-        Install a handler for SIGSEGV/SIGABRT/SIGBUS/SIGFPE that prints a symbolised backtrace
-        to stderr before re-raising with the default disposition.  Also installable for a whole
-        process with PYTTN_RESIDENCY_SEGV=1.
-        )mydelim");
-
-    m.def(
-        "residency_trace", [](bool enable)
-        { linalg::residency::registry::set_trace(enable); },
-        py::arg("enable"), R"mydelim(
-        Enable or disable the diagnostic residency trace: the per call site histogram of
-        registry transfers, the choose() reason counts and the registry activity counters.
-        Also settable for a whole process with the PYTTN_RESIDENCY_TRACE environment variable.
-
-        :param enable: Whether to trace
-        :type enable: bool
-        )mydelim");
-
-    m.def(
-        "residency_trace_enabled", []()
-        { return linalg::residency::registry::trace(); }, R"mydelim(
-        :returns: Whether the diagnostic residency trace is currently on.
-        :rtype: bool
-        )mydelim");
-
-    m.def(
-        "residency_trace_dump", [](int top, int frames)
-        { linalg::residency::registry::trace_dump(top, frames); },
-        py::arg("top") = 25, py::arg("frames") = 12, R"mydelim(
-        Print the accumulated residency trace to stderr.
-
-        :param top: How many call sites to print, by bytes and again by transfer count
-        :type top: int
-        :param frames: How many stack frames of each call site to print
-        :type frames: int
-        )mydelim");
-
-    m.def(
-        "residency_trace_reset", []()
-        { linalg::residency::registry::trace_reset(); }, R"mydelim(
-        Discard the accumulated residency trace.
-        )mydelim");
-
-    m.def(
-        "residency_trace_mark_step", []()
-        { linalg::residency::registry::trace_mark_step(); }, R"mydelim(
-        Tell the residency trace that one timed step has completed, so that the counts it
-        aggregates (the epoch bumps in particular) can be reported per step.  A no-op while
-        the trace is off.
         )mydelim");
 
     m.def(

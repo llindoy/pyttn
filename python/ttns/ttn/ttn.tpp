@@ -17,6 +17,7 @@
 
 #include "ttn.hpp"
 #include "../../lazy_context.hpp"
+#include "residency_bindings.hpp"
 #include <ttns_lib/operators/apply_op.hpp>
 
 
@@ -213,7 +214,10 @@ void init_ttn(py::module &m, const std::string &label)
               { return linalg::traits<backend>::label(); });
 
      // expose the ttn node class.  This is our core tensor network object.
-     py::class_<_ttn>(m, (std::string("ttn_") + label).c_str())
+     auto ttn_cls = py::class_<_ttn>(m, (std::string("ttn_") + label).c_str());
+     //the heterogeneous residency placement policy, which the state owns
+     bind_residency_policy(ttn_cls);
+     ttn_cls
          .def(py::init())
          .def(py::init<const _ttn &>())
 #ifdef BUILD_REAL_TTN

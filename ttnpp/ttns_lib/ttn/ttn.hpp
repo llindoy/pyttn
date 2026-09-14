@@ -104,15 +104,25 @@ namespace ttns
             RAISE_EXCEPTION("Failed to construct TTN object.");
         }
 
+    protected:
+        // Copy one node out of a multiset state on the side that node lives on, so that a host
+        // resident set tensor is copied mirror to mirror rather than paged onto the device.
+        template <typename U, typename be, bool CONST>
+        void copy_slice_node(size_type id, const multiset_ttn_slice<U, be, CONST> &other)
+        {
+            linalg::residency::current_side_scope<backend> _side(other.obj()[id].residency_preference());
+            CALL_AND_HANDLE(m_nodes[id]() = other.obj()[id]()[other.slice_index()], "Failed when assigning slice index.");
+            if constexpr (base_type::residency_backend()){m_nodes[id].set_preference(other.obj()[id].residency_preference());}
+        }
+
+    public:
         template <typename U, typename be, bool CONST>
         ttn(multiset_ttn_slice<U, be, CONST> other) : base_type()
         {
             logging::debug("constructing ttn from multiset slice.");
+            this->copy_residency_policy(other.obj());
             CALL_AND_RETHROW(tree_type::construct_topology(static_cast<const typename ms_ttn<U, be>::tree_type &>(other.obj())));
-            for (auto z : common::zip(m_nodes, other.obj()))
-            {
-                CALL_AND_HANDLE(std::get<0>(z)() = std::get<1>(z)()[other.slice_index()], "Failed when assigning slice index.");
-            }
+            for (size_type id = 0; id < other.obj().size(); ++id){CALL_AND_RETHROW(copy_slice_node(id, other));}
 
             this->m_dim_sizes = other.obj().mode_dimensions();
             this->m_leaf_indices = other.obj().leaf_indices();
@@ -207,6 +217,7 @@ namespace ttns
         ttn &operator=(multiset_ttn_slice<U, be, CONST> other)
         {
             logging::debug("assigning ttn from multiset slice.");
+            this->copy_residency_policy(other.obj());
             // if these are all the same size then we just do the simple assignment operator
             if (has_same_structure(other.obj(), *this) && other.obj().mode_dimensions() == this->mode_dimensions())
             {
@@ -220,10 +231,7 @@ namespace ttns
                     }
                 }
 
-                for (auto z : common::zip(m_nodes, other.obj()))
-                {
-                    CALL_AND_HANDLE(std::get<0>(z)() = std::get<1>(z)()[other.slice_index()], "Failed when assigning slice index.");
-                }
+                for (size_type id = 0; id < other.obj().size(); ++id){CALL_AND_RETHROW(copy_slice_node(id, other));}
                 if (!all_fit)
                 {
                     this->m_orthog.clear();
@@ -236,10 +244,7 @@ namespace ttns
             {
                 this->clear();
                 CALL_AND_RETHROW(tree_type::construct_topology(static_cast<const typename ms_ttn<U, be>::tree_type &>(other.obj())));
-                for (auto z : common::zip(m_nodes, other.obj()))
-                {
-                    CALL_AND_HANDLE(std::get<0>(z)() = std::get<1>(z)()[other.slice_index()], "Failed when assigning slice index.");
-                }
+                for (size_type id = 0; id < other.obj().size(); ++id){CALL_AND_RETHROW(copy_slice_node(id, other));}
 
                 this->m_dim_sizes = other.obj().mode_dimensions();
                 this->m_leaf_indices = other.obj().leaf_indices();

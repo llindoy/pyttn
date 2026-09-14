@@ -297,7 +297,7 @@ def _adaptive_case(N=16, dim=4, chi0=4, chi=128, seed=3, spawning_threshold=1e-6
                  subspace_krylov_dim=6, subspace_neigs=4)
     sweep.spawning_threshold = spawning_threshold
     sweep.minimum_unoccupied = 0
-    sweep.gpu_threshold = 0
+    A.gpu_threshold = 0
     return A, h, sweep
 
 

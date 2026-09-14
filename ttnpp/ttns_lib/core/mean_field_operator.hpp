@@ -462,7 +462,7 @@ namespace ttns
         template <typename opnode>
         static void kron_prod(const opnode &op, const cinftype &cinf, size_type ind, size_type ri, const hdata &A, mat &temp, mat &res)
         {
-            CALL_AND_RETHROW(kpo::kron_prod([&op](size_t nu, size_t cri)
+            CALL_AND_RETHROW(kpo::kron_prod([&op](size_t nu, size_t cri) -> decltype(auto)
                                             { return op.parent()[nu]().spf(cri); }, cinf[ind].mf_indexing()[ri].sibling_indices(), A, temp, res));
         }
 
@@ -474,9 +474,9 @@ namespace ttns
             ASSERT(cinf[ind].mf_indexing()[ri].sibling_indices().size() != 0, "Cannot apply kron prod if all spf matrices are identity.");
             CALL_AND_RETHROW(
                 kpo::kron_prod(
-                    [&op](size_t nu, size_t cri)
+                    [&op](size_t nu, size_t cri) -> decltype(auto)
                     { return op.parent()[nu]().spf(cri); },
-                    [&op](size_t nu)
+                    [&op](size_t nu) -> decltype(auto)
                     { return op.parent()[nu]().spf_id(); },
                     cinf[ind].mf_indexing()[ri].sibling_indices(), B, A, mode, temp, res));
         }

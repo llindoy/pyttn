@@ -20,6 +20,8 @@
 #include "../../../common/exception_handling.hpp"
 #include "../../../common/omp.hpp"
 #include "../backend.hpp"
+#include "../residency_types.hpp"
+#include "../blas/blas_backend.hpp"
 #include "cuda_environment.hpp"
 
 #include <array>
@@ -119,8 +121,24 @@ namespace linalg
         }
 
         template <typename Function>
-        static void parallel_for(size_type nitems, size_type requested_nthreads, size_type worker_group, size_type /*chunk_hint*/, Function &&function)
+        static void parallel_for(size_type nitems, size_type requested_nthreads, size_type worker_group, size_type chunk_hint, Function &&function)
         {
+            const auto node_scope = residency::scope_storage<cuda_backend>();
+            if (node_scope.side == residency::preference::host)
+            {
+                // CPU work uses the same worker mapping and BLAS thread guard
+                // as the native host backend, independently of GPU stream count.
+                blas_backend::parallel_for(nitems, requested_nthreads, worker_group, chunk_hint,
+                    [&](size_type i, size_type worker)
+                    {
+                        // Cold accesses and temporary allocations may still use
+                        // CUDA. Bind each environment-owned worker when needed.
+                        cuda_backend::environment().ensure_worker_device();
+                        residency::inherited_side_scope<cuda_backend> inherited(node_scope);
+                        std::invoke(function, i, worker);
+                    });
+                return;
+            }
             const size_type requested = std::max<size_type>(size_type(1), requested_nthreads);
             // A worker may only run concurrently with another worker if it owns a
             // distinct stream, and hence a distinct cuBLAS / cuSOLVER / cuSPARSE
@@ -169,6 +187,7 @@ namespace linalg
                 // sure it targets the environment's device before issuing work.
                 cuda_backend::environment().set_device();
                 stream_scope scope(worker);
+                residency::inherited_side_scope<cuda_backend> inherited(node_scope);
 
 #pragma omp for schedule(dynamic)
                 for (size_type i = 0; i < nitems; ++i)

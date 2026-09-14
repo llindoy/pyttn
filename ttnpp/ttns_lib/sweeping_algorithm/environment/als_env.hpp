@@ -85,6 +85,11 @@ namespace ttns
 
         size_type m_term_batch_size = 1;
         size_type m_max_term = 0;
+        // Logical (allocate_full-invariant) capacity basis passed through to
+        // matrix_element_buffer::reallocate for sizing the batched term-buffer
+        // reserve - always the node's fixed capacity ceiling, regardless of
+        // m_sizing_full. See matrix_element_buffer.hpp: reallocate.
+        size_type m_maxcapacity_batch = 0;
 
     public:
         als_environment() {}
@@ -117,6 +122,7 @@ namespace ttns
                 m_set_var_nthreads = sv_nt;
                 m_sizing_full = params.allocate_full.value_or(A.allocate_full());
                 size_type maxcapacity = 0;
+                size_type maxcapacity_batch = 0;
                 for (const auto &a : A)
                 {
                     size_type capacity = capacity_basis::node_capacity(a, m_sizing_full);
@@ -124,17 +130,25 @@ namespace ttns
                     {
                         maxcapacity = capacity;
                     }
+                    // The batch reserve always uses the full (lazy/full-invariant)
+                    // capacity ceiling so lazy and full runs allocate identically.
+                    size_type capacity_batch = capacity_basis::node_capacity(a, true);
+                    if (capacity_batch > maxcapacity_batch)
+                    {
+                        maxcapacity_batch = capacity_batch;
+                    }
                 }
 
                 m_term_batch_size = params.term_batch_size < 1 ? 1 : params.term_batch_size;
                 m_max_term = buffer_type::summarise(A).max_term;
 
                 m_maxcapacity = maxcapacity;
+                m_maxcapacity_batch = maxcapacity_batch;
                 m_maxsize = maxsize;
 
                 try
                 {
-                    m_buf.reallocate(maxcapacity, os_nt * sv_nt, m_term_batch_size, m_max_term);
+                    m_buf.reallocate(maxcapacity, os_nt * sv_nt, m_term_batch_size, m_max_term, maxcapacity_batch);
                     m_buf.resize(1, maxsize);
                 }
                 catch (const std::exception &ex)
@@ -231,7 +245,7 @@ namespace ttns
                 {
                     m_max_term = s.max_term;
                 }
-                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_term), "Failed to grow the internal buffers of the ALS environment.");
+                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_term, m_maxcapacity_batch), "Failed to grow the internal buffers of the ALS environment.");
                 grown = true;
             }
             if (s.maxsize > m_maxsize)

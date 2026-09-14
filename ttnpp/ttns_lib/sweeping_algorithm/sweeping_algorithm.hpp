@@ -135,10 +135,6 @@ namespace ttns
         // whether or not nodes where chi saturates the local hilbert space dimension should be saturated
         bool m_freeze_saturated_nodes = true;
 
-        //parameters for heterogeneous algorithm execution
-        size_type m_gpu_threshold = 0;
-        size_type m_gpu_return_threshold = size_type(1) << 14;
-
         env_container_type m_ham;
 
         // the last generation of the ttn state this is compatible with
@@ -250,68 +246,9 @@ namespace ttns
 
         bool is_node_frozen(const hnode &n) const { return m_freeze_saturated_nodes && n.is_frozen(); }
 
-        static constexpr bool residency_backend()
-        {
-#ifdef PYTTN_BUILD_CUDA
-            return std::is_same<backend, linalg::cuda_backend>::value;
-#else
-            return false;
-#endif
-        }
-
         using residency_policy = linalg::residency::policy<backend>;
 
-        static size_type node_element_count(const ttn_type &A, size_type id)
-        {
-            const auto &data = A[id]();
-            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
-            {
-                size_type n = 0;
-                for (const auto &d : data){n += d.size();}
-                return n;
-            }
-            else{return data.size();}
-        }
-
-        static const void *node_probe_buffer(const ttn_type &A, size_type id)
-        {
-            const auto &data = A[id]();
-            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value){return (data.empty() ? nullptr : static_cast<const void *>(data[0].buffer()));}
-            else{return static_cast<const void *>(data.buffer());}
-        }
-
-        static linalg::residency::side node_side(const ttn_type &A, size_type id){return residency_policy::effective_side(node_probe_buffer(A, id));}
-
-        static const void *node_probe_buffer(const hnode &n)
-        {
-            const auto &data = n();
-            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value){return (data.empty() ? nullptr : static_cast<const void *>(data[0].buffer()));}
-            else{return static_cast<const void *>(data.buffer());}
-        }
-
         using side_scope = linalg::residency::current_side_scope<backend>;
-
-        //whether the local update occurs on GPU or CPU
-        linalg::residency::preference node_placement(const hnode &node) const noexcept
-        {
-            if constexpr (residency_backend())
-            {
-                if (m_gpu_threshold == 0){return linalg::residency::preference::none;}
-
-                const auto preference = node.residency_preference();
-                ASSERT(preference == linalg::residency::preference::host || preference == linalg::residency::preference::device, "The active node does not have a concrete residency preference.");
-                return preference;
-            }
-            else
-            {
-                (void)node;
-                return linalg::residency::preference::none;
-            }
-        }
-
-
-        // The lower edge of the hysteresis band, never above the upper one.
-        size_type return_threshold() const { return (m_gpu_return_threshold < m_gpu_threshold ? m_gpu_return_threshold : m_gpu_threshold); }
 
         void configure_subspace_parallelism(){CALL_AND_RETHROW(subspace_type::set_expansion_nthreads(m_opsum_nthreads, m_set_var_nthreads));}
 
@@ -532,7 +469,7 @@ namespace ttns
             
             try
             {
-                CALL_AND_HANDLE(apply_residency_policy(A), "Failed to apply the residency policy to the state.");
+                CALL_AND_HANDLE(A.apply_residency_policy(), "Failed to apply the residency policy to the state.");
 
                 A.setup_orthogonality();
                 canonicalise_set_freezing_centre(A);
@@ -674,7 +611,7 @@ namespace ttns
                 {
                     const auto &a = std::get<0>(z);
                     auto &hspf = std::get<1>(z);
-                    side_scope _side(node_placement(a));
+                    side_scope _side(a.residency_preference());
                     CALL_AND_HANDLE(m_env.update_env_up(op, a, hspf), "Failed to update the environment tensor.");
                 }
 
@@ -684,7 +621,7 @@ namespace ttns
                     auto &hmf = std::get<1>(z);
                     if (!a.is_root())
                     {
-                        side_scope _side(node_placement(a.parent()));
+                        side_scope _side(a.parent().residency_preference());
                         CALL_AND_HANDLE(m_env.update_env_down(op, a.parent(), hmf), "Failed to update the mean field environment tensor.");
                     }
                 }
@@ -784,12 +721,12 @@ namespace ttns
                 size_type after = A.orthogonality_centre();
                 if (!A[after].is_root() && A[after].parent().id() == before)
                 {
-                    side_scope _side(node_placement(A[before]));
+                    side_scope _side(A[before].residency_preference());
                     CALL_AND_HANDLE(m_env.update_env_down(op, A[before], m_ham[after]), "Failed to refresh the environment tensor while shifting to the frozen boundary.");
                 }
                 else
                 {
-                    side_scope _side(node_placement(A[before]));
+                    side_scope _side(A[before].residency_preference());
                     CALL_AND_HANDLE(m_env.update_env_up(op, A[before], m_ham[before]), "Failed to refresh the environment tensor while shifting to the frozen boundary.");
                 }
 
@@ -808,7 +745,7 @@ namespace ttns
                 auto &hspf = std::get<1>(z);
                 if (is_node_frozen(a))
                 {
-                    side_scope _side(node_placement(a));
+                    side_scope _side(a.residency_preference());
                     CALL_AND_HANDLE(m_env.update_env_up(op, a, hspf), "Failed to refresh the environment tensor for a frozen node.");
                 }
             }
@@ -819,7 +756,7 @@ namespace ttns
                 // refresh MF for every node whose parent is frozen
                 if (!a.is_root() && is_node_frozen(a.parent()))
                 {
-                    side_scope _side(node_placement(a.parent()));
+                    side_scope _side(a.parent().residency_preference());
                     CALL_AND_HANDLE(m_env.update_env_down(op, a.parent(), hmf), "Failed to refresh the environment tensor for a node below a frozen parent.");
                 }
             }
@@ -907,7 +844,7 @@ namespace ttns
                 psi.euler_tour().visit(id);
                 
                 //set the host device scope based on where A is located
-                side_scope node_scope(node_placement(A));
+                side_scope node_scope(A.residency_preference());
 
                 // If this isn't our last time visiting we will need to apply a root to leaf node decomposition to
                 // it so that we can propagate factors down the tree structure to its children.
@@ -1038,7 +975,7 @@ namespace ttns
                 psi.euler_tour().visit(id);
 
                 //set the host device scope based on where A is located
-                side_scope node_scope(node_placement(A));
+                side_scope node_scope(A.residency_preference());
 
                 // if it is not our last time visiting the node we only need to update the single hole decomposition and mean field Hamiltonian
                 if (!psi.euler_tour().last_visit(id))
@@ -1149,93 +1086,6 @@ namespace ttns
         bool &freeze_saturated_nodes() { return m_freeze_saturated_nodes; }
         const bool &freeze_saturated_nodes() const { return m_freeze_saturated_nodes; }
 
-        size_type gpu_threshold() const { return m_gpu_threshold; }
-        void gpu_threshold(size_type v)
-        {
-            m_gpu_threshold = v;
-            if (v != 0 && m_gpu_return_threshold > v){m_gpu_return_threshold = v;}
-        }
-
-        size_type gpu_return_threshold() const { return m_gpu_return_threshold; }
-        void gpu_return_threshold(size_type v)
-        {
-            ASSERT(m_gpu_threshold == 0 || v <= m_gpu_threshold, "Failed to set the residency return threshold.  It must not exceed the device threshold.");
-            m_gpu_return_threshold = v;
-        }
-
-        // Whether the policy is off, in which case a step is bit-for-bit the
-        // device only step it was before the policy existed.
-        bool gpu_only() const { return m_gpu_threshold == 0; }
-
-        //Place every node of A on the side its size calls for.
-        void apply_residency_policy(const ttn_type &A)
-        {
-            if constexpr (residency_backend())
-            {
-                // if device only we just skip
-                if (m_gpu_threshold == 0){return;}
-                const size_type lower = return_threshold();
-                for (size_type id = 0; id < A.size(); ++id)
-                {
-                    const size_type n = node_element_count(A, id);
-                    linalg::residency::preference p = linalg::residency::preference::none;
-                    if (n >= m_gpu_threshold){p = linalg::residency::preference::device;}
-                    else if (n < lower){p = linalg::residency::preference::host;}
-                    else{continue;}
-
-                    A[id].set_preference(p);
-                }
-            }
-            else{(void)A;}
-        }
-
-        // The number of nodes that would be on the device
-        size_type device_resident_nodes(const ttn_type &A) const
-        {
-            if constexpr (residency_backend())
-            {
-                size_type count = 0;
-                for (size_type id = 0; id < A.size(); ++id){if (node_side(A, id) == linalg::residency::side::device){++count;}}
-                return count;
-            }
-            else
-            {
-                (void)A;
-                return 0;
-            }
-        }
-
-        // The number of parent/child bonds whose two ends are currently on
-        // different sides - the edges across which a sweep has to move data.
-        size_type number_boundary_edges(const ttn_type &A) const
-        {
-            if constexpr (residency_backend())
-            {
-                size_type count = 0;
-                for (size_type id = 1; id < A.size(); ++id)
-                {
-                    const size_type parent = A[id].parent().id();
-                    if (node_side(A, id) != node_side(A, parent)){++count;}
-                }
-                return count;
-            }
-            else
-            {
-                (void)A;
-                return 0;
-            }
-        }
-        linalg::residency::preference node_preference(const ttn_type &A, size_type id) const
-        {
-            if constexpr (residency_backend()){return residency_policy::get_preference(node_probe_buffer(A, id));}
-            else
-            {
-                (void)A;
-                (void)id;
-                return linalg::residency::preference::none;
-            }
-        }
-
         linalg::residency::transfer_stats residency_stats() const { return residency_policy::stats(); }
         void reset_residency_stats() { residency_policy::reset_stats(); }
 
@@ -1258,8 +1108,11 @@ namespace ttns
         CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_opsum_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for operator sums.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for set variables.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("validate", m_validate_inputs)), "Failed to serialise sweeping algorithm.  Failed to serialise whether or not to validate inputs.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_threshold", m_gpu_threshold)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency device threshold.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_return_threshold", m_gpu_return_threshold)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency return threshold.");
+        // kept for archive compatibility; policy lives on the state since Part 2a
+        size_type gpu_threshold_dummy = 0;
+        size_type gpu_return_threshold_dummy = 0;
+        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_threshold", gpu_threshold_dummy)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency device threshold.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_return_threshold", gpu_return_threshold_dummy)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency return threshold.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("ham", m_ham)), "Failed to serialise sweeping algorithm.  Failed to serialise the current Hamiltonian matrix.");
     }
 
@@ -1281,8 +1134,11 @@ namespace ttns
         CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_opsum_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for operator sums.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for set variables.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("validate", m_validate_inputs)), "Failed to serialise sweeping algorithm.  Failed to serialise whether or not to validate inputs.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_threshold", m_gpu_threshold)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency device threshold.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_return_threshold", m_gpu_return_threshold)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency return threshold.");
+        // kept for archive compatibility; policy lives on the state since Part 2a
+        size_type gpu_threshold_dummy = 0;
+        size_type gpu_return_threshold_dummy = 0;
+        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_threshold", gpu_threshold_dummy)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency device threshold.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_return_threshold", gpu_return_threshold_dummy)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency return threshold.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("ham", m_ham)), "Failed to serialise sweeping algorithm.  Failed to serialise the current Hamiltonian matrix.");
 
         CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to configure subspace-expansion parallelism after deserialisation.");

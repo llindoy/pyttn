@@ -272,9 +272,11 @@ namespace ttns
         {
             ASSERT(set < this->nset(), "Cannot set ms_ttn set, index out of bounds.");
             ASSERT(has_same_structure(*this, other), "The input hiearchical tucker tensors do not both have the same topology as the matrix_element object.");
-            for (auto z : common::zip(m_nodes, other))
+            for (size_type id = 0; id < this->size(); ++id)
             {
-                std::get<0>(z)()[set] = std::get<1>(z)();
+                // the set tensor is written on the side its node has been placed on
+                linalg::residency::current_side_scope<backend> _side(m_nodes[id].residency_preference());
+                m_nodes[id]()[set] = other[id]();
             }
             this->mark_modified();
             return *this;
@@ -297,9 +299,10 @@ namespace ttns
                 }
             }
 
-            for (auto z : common::zip(*this, o))
+            for (size_type id = 0; id < this->size(); ++id)
             {
-                CALL_AND_HANDLE(std::get<0>(z)()[sind] = std::get<1>(z)(), "Failed when assigning slice index.");
+                linalg::residency::current_side_scope<backend> _side(m_nodes[id].residency_preference());
+                CALL_AND_HANDLE(m_nodes[id]()[sind] = o[id](), "Failed when assigning slice index.");
             }
             if (!all_fit)
             {
@@ -332,9 +335,10 @@ namespace ttns
                 }
             }
 
-            for (auto z : common::zip(*this, o.obj()))
+            for (size_type id = 0; id < this->size(); ++id)
             {
-                CALL_AND_HANDLE(std::get<0>(z)()[sind] = std::get<1>(z)()[o.slice_index()], "Failed when assigning slice index.");
+                linalg::residency::current_side_scope<backend> _side(m_nodes[id].residency_preference());
+                CALL_AND_HANDLE(m_nodes[id]()[sind] = o.obj()[id]()[o.slice_index()], "Failed when assigning slice index.");
             }
             if (!all_fit)
             {

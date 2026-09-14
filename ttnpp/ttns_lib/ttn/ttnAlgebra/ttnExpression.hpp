@@ -124,6 +124,12 @@ namespace ttns
         virtual bool valid_topology_and_dimensions(const ttn<T, backend> &o) const = 0;
         virtual bool valid_topology_and_dimensions(const multiset_ttn_slice<T, backend, false> &o) const = 0;
 
+        // The heterogeneous residency placement policy of this term's operand tree, if it has
+        // one.  Used to place the result tree the same way as its first operand.
+        virtual bool operand_residency_policy(size_type &, size_type &) const { return false; }
+        // Place every node of this term's operand tree from its size before the operand is read.
+        virtual void apply_operand_residency_policy() const {}
+
         virtual void evaluate_scalar_operation(ttn<T, backend> &) const { RAISE_EXCEPTION("Term is not a scalar operation."); }
         virtual void evaluate_scalar_operation(multiset_ttn_slice<T, backend, false> &) const { RAISE_EXCEPTION("Term is not a scalar operation."); }
 
@@ -218,6 +224,15 @@ namespace ttns
             }
         }
         size_type als_ket_hrank(size_type node_index) const override { return m_ttn_ref[node_index].dataview(0).hrank(); }
+
+        bool operand_residency_policy(size_type &threshold, size_type &return_threshold) const override
+        {
+            threshold = m_ttn_ref.gpu_threshold();
+            return_threshold = m_ttn_ref.gpu_return_threshold();
+            return true;
+        }
+
+        void apply_operand_residency_policy() const override { m_ttn_ref.apply_residency_policy(); }
 
     protected:
         ttn_ref m_ttn_ref;
@@ -400,7 +415,10 @@ namespace ttns
             T Eshift = m_includes_constant ? m_operator.Eshift() : T(0.0);
 
             linalg::matrix<T, backend> contrib(result.shape(0), result.shape(1));
-            contrib.fill_zeros();
+            // site_action_leaf_helper::evaluate and
+            // site_action_branch_helper::evaluate both assign contrib from
+            // the first result-buffer slot rather than accumulating into a
+            // pre-zeroed buffer, so contrib need not be zeroed here.
             if (trial_node.is_leaf())
             {
                 CALL_AND_HANDLE(
@@ -671,6 +689,25 @@ namespace ttns
             // singular-value scratch shared by that worker's pass-B and pass-C
             // decompositions.
             typename orthogonality::decomposition_engine<T, backend, false>::dmat_type S;
+
+            // Tag the worker's buffers as scratch so that a node scoped write never pages the
+            // previous node's contents across.  Called at every (re)allocation site; the engine's
+            // own workspace is left to the engine, as the sweep leaves it.
+            void mark_buffers_scratch() const
+            {
+                using namespace linalg::residency;
+                mark_scratch<backend>(temp1);
+                mark_scratch<backend>(t1);
+                mark_scratch<backend>(t2);
+                mark_scratch<backend>(t3);
+                mark_scratch<backend>(b_U);
+                mark_scratch<backend>(b_tm);
+                mark_scratch<backend>(b_folded);
+                mark_scratch<backend>(c_Smat);
+                mark_scratch<backend>(c_Q);
+                mark_scratch<backend>(c_V);
+                mark_scratch<backend>(S);
+            }
         };
 
         std::list<term_type> m_terms;
@@ -712,20 +749,11 @@ namespace ttns
         // one does not silently perturb the other.
         size_type m_nworkers;
 
-        // residency band handed to the als sweep (eval_mode::als only): a node
-        // with at least m_gpu_threshold elements is placed on the device, one
-        // with fewer than m_gpu_return_threshold on the host, and each node's
-        // local update then runs on its side (see sweeping_algorithm).  Zero,
-        // the default, leaves the sweep on the device, registry-free.  The
-        // zipup/cbc/exact passes are not sweeps and ignore it.
-        size_type m_gpu_threshold;
-        size_type m_gpu_return_threshold;
-
     public:
-        ttnExpression() : m_size(0), m_eval(eval_mode::exact), m_nsweeps(1), m_tol(0), m_nbond(0), m_als_guess(eval_mode::none), m_full_contraction(false), m_nthreads(1), m_nworkers(1), m_gpu_threshold(0), m_gpu_return_threshold(size_type(1) << 14) {}
+        ttnExpression() : m_size(0), m_eval(eval_mode::exact), m_nsweeps(1), m_tol(0), m_nbond(0), m_als_guess(eval_mode::none), m_full_contraction(false), m_nthreads(1), m_nworkers(1) {}
 
         ttnExpression(const ttnExpression &other)
-            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads), m_nworkers(other.m_nworkers), m_gpu_threshold(other.m_gpu_threshold), m_gpu_return_threshold(other.m_gpu_return_threshold)
+            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads), m_nworkers(other.m_nworkers)
         {
             // m_workers is deliberately not copied: it is scratch, rebuilt lazily
             // by ensure_workers() on the next evaluation (exactly as the single
@@ -752,8 +780,6 @@ namespace ttns
                 m_full_contraction = other.m_full_contraction;
                 m_nthreads = other.m_nthreads;
                 m_nworkers = other.m_nworkers;
-                m_gpu_threshold = other.m_gpu_threshold;
-                m_gpu_return_threshold = other.m_gpu_return_threshold;
                 // m_workers left as-is / rebuilt lazily; it is pure scratch.
                 for (auto &&term : other.m_terms)
                 {
@@ -954,12 +980,6 @@ namespace ttns
         size_type &nworkers() { return m_nworkers; }
         const size_type &nworkers() const { return m_nworkers; }
 
-        // Residency band for the als sweep, in node tensor elements (0 = device only).
-        size_type &gpu_threshold() { return m_gpu_threshold; }
-        const size_type &gpu_threshold() const { return m_gpu_threshold; }
-        size_type &gpu_return_threshold() { return m_gpu_return_threshold; }
-        const size_type &gpu_return_threshold() const { return m_gpu_return_threshold; }
-
         // expressions are generically time independent for ALS
         bool is_time_dependent() const { return false; }
 
@@ -1009,6 +1029,29 @@ namespace ttns
             }
         }
 
+        using side_scope = linalg::residency::current_side_scope<backend>;
+
+        // The side a node's work runs on: the band rule of the result tree applied to the merged
+        // (pre truncation) element count, with the node's current placement as the prior.
+        template <typename ttn_type>
+        linalg::residency::preference node_pref(const ttn_type &r, size_type ni, size_type count) const
+        {
+            return r.placement_for_count(count, r.node_preference(ni));
+        }
+
+        static size_type element_count(size_type hrank, const std::vector<size_type> &dims)
+        {
+            size_type n = hrank;
+            for (auto d : dims){n *= d;}
+            return n;
+        }
+
+        // Apply every operand tree's own placement policy before its nodes are read.
+        void apply_operand_residency_policies() const
+        {
+            for (auto &&term : m_terms){term->apply_operand_residency_policy();}
+        }
+
         // returns this leaf's merged hrank and fills resdimen with the physical dimension.
         size_type get_leaf_dimens(size_type ni, std::vector<size_type> &resdimen) const
         {
@@ -1034,6 +1077,41 @@ namespace ttns
             return res_hrank;
         }
 
+        // returns this branch's merged hrank and fills resdimen / resshape with the merged child
+        // dimensions and the full merged shape (the parent axis is not merged at the root).
+        size_type get_branch_dimens(size_type ni, bool is_root, std::vector<size_type> &resdimen, std::vector<size_type> &resshape) const
+        {
+            size_type res_hrank = 0;
+            std::vector<size_type> termSize;
+            resdimen.clear();
+
+            for (auto &&term : m_terms)
+            {
+                term->result_size(ni, termSize);
+                if (resdimen.size() == 0)
+                {
+                    resshape = termSize;
+                    resdimen.assign(termSize.begin(), termSize.end() - 1);
+                    res_hrank = termSize.back();
+                }
+                else
+                {
+                    for (size_type i = 0; i < resdimen.size(); ++i)
+                    {
+                        resshape[i] += termSize[i];
+                        resdimen[i] += termSize[i];
+                    }
+                    if (!is_root)
+                    {
+                        resshape.back() += termSize.back();
+                        res_hrank += termSize.back();
+                    }
+                    // if is_root: leave resshape's last entry and res_hrank exactly as the first term set them
+                }
+            }
+            return res_hrank;
+        }
+
         // ``res`` is templated because it is now handed a ttn node's persistent rank 2 view
         // (from as_matrix()) as well as a plain matrix.  The only thing done to it here is the
         // shape preserving assignment at the end: the caller has already resized the node to
@@ -1053,6 +1131,7 @@ namespace ttns
                 ws.t1.resize(1, nelem);
                 ws.t2.resize(1, nelem);
                 ws.t3.resize(1, nelem);
+                ws.mark_buffers_scratch();
 
                 // evaluate the expression into t1
                 CALL_AND_HANDLE(term->evaluate_leaf_node(ni, ws.t3, ws.t2, ws.t1), "Failed to evaluate tensor network expression at leaf node.");
@@ -1064,18 +1143,22 @@ namespace ttns
             res = linalg::trans(ws.temp1);
         }
 
-        template <typename node_type>
-        void evaluate_exact_leaf(node_type &&r, size_type ni)
+        template <typename ttn_type>
+        void evaluate_exact_leaf(ttn_type &r, size_type ni)
         {
             std::vector<size_type> resdimen;
             size_type res_hrank = get_leaf_dimens(ni, resdimen);
-            auto &rv = r.dataview(0);
+            auto &rv = r[ni].dataview(0);
 
+            // exact: the merged tensor is the final one, so one placement decision serves both
+            side_scope _side(node_pref(r, ni, element_count(res_hrank, resdimen)));
             rv.reallocate(res_hrank, resdimen);
             rv.resize(res_hrank, resdimen);
             worker(0).temp1.resize(res_hrank, rv.dimen());
+            worker(0).mark_buffers_scratch();
 
             evaluate_expression_exact_leaf(ni, rv.as_matrix(), 0);
+            r.stamp_node(ni);
         }
 
         void evaluate_expression_exact_branch(linalg::reinterpreted_tensor<T, 2, backend> &r, const std::vector<size_type> &dest_dims, size_type ni, bool is_root)
@@ -1107,41 +1190,17 @@ namespace ttns
             }
         }
 
-        template <typename node_type>
-        void evaluate_exact_branch(node_type &&r, size_type ni)
+        template <typename ttn_type>
+        void evaluate_exact_branch(ttn_type &r, size_type ni)
         {
             std::vector<size_type> resdimen;
             std::vector<size_type> resshape;
+            auto &rv = r[ni].dataview(0);
+            bool is_root = r[ni].is_root();
 
-            size_type res_hrank = 0;
-            std::vector<size_type> termSize;
-            auto &rv = r.dataview(0);
-            bool is_root = r.is_root();
+            size_type res_hrank = get_branch_dimens(ni, is_root, resdimen, resshape);
 
-            for (auto &&term : m_terms)
-            {
-                term->result_size(ni, termSize);
-                if (resdimen.size() == 0)
-                {
-                    resshape = termSize;
-                    resdimen.assign(termSize.begin(), termSize.end() - 1);
-                    res_hrank = termSize[termSize.size() - 1];
-                }
-                else
-                {
-                    for (size_type i = 0; i < resdimen.size(); ++i)
-                    {
-                        resshape[i] += termSize[i];
-                        resdimen[i] += termSize[i];
-                    }
-                    if (!is_root)
-                    {
-                        resshape[termSize.size() - 1] += termSize[termSize.size() - 1];
-                        res_hrank += termSize[termSize.size() - 1];
-                    }
-                    // if is_root: leave resshape's last entry and res_hrank exactly as the first term set them 
-                }
-            }
+            side_scope _side(node_pref(r, ni, element_count(res_hrank, resdimen)));
             rv.reallocate(res_hrank, resdimen);
             rv.resize(res_hrank, resdimen);
             // evaluate_expression_exact_branch writes into its destination through the virtual
@@ -1151,11 +1210,38 @@ namespace ttns
             // immediately above has already put the node at its final shape - and both reach the
             // destination only through fill_zeros()/buffer().
             evaluate_expression_exact_branch(rv.as_matrix(), resshape, ni, is_root);
+            r.stamp_node(ni);
+        }
+
+        // Place the result tree the same way as the first operand tree that carries a placement
+        // policy.  A multiset slice is a view of a ms_ttn that already owns the policy, so it is
+        // left alone.
+        template <typename ttn_type>
+        void copy_operand_residency_policy(ttn_type &r)
+        {
+            if constexpr (std::is_same<ttn_type, ttn<T, backend>>::value)
+            {
+                size_type threshold = 0;
+                size_type return_threshold = 0;
+                for (auto &&term : m_terms)
+                {
+                    if (term->operand_residency_policy(threshold, return_threshold))
+                    {
+                        r.gpu_threshold(threshold);
+                        r.gpu_return_threshold(return_threshold);
+                        return;
+                    }
+                }
+            }
+            else{(void)r;}
         }
 
         template <typename ttn_type>
         void evaluate_expression_exact(ttn_type &r)
         {
+            copy_operand_residency_policy(r);
+            apply_operand_residency_policies();
+
             // start off by resizing the working array so that it can store the maximum sized result
             resize_working();
 
@@ -1163,11 +1249,11 @@ namespace ttns
             {
                 if (r[ni].is_leaf())
                 {
-                    evaluate_exact_leaf(r[ni], ni);
+                    evaluate_exact_leaf(r, ni);
                 }
                 else
                 {
-                    evaluate_exact_branch(r[ni], ni);
+                    evaluate_exact_branch(r, ni);
                 }
             }
         }
@@ -1195,6 +1281,7 @@ namespace ttns
                 V.resize(minmn, A.shape(1));
                 worker_scratch &ws = worker(w);
                 size_type chi = ws.decomp(A, U, V, ws.S, m_tol, m_nbond, false, orthogonality::truncation_mode::singular_values_truncation, false, true);
+                ws.mark_buffers_scratch();
 
                 rv.reallocate(chi, resdimen);
                 rv.resize(chi, resdimen);
@@ -1281,59 +1368,23 @@ namespace ttns
         void zipup_node(ttn_type &r, size_type ni, size_type w = 0)
         {
             bool is_root = r[ni].is_root();
+            bool is_leaf = r[ni].is_leaf();
             auto &rv = r[ni].dataview(0);
 
-            if (r[ni].is_leaf())
+            // the whole node - merge, child factors, decomposition and the stores into r[ni] and
+            // m_carried[ni] - runs on the side the merged size calls for
+            side_scope _side(node_pref(r, ni, merged_element_count(ni, is_leaf, is_root)));
+
+            ttn_node_data<T, backend> merged;
+            CALL_AND_HANDLE(build_raw_merge_node(ni, is_leaf, is_root, merged, w), "Failed to build the raw merged tensor for zipup.");
+
+            if (is_leaf)
             {
                 // a leaf has no children, so there is nothing to contract child factors into
-                std::vector<size_type> resdimen;
-                size_type res_hrank = get_leaf_dimens(ni, resdimen);
-                worker(w).temp1.resize(res_hrank, resdimen[0]);
-
-                ttn_node_data<T, backend> merged;
-                merged.reallocate(res_hrank, resdimen);
-                merged.resize(res_hrank, resdimen);
-                evaluate_expression_exact_leaf(ni, merged.as_matrix(), w);
-
                 finalize_zipup_node(rv, merged, is_root, ni, w);
             }
             else
             {
-                std::vector<size_type> resdimen;
-                std::vector<size_type> resshape;
-                size_type res_hrank = 0;
-                std::vector<size_type> termSize;
-
-                for (auto &&term : m_terms)
-                {
-                    term->result_size(ni, termSize);
-                    if (resdimen.size() == 0)
-                    {
-                        resshape = termSize;
-                        resdimen.assign(termSize.begin(), termSize.end() - 1);
-                        res_hrank = termSize.back();
-                    }
-                    else
-                    {
-                        for (size_type i = 0; i < resdimen.size(); ++i)
-                        {
-                            resshape[i] += termSize[i];
-                            resdimen[i] += termSize[i];
-                        }
-                        if (!is_root)
-                        {
-                            resshape.back() += termSize.back();
-                            res_hrank += termSize.back();
-                        }
-                    }
-                }
-
-                ttn_node_data<T, backend> merged;
-                merged.reallocate(res_hrank, resdimen);
-                merged.resize(res_hrank, resdimen);
-                // see evaluate_exact_branch: the destination is the node's own rank 2 view.
-                evaluate_expression_exact_branch(merged.as_matrix(), resshape, ni, is_root);
-
                 size_type nmodes_ni = merged.nmodes();
                 std::vector<const linalg::matrix<T, backend> *> child_factors(nmodes_ni, nullptr);
                 bool any_factor = false;
@@ -1357,6 +1408,7 @@ namespace ttns
                     finalize_zipup_node(rv, merged, is_root, ni, w);
                 }
             }
+            r.stamp_node(ni);
         }
 
         template <typename ttn_type>
@@ -1368,6 +1420,15 @@ namespace ttns
                 return;
             }
 
+            copy_operand_residency_policy(r);
+            apply_operand_residency_policies();
+            zipup_sweep(r);
+        }
+
+        // The zipup pass proper (CBC pass A), on operand trees that are already placed.
+        template <typename ttn_type>
+        void zipup_sweep(ttn_type &r)
+        {
             resize_working();
             m_carried.clear();
             m_carried.resize(m_size);
@@ -1382,6 +1443,15 @@ namespace ttns
             }
         }
 
+        // The element count of the raw merged tensor of a node, before any truncation.
+        size_type merged_element_count(size_type ni, bool is_leaf, bool is_root) const
+        {
+            std::vector<size_type> resdimen;
+            std::vector<size_type> resshape;
+            size_type res_hrank = is_leaf ? get_leaf_dimens(ni, resdimen) : get_branch_dimens(ni, is_root, resdimen, resshape);
+            return element_count(res_hrank, resdimen);
+        }
+
         void build_raw_merge_node(size_type ni, bool is_leaf, bool is_root, ttn_node_data<T, backend> &merged, size_type w = 0)
         {
             std::vector<size_type> resdimen;
@@ -1389,6 +1459,7 @@ namespace ttns
             {
                 size_type res_hrank = get_leaf_dimens(ni, resdimen);
                 worker(w).temp1.resize(res_hrank, resdimen[0]);
+                worker(w).mark_buffers_scratch();
 
                 merged.reallocate(res_hrank, resdimen);
                 merged.resize(res_hrank, resdimen);
@@ -1397,35 +1468,11 @@ namespace ttns
             else
             {
                 std::vector<size_type> resshape;
-                std::vector<size_type> termSize;
-                size_type res_hrank = 0;
-
-                for (auto &&term : m_terms)
-                {
-                    term->result_size(ni, termSize);
-                    if (resdimen.size() == 0)
-                    {
-                        resshape = termSize;
-                        resdimen.assign(termSize.begin(), termSize.end() - 1);
-                        res_hrank = termSize.back();
-                    }
-                    else
-                    {
-                        for (size_type i = 0; i < resdimen.size(); ++i)
-                        {
-                            resshape[i] += termSize[i];
-                            resdimen[i] += termSize[i];
-                        }
-                        if (!is_root)
-                        {
-                            resshape.back() += termSize.back();
-                            res_hrank += termSize.back();
-                        }
-                    }
-                }
+                size_type res_hrank = get_branch_dimens(ni, is_root, resdimen, resshape);
 
                 merged.reallocate(res_hrank, resdimen);
                 merged.resize(res_hrank, resdimen);
+                // see evaluate_exact_branch: the destination is the node's own rank 2 view.
                 CALL_AND_HANDLE(evaluate_expression_exact_branch(merged.as_matrix(), resshape, ni, is_root), "Failed to build the raw merged branch tensor.");
             }
         }
@@ -1442,6 +1489,8 @@ namespace ttns
         {
             worker_scratch &ws = worker(w);
             bool is_root = r[ni].is_root();
+
+            side_scope _side(node_pref(r, ni, merged_element_count(ni, false, is_root)));
 
             ttn_node_data<T, backend> merged;
             CALL_AND_HANDLE(build_raw_merge_node(ni, false, is_root, merged, w), "Failed to build the raw merged tensor for CBC pass B.");
@@ -1473,6 +1522,7 @@ namespace ttns
                     ASSERT(Lp.shape(0) == cur.hrank(), "Failed to evaluate CBC pass B.  The downward factor's row count does not match the merged tensor's parent axis size.");
 
                     ws.b_folded.resize(cur.dimen(), Lp.shape(1));
+                    ws.mark_buffers_scratch();
                     CALL_AND_HANDLE(ws.b_folded = cur.as_matrix() * Lp, "Failed to contract the parent's downward factor into the merged tensor in CBC pass B.");
 
                     std::vector<size_type> curdims(cur.dims());
@@ -1487,6 +1537,7 @@ namespace ttns
                 CALL_AND_HANDLE(
                     (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(ws.decomp, cur, ws.b_U, m_downward[child_id], ws.S, ws.b_tm, k, m_tol, m_nbond, false, orthogonality::truncation_mode::singular_values_truncation, false, true)),
                     "Failed to decompose the merged tensor toward a child node in CBC pass B.");
+                ws.mark_buffers_scratch();
             }
         }
 
@@ -1524,6 +1575,8 @@ namespace ttns
             bool is_leaf = r[ni].is_leaf();
             auto &rv = r[ni].dataview(0);
 
+            side_scope _side(node_pref(r, ni, merged_element_count(ni, is_leaf, is_root)));
+
             ttn_node_data<T, backend> merged;
             CALL_AND_HANDLE(build_raw_merge_node(ni, is_leaf, is_root, merged, w), "Failed to build the raw merged tensor for CBC pass C.");
 
@@ -1558,6 +1611,7 @@ namespace ttns
                 rv.reallocate(W.hrank(), resdimen);
                 rv.resize(W.hrank(), resdimen);
                 CALL_AND_HANDLE(rv.as_matrix() = W.as_matrix(), "Failed to store the root tensor in CBC pass C.");
+                r.stamp_node(ni);
                 return;
             }
 
@@ -1570,8 +1624,10 @@ namespace ttns
             const size_type minmn = (ws.c_Smat.shape(0) < ws.c_Smat.shape(1) ? ws.c_Smat.shape(0) : ws.c_Smat.shape(1));
             ws.c_Q.resize(ws.c_Smat.shape(0), minmn);
             ws.c_V.resize(minmn, ws.c_Smat.shape(1));
+            ws.mark_buffers_scratch();
             size_type chi;
             CALL_AND_HANDLE(chi = ws.decomp(ws.c_Smat, ws.c_Q, ws.c_V, ws.S, real_type(0), size_type(0), false, orthogonality::truncation_mode::singular_values_truncation, false, true), "Failed to isometrise the node tensor in CBC pass C.");
+            ws.mark_buffers_scratch();
 
             rv.reallocate(chi, resdimen);
             rv.resize(chi, resdimen);
@@ -1581,6 +1637,7 @@ namespace ttns
             // apply_child_factors demands.
             m_cbc_remainder[ni].resize(chi, W.hrank());
             CALL_AND_HANDLE(m_cbc_remainder[ni] = linalg::adjoint(ws.c_Q) * W.as_matrix(), "Failed to evaluate the projected subsystem tensor in CBC pass C.");
+            r.stamp_node(ni);
         }
 
         // CBC Pass 3 leaves to root
@@ -1609,8 +1666,10 @@ namespace ttns
                 return;
             }
 
-            resize_working();
-            CALL_AND_HANDLE(evaluate_expression_zipup(r), "Failed to evaluate CBC pass A.");
+            copy_operand_residency_policy(r);
+            apply_operand_residency_policies();
+
+            CALL_AND_HANDLE(zipup_sweep(r), "Failed to evaluate CBC pass A.");
             CALL_AND_HANDLE(evaluate_expression_cbc_pass_b(r), "Failed to evaluate CBC pass B.");
             CALL_AND_HANDLE(evaluate_expression_cbc_pass_c(r), "Failed to evaluate CBC pass C.");
         }
@@ -1629,12 +1688,9 @@ namespace ttns
                 {
                     evaluate_expression_cbc(r);
                 }
+                copy_operand_residency_policy(r);
+
                 als<T, backend> sweep(r, *this);
-                sweep.gpu_threshold(m_gpu_threshold);
-                if (m_gpu_threshold != 0)
-                {
-                    sweep.gpu_return_threshold(std::min(m_gpu_return_threshold, m_gpu_threshold));
-                }
                 for (size_type i = 0; i < m_nsweeps; ++i)
                 {
                     CALL_AND_HANDLE(sweep(r, *this), "Failed to perform ALS sweep.");
@@ -1736,7 +1792,9 @@ namespace ttns
                 CALL_AND_HANDLE(ws.t1.resize(1, max_leaf_term_dimen), "Failed to resize working array.");
                 CALL_AND_HANDLE(ws.t2.resize(1, max_leaf_term_dimen), "Failed to resize working array.");
                 CALL_AND_HANDLE(ws.t3.resize(1, max_leaf_term_dimen), "Failed to resize working array.");
+                ws.mark_buffers_scratch();
             }
+            linalg::residency::mark_scratch<backend>(m_temp2);
         }
     };
 

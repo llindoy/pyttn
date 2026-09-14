@@ -143,6 +143,15 @@ namespace utils
         const real_type &tol() const { return m_eps; }
         real_type &tol() { return m_eps; }
 
+        // Krylov-breakdown handling for callers whose operator has no fixed scale
+        // (the subspace expansion); see arnoldi_iteration::breakdown_threshold and
+        // restart_from_fresh_direction.  Defaults (0 / false) leave this engine
+        // behaving exactly as before.
+        const real_type &breakdown_relative_threshold() const { return m_arnoldi.relative_threshold(); }
+        real_type &breakdown_relative_threshold() { return m_arnoldi.relative_threshold(); }
+        const bool &deflated_restart() const { return m_arnoldi.deflated_restart(); }
+        bool &deflated_restart() { return m_arnoldi.deflated_restart(); }
+
         const real_type &rel_tol() const { return m_rel_eps; }
         real_type &rel_tol() { return m_rel_eps; }
 

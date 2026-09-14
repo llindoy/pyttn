@@ -25,6 +25,8 @@
 #include "../operators/sop_operator.hpp"
 #include "../ttn/ttn_nodes/node_traits/bool_node_traits.hpp"
 
+#include <linalg/backends/residency_types.hpp>
+
 namespace ttns
 {
     template <typename T, typename backend>
@@ -123,6 +125,11 @@ namespace ttns
         using op_base = typename me_core::op_base;
 
         using ancestor_index = typename ttn<T, backend>::ancestor_index;
+
+        // The placement of a node's work.  The state owns the policy, this engine just opens the
+        // scope the state asks for around the work it does at each node.  With the policy off
+        // every placement is preference::none and no scope is ever opened.
+        using side_scope = linalg::residency::current_side_scope<backend>;
 
     protected:
         tree<bool> m_is_identity;
@@ -223,6 +230,28 @@ namespace ttns
         }
 
     protected:
+        /*
+         * Stamp the placement of every node of the states involved in an evaluation.  resize_to_fit
+         * does this as well but the buffers it sizes are reused between calls, so every evaluation
+         * applies the policy itself before walking the nodes.  The walk is O(nodes) and is a no-op
+         * whenever the policy is off.
+         */
+        template <typename state_type>
+        static void apply_policies(const state_type &A)
+        {
+            CALL_AND_HANDLE(A.apply_residency_policy(), "Failed to apply the residency placement policy of the state.");
+        }
+
+        template <typename state_type>
+        static void apply_policies(const state_type &A, const state_type &B)
+        {
+            CALL_AND_HANDLE(A.apply_residency_policy(), "Failed to apply the residency placement policy of the bra state.");
+            if (&A != &B)
+            {
+                CALL_AND_HANDLE(B.apply_residency_policy(), "Failed to apply the residency placement policy of the ket state.");
+            }
+        }
+
         template <typename state_type>
         void compute_norm_internal(const state_type &psi, bool use_sparsity, size_t set_index, size_t r = 0)
         {
@@ -231,6 +260,7 @@ namespace ttns
             try
             {
                 CALL_AND_RETHROW(resize_to_fit(psi, psi));
+                CALL_AND_RETHROW(apply_policies(psi));
 
                 if (use_sparsity && psi.has_orthogonality_centre())
                 {
@@ -255,6 +285,7 @@ namespace ttns
                     for (const auto &pair : inds)
                     {
                         size_type ind = std::get<0>(pair);
+                        side_scope _side(psi.node_placement(ind));
                         const auto &p = psi[ind];
                         auto &mel = m_matel[ind];
                         auto &is_id = m_is_identity[ind];
@@ -265,6 +296,7 @@ namespace ttns
                 {
                     for (size_t i = 0; i < psi.size(); ++i)
                     {
+                        side_scope _side(psi.node_placement(i));
                         update_expectation_value(psi[i], set_index, m_matel[i], r, m_is_identity[i], m_buf);
                     }
                 }
@@ -291,6 +323,7 @@ namespace ttns
             try
             {
                 CALL_AND_RETHROW(resize_to_fit(psi, psi));
+                CALL_AND_RETHROW(apply_policies(psi));
 
                 real_type retval = 0.0;
                 size_type r = 0;
@@ -320,11 +353,13 @@ namespace ttns
                         for (const auto &pair : inds)
                         {
                             size_type ind = std::get<0>(pair);
+                            side_scope _side(psi.node_placement(ind));
                             const auto &p = psi[ind];
                             auto &mel = m_matel[ind];
                             auto &is_id = m_is_identity[ind];
                             update_expectation_value(p, set_index, mel, r, is_id, m_buf);
                         }
+                        side_scope _root(psi.node_placement(0));
                         CALL_AND_HANDLE(retval += std::real(gather_result(m_matel[0]()[r])), "Failed to return result.");
                     }
                 }
@@ -335,8 +370,10 @@ namespace ttns
                         for (size_t i = 0; i < psi.size(); ++i)
                         {
                             size_t ind = psi.size() - (i + 1);
+                            side_scope _side(psi.node_placement(ind));
                             update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf);
                         }
+                        side_scope _root(psi.node_placement(0));
                         CALL_AND_HANDLE(retval += std::real(gather_result(m_matel[0]()[r])), "Failed to return result.");
                     }
                 }
@@ -360,6 +397,7 @@ namespace ttns
         {
             ASSERT(psi.nset() > 0, "Cannot compute per-set norms for an empty multiset state.");
             CALL_AND_RETHROW(resize_to_fit(psi, psi));
+            CALL_AND_RETHROW(apply_policies(psi));
 
             std::vector<real_type> result(psi.nset(), real_type(0));
             size_type r = 0;
@@ -381,8 +419,10 @@ namespace ttns
                     for (const auto &pair : inds)
                     {
                         size_type ind = std::get<0>(pair);
+                        side_scope _side(psi.node_placement(ind));
                         update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf);
                     }
+                    side_scope _root(psi.node_placement(0));
                     result[set_index] = std::real(gather_result(m_matel[0]()[r]));
                 }
             }
@@ -393,8 +433,10 @@ namespace ttns
                     for (size_type i = 0; i < psi.size(); ++i)
                     {
                         size_type ind = psi.size() - (i + 1);
+                        side_scope _side(psi.node_placement(ind));
                         update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf);
                     }
+                    side_scope _root(psi.node_placement(0));
                     result[set_index] = std::real(gather_result(m_matel[0]()[r]));
                 }
             }
@@ -436,6 +478,7 @@ namespace ttns
 
             ASSERT(validate_operator(std::forward<optype>(op), mode, psi), "The mode that the input operator acts on is out of bounds.");
             CALL_AND_RETHROW(resize_to_fit(psi, psi));
+            CALL_AND_RETHROW(apply_policies(psi));
 
             T retval = T(0.0) * 0.0;
 
@@ -467,11 +510,13 @@ namespace ttns
                     for (const auto &pair : inds)
                     {
                         size_type ind = std::get<0>(pair);
+                        side_scope _side(psi.node_placement(ind));
                         const auto &p = psi[ind];
                         auto &mel = m_matel[ind];
                         auto &is_id = m_is_identity[ind];
                         CALL_AND_HANDLE(update_expectation_value(p, set_index, mel, r, is_id, op, mode, m_buf), "Failed to update expectation value.");
                     }
+                    side_scope _root(psi.node_placement(0));
                     CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
                 }
             }
@@ -482,8 +527,10 @@ namespace ttns
                     for (size_t i = 0; i < psi.size(); ++i)
                     {
                         size_t ind = psi.size() - (i + 1);
+                        side_scope _side(psi.node_placement(ind));
                         CALL_AND_HANDLE(update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], std::forward<optype>(op), mode, m_buf), "Failed to update expectation value.");
                     }
+                    side_scope _root(psi.node_placement(0));
                     CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
                 }
             }
@@ -590,6 +637,7 @@ namespace ttns
                 }
                 ASSERT(bra.nset() == ket.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
                 CALL_AND_RETHROW(resize_to_fit(bra, ket));
+                CALL_AND_RETHROW(apply_policies(bra, ket));
 
                 size_type r = 0;
                 T retval = T(0.0) * 0.0;
@@ -598,10 +646,12 @@ namespace ttns
                     for (size_t i = 0; i < bra.size(); ++i)
                     {
                         size_t ind = bra.size() - (i + 1);
+                        side_scope _side(bra.pair_placement(ind, ket));
                         CALL_AND_RETHROW(m_buf.resize(ket[ind](set_index).shape(0), ket[ind](set_index).shape(1)));
                         CALL_AND_HANDLE(update_matrix_element(bra[ind], set_index, ket[ind], set_index, m_matel[ind], r, m_buf), "Failed to update matrix element.");
                     }
 
+                    side_scope _root(bra.pair_placement(0, ket));
                     CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
                 }
                 return retval;
@@ -632,6 +682,7 @@ namespace ttns
 
             ASSERT(validate_operator(std::forward<optype>(op), mode, ket), "The mode that the input operator acts on is out of bounds.");
             CALL_AND_RETHROW(resize_to_fit(bra, ket));
+            CALL_AND_RETHROW(apply_policies(bra, ket));
 
             size_type r = 0;
             T retval = T(0.0) * 0.0;
@@ -640,9 +691,11 @@ namespace ttns
                 for (size_t i = 0; i < bra.size(); ++i)
                 {
                     size_t ind = bra.size() - (i + 1);
+                    side_scope _side(bra.pair_placement(ind, ket));
                     update_matrix_element(bra[ind], set_index, ket[ind], set_index, m_matel[ind], r, std::forward<optype>(op), mode, m_buf);
                 }
 
+                side_scope _root(bra.pair_placement(0, ket));
                 CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
             }
             return retval;
@@ -732,6 +785,7 @@ namespace ttns
                 ASSERT(has_same_structure(psi, sop.contraction_info()), "The input hiearchical tucker tensors do not both have the same topology as the matrix_element object.");
                 ASSERT(psi.nset() == sop.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
                 CALL_AND_RETHROW(resize_to_fit(psi, psi, sop));
+                CALL_AND_RETHROW(apply_policies(psi));
 
                 T retval = T(0.0) * 0.0;
 
@@ -748,7 +802,10 @@ namespace ttns
                         {
                             CALL_AND_HANDLE(this->compute_norm_internal(psi, true, set_index, 0), "Failed to compute norm of diagonal term.");
                             T val(0);
-                            CALL_AND_HANDLE(val += std::real(gather_result(m_matel[0]()[0])), "Failed to return result.");
+                            {
+                                side_scope _root(psi.node_placement(0));
+                                CALL_AND_HANDLE(val += std::real(gather_result(m_matel[0]()[0])), "Failed to return result.");
+                            }
                             retval += Eshift * val;
                         }
                         else
@@ -758,19 +815,24 @@ namespace ttns
                             {
                                 CALL_AND_HANDLE(this->compute_norm_internal(psi, true, set_index, 0), "Failed to compute norm of diagonal term.");
                                 T val(0);
-                                CALL_AND_HANDLE(val += std::real(gather_result(m_matel[0]()[0])), "Failed to return result.");
+                                {
+                                    side_scope _root(psi.node_placement(0));
+                                    CALL_AND_HANDLE(val += std::real(gather_result(m_matel[0]()[0])), "Failed to return result.");
+                                }
                                 Eweight = Eshift * val;
                             }
 
                             for (size_t i = 0; i < psi.size(); ++i)
                             {
                                 size_t ind = psi.size() - (i + 1);
+                                side_scope _side(psi.node_placement(ind));
                                 const auto &h = sop.contraction_info()[ind];
                                 CALL_AND_RETHROW(m_buf.resize(psi[ind](set_index).shape(0), psi[ind](set_index).shape(1)));
 
                                 CALL_AND_HANDLE(spo::evaluate(sop, h, psi[ind], psi[ind], set_index, nr, m_matel[ind], m_buf, compute_identity), "Failed to compute expectation value.");
                             }
                             const auto &hr = sop.contraction_info().root()();
+                            side_scope _root(psi.node_placement(0));
                             CALL_AND_HANDLE(retval += accum_root(hr, set_index, nr, Eweight, !compute_identity), "Failed to return result.");
                         }
                     }
@@ -803,6 +865,7 @@ namespace ttns
                 ASSERT(has_same_structure(bra, sop.contraction_info()) && has_same_structure(ket, bra), "The input hiearchical tucker tensors do not both have the same topology as the matrix_element object.");
                 ASSERT(ket.nset() == sop.nset() && bra.nset() == ket.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
                 CALL_AND_RETHROW(resize_to_fit(bra, ket, sop));
+                CALL_AND_RETHROW(apply_policies(bra, ket));
 
                 bool compute_identity = true;
                 T retval = T(0.0) * 0.0;
@@ -815,6 +878,7 @@ namespace ttns
                         {
                             size_t ind = bra.size() - (i + 1);
 
+                            side_scope _side(bra.pair_placement(ind, ket));
                             const auto &h = sop.contraction_info()[ind];
                             CALL_AND_RETHROW(m_buf.resize(ket[ind](set_index).shape(0), ket[ind](set_index).shape(1)));
                             CALL_AND_HANDLE(spo::evaluate(sop, h, bra[ind], ket[ind], set_index, nr, m_matel[ind], m_buf, compute_identity), "Failed to compute expectation value.");
@@ -822,6 +886,7 @@ namespace ttns
 
                         const auto &hr = sop.contraction_info().root()();
                         T Eshift = sop.Eshift_val(set_index, nr);
+                        side_scope _root(bra.pair_placement(0, ket));
                         CALL_AND_HANDLE(retval += accum_root(hr, set_index, nr, Eshift, !compute_identity), "Failed to return result.");
                     }
                 }
@@ -991,6 +1056,8 @@ namespace ttns
                 ASSERT(has_same_structure(A, B), "The input hierarchical tucker tensors do not have the same topology.");
                 ASSERT(has_same_structure(A, sop.contraction_info()), "The input state and sop operator do not have the same topology.");
 
+                CALL_AND_RETHROW(apply_policies(A, B));
+
                 using alloc = helper::state_allocation_traits<state_type>;
                 use_capacity = use_capacity && alloc::allocate_full(A) && alloc::allocate_full(B);
 
@@ -1078,6 +1145,8 @@ namespace ttns
             try
             {
                 ASSERT(has_same_structure(A, B), "The input hierarchical tucker tensors do not have the same topology.");
+
+                CALL_AND_RETHROW(apply_policies(A, B));
 
                 // See the identical reasoning in the sop-taking overload of resize_to_fit above.
                 using alloc = helper::state_allocation_traits<state_type>;

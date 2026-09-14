@@ -935,11 +935,11 @@ public:
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend dgmm call failed.  The cuda environment has not yet been initialised.");
             // Diagonal matrix - dense matrix product.  A (the diagonal): read,
             // at most max(m,k) entries of stride inca.  B: read, the dense
-            // factor, at most ldb*max(n,k) elements.  C: read+write (it is
-            // ldc-strided, and accumulated into when beta is nonzero), at most
-            // ldc*max(m,n).  All three are upper bounds on the true span, which
-            // is what the registry wants: it moves whole allocations and clamps
-            // an extent that runs past the end of one.
+            // factor, at most ldb*max(n,k) elements.  C: written, at most
+            // ldc*max(m,n); read as well when beta is nonzero.  All three are
+            // upper bounds on the true span, which is what the registry wants:
+            // it moves whole allocations and clamps an extent that runs past
+            // the end of one.
             const std::size_t ab = heterogeneous::span((m > k ? m : k), inca) * sizeof(T2);
             const std::size_t bb = static_cast<std::size_t>(ldb) * static_cast<std::size_t>(n > k ? n : k) * sizeof(T3);
             const std::size_t cb = static_cast<std::size_t>(ldc) * static_cast<std::size_t>(m > n ? m : n) * sizeof(T5);
@@ -950,14 +950,15 @@ public:
                     // reads resolved before the write; see host_dispatch.cuh
                     const auto *hA = heterogeneous::host_read(A, ab);
                     const auto *hB = heterogeneous::host_read(B, bb);
-                    auto *hC = heterogeneous::host_read_write(C, cb);
+                    auto *hC = (beta != T4(0) ? heterogeneous::host_read_write(C, cb) : heterogeneous::host_write(C, cb));
                     CALL_AND_HANDLE(backend_algebra<blas_backend>::dgmm(sparse_left, heterogeneous::hop(opA), heterogeneous::hop(opB), m, n, k, heterogeneous::hval(alpha), hA, inca, hB, ldb, heterogeneous::hval(beta), hC, ldc), "Host dgmm call failed.");
                     return;
                 }
             }
             heterogeneous::device_read(A, ab);
             heterogeneous::device_read(B, bb);
-            heterogeneous::device_read_write(C, cb);
+            if (beta != T4(0)){heterogeneous::device_read_write(C, cb);}
+            else{heterogeneous::device_write(C, cb);}
             dgmm_kernel_parameter_selector(sparse_left, opA, opB, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc);
         }
 
@@ -1054,8 +1055,9 @@ public:
 
             // A (values): read, nnz.  rowptr: read, m+1 ints.  colind: read,
             // nnz ints.  B: read, the dense factor, ldb*max(n,k) elements (an
-            // upper bound - the true span depends on opB).  C: read+write, the
-            // ldc-strided m x n result, ldc*m elements.
+            // upper bound - the true span depends on opB).  C: written, the
+            // ldc-strided m x n result, ldc*m elements; read as well when beta
+            // is nonzero.
             {
                 const std::size_t ab = static_cast<std::size_t>(nnz) * sizeof(T);
                 const std::size_t rb = (static_cast<std::size_t>(m) + 1) * sizeof(int);
@@ -1071,7 +1073,7 @@ public:
                         const auto *hrow = heterogeneous::host_read(rowptr, rb);
                         const auto *hcol = heterogeneous::host_read(colind, ib);
                         const auto *hB = heterogeneous::host_read(B, bb);
-                        auto *hC = heterogeneous::host_read_write(C, cb);
+                        auto *hC = (beta != T(0) ? heterogeneous::host_read_write(C, cb) : heterogeneous::host_write(C, cb));
                         CALL_AND_HANDLE(backend_algebra<blas_backend>::csrmm(opres, heterogeneous::hop(opA), heterogeneous::hop(opB), m, n, k, nnz, heterogeneous::hval(alpha), hA, hrow, hcol, hB, ldb, heterogeneous::hval(beta), hC, ldc), "Host csrmm call failed.");
                         return;
                     }
@@ -1080,7 +1082,8 @@ public:
                 heterogeneous::device_read(rowptr, rb);
                 heterogeneous::device_read(colind, ib);
                 heterogeneous::device_read(B, bb);
-                heterogeneous::device_read_write(C, cb);
+                if (beta != T(0)){heterogeneous::device_read_write(C, cb);}
+                else{heterogeneous::device_write(C, cb);}
             }
 
             auto _opA = map_sp_op(opA);
@@ -1175,140 +1178,37 @@ public:
         template <int MODE, typename T, typename expr>
         static inline bool dispatch_expression_tree(T *res, size_type n, size_type stride, const expr &e)
         {
-            // terms for choose(): the output first, then the leaves.  A
-            // handful is all any expression in the library has; a tree with
-            // more simply has the excess leaves left out of the DECISION (they
-            // are still acquired below either way).
-            static constexpr std::size_t max_terms = 16;
-            const void *terms[max_terms];
-            std::size_t nops = 0;
-            terms[nops++] = static_cast<const void *>(res);
-            /*
-             * The leaves are collected and NOT individually resolved.
-             *
-             * A registry::find() per leaf was one lock acquisition per leaf on
-             * top of choose_n's own, and this is the hottest registry caller in
-             * a host placed run - roughly four leaves times 145 000 evaluations
-             * a step, measured.  choose_n already reports whether every term
-             * resolved, in the term scan it has to make anyway, so the
-             * "a leaf with no host mirror pins the evaluation to the device"
-             * guard costs nothing extra.
-             */
-            visit_expression_leaves(e, [&](const void *p)
-                                    {
-                if (nops < max_terms)
-                {
-                    terms[nops++] = p;
-                } });
-
             const std::size_t rb = heterogeneous::span(n, stride) * sizeof(T);
             const bool res_rmw = (MODE != 0) || (stride != 1);
-
-            residency::side chosen = residency::side::device;
-            bool all_registered = false;
-            if (residency::registry::scoped_choose(terms, nops, chosen))
+            if (residency::current_side() == residency::side::host)
             {
-                // scoped_choose only answers host when every term resolved
-                all_registered = true;
-            }
-            else
-            {
-                chosen = residency::registry::choose_n(terms, nops, &all_registered);
-            }
-
-            if (all_registered && chosen == residency::side::host)
-            {
-                residency::detail::trace_phase tp(residency::detail::phase::host_expression);
-                /*
-                 * Every leaf and the output are resolved in ONE registry lock.
-                 *
-                 * A lock per leaf plus one for the output is most of the cost
-                 * of a small evaluation - a 40 element expression at chi = 4 is
-                 * almost all call overhead - and the batch keeps the ordering
-                 * the per-term helpers document: the reads land before the
-                 * output is acquired for writing, which matters when a leaf
-                 * shares the output's allocation, since a prefix write would
-                 * otherwise declare that allocation host valid without its
-                 * contents ever having been paged in.
-                 *
-                 * A pointer the batch cannot resolve leaves everything
-                 * untouched and falls through to the device path below, exactly
-                 * as a vetoed choose() would.
-                 */
-                void *leaf_mirrors[residency::registry::host_batch_max];
-                void *res_mirror = nullptr;
-                const std::size_t nleaves = nops - 1;
-                if (residency::registry::acquire_host_batch(terms + 1, nleaves, leaf_mirrors,
-                                                            terms[0], rb, res_rmw, &res_mirror))
+                // Resolve every input before publishing the output write.  The
+                // resulting expression holds direct host pointers; evaluation
+                // performs no residency work, including for aliased operands.
+                const expr he = remap_expression(e, [](auto *p)
                 {
-                    const expr he = remap_expression(e, [&](auto *p)
-                                                     {
-                        using ret_type = decltype(heterogeneous::host_read_raw(p, std::size_t(0)));
-                        for (std::size_t i = 0; i < nleaves; ++i)
-                        {
-                            if (terms[i + 1] == static_cast<const void *>(p))
-                            {
-                                return reinterpret_cast<ret_type>(leaf_mirrors[i]);
-                            }
-                        }
-                        // a leaf past max_terms, which the collection above
-                        // truncated: resolve it on its own
-                        return heterogeneous::host_read_raw(p, std::size_t(0)); });
-                    auto *hres = reinterpret_cast<heterogeneous::host_type<T> *>(res_mirror);
-                    if (residency::detail::trace_enabled().load(std::memory_order_relaxed))
-                    {
-                        residency::detail::trace_activity().host_expr_elements += static_cast<std::uint64_t>(n);
-                    }
-                    /*
-                     * Unit stride is split out, and it is not a micro
-                     * optimisation.
-                     *
-                     * With the stride a run time value the compiler has to emit
-                     * a scalar, non vectorised, non unrollable loop with a
-                     * multiply per element: measured on the A100 at ~3.5 ns per
-                     * complex element, which made this branch 59 % of an all
-                     * host chi = 32 sbm step.  Every expression the sweeping
-                     * algorithms evaluate through evaluate_expression_tree has
-                     * stride 1; hoisting that case into its own loop gives the
-                     * vectoriser the contiguous store it needs, and the strided
-                     * form below stays for the (rare) callers that really are
-                     * strided.
-                     *
-                     * The parallel form is guarded on a size at which the
-                     * fork/join is worth it.  Nested parallelism is off by
-                     * default, so this runs serially when the sweep has already
-                     * parallelised over operator terms or sets and in parallel
-                     * when it has not, which is the same discipline the rest of
-                     * the host path follows.
-                     */
-                    if (stride == 1)
-                    {
-                        host_evaluate<MODE>(hres, n, he);
-                    }
-                    else
-                    {
-                        for (size_type i = 0; i < n; ++i)
-                        {
-                            if constexpr (MODE == 0)
-                            {
-                                hres[i * stride] = heterogeneous::hval(he[i]);
-                            }
-                            else if constexpr (MODE == 1)
-                            {
-                                hres[i * stride] += heterogeneous::hval(he[i]);
-                            }
-                            else
-                            {
-                                hres[i * stride] -= heterogeneous::hval(he[i]);
-                            }
-                        }
-                    }
-                    return true;
+                    return heterogeneous::host_read_raw(p, std::size_t(0));
+                });
+                auto *hres = res_rmw ? heterogeneous::host_read_write(res, rb)
+                                     : heterogeneous::host_write(res, rb);
+                if (stride == 1)
+                {
+                    host_evaluate<MODE>(hres, n, he);
                 }
+                else
+                {
+                    for (size_type i = 0; i < n; ++i)
+                    {
+                        if constexpr (MODE == 0){hres[i * stride] = heterogeneous::hval(he[i]);}
+                        else if constexpr (MODE == 1){hres[i * stride] += heterogeneous::hval(he[i]);}
+                        else{hres[i * stride] -= heterogeneous::hval(he[i]);}
+                    }
+                }
+                return true;
             }
 
             visit_expression_leaves(e, [](const void *p)
-                                    { CALL_AND_HANDLE(residency::registry::acquire_read(p, 0, residency::side::device), "Failed to resolve the residency of an expression tree leaf."); });
+                                    { CALL_AND_HANDLE(residency::acquire(p, 0, residency::side::device, residency::access::read), "Failed to resolve the residency of an expression tree leaf."); });
             if (res_rmw)
             {
                 heterogeneous::device_read_write(res, rb);
@@ -2308,8 +2208,8 @@ public:
             // the allocator had handed out.  Fixed here, with the destinations
             // declared to the registry as device side writes, so that the
             // operation can also run on the host (below) and agree.
-            CALL_AND_HANDLE(residency::registry::acquire_write(vals, n * sizeof(U), residency::side::device), "Failed to resolve the residency of a csr value buffer.");
-            CALL_AND_HANDLE(residency::registry::acquire_write(colinds, n * sizeof(index_type), residency::side::device), "Failed to resolve the residency of a csr column index buffer.");
+            CALL_AND_HANDLE(residency::acquire(vals, n * sizeof(U), residency::side::device, residency::access::write), "Failed to resolve the residency of a csr value buffer.");
+            CALL_AND_HANDLE(residency::acquire(colinds, n * sizeof(index_type), residency::side::device, residency::access::write), "Failed to resolve the residency of a csr column index buffer.");
             CALL_AND_HANDLE(cuda_safe_call((cudaMemcpy(vals, reinterpret_cast<const U *>(h_vals), n * sizeof(U), cudaMemcpyHostToDevice))), "Failed to transfer coo tuple to csr object.  cudaMemcpy call failed.");
             CALL_AND_HANDLE(cuda_safe_call((cudaMemcpy(colinds, h_colinds, n * sizeof(index_type), cudaMemcpyHostToDevice))), "Failed to transfer coo tuple to csr object.  cudaMemcpy call failed.");
 
@@ -2437,9 +2337,13 @@ public:
             // than reusing cuSOLVER's.
             const bool uses_u = (jobu != 'N');
             const bool uses_vt = (jobv != 'N');
+            const bool u_write = (jobu == 'A' || jobu == 'S');
+            const bool vt_write = (jobv == 'A' || jobv == 'S');
             const std::size_t ab = static_cast<std::size_t>(lda) * static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t sb = static_cast<std::size_t>(m < n ? m : n) * sizeof(typename get_real_type<T>::type);
             const std::size_t ub = static_cast<std::size_t>(ldu) * static_cast<std::size_t>(m) * sizeof(T);
+            //the span 'A' writes is the whole of U, 'S' only its first min(m,n) columns
+            const std::size_t uw = static_cast<std::size_t>(ldu) * static_cast<std::size_t>(jobu == 'A' ? m : (m < n ? m : n)) * sizeof(T);
             const std::size_t vb = static_cast<std::size_t>(ldvt) * static_cast<std::size_t>(n) * sizeof(T);
             if constexpr (heterogeneous::is_host_value<T>::value)
             {
@@ -2463,11 +2367,16 @@ public:
                     host_value u_unused{};
                     host_value vt_unused{};
                     // every term whose contents matter first, then the pure
-                    // writes; read-modify-write for U / VT because the job
-                    // codes decide how much of them is written
+                    // writes.  Under jobu 'A' the factorisation writes the
+                    // whole ldu x m span of U and under 'S' the ldu x min(m,n)
+                    // prefix of it, and jobv 'A' / 'S' both write the whole
+                    // ldvt x n span of VT, so those are pure writes of a
+                    // contiguous prefix.  Any other job code (in practice 'O',
+                    // which leaves the factor in A) stays read-modify-write
+                    // because it is not this call that decides what survives.
                     auto *hA = heterogeneous::host_read_write(A, ab);
-                    host_value *hU = (uses_u ? heterogeneous::host_read_write(U, ub) : &u_unused);
-                    host_value *hVT = (uses_vt ? heterogeneous::host_read_write(VT, vb) : &vt_unused);
+                    host_value *hU = (uses_u ? (u_write ? heterogeneous::host_write(U, uw) : heterogeneous::host_read_write(U, ub)) : &u_unused);
+                    host_value *hVT = (uses_vt ? (vt_write ? heterogeneous::host_write(VT, vb) : heterogeneous::host_read_write(VT, vb)) : &vt_unused);
                     auto *hS = heterogeneous::host_write(S, sb);
                     int *hinfo = heterogeneous::host_write(devinfo, sizeof(int));
                     CALL_AND_HANDLE(heterogeneous::lapack::gesvd(jobu, jobv, m, n, hA, lda, hS, hU, ldu, hVT, ldvt), "Host gesvd call failed.");
@@ -2479,11 +2388,13 @@ public:
             heterogeneous::device_write(S, sb);
             if (uses_u)
             {
-                heterogeneous::device_read_write(U, ub);
+                if (u_write){heterogeneous::device_write(U, uw);}
+                else{heterogeneous::device_read_write(U, ub);}
             }
             if (uses_vt)
             {
-                heterogeneous::device_read_write(VT, vb);
+                if (vt_write){heterogeneous::device_write(VT, vb);}
+                else{heterogeneous::device_read_write(VT, vb);}
             }
             heterogeneous::device_write(work, 0);
             heterogeneous::device_write(rwork, 0);

@@ -223,6 +223,9 @@ namespace ttns
 
         std::vector<real_type> centre_set_weights(const ttn_type &A) const
         {
+            // this runs outside any node update scope, so the weights of the
+            // orthogonality centre are evaluated on the side that node is placed on
+            linalg::residency::current_side_scope<backend> _side(A[A.orthogonality_centre()].residency_preference());
             const auto &centre = A[A.orthogonality_centre()]();
             std::vector<real_type> weights(centre.size(), real_type(0));
             for (size_type alpha = 0; alpha < centre.size(); ++alpha)

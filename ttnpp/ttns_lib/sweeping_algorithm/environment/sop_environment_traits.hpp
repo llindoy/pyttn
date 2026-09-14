@@ -193,7 +193,7 @@ namespace ttns
 
             if (add_Eshift && indx == 0)
             {
-                rb += Eshift * v;
+                CALL_AND_HANDLE(axpy_accumulate(Eshift, v, rb), "Failed to apply the Eshift contribution.");
             }
             else
             {
@@ -208,7 +208,7 @@ namespace ttns
                 {
                     if (cinf.is_identity_mf_at(ind))
                     {
-                        CALL_AND_HANDLE(rb += cinf.coeff_at(ind) * v, "Failed to apply identity contribution.");
+                        CALL_AND_HANDLE(axpy_accumulate(cinf.coeff_at(ind), v, rb), "Failed to apply identity contribution.");
                     }
                     else
                     {
@@ -329,8 +329,13 @@ namespace ttns
             dispatch_work_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, [&](size_t indx, size_t ti)
                                                               { apply_item(v, h, cinf, Eshift, use_identity, buffer, indx, ti); });
 
-            // now sum over the result buffers
-            for (size_t i = 0; i < opsum_nthreads; ++i)
+            // Sum over the result buffers.  The caller no longer pre-zeros
+            // res (see bond_action::operator()): the first partial sum is
+            // assigned rather than accumulated, which is equivalent to
+            // zeroing res first and dropping one fill_zeros launch.
+            ASSERT(opsum_nthreads > 0, "evaluate requires at least one result buffer slot.");
+            res = buffer.res[tid * opsum_nthreads];
+            for (size_t i = 1; i < opsum_nthreads; ++i)
             {
                 res += buffer.res[i + tid * opsum_nthreads];
             }
@@ -355,7 +360,7 @@ namespace ttns
 
                     if (add_Eshift && indx == 0)
                     {
-                        rb += Eshift * v;
+                        CALL_AND_HANDLE(axpy_accumulate(Eshift, v, rb), "Failed to apply the Eshift contribution.");
                     }
                     else
                     {
@@ -377,7 +382,7 @@ namespace ttns
                             coeff *= cinf.coeff_at(ind);
                             if (cinf.is_identity_mf_at(ind))
                             {
-                                CALL_AND_HANDLE(rb += coeff * v, "Failed to apply identity contribution.");
+                                CALL_AND_HANDLE(axpy_accumulate(coeff, v, rb), "Failed to apply identity contribution.");
                             }
                             else
                             {
@@ -393,26 +398,24 @@ namespace ttns
                                     T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
                                     auto &indices = cinf[ind].spf_indexing()[i][0];
                                     CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t2), "Failed to apply leaf operator.");
-                                    rb += coeff * t2;
+                                    CALL_AND_HANDLE(axpy_accumulate(coeff, t2, rb), "Failed to accumulate a leaf operator term.");
                                 }
                             }
                             else
                             {
-                                {
-                                    T coeff = cinf[ind].spf_coeff(0) * cinf.coeff_at(ind);
-                                    auto &indices = cinf[ind].spf_indexing()[0][0];
-                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1), "Failed to apply leaf operator.");
-                                    t2 = coeff * t1;
-                                }
-                                for (size_t i = 1; i < cinf[ind].nspf_terms(); ++i)
+                                // Each spf term is folded directly into rb via a fused
+                                // gemm (alpha = coeff, beta = 1) rather than accumulated
+                                // into a temporary that is then multiplied by trans(mf)
+                                // once: the site actions here are launch-bound tiny
+                                // matrices, so N direct gemms cost one fewer launch than
+                                // N-1 elementwise FMAs plus a single closing gemm.
+                                for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
                                 {
                                     T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
                                     auto &indices = cinf[ind].spf_indexing()[i][0];
                                     CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1), "Failed to apply leaf operator.");
-                                    t2 += coeff * t1;
+                                    CALL_AND_HANDLE(rb += coeff * t1 * trans(h.mf(ind)), "Failed to apply the mean field contribution.");
                                 }
-
-                                CALL_AND_HANDLE(rb += t2 * trans(h.mf(ind)), "Failed to apply the mean field contribution.");
                             }
                         }
                     }
@@ -435,7 +438,6 @@ namespace ttns
 
                 {
                     auto &t1 = buffer.temp[ti];
-                    auto &t2 = buffer.temp2[ti];
                     auto &rb = buffer.res[ti];
 
                     if (add_Eshift && indx == 0)
@@ -471,26 +473,28 @@ namespace ttns
                         }
                         else
                         {
-                            {
-                                T coeff = cinf[ind].spf_coeff(0) * cinf.coeff_at(ind);
-                                auto &indices = cinf[ind].spf_indexing()[0][0];
-                                CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1), "Failed to apply leaf operator.");
-                                t2 = coeff * t1;
-                            }
-                            for (size_t i = 1; i < cinf[ind].nspf_terms(); ++i)
-                            {
-                                T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
-                                auto &indices = cinf[ind].spf_indexing()[i][0];
-                                CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1), "Failed to apply leaf operator.");
-                                t2 += coeff * t1;
-                            }
+                            // As in apply_item_id: fold each spf term directly into rb
+                            // via a fused gemm (alpha = coeff, beta = 1) instead of
+                            // accumulating a temporary before a single closing gemm.
                             if (cinf.is_identity_mf_at(ind))
                             {
-                                CALL_AND_HANDLE(rb += t2 * trans(h.mf_id()), "Failed to apply the mean field contribution.");
+                                for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
+                                {
+                                    T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
+                                    auto &indices = cinf[ind].spf_indexing()[i][0];
+                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1), "Failed to apply leaf operator.");
+                                    CALL_AND_HANDLE(rb += coeff * t1 * trans(h.mf_id()), "Failed to apply the mean field contribution.");
+                                }
                             }
                             else
                             {
-                                CALL_AND_HANDLE(rb += t2 * trans(h.mf(ind)), "Failed to apply the mean field contribution.");
+                                for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
+                                {
+                                    T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
+                                    auto &indices = cinf[ind].spf_indexing()[i][0];
+                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1), "Failed to apply leaf operator.");
+                                    CALL_AND_HANDLE(rb += coeff * t1 * trans(h.mf(ind)), "Failed to apply the mean field contribution.");
+                                }
                             }
                         }
                     }
@@ -557,8 +561,13 @@ namespace ttns
             dispatch_work_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, [&](size_t indx, size_t ti)
                                                               { apply_item(v, h, cinf, hprim, Eshift, use_identity, buffer, indx, ti); });
 
-            // now sum over the result buffers
-            for (size_t i = 0; i < opsum_nthreads; ++i)
+            // Sum over the result buffers.  The caller no longer pre-zeros
+            // res (see site_action_leaf::operator()): the first partial sum
+            // is assigned rather than accumulated, dropping one fill_zeros
+            // launch relative to zeroing res then accumulating every slot.
+            ASSERT(opsum_nthreads > 0, "evaluate requires at least one result buffer slot.");
+            res = buffer.res[tid * opsum_nthreads];
+            for (size_t i = 1; i < opsum_nthreads; ++i)
             {
                 res += buffer.res[i + tid * opsum_nthreads];
             }
@@ -628,12 +637,11 @@ namespace ttns
             {
                 auto &t1 = buffer.HA[ti];
                 auto &t2 = buffer.temp[ti];
-                auto &t3 = buffer.temp2[ti];
                 auto &rb = buffer.res[ti];
 
                 if (add_Eshift && indx == 0)
                 {
-                    rb += Eshift * v.as_matrix();
+                    CALL_AND_HANDLE(axpy_accumulate(Eshift, v.as_matrix(), rb), "Failed to apply the Eshift contribution.");
                 }
                 else
                 {
@@ -655,7 +663,7 @@ namespace ttns
 
                         if (cinf.is_identity_mf_at(ind))
                         {
-                            CALL_AND_HANDLE(rb += coeff * v.as_matrix(), "Failed to apply identity contribution.");
+                            CALL_AND_HANDLE(axpy_accumulate(coeff, v.as_matrix(), rb), "Failed to apply identity contribution.");
                         }
                         else
                         {
@@ -664,28 +672,29 @@ namespace ttns
                     }
                     else
                     {
+                        // Fold each spf term directly into rb via a fused gemm
+                        // (alpha = coeff, beta = 1) instead of accumulating a
+                        // temporary before a single closing gemm: these are
+                        // tiny, launch-bound matrices, so N direct gemms cost
+                        // one fewer launch than N-1 elementwise FMAs plus a
+                        // closing gemm.
                         if (cinf.is_identity_mf_at(ind))
                         {
                             for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
                             {
                                 T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
                                 CALL_AND_HANDLE(spo_core::kron_prod(h, cinf, ind, i, v, t1, t2), "Failed to apply kronecker product operator.");
-                                rb += coeff * t2;
+                                CALL_AND_HANDLE(axpy_accumulate(coeff, t2, rb), "Failed to accumulate a kronecker product term.");
                             }
                         }
                         else
                         {
-                            T coeff = cinf[ind].spf_coeff(0) * cinf.coeff_at(ind);
-                            CALL_AND_HANDLE(spo_core::kron_prod(h, cinf, ind, 0, v, t1, t2), "Failed to apply kronecker product operator.");
-                            t3 = coeff * t2;
-                            for (size_t i = 1; i < cinf[ind].nspf_terms(); ++i)
+                            for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
                             {
-                                coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
+                                T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
                                 CALL_AND_HANDLE(spo_core::kron_prod(h, cinf, ind, i, v, t1, t2), "Failed to apply kronecker product operator.");
-                                t3 += coeff * t2;
+                                CALL_AND_HANDLE(rb += coeff * t2 * trans(h().mf(ind)), "Failed to apply the mean field contribution.");
                             }
-
-                            CALL_AND_HANDLE(rb += t3 * trans(h().mf(ind)), "Failed to apply the mean field contribution.");
                         }
                     }
                 }
@@ -711,7 +720,6 @@ namespace ttns
 
             const auto &sparse = cinf.sparse();
             const size_t dwidth = cinf.dense_width();
-            auto &t3 = buffer.temp2[ti];
             auto &rb = buffer.res[ti];
             const auto vm = v.as_matrix();
 
@@ -731,7 +739,7 @@ namespace ttns
                     coeff *= cinf.coeff_at(ind);
                     if (cinf.is_identity_mf_at(ind))
                     {
-                        CALL_AND_HANDLE(rb += coeff * vm, "Failed to apply identity contribution.");
+                        CALL_AND_HANDLE(axpy_accumulate(coeff, vm, rb), "Failed to apply identity contribution.");
                     }
                     else
                     {
@@ -757,29 +765,24 @@ namespace ttns
                 const size_t ind = group.members[m][0] + dwidth;
                 const bool mf_identity = cinf.is_identity_mf_at(ind);
                 const T term_coeff = cinf.coeff_at(ind);
-                bool first = true;
+                // Each member's slice of the batched kron stack is folded
+                // directly into rb: mf_identity accumulates via axpy, the
+                // general case via a fused gemm (alpha = coeff, beta = 1)
+                // rather than building a temporary summed slice and closing
+                // with one gemm afterwards.
                 while (m < chunk.end && group.members[m][0] + dwidth == ind)
                 {
                     const T coeff = cinf[ind].spf_coeff(group.members[m][1]) * term_coeff;
                     linalg::reinterpreted_tensor<T, 2, backend> X(asize, true, stack.buffer() + (m - chunk.begin) * asize, v.shape(0), v.shape(1));
                     if (mf_identity)
                     {
-                        CALL_AND_HANDLE(rb += coeff * X, "Failed to accumulate a term chunk member.");
-                    }
-                    else if (first)
-                    {
-                        CALL_AND_HANDLE(t3 = coeff * X, "Failed to accumulate a term chunk member.");
+                        CALL_AND_HANDLE(axpy_accumulate(coeff, X, rb), "Failed to accumulate a term chunk member.");
                     }
                     else
                     {
-                        CALL_AND_HANDLE(t3 += coeff * X, "Failed to accumulate a term chunk member.");
+                        CALL_AND_HANDLE(rb += coeff * X * trans(h().mf(ind)), "Failed to accumulate a term chunk member.");
                     }
-                    first = false;
                     ++m;
-                }
-                if (!mf_identity)
-                {
-                    CALL_AND_HANDLE(rb += t3 * trans(h().mf(ind)), "Failed to apply the mean field contribution.");
                 }
             }
         }
@@ -810,7 +813,7 @@ namespace ttns
                                              {
                                                  if (nadd == 1 && indx == 0)
                                                  {
-                                                     buffer.res[ti] += Eshift * v.as_matrix();
+                                                     CALL_AND_HANDLE(axpy_accumulate(Eshift, v.as_matrix(), buffer.res[ti]), "Failed to apply the Eshift contribution.");
                                                      return;
                                                  }
                                                  apply_chunk(v, h, cinf, buffer, partition.chunks[indx - nadd], ti);
@@ -822,8 +825,14 @@ namespace ttns
                                              { apply_item(v, h, cinf, Eshift, buffer, indx, ti); });
             }
 
-            // now sum over the result buffers
-            for (size_t i = 0; i < opsum_nthreads; ++i)
+            // Sum over the result buffers.  The caller no longer pre-zeros
+            // res (see site_action_branch::operator()): the first partial
+            // sum is assigned rather than accumulated, dropping one
+            // fill_zeros launch relative to zeroing res then accumulating
+            // every slot.
+            ASSERT(opsum_nthreads > 0, "evaluate requires at least one result buffer slot.");
+            res = buffer.res[tid * opsum_nthreads];
+            for (size_t i = 1; i < opsum_nthreads; ++i)
             {
                 res += buffer.res[i + tid * opsum_nthreads];
             }
@@ -884,7 +893,6 @@ namespace ttns
             {
                 auto &t1 = buffer.HA[ti];
                 auto &t2 = buffer.temp[ti];
-                auto &t3 = buffer.temp2[ti];
                 auto &rb = buffer.res[ti];
 
                 if (add_Eshift && indx == 0)
@@ -901,31 +909,42 @@ namespace ttns
                     {
                         return;
                     }
+                    // Fold each spf term directly into rb via a fused gemm
+                    // (alpha = coeff, beta = 1) instead of accumulating a
+                    // temporary before a single closing gemm.
                     if (cinf.is_identity_spf_at(ind))
                     {
                         T coeff = cinf[ind].spf_coeff(0) * cinf.coeff_at(ind);
                         CALL_AND_HANDLE(kpo::kpo_id(h, v, t1, t2), "Failed to apply kronecker product operator.");
-                        t3 = coeff * t2;
-                    }
-                    else
-                    {
-                        T coeff = cinf[ind].spf_coeff(0) * cinf.coeff_at(ind);
-                        CALL_AND_HANDLE(spo_core::kron_prod(h, cinf, ind, 0, vb, v, t1, t2), "Failed to apply kronecker product operator.");
-                        t3 = coeff * t2;
-                        for (size_t i = 1; i < cinf[ind].nspf_terms(); ++i)
+                        if (cinf.is_identity_mf_at(ind))
                         {
-                            coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
-                            CALL_AND_HANDLE(spo_core::kron_prod(h, cinf, ind, i, vb, v, t1, t2), "Failed to apply kronecker product operator.");
-                            t3 += coeff * t2;
+                            CALL_AND_HANDLE(rb += coeff * t2 * trans(h().mf_id()), "Failed to apply the mean field contribution.");
+                        }
+                        else
+                        {
+                            CALL_AND_HANDLE(rb += coeff * t2 * trans(h().mf(ind)), "Failed to apply the mean field contribution.");
                         }
                     }
-                    if (cinf.is_identity_mf_at(ind))
-                    {
-                        CALL_AND_HANDLE(rb += t3 * trans(h().mf_id()), "Failed to apply the mean field contribution.");
-                    }
                     else
                     {
-                        CALL_AND_HANDLE(rb += t3 * trans(h().mf(ind)), "Failed to apply the mean field contribution.");
+                        if (cinf.is_identity_mf_at(ind))
+                        {
+                            for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
+                            {
+                                T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
+                                CALL_AND_HANDLE(spo_core::kron_prod(h, cinf, ind, i, vb, v, t1, t2), "Failed to apply kronecker product operator.");
+                                CALL_AND_HANDLE(rb += coeff * t2 * trans(h().mf_id()), "Failed to apply the mean field contribution.");
+                            }
+                        }
+                        else
+                        {
+                            for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
+                            {
+                                T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
+                                CALL_AND_HANDLE(spo_core::kron_prod(h, cinf, ind, i, vb, v, t1, t2), "Failed to apply kronecker product operator.");
+                                CALL_AND_HANDLE(rb += coeff * t2 * trans(h().mf(ind)), "Failed to apply the mean field contribution.");
+                            }
+                        }
                     }
                 }
             }
@@ -948,8 +967,13 @@ namespace ttns
             dispatch_work_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, [&](size_t indx, size_t ti)
                                                               { apply_item_cross(v, vb, h, cinf, Eshift, buffer, indx, ti); });
 
-            // now sum over the result buffers
-            for (size_t i = 0; i < opsum_nthreads; ++i)
+            // Sum over the result buffers.  The caller no longer pre-zeros
+            // res (see the ttnExpression.hpp als_env_tensor cross-site
+            // caller): the first partial sum is assigned rather than
+            // accumulated, dropping one fill_zeros launch.
+            ASSERT(opsum_nthreads > 0, "evaluate requires at least one result buffer slot.");
+            res = buffer.res[tid * opsum_nthreads];
+            for (size_t i = 1; i < opsum_nthreads; ++i)
             {
                 res += buffer.res[i + tid * opsum_nthreads];
             }
@@ -1194,7 +1218,9 @@ namespace ttns
 #endif
                 try
                 {
-                    res.fill_zeros();
+                    // bond_action_helper::evaluate assigns res from the first
+                    // result-buffer slot rather than accumulating into a
+                    // pre-zeroed res, so no fill_zeros is needed here.
                     const auto &cinf = hprim.contraction_info()[h.id()]();
                     CALL_AND_RETHROW(bond_action_helper::evaluate(v, h(), cinf, hprim.Eshift(), buffer, res, true, m_opsum_nthreads));
                 }
@@ -1230,7 +1256,9 @@ namespace ttns
 #endif
                 try
                 {
-                    res.fill_zeros();
+                    // site_action_leaf_helper::evaluate assigns res from the
+                    // first result-buffer slot rather than accumulating into
+                    // a pre-zeroed res, so no fill_zeros is needed here.
                     const auto &cinf = hprim.contraction_info()[h.id()]();
                     CALL_AND_RETHROW(site_action_leaf_helper::evaluate(v, h(), cinf, hprim.mode_operators(), hprim.Eshift(), buffer, res, true, m_opsum_nthreads));
                 }
@@ -1289,7 +1317,9 @@ namespace ttns
 #endif
                 try
                 {
-                    res.fill_zeros();
+                    // site_action_branch_helper::evaluate assigns res from
+                    // the first result-buffer slot rather than accumulating
+                    // into a pre-zeroed res, so no fill_zeros is needed here.
                     const auto &cinf = hprim.contraction_info()[h.id()]();
                     CALL_AND_RETHROW(site_action_branch_helper::evaluate(v, h, cinf, hprim.Eshift(), buffer, res, m_opsum_nthreads));
                 }

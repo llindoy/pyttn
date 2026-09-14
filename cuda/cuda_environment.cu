@@ -28,6 +28,7 @@
 #include <iostream>
 #include <cstdlib>
 #include <cstdint>
+#include <atomic>
 #include <cstddef>
 #include <deque>
 #include <list>
@@ -75,6 +76,7 @@ namespace linalg
         // the cuda device properties
         int device_id = 0;
         bool initialised = false;
+        std::uint64_t generation = 0;
 
         cudaDeviceProp prop;
 
@@ -230,6 +232,14 @@ namespace linalg
 
 namespace
 {
+    std::uint64_t next_environment_generation()
+    {
+        static std::atomic<std::uint64_t> generation{0};
+        return generation.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+
+    thread_local std::uint64_t worker_device_generation = 0;
+
     bool non_blocking_streams_requested_by_environment()
     {
         const char *v = std::getenv("PYTTN_CUDA_NON_BLOCKING_STREAMS");
@@ -366,6 +376,8 @@ void cuda_environment::init(int device_id, int nstreams, bool non_blocking_strea
 
     // cutensor takes its stream as an explicit per-call argument
     CALL_AND_HANDLE(cutensor_safe_call(cutensorCreate(&m_impl->cutensor_handle)), "Failed to initialise cuda_environment object.  Error when setting up cutensor_handle object.");
+    m_impl->generation = next_environment_generation();
+    worker_device_generation = m_impl->generation;
     m_impl->initialised = true;
 }
 
@@ -761,6 +773,19 @@ void cuda_environment::set_device() const
 {
     ASSERT(m_impl->initialised, "Failed to move to cuda_environment's device.  The cuda_environment has not been initialised.");
     CALL_AND_HANDLE(cuda_safe_call(cudaSetDevice(m_impl->device_id)), "Failed to move to cuda_environment's device.  Error when calling cudaSetDevice.");
+    worker_device_generation = m_impl->generation;
+}
+
+void cuda_environment::ensure_worker_device() const
+{
+    ASSERT(m_impl->initialised, "Failed to move a worker to cuda_environment's device.  The cuda_environment has not been initialised.");
+    // Environment-owned workers do not change CUDA devices behind this object.
+    // A new generation forces rebinding after init/reinit, including when the
+    // selected device changes.
+    if (worker_device_generation != m_impl->generation)
+    {
+        set_device();
+    }
 }
 
 // accessors for general properties of the cuda install that do not require a cuda_environment instance
@@ -793,4 +818,3 @@ std::ostream &operator<<(std::ostream &out, const cuda_environment &inst)
 }
 
 } // namespace linalg
-

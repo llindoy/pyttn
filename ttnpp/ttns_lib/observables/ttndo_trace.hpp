@@ -22,6 +22,8 @@
 #include "../operators/site_operators/site_operator.hpp"
 #include "../ttn/ttn.hpp"
 
+#include <linalg/backends/residency_types.hpp>
+
 namespace ttns
 {
     // Evaluates Tr[rho] (and Tr[O rho], for an operator O acting on one standard-branch leaf) for a ttn constructed with ttndo=True 
@@ -39,9 +41,22 @@ namespace ttns
         using op_base = ops::primitive<T, backend>;
         using state_type = ttn<T, backend>;
 
+        // The placement of a node's work.  The state owns the policy, this engine only opens the
+        // scope it asks for.  With the policy off every placement is preference::none and no scope
+        // is ever opened.
+        using side_scope = linalg::residency::current_side_scope<backend>;
+
         static inline size_type thread_slot(const triad_type &buffers)
         {
             return std::min(static_cast<size_type>(omp_get_thread_num()), static_cast<size_type>(buffers.size() - 1));
+        }
+
+        // A contraction that touches a node of the standard branch and its tilde partner runs on
+        // the side of the larger of the two, ties going to the standard branch node.
+        static inline linalg::residency::preference pair_placement(const state_type &A, size_type ind, size_type tind)
+        {
+            if (A.node_element_count(tind) > A.node_element_count(ind)){return A.node_placement(tind);}
+            return A.node_placement(ind);
         }
 
     protected:
@@ -76,6 +91,8 @@ namespace ttns
                 ASSERT(A.is_ttndo(), "ttndo_trace requires a ttn constructed with ttndo=True.");
                 ASSERT(A.size() >= 3 && (A.size() - 1) % 2 == 0, "Invalid ttndo topology - expected a root with two identically-sized branches.");
                 m_subtree_size = (A.size() - 1) / 2;
+
+                CALL_AND_HANDLE(A.apply_residency_policy(), "Failed to apply the residency placement policy of the state.");
 
                 use_capacity = use_capacity && A.allocate_full();
 
@@ -163,6 +180,7 @@ namespace ttns
                 {
                     size_t ind = m_subtree_size - i; // walk the standard branch bottom-up: S, S-1, ..., 1
                     size_t tind = ind + m_subtree_size;
+                    side_scope _side(pair_placement(A, ind, tind));
                     const auto &s = A[ind];
                     const auto &t = A[tind];
 
@@ -173,17 +191,18 @@ namespace ttns
                     else{CALL_AND_HANDLE(compute_leaf_ttndo(s(0), t(0), m_matel[ind], r), "Failed to compute leaf contraction.");}
                 }
 
+                T retval;
                 {
+                    side_scope _side(A.node_placement(0));
                     const auto &root = A[0](0);
                     size_type d1 = A[1](0).hrank();
                     size_type d2 = A[1 + m_subtree_size](0).hrank();
                     auto Mflat = m_matel[1]()[r].reinterpret_shape(d1 * d2, 1);
                     CALL_AND_HANDLE(m_matel[0]()[r].resize(1, 1), "Failed to resize root matel object.");
                     CALL_AND_HANDLE(m_matel[0]()[r] = linalg::trans(root.as_matrix()) * Mflat, "Failed to combine standard/tilde branch results at the shared root.");
-                }
 
-                T retval;
-                CALL_AND_HANDLE(retval = gather_result(m_matel[0]()[r]), "Failed to return result.");
+                    CALL_AND_HANDLE(retval = gather_result(m_matel[0]()[r]), "Failed to return result.");
+                }
                 return retval;
             }
             catch (const common::invalid_value &ex)

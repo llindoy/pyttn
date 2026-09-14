@@ -443,9 +443,9 @@ namespace ttns
                         if (post != last_post)
                         {
                             dense_type::sibling_factors(pre, post, mode, parent_child_ranks, parent_digits, sibling_operators);
-                            CALL_AND_HANDLE(kpo::kron_prod([&h](size_t nu, size_t cri)
+                            CALL_AND_HANDLE(kpo::kron_prod([&h](size_t nu, size_t cri) -> decltype(auto)
                                                            { return h.parent()[nu]().spf(cri); },
-                                                           [&h](size_t nu)
+                                                           [&h](size_t nu) -> decltype(auto)
                                                            { return h.parent()[nu]().spf_id(); },
                                                            sibling_operators, B, A, mode, buffer.temp2[ti], buffer.res[ti]),
                                             "Failed to evaluate action of kronecker product operator.");
@@ -650,9 +650,9 @@ namespace ttns
                 for (size_type j = 0; j < rows_in_chunk; ++j)
                 {
                     row_factors(row0 + j, child_ranks, row_operators);
-                    CALL_AND_HANDLE(kpo::kron_prod([&h](size_t nu, size_t cri)
+                    CALL_AND_HANDLE(kpo::kron_prod([&h](size_t nu, size_t cri) -> decltype(auto)
                                                    { return h[nu]().spf(cri); },
-                                                   [&h](size_t nu)
+                                                   [&h](size_t nu) -> decltype(auto)
                                                    { return h[nu]().spf_id(); },
                                                    row_operators, vb, v, scratch, kron_result),
                                     "Failed to apply kronecker product operator.");

@@ -3,7 +3,7 @@ project(operator_test)
 
 include(CheckIPOSupported)
 
-find_package(threads REQUIRED)
+find_package(Threads REQUIRED)
 
 get_property(dirs DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY INCLUDE_DIRECTORIES)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
@@ -53,6 +53,11 @@ add_executable(ttn_algebra_test.x  ttn_algebra_test.cu
 )
 
 add_executable(cuda_stream_test.x  cuda_stream_test.cu
+    ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu
+
+)
+
+add_executable(residency_scope_test.x  residency_scope_test.cu
     ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu
 
 )
@@ -140,13 +145,26 @@ target_include_directories(cuda_stream_test.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp  
         $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
 set_target_properties(cuda_stream_test.x PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
 target_include_directories(cuda_stream_test.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
-target_link_libraries(cuda_stream_test.x PUBLIC ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} threads::threads CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart )
+target_link_libraries(cuda_stream_test.x PUBLIC ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} Threads::Threads CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart )
 
 if(ipo)
 set_property(TARGET cuda_stream_test.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
 endif()
 
 install(TARGETS cuda_stream_test.x
+        DESTINATION ${CMAKE_SOURCE_DIR}/bin)
+
+target_include_directories(residency_scope_test.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp ${CEREAL_INCLUDE_DIRS}
+        $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
+set_target_properties(residency_scope_test.x PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
+target_include_directories(residency_scope_test.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
+target_link_libraries(residency_scope_test.x PUBLIC ttnpp_core ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} Threads::Threads CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart )
+
+if(ipo)
+set_property(TARGET residency_scope_test.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
+endif()
+
+install(TARGETS residency_scope_test.x
         DESTINATION ${CMAKE_SOURCE_DIR}/bin)
 
 target_include_directories(holstein_stream_benchmark.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp   ${CEREAL_INCLUDE_DIRS}

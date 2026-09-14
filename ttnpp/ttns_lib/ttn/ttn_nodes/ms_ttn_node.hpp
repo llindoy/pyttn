@@ -566,7 +566,6 @@ namespace ttns
         }
 
     public:
-        using residency_policy = linalg::residency::policy<backend>;
         static constexpr bool residency_backend()
         {
 #ifdef PYTTN_BUILD_CUDA
@@ -578,7 +577,7 @@ namespace ttns
 
         void set_preference(linalg::residency::preference p) const
         {
-            if constexpr (residency_backend()){m_preference = p; for (const auto &d : m_data){CALL_AND_RETHROW(residency_policy::set_preference(static_cast<const void *>(d.buffer()), p));}}
+            if constexpr (residency_backend()){m_preference = p;}
         }
 
         linalg::residency::preference residency_preference() const{return m_preference;}

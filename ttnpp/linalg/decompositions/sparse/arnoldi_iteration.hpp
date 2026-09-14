@@ -75,6 +75,16 @@ namespace linalg
                                  // krylov subspace dimension to be stored.
 
         real_type m_threshold;
+        // Optional breakdown floor proportional to the operator's own magnitude,
+        // and optional deflated restart on breakdown.  Both default to off, so
+        // the expmv Krylov path and the DMRG eigensolvers are unaffected; only
+        // the subspace-expansion engines turn them on.  See breakdown_threshold()
+        // and restart_from_fresh_direction().
+        real_type m_relative_threshold = 0;
+        bool m_deflated_restart = false;
+        // host staging buffer for the deflated restart's trial directions; only
+        // ever allocated if a restart actually happens.
+        mutable vector<value_type, blas_backend> m_restart_host;
         // running max magnitude of Hessenberg entries computed so far this
         // call - used to make the breakdown threshold relative to the
         // operator's actual scale rather than a fixed absolute value.
@@ -481,9 +491,18 @@ namespace linalg
                         }
                         cur_krylov_dim = i;
                         m_Hv(i - 1, i) = norm;
-                        if (norm < m_threshold * (m_hscale > real_type(1) ? m_hscale : real_type(1)))
+                        if (norm < breakdown_threshold())
                         {
-                            iteration_completed_early = true;
+                            // invariant subspace - continue in its complement if the
+                            // caller asked for that, otherwise stop as before
+                            bool restarted = false;
+                            if (m_deflated_restart && i < iend)
+                            {
+                                m_Hv(i - 1, i) = value_type(0);
+                                CALL_AND_HANDLE(restarted = restart_from_fresh_direction(i, use_chunked), "Failed to restart the krylov iteration after a breakdown.");
+                                if (!restarted){m_Hv(i - 1, i) = norm;}
+                            }
+                            iteration_completed_early = !restarted;
                         }
                         else if (use_chunked)
                         {
@@ -557,6 +576,82 @@ namespace linalg
             arnoldi_profile::get().orth_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_orth).count();
 #endif
             return norm;
+        }
+
+
+        /*
+         * Continue an Arnoldi iteration whose Krylov space has just become
+         * invariant, instead of stopping at i vectors.
+         *
+         * Why this is needed.  utils::arnoldi restarts its iteration from the
+         * converged dominant Ritz vector (arnoldi.hpp: get_vecs_and_vals writes it
+         * into x[0], the next outer iteration seeds from x[0]).  A converged
+         * eigenvector generates a one-dimensional invariant subspace, so the very
+         * first step breaks down and the call returns ONE Ritz value however many
+         * were asked for.  The subspace expansion asks for up to twelve and uses
+         * the count it gets back, so it then sees only the dominant eigenvalue and
+         * spawns one bond direction - while the operator's genuine second, third,
+         * ... eigenvalues (measured here: 1.9e-8, 1.3e-8, 5.6e-9, ... against a
+         * leading 3.2e-7, all well clear of round-off) are simply never formed.
+         * Worse, whether the breakdown is detected at all depends on where the
+         * round-off residual of the converged vector falls relative to an absolute
+         * 1e-14: above it, the iteration carries on from the normalised residual -
+         * which has a component along every eigenvector - and all twelve come back.
+         * That is the observed dependence of the spawn count on the order the
+         * Hamiltonian sum was accumulated in (term batch size, thread count).
+         *
+         * The fix is to treat a breakdown as what it is - an exhausted invariant
+         * subspace, not an exhausted problem - and continue in its orthogonal
+         * complement.  The trial directions are the canonical basis vectors in
+         * order, so no RNG is involved and a run is reproducible; each is
+         * orthogonalised against q_0..q_{i-1} twice (one MGS pass loses
+         * orthogonality when the discarded component dominates) and accepted on the
+         * first one that keeps a usable norm.  With i < n at least one e_k must
+         * retain a component of 1/sqrt(n), so the 0.5/sqrt(n) cut only rejects
+         * directions that are genuinely inside the span.
+         *
+         * The Hessenberg coupling between the old block and the new one is exactly
+         * zero (that is what invariant means), and the caller sets it to a hard
+         * zero rather than to the round-off residual, which is what makes the
+         * resulting Ritz values independent of that residual.
+         */
+        bool restart_from_fresh_direction(size_type i, bool use_chunked)
+        {
+            using std::sqrt;
+            const size_type n = flat_dim();
+            if (i == 0 || i >= n){return false;}
+            if (m_restart_host.size() != n)
+            {
+                CALL_AND_HANDLE(m_restart_host.resize(n), "Failed to resize the krylov restart staging buffer.");
+            }
+            CALL_AND_HANDLE(m_restart_host.fill_zeros(), "Failed to zero the krylov restart staging buffer.");
+            const real_type accept = real_type(0.5) / sqrt(real_type(n));
+            auto qi = m_Q[i];
+            for (size_type k = 0; k < n; ++k)
+            {
+                m_restart_host[k] = value_type(1);
+                CALL_AND_HANDLE(m_w = m_restart_host, "Failed to stage the krylov restart direction.");
+                m_restart_host[k] = value_type(0);
+                for (size_type pass = 0; pass < 2; ++pass)
+                {
+                    for (size_type j = 0; j < i; ++j)
+                    {
+                        auto qj = m_Q[j];
+                        value_type overlap;
+                        CALL_AND_HANDLE(overlap = dot_product(conj(qj), m_w), "Failed to orthogonalise the krylov restart direction.");
+                        CALL_AND_HANDLE(m_w -= overlap * qj, "Failed to orthogonalise the krylov restart direction.");
+                    }
+                }
+                real_type norm;
+                CALL_AND_HANDLE(norm = sqrt(real(dot_product(conj(m_w), m_w))), "Failed to normalise the krylov restart direction.");
+                if (std::isfinite(norm) && norm > accept)
+                {
+                    if (use_chunked){chunked_set_row_from_w(i, norm);}
+                    else {qi = m_w / norm;}
+                    return true;
+                }
+            }
+            return false;
         }
 
         template <typename x_type, typename vecs_type>
@@ -640,9 +735,21 @@ namespace linalg
                         }
                         cur_krylov_dim = i;
                         m_Hv(i - 1, i) = norm;
-                        if (norm < m_threshold * (m_hscale > real_type(1) ? m_hscale : real_type(1)))
+                        if (norm < breakdown_threshold())
                         {
-                            iteration_completed_early = true;
+                            // invariant subspace - continue in its complement if the
+                            // caller asked for that, otherwise stop as before.  With
+                            // deflation on, the restart direction would also have to be
+                            // orthogonalised against vec[0..vindex-1], so leave that
+                            // combination on the old behaviour.
+                            bool restarted = false;
+                            if (m_deflated_restart && !deflation && i < iend)
+                            {
+                                m_Hv(i - 1, i) = value_type(0);
+                                CALL_AND_HANDLE(restarted = restart_from_fresh_direction(i, use_chunked), "Failed to restart the krylov iteration after a breakdown.");
+                                if (!restarted){m_Hv(i - 1, i) = norm;}
+                            }
+                            iteration_completed_early = !restarted;
                         }
                         else if (use_chunked)
                         {
@@ -671,8 +778,32 @@ namespace linalg
 
         const real_type &beta() const { return m_beta; }
         real_type hk1k() const { return std::real(m_Hv(m_cur_krylov_dim - 1, m_cur_krylov_dim)); }
+        /*
+         * Floor below which a freshly orthogonalised Krylov direction counts as a
+         * breakdown (the Krylov space has become invariant).
+         *
+         * m_threshold is ABSOLUTE - the (m_hscale > 1) guard only ever scales it
+         * up - which is right for the expmv path, whose operators are O(1).  The
+         * subspace expansion's operator has no fixed scale (the projected two-site
+         * energy variance shrinks as a bond converges, O(1e-7) here), and there the
+         * quantity that has to be recognised as "numerically zero" is a round-off
+         * residual proportional to the operator, not to one.  m_relative_threshold
+         * supplies that scaled floor; 0 (the default) reproduces the old test
+         * exactly.
+         */
+        real_type breakdown_threshold() const
+        {
+            const real_type absolute = m_threshold * (m_hscale > real_type(1) ? m_hscale : real_type(1));
+            const real_type relative = m_relative_threshold * m_hscale;
+            return absolute > relative ? absolute : relative;
+        }
+
         real_type &threshold() { return m_threshold; }
         const real_type &threshold() const { return m_threshold; }
+        real_type &relative_threshold() { return m_relative_threshold; }
+        const real_type &relative_threshold() const { return m_relative_threshold; }
+        bool &deflated_restart() { return m_deflated_restart; }
+        const bool &deflated_restart() const { return m_deflated_restart; }
         const real_type &hscale() const { return m_hscale; }
         bool overflowed() const { return m_overflowed; }
         const real_type &overflow_scale() const { return m_hscale_finite; }

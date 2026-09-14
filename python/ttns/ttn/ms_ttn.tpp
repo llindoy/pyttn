@@ -16,6 +16,7 @@
 #define PYTHON_BINDING_MS_TTN_TPP
 
 #include "ms_ttn.hpp"
+#include "residency_bindings.hpp"
 #include "../../../ttnpp/ttns_lib/observables/matrix_element.hpp"
 namespace py = pybind11;
 
@@ -78,7 +79,10 @@ void init_msttn(py::module &m, const std::string &label)
 
     // TODO: Figure out why the commented out assign functions don't compile
     using sobj_type = typename _msttn_slice::obj_type;
-    py::class_<_msttn_slice>(m, (std::string("ms_ttn_slice_") + label).c_str())
+    auto msttn_slice_cls = py::class_<_msttn_slice>(m, (std::string("ms_ttn_slice_") + label).c_str());
+    //the residency policy is owned by the parent ms_ttn; a slice only reads it
+    bind_residency_policy_readonly(msttn_slice_cls);
+    msttn_slice_cls
         .def(py::init<sobj_type, size_type>())
         .def(py::init<const _msttn_slice &>())
         .def("assign", static_cast<_msttn_slice &(_msttn_slice::*)(const ttn<real_type, backend> &)>(&_msttn_slice::template operator= <real_type, backend>))
@@ -95,7 +99,10 @@ void init_msttn(py::module &m, const std::string &label)
              { return linalg::traits<backend>::label(); });
 
     // expose the ttn node class.  This is our core tensor network object.
-    py::class_<_msttn>(m, (std::string("ms_ttn_") + label).c_str())
+    auto msttn_cls = py::class_<_msttn>(m, (std::string("ms_ttn_") + label).c_str());
+    //the heterogeneous residency placement policy, which the state owns
+    bind_residency_policy(msttn_cls);
+    msttn_cls
         .def(py::init<const _msttn &>())
 #ifdef BUILD_REAL_TTN
         .def(py::init<const ms_ttn<real_type, backend> &>())

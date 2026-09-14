@@ -42,8 +42,8 @@
 // device tensor back into a blas dynTensor and inspecting that, and every value is
 // written by copying a host tensor in, by a fill, or by evaluating an expression.  On
 // top of the blas checks it exercises the two things that only exist on this backend:
-// cross backend copies in both directions, and the residency preference that the
-// shared storage base carries across a reallocation.
+// cross backend copies in both directions, and the residency registry that tracks which
+// side of the machine each allocation is valid on.
 
 #ifdef PYTTN_BUILD_CUDA
 #include <linalg/linalg.cuh>
@@ -1648,8 +1648,8 @@ namespace pyttn_selftest
     template <typename T>
     using dync = linalg::dynTensor<T, linalg::cuda_backend>;
 
-    using cuda_policy = linalg::residency::policy<linalg::cuda_backend>;
     using preference = linalg::residency::preference;
+    using side_scope = linalg::residency::current_side_scope<linalg::cuda_backend>;
 
     ///////////////////////////////////////////////////////////////////////////////////////////
     //  helpers.  A cuda dynTensor has no mutable element access at all, so values go in by   //
@@ -2394,28 +2394,23 @@ namespace pyttn_selftest
     ///////////////////////////////////////////////////////////////////////////////////////////
     //  residency
     //
-    //  Two separate claims:
+    //  Every buffer a cuda dynTensor allocates is REGISTERED with the residency
+    //  registry.  That is only true because the storage base allocates exclusively
+    //  through memory::allocator<device_value_type, cuda_backend>, which registers what
+    //  it hands out (utils/memory_helper.cuh); a bare cudaMalloc anywhere on these paths
+    //  would produce an unregistered buffer and this check would fail.
     //
-    //    - every buffer a cuda dynTensor allocates is REGISTERED with the residency
-    //      registry.  That is only true because the storage base allocates exclusively
-    //      through memory::allocator<device_value_type, cuda_backend>, which registers
-    //      what it hands out (utils/memory_helper.cuh); a bare cudaMalloc anywhere on
-    //      these paths would produce an unregistered buffer and this check would fail.
-    //
-    //    - a dispatch PREFERENCE set on the buffer survives every path that replaces the
-    //      allocation underneath the tensor.  The registry keys its state on the
-    //      allocation, so without the base's capture/apply (resize, reallocate) and
-    //      inherit (reserve, shrink_to_fit) a node a residency policy had placed on the
-    //      host would silently move back to the device the first time it grew.
+    //  On top of that, a node update scope decides the side every operation inside it
+    //  runs on, and the registry moves the data across to meet it.  The side is a
+    //  property of the scope, not of the allocation, so the checks below drive it
+    //  through current_side_scope and read the resulting validity back.
     ///////////////////////////////////////////////////////////////////////////////////////////
     static bool buffer_registered(const void *p)
     {
-        return linalg::residency::registry::find(p) != nullptr;
-    }
-
-    static preference pref_of(const void *p)
-    {
-        return cuda_policy::get_preference(p);
+        //a device side read of a device valid record moves nothing; an unregistered
+        //pointer resolves to no record at all
+        const auto h = linalg::residency::registry::resolve(p, 0, linalg::residency::side::device, linalg::residency::access::read);
+        return h.rec != nullptr;
     }
 
     static void test_residency_cuda(check_list &cl)
@@ -2443,105 +2438,67 @@ namespace pyttn_selftest
             cl.check(!buffer_registered(p), "cuda residency: destroying a dynTensor unregisters its buffer");
         }
 
-        // resize PAST the capacity frees and reallocates - capture_preference/apply_preference
+        // the buffer replacing paths preserve the values they promise to preserve
         {
             dyn<double> h = host_seq<double>(shape_t{4, 4});
             dync<double> a;
             a = h;
-            cuda_policy::set_preference(static_cast<const void *>(a.buffer()), preference::host);
-            cl.check(pref_of(static_cast<const void *>(a.buffer())) == preference::host,
-                     "cuda residency: set_preference(host) takes effect");
-
-            // NOTE: deliberately NOT asserting that the buffer ADDRESS changed.  Unlike
-            // reserve/shrink_to_fit - which allocate the replacement while the original
-            // is still live, so the two addresses must differ - resize frees first and
-            // allocates second, and the cuda allocator serves from a stream ordered
-            // memory pool (cudaMallocFromPoolAsync, utils/memory_helper.cuh) that
-            // retains freed blocks.  The larger allocation that follows the free is
-            // therefore free to be handed the same base address, and on an A100 it
-            // routinely is.  The observable contract is the capacity.
-            //
-            // That the address may be REUSED is precisely why the preference check
-            // below is not vacuous: registry::remove erases the record on the free and
-            // registry::add creates a fresh one (preference::none) on the allocation,
-            // so a preference read back at the same address can only have got there
-            // through the base's capture_preference/apply_preference pair.
-            a.resize(shape_t{16, 16});
-            cl.check(a.capacity() == 256, "cuda residency: resize past capacity grows the capacity");
-            cl.check(pref_of(static_cast<const void *>(a.buffer())) == preference::host,
-                     "cuda residency: resize past capacity carries the host preference to the new buffer");
-            cuda_policy::set_preference(static_cast<const void *>(a.buffer()), preference::none);
-        }
-
-        // a resize WITHIN the capacity keeps the same allocation, so the preference is
-        // untouched rather than carried
-        {
-            dync<double> a(shape_t{16, 16});
-            cuda_policy::set_preference(static_cast<const void *>(a.buffer()), preference::host);
-            const auto *old = a.buffer();
-            a.resize(shape_t{2, 2});
-            cl.check((a.buffer() == old) && pref_of(static_cast<const void *>(a.buffer())) == preference::host,
-                     "cuda residency: resize within capacity keeps the allocation and its preference");
-            cuda_policy::set_preference(static_cast<const void *>(a.buffer()), preference::none);
-        }
-
-        // reserve - inherit_preference, with both allocations live
-        {
-            dyn<double> h = host_seq<double>(shape_t{4, 4});
-            dync<double> a;
-            a = h;
-            cuda_policy::set_preference(static_cast<const void *>(a.buffer()), preference::host);
             a.reserve(1024);
-            bool ok = (a.capacity() == 1024) && (pref_of(static_cast<const void *>(a.buffer())) == preference::host);
-            // and the values it was meant to preserve are still there
-            ok = ok && device_is_seq(a);
-            cl.check(ok, "cuda residency: reserve carries the host preference (inherit_preference) and preserves values");
-            cuda_policy::set_preference(static_cast<const void *>(a.buffer()), preference::none);
+            cl.check((a.capacity() == 1024) && device_is_seq(a),
+                     "cuda residency: reserve preserves the values of the buffer it replaces");
         }
 
-        // shrink_to_fit - inherit_preference
         {
             dyn<double> h = host_seq<double>(shape_t{4, 4});
             dync<double> a;
             a = h;
             a.resize(shape_t{2, 2});
-            cuda_policy::set_preference(static_cast<const void *>(a.buffer()), preference::host);
             a.shrink_to_fit();
-            bool ok = (a.capacity() == 4) && (pref_of(static_cast<const void *>(a.buffer())) == preference::host);
-            ok = ok && device_is_seq(a);
-            cl.check(ok, "cuda residency: shrink_to_fit carries the host preference (inherit_preference) and preserves values");
-            cuda_policy::set_preference(static_cast<const void *>(a.buffer()), preference::none);
+            cl.check((a.capacity() == 4) && device_is_seq(a),
+                     "cuda residency: shrink_to_fit preserves the values of the buffer it replaces");
         }
 
-        // reallocate - capture_preference/apply_preference, contents discarded
-        {
-            dync<double> a(shape_t{4, 4});
-            cuda_policy::set_preference(static_cast<const void *>(a.buffer()), preference::device);
-            a.reallocate(1024);
-            cl.check((a.capacity() == 1024) && (pref_of(static_cast<const void *>(a.buffer())) == preference::device),
-                     "cuda residency: reallocate carries the device preference to the new buffer");
-            cuda_policy::set_preference(static_cast<const void *>(a.buffer()), preference::none);
-        }
-
-        // an unpreferenced tensor stays unpreferenced across a growing resize
+        // a growing resize past the capacity replaces the allocation, and the replacement
+        // is registered in its own right
         {
             dync<double> a(shape_t{4, 4});
             a.resize(shape_t{16, 16});
-            cl.check(pref_of(static_cast<const void *>(a.buffer())) == preference::none,
-                     "cuda residency: a growing resize introduces no preference of its own");
+            cl.check((a.capacity() == 256) && buffer_registered(static_cast<const void *>(a.buffer())),
+                     "cuda residency: the buffer a growing resize allocates is registered");
         }
 
-        // a host preference does not disturb the arithmetic performed on the buffer
+        // a host scope runs the arithmetic on the host mirror and leaves the host copy
+        // valid; the device copy is then paged back in on the first device side access
         {
             dyn<double> h = host_seq<double>(shape_t{3, 4});
             dync<double> a;
             a = h;
-            cuda_policy::set_preference(static_cast<const void *>(a.buffer()), preference::host);
-            a *= 2.0;
+            {
+                side_scope _side(preference::host);
+                a *= 2.0;
+                cl.check(linalg::residency::registry::is_valid_on(static_cast<const void *>(a.buffer()), linalg::residency::side::host),
+                         "cuda residency: a host scope leaves the host copy of the buffer valid");
+            }
             bool ok = device_matches(a, [&](size_type i)
                                      { return 2.0 * h(i); });
-            cuda_policy::set_preference(static_cast<const void *>(a.buffer()), preference::none);
-            cl.check(ok, "cuda residency: a host preference leaves the device arithmetic intact");
+            cl.check(ok, "cuda residency: a host scope leaves the values intact on the device");
+        }
+
+        // outside any scope everything runs on the device
+        {
+            dyn<double> h = host_seq<double>(shape_t{3, 4});
+            dync<double> a;
+            a = h;
+            {
+                side_scope _side(preference::host);
+                a *= 2.0;
+            }
+            a *= 3.0;
+            cl.check(linalg::residency::registry::is_valid_on(static_cast<const void *>(a.buffer()), linalg::residency::side::device),
+                     "cuda residency: an unscoped operation leaves the device copy valid");
+            bool ok = device_matches(a, [&](size_type i)
+                                     { return 6.0 * h(i); });
+            cl.check(ok, "cuda residency: values survive a host scope followed by an unscoped device operation");
         }
     }
 
@@ -3290,10 +3247,9 @@ PYBIND11_MODULE(_linalg_selftest, m)
         and real <-> complex interop, and (when cereal is available) Binary/JSON
         serialisation round trips.
 
-        The cuda battery additionally covers cross backend (blas <-> cuda) copies and
-        the residency preference the shared storage base carries across a reallocation,
-        and omits the checks that are not legal on a device resident buffer (mutable
-        element access and fill_random).
+        The cuda battery additionally covers cross backend (blas <-> cuda) copies and the
+        residency registry, and omits the checks that are not legal on a device resident
+        buffer (mutable element access and fill_random).
 
         :param backend: Either ``"blas"`` or ``"cuda"``.
         :type backend: str

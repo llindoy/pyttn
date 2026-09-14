@@ -125,6 +125,10 @@ namespace linalg
 
         void set_device() const;
 
+        // Bind an environment-owned worker thread to this environment's device.
+        // Repeated calls are cheap until the environment is reinitialised.
+        void ensure_worker_device() const;
+
         static int number_of_devices();
 
         static std::ostream &list_devices(std::ostream &out);

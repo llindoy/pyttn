@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <linalg/utils/genrandom.hpp>
+#include <linalg/backends/residency_types.hpp>
 
 #include <common/tmp_funcs.hpp>
 #include <common/exception_handling.hpp>
@@ -121,6 +122,11 @@ namespace ttns
 
         bool m_ttndo = false;
 
+        // parameters for heterogeneous algorithm execution.  These are deliberately not
+        // serialised - a state read back from an archive starts out pure device.
+        size_type m_gpu_threshold = 0;
+        size_type m_gpu_return_threshold = size_type(1) << 14;
+
     public:
         const orthogonality_type &orthogonality_engine() const { return m_orthog; }
         orthogonality_type &orthogonality_engine() { return m_orthog; }
@@ -185,19 +191,30 @@ namespace ttns
         }
 
     protected:
-        template <typename U, typename BU>
-        static void assign_node(ttn_node_data<T, backend> &r, const ttn_node_data<U, BU> &i){r = i;}
-
-        template <typename U, typename BU>
-        static void assign_node(std::vector<ttn_node_data<T, backend>> &r, const std::vector<ttn_node_data<U, BU>> &i)
+        // Copy a single node's data on the side the source node lives on, and give the copy the
+        // same placement.  A host resident node is copied mirror to mirror rather than being
+        // paged onto the device to be read, and a device resident node is copied on the device.
+        // With no policy in force every preference is none, no scope is opened and this is the
+        // unscoped copy it was before.
+        template <typename U, typename be>
+        void copy_node_from(size_type id, const ttn_base<node_class, U, be> &other)
         {
-            ASSERT(r.size() >= i.size(), "input does not fit into output.");
-            for (size_t ind = 0; ind < i.size(); ++ind){r[ind] = i[ind];}
+            using node_assignment = node_data_traits::assignment_traits<node_class<T, backend>, node_class<U, be>>;
+            static_assert(node_assignment::is_applicable::value, "Failed to copy ttn object.  The assignment operator is not applicable with the input type.");
+            node_assignment assign;
+
+            linalg::residency::current_side_scope<backend> _side(other[id].residency_preference());
+            CALL_AND_HANDLE(assign(m_nodes[id](), other[id]()), "Failed when assigning node data.");
+            if constexpr (residency_backend()){m_nodes[id].set_preference(other[id].residency_preference());}
         }
 
         template <typename U, typename be>
         void _assign_ttn(const ttn_base<node_class, U, be> &other)
         {
+            // the placement policy travels with the state so that a copy is placed exactly the
+            // way its source was
+            copy_residency_policy(other);
+
             // first we check whether the current ttn object is capable of fitting the other one.  If it is then we don't need to attempt a reallocation at all
             if (has_same_structure(*this, other) && other.mode_dimensions() == this->mode_dimensions() && this->nset() == other.nset() && this->is_purification() == other.is_purification() && this->is_ttndo() == other.is_ttndo())
             {
@@ -205,7 +222,7 @@ namespace ttns
                 // first check to see if the current structure can fit the assigned structure.  If it can then we don't have any problems
                 for (auto z : common::zip(m_nodes, other)){if (!std::get<0>(z).can_fit_node(std::get<1>(z)())){all_fit = false;}}
 
-                for (auto z : common::zip(m_nodes, other)){CALL_AND_HANDLE(assign_node(std::get<0>(z)(), std::get<1>(z)()), "Failed when assigning slice index.");}
+                for (size_type id = 0; id < other.size(); ++id){CALL_AND_RETHROW(copy_node_from(id, other));}
                 if (!all_fit){reset_orthogonality();}
 
                 m_hrengine = other.m_hrengine;
@@ -228,7 +245,10 @@ namespace ttns
             else
             {
                 clear();
-                CALL_AND_RETHROW(base_type::operator=(other));
+                // the structure is built first with empty nodes so that each node's data can then
+                // be copied on the side its source lives on
+                CALL_AND_RETHROW(base_type::construct_topology(other));
+                for (size_type id = 0; id < other.size(); ++id){CALL_AND_RETHROW(copy_node_from(id, other));}
                 m_dim_sizes = other.mode_dimensions();
                 m_dim_sizes_lhd = other.mode_dimensions_lhd();
                 m_leaf_indices = other.leaf_indices();
@@ -270,6 +290,199 @@ namespace ttns
         void force_mark_modified() { ++m_generation; }
         void pause_generation_tracking() { m_track_generation = false; }
         void resume_generation_tracking() { m_track_generation = true; }
+
+    public:
+        /*
+         * Heterogeneous residency placement policy.  The state owns the policy: a node with at
+         * least gpu_threshold() tensor elements is placed on the device, one with fewer than the
+         * return threshold on the host, and every engine opens that node's scope around the work
+         * it does there.  A threshold of zero, the default, stamps preference::none on every node
+         * so that no scope is ever opened and the run is the registry free pure device run it was
+         * before the policy existed.
+         */
+        static constexpr bool residency_backend()
+        {
+#ifdef PYTTN_BUILD_CUDA
+            return std::is_same<backend, linalg::cuda_backend>::value;
+#else
+            return false;
+#endif
+        }
+
+        size_type gpu_threshold() const { return m_gpu_threshold; }
+        void gpu_threshold(size_type v)
+        {
+            m_gpu_threshold = v;
+            if (v != 0 && m_gpu_return_threshold > v){m_gpu_return_threshold = v;}
+        }
+
+        size_type gpu_return_threshold() const { return m_gpu_return_threshold; }
+        void gpu_return_threshold(size_type v)
+        {
+            ASSERT(m_gpu_threshold == 0 || v <= m_gpu_threshold, "Failed to set the residency return threshold.  It must not exceed the device threshold.");
+            m_gpu_return_threshold = v;
+        }
+
+        // Whether the policy is off, in which case a step is bit-for-bit the device only step it
+        // was before the policy existed.
+        bool gpu_only() const { return m_gpu_threshold == 0; }
+
+        // The lower edge of the hysteresis band, never above the upper one.
+        size_type return_threshold() const { return (m_gpu_return_threshold < m_gpu_threshold ? m_gpu_return_threshold : m_gpu_threshold); }
+
+        // Adopt another state's placement policy.  Used by the engines that build a result tree so
+        // that it is placed the same way as its first operand.
+        template <typename other_type>
+        void copy_residency_policy(const other_type &o)
+        {
+            m_gpu_threshold = o.gpu_threshold();
+            m_gpu_return_threshold = o.gpu_return_threshold();
+        }
+
+        // The number of tensor elements of a node.  The work at a multiset node is per set and
+        // launch bound, so it is the largest set tensor that sizes the node, not their sum.
+        size_type node_element_count(size_type id) const
+        {
+            const auto &data = m_nodes[id]();
+            if constexpr (std::is_same<node_class<T, backend>, multiset_node_data<T, backend>>::value)
+            {
+                size_type n = 0;
+                for (const auto &d : data)
+                {
+                    if (d.size() > n){n = d.size();}
+                }
+                return n;
+            }
+            else{return data.size();}
+        }
+
+        // The band rule: the side a node of n elements is placed on given its prior placement.
+        // Nodes inside the hysteresis band keep their prior side; one with no prior decision
+        // starts out on the device, which is where everything is before the policy applies.
+        linalg::residency::preference placement_for_count(size_type n, linalg::residency::preference prior) const
+        {
+            if constexpr (residency_backend())
+            {
+                if (m_gpu_threshold == 0){return linalg::residency::preference::none;}
+                if (n >= m_gpu_threshold){return linalg::residency::preference::device;}
+                if (n < return_threshold()){return linalg::residency::preference::host;}
+                if (prior == linalg::residency::preference::host || prior == linalg::residency::preference::device){return prior;}
+                return linalg::residency::preference::device;
+            }
+            else
+            {
+                (void)n;
+                (void)prior;
+                return linalg::residency::preference::none;
+            }
+        }
+
+        // Place a node from its current size.  Threshold zero stamps preference::none so that no
+        // engine opens a scope.
+        void stamp_node(size_type id) const
+        {
+            if constexpr (residency_backend()){m_nodes[id].set_preference(placement_for_count(node_element_count(id), m_nodes[id].residency_preference()));}
+            else{(void)id;}
+        }
+
+        // Place every node on the side its size calls for.
+        void apply_residency_policy() const
+        {
+            if constexpr (residency_backend())
+            {
+                for (size_type id = 0; id < this->size(); ++id){stamp_node(id);}
+            }
+        }
+
+        // Whether the local update of a node occurs on host or device.  current_side_scope is
+        // neither copyable nor movable, so a caller opens the scope itself:
+        //      linalg::residency::current_side_scope<backend> _side(A.node_placement(id));
+        linalg::residency::preference node_placement(size_type id) const
+        {
+            if constexpr (residency_backend()){return node_placement(m_nodes[id]);}
+            else
+            {
+                (void)id;
+                return linalg::residency::preference::none;
+            }
+        }
+
+        linalg::residency::preference node_placement(const node_type &node) const
+        {
+            if constexpr (residency_backend())
+            {
+                if (m_gpu_threshold == 0){return linalg::residency::preference::none;}
+
+                const auto preference = node.residency_preference();
+                ASSERT(preference == linalg::residency::preference::host || preference == linalg::residency::preference::device, "The active node does not have a concrete residency preference.");
+                return preference;
+            }
+            else
+            {
+                (void)node;
+                return linalg::residency::preference::none;
+            }
+        }
+
+        // The side to run work that touches the same node of two states on: that of the larger of
+        // the two nodes, ties going to this state (the bra).
+        template <typename other_type>
+        linalg::residency::preference pair_placement(size_type id, const other_type &other) const
+        {
+            if constexpr (residency_backend())
+            {
+                if (m_gpu_threshold == 0){return linalg::residency::preference::none;}
+                if (other.node_element_count(id) > node_element_count(id)){return other.node_placement(id);}
+                return node_placement(id);
+            }
+            else
+            {
+                (void)id;
+                (void)other;
+                return linalg::residency::preference::none;
+            }
+        }
+
+        // The number of nodes that are on the device
+        size_type device_resident_nodes() const
+        {
+            if constexpr (residency_backend())
+            {
+                // outside the heterogeneous policy every node is on the device
+                if (m_gpu_threshold == 0){return this->size();}
+                size_type count = 0;
+                for (size_type id = 0; id < this->size(); ++id){if (m_nodes[id].residency_preference() == linalg::residency::preference::device){++count;}}
+                return count;
+            }
+            else{return 0;}
+        }
+
+        // The number of parent/child bonds whose two ends are currently on different sides - the
+        // edges across which an engine has to move data.
+        size_type number_boundary_edges() const
+        {
+            if constexpr (residency_backend())
+            {
+                size_type count = 0;
+                for (size_type id = 1; id < this->size(); ++id)
+                {
+                    const size_type parent = m_nodes[id].parent().id();
+                    if (m_nodes[id].residency_preference() != m_nodes[parent].residency_preference()){++count;}
+                }
+                return count;
+            }
+            else{return 0;}
+        }
+
+        linalg::residency::preference node_preference(size_type id) const
+        {
+            if constexpr (residency_backend()){return m_nodes[id].residency_preference();}
+            else
+            {
+                (void)id;
+                return linalg::residency::preference::none;
+            }
+        }
 
     public:
         ttn_base &operator=(const ttn_base &other)
@@ -685,6 +898,10 @@ namespace ttns
 
                 ASSERT(bond_index < m_nodes[m_orthogonality_centre].nbonds(), "Failed to shift orthogonality centre along bond.  Bond index out of bounds.");
 
+                // the decomposition below is the update of the current orthogonality
+                // centre, so it runs on the side that node has been placed on
+                linalg::residency::current_side_scope<backend> _side(m_nodes[m_orthogonality_centre].residency_preference());
+
                 bool bond_shifted = false;
 
                 // if we aren't at the root node - then we first check whether the bond_index is 0 in which case we should shift the
@@ -1082,6 +1299,10 @@ namespace ttns
                 using common::rzip;
                 for (auto &a : reverse(m_nodes))
                 {
+                    // this walk is not inside a node update scope, so each node's
+                    // decomposition runs on the side that node has been placed on.
+                    // A node with no preference (blas, or a pure device run) opens no scope.
+                    linalg::residency::current_side_scope<backend> _side(a.residency_preference());
                     m_orthog.resize_data(a);
                     // never decompose a frozen node 
                     if (!a.is_root() && !a.is_frozen() && !a.parent().is_frozen()){CALL_AND_HANDLE(a.shift_orthogonality_up(m_orthog), "Failed to shift orthogonality up.");}

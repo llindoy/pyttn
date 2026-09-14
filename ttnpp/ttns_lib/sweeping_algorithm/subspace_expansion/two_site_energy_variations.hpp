@@ -31,6 +31,41 @@
 
 namespace ttns
 {
+    /*
+     * Krylov settings the subspace-expansion eigensolver needs and no other
+     * caller of utils::arnoldi does.  See
+     * linalg::arnoldi_iteration::restart_from_fresh_direction for the mechanism.
+     *
+     * The operator is the projected two-site energy variance M^dag M, whose scale
+     * tracks how far the state is from the two-site manifold rather than the
+     * Hamiltonian - O(1e-7) once a bond is nearly converged.  utils::arnoldi
+     * restarts from the converged dominant Ritz vector, which spans a
+     * one-dimensional invariant subspace, so without the deflated restart the
+     * solver hands back one Ritz value however many were requested and the
+     * expansion sees only the leading eigenvalue.
+     *
+     * The relative floor exists only so that this breakdown is DETECTED
+     * deterministically.  It is not a cut on the Krylov space: it has to sit above
+     * the round-off residual of a converged Ritz vector and far below the smallest
+     * genuine Krylov direction.  Measured on the 6-site boson chain of
+     * tests/pyttn/algorithms/test_lazy_allocation_sweeps.py, the residuals of
+     * converged restart vectors run from 2.8e-16 up to 9.2e-10 of the operator
+     * scale, while the smallest genuine direction in a 14-step sequence is 1.4e-5;
+     * 1e-8 clears the former by an order of magnitude and sits three decades below
+     * the latter.  (It is also the sqrt(eps) scale one expects for the residual of
+     * a vector whose own convergence was measured on a squared operator.)
+     */
+    static constexpr double subspace_expansion_breakdown_relative_threshold = 1e-8;
+
+    // applied wherever an expansion engine (re)configures its eigensolver
+    template <typename solver_type>
+    inline void configure_expansion_krylov(solver_type &solver)
+    {
+        using real_type = typename std::remove_reference<decltype(solver.breakdown_relative_threshold())>::type;
+        solver.breakdown_relative_threshold() = static_cast<real_type>(subspace_expansion_breakdown_relative_threshold);
+        solver.deflated_restart() = true;
+    }
+
     namespace workspace_reserve
     {
         //debugging to ensure correct reserve sizes
@@ -222,7 +257,7 @@ namespace ttns
                         {
                             auto &indices = hinf()[ind].spf_indexing()[i][0];
                             CALL_AND_HANDLE(hprim(indices[0], indices[1]).apply(a, HA[ti]), "Failed to apply leaf operator.");
-                            CALL_AND_HANDLE(res[r] += hinf()[ind].spf_coeff(i) * HA[ti], "Failed to apply matrix product to obtain result.");
+                            CALL_AND_HANDLE(axpy_accumulate(hinf()[ind].spf_coeff(i), HA[ti], res[r]), "Failed to accumulate a leaf operator term.");
                         }
                     }
                     else
@@ -230,7 +265,7 @@ namespace ttns
                         for (size_type i = 0; i < hinf()[ind].nspf_terms(); ++i)
                         {
                             CALL_AND_HANDLE(spo_core::kron_prod(h, hinf(), ind, i, A(), temp[ti], HA[ti]), "Failed to apply kronecker product operator.");
-                            CALL_AND_HANDLE(res[r] += hinf()[ind].spf_coeff(i) * HA[ti], "Failed to apply matrix product to obtain result.");
+                            CALL_AND_HANDLE(axpy_accumulate(hinf()[ind].spf_coeff(i), HA[ti], res[r]), "Failed to accumulate a kronecker product term.");
                         }
                     }
 
@@ -303,7 +338,7 @@ namespace ttns
                             }
                             else
                             {
-                                rmat += hinf()[ind].mf_coeff(it) * temp[ti];
+                                axpy_accumulate(hinf()[ind].mf_coeff(it), temp[ti], rmat);
                             }
                         }
                     }

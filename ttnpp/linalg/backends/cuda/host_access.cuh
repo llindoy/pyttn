@@ -25,33 +25,22 @@ namespace linalg
 {
     namespace host_access_internal
     {
-
-        inline std::size_t &cache_depth()
-        {
-            static thread_local std::size_t depth = 0;
-            return depth;
-        }
-
-        inline std::uint64_t &cache_epoch()
-        {
-            static thread_local std::uint64_t epoch = 1;
-            return epoch;
-        }
-
-        inline bool cache_scope_active() { return cache_depth() != 0; }
-
-        //whether or not the host mirror is valid
+        // Whether the host buffer of a host_access object currently reflects
+        // its device buffer.  For a registry mirror the answer is the
+        // registry's: the bound record must still be the same allocation and
+        // its host side must be valid (the serial changes on either event).
+        // For an owned fallback buffer the flag only stays set when it was
+        // asserted explicitly (mark_host_valid); an implicit fill is used once.
         class cache_flag
         {
         public:
-            cache_flag() : m_valid(false), m_asserted(false), m_epoch(0), m_tested(false), m_record(nullptr), m_record_ser(0) {}
+            cache_flag() : m_valid(false), m_asserted(false), m_tested(false), m_record(nullptr), m_record_ser(0) {}
 
             bool valid() const
             {
                 if (!m_valid){return false;}
-                if (m_record != nullptr){if (!m_record->current(m_record_ser) || !m_record->host_valid()){return false;}}
-                if (m_asserted){return true;}
-                return cache_scope_active() && m_epoch == cache_epoch();
+                if (m_record != nullptr){return m_record->current(m_record_ser) && m_record->host_valid();}
+                return m_asserted;
             }
 
             // associate the flag with the residency record backing the mirror
@@ -75,7 +64,6 @@ namespace linalg
                 const bool implicit = m_tested;
                 m_tested = false;
                 m_valid = v;
-                m_epoch = cache_epoch();
                 m_asserted = (v && !implicit);
                 return *this;
             }
@@ -85,7 +73,6 @@ namespace linalg
                 m_tested = false;
                 m_valid = true;
                 m_asserted = true;
-                m_epoch = cache_epoch();
             }
 
             void invalidate()
@@ -99,28 +86,11 @@ namespace linalg
         private:
             bool m_valid;
             bool m_asserted;
-            std::uint64_t m_epoch;
             mutable bool m_tested;
             const residency::record *m_record;
             std::uint64_t m_record_ser;
         };
     } // namespace host_access_internal
-
-    //caching of implicitly filled host mirrors
-    class host_cache_scope
-    {
-    public:
-        host_cache_scope() { ++host_access_internal::cache_depth(); }
-        host_cache_scope(const host_cache_scope &) = delete;
-        host_cache_scope &operator=(const host_cache_scope &) = delete;
-        ~host_cache_scope()
-        {
-            if (--host_access_internal::cache_depth() == 0)
-            {
-                ++host_access_internal::cache_epoch();
-            }
-        }
-    };
 
     //host side access to a cuda buffer
     template <typename T>
@@ -195,22 +165,28 @@ namespace linalg
             m_owned_buffer_size = 0;
         }
 
-        //point the mirror at device pointer buffer
+        // Point the mirror at the registry's host copy of the device buffer,
+        // paging it in if needed.  Goes through the same cached lookup as the
+        // backend operations, so repeated element access is a few compares.
+        // Returns false if the buffer is not a registered device allocation.
         bool bind_registry_mirror(device_pointer buffer, size_t totsize) const
         {
-            std::size_t avail = 0;
-            const residency::record *rec = nullptr;
-            std::uint64_t serial = 0;
-            void *mirror = nullptr;
-            CALL_AND_HANDLE(mirror = residency::registry::acquire_host_mirror(static_cast<const void *>(buffer), &avail, &rec, &serial, totsize * sizeof(T)), "Failed to acquire the host mirror of a device buffer.");
-            if (mirror == nullptr){return false;}
-            ASSERT(avail >= totsize * sizeof(T), "Failed to acquire the host mirror of a device buffer.  The buffer extends beyond the allocation it resolved to.");
+            // Until the first host scope has been entered the device is the only
+            // authority for every allocation, so host element access uses its own
+            // buffer and a plain copy: a pure device run never creates a registry
+            // mirror (and never leaves the registry-free fast path) just to read
+            // back a scalar.
+            if (!residency::detail::heterogeneous_enabled().load(std::memory_order_relaxed)){return false;}
+            residency::handle h;
+            CALL_AND_HANDLE(h = residency::acquire_handle(static_cast<const void *>(buffer), totsize * sizeof(T), residency::side::host, residency::access::read), "Failed to acquire the host mirror of a device buffer.");
+            if (h.ptr == nullptr){return false;}
+            ASSERT(h.avail >= totsize * sizeof(T), "Failed to acquire the host mirror of a device buffer.  The buffer extends beyond the allocation it resolved to.");
             release_owned_buffer();
-            m_host_buffer = reinterpret_cast<T *>(mirror);
-            m_host_buffer_size = avail / sizeof(T);
-            m_host_buffer_pinned = rec->host_pinned;
+            m_host_buffer = reinterpret_cast<T *>(h.ptr);
+            m_host_buffer_size = h.avail / sizeof(T);
+            m_host_buffer_pinned = h.rec->host_pinned;
             m_device_buffer = static_cast<const void *>(buffer);
-            m_copied_from_host.bind(rec, serial);
+            m_copied_from_host.bind(h.rec, h.serial);
             return true;
         }
 

@@ -55,6 +55,28 @@ namespace ttns
         }
     } // namespace mean_field_workspace
 
+    // Gemm-epilogue fusion helper (unit E1).  `X` here is always a plain,
+    // already-materialised dense tensor/matrix (a leaf/kron_prod output, or a
+    // bond/site tensor view) rather than an unevaluated matrix-product
+    // expression, so `coeff * X` cannot be folded into a gemm's alpha; adding
+    // it into `Y` this way is a single BLAS-1 axpy call instead of building
+    // `coeff * X` as its own elementwise expression-template kernel and then
+    // a second kernel to add it in.
+    template <typename Y_type, typename X_type>
+    inline void axpy_accumulate(const typename Y_type::value_type &coeff, const X_type &X, Y_type &Y)
+    {
+        using backend_type = typename Y_type::backend_type;
+        // typename Y_type::device_value_type is ambiguous on some tensor
+        // types (multiple base classes each expose the member), so resolve
+        // the device-side value type via the free device_type trait instead,
+        // matching the convention used by the matrix-matrix product
+        // expression templates (dense_dense_matrix_multiplication.hpp).
+        using device_value_type = typename linalg::device_type<typename Y_type::value_type, backend_type>::type;
+        ASSERT(X.size() == Y.size(), "Failed to accumulate coeff*X into Y via axpy.  X and Y have different sizes.");
+        CALL_AND_HANDLE(linalg::backend_algebra<backend_type>::axpy(Y.size(), device_value_type(coeff), X.buffer(), 1, Y.buffer(), 1),
+                        "Failed to accumulate coeff*X into Y via axpy.");
+    }
+
     //term batch size used for benchmarking
     inline std::size_t default_term_batch_size()
     {
@@ -122,10 +144,10 @@ namespace ttns
         matrix_element_buffer &operator=(matrix_element_buffer &&o) = default;
 
         //copy just allocates storage.
-        matrix_element_buffer(const matrix_element_buffer &o) { CALL_AND_RETHROW(reallocate(o.cap, o.buf, o.batch, o.term)); }
+        matrix_element_buffer(const matrix_element_buffer &o) { CALL_AND_RETHROW(reallocate(o.cap, o.buf, o.batch, o.term, o.bcap)); }
         matrix_element_buffer &operator=(const matrix_element_buffer &o)
         {
-            if (this != &o){CALL_AND_RETHROW(reallocate(o.cap, o.buf, o.batch, o.term));}
+            if (this != &o){CALL_AND_RETHROW(reallocate(o.cap, o.buf, o.batch, o.term, o.bcap));}
             return *this;
         }
 
@@ -153,13 +175,42 @@ namespace ttns
         //parameters for batching kron prods
         mutable size_t batch = 1;
         mutable size_t term = 0;
+        // Logical (allocate_full-invariant) capacity basis used to size the
+        // batched term_results/term_scratch reserve - see reallocate().
+        mutable size_t bcap = 0;
 
-        void reallocate(size_t maxcapacity, size_t nbuffers, size_t batch_size = 1, size_t max_term = 0)
+        void reallocate(size_t maxcapacity, size_t nbuffers, size_t batch_size = 1, size_t max_term = 0, size_t batch_capacity = 0)
         {
+            const size_t new_batch = batch_size < 1 ? 1 : batch_size;
+            // The batch term-buffer reserve must be sized from a quantity that
+            // is identical whether the caller is using lazy (allocate_full=false)
+            // or full (allocate_full=true) node sizing. capacity_basis::node_capacity
+            // reads different node capacities for the two sizing modes (the current
+            // reserved capacity, which grows across a sweep for lazy runs, vs the
+            // fixed logical ceiling for full runs) - callers now pass that fixed
+            // ceiling explicitly as batch_capacity. Falling back to maxcapacity
+            // when batch_capacity==0 preserves prior behaviour for the (batch<=1)
+            // callers that never pass it.
+            const size_t new_bcap = batch_capacity > 0 ? batch_capacity : maxcapacity;
+            // Only re-reserve the batch buffers when the basis that determines
+            // their size has actually changed. reallocate() on the underlying
+            // tensor unconditionally frees and reallocates, so calling it again
+            // with an unchanged target size would still move the buffer to a new
+            // address; grow_to_fit() re-invokes this function whenever the
+            // (purely storage) maxcapacity grows, which for lazy runs happens
+            // repeatedly across a sweep while full runs are already at their
+            // ceiling from the first call. Skipping the redundant reallocation
+            // keeps these buffers at a single stable address for both sizing
+            // modes, removing a batch-only source of run-to-run float-order
+            // drift between lazy and full runs.
+            const bool batch_reserve_unchanged = (new_batch == batch) && (max_term == term) && (new_bcap == bcap) &&
+                                                  (term_results.size() == nbuffers) && !term_results.empty() && term_results[0].capacity() > 0;
+
             cap = maxcapacity;
             buf = nbuffers;
-            batch = batch_size < 1 ? 1 : batch_size;
+            batch = new_batch;
             term = max_term;
+            bcap = new_bcap;
             CALL_AND_HANDLE(HA.resize(nbuffers), "Failed to resize the opA array.");
             CALL_AND_HANDLE(temp.resize(nbuffers), "Failed to resize the temporary matrix.");
             CALL_AND_HANDLE(temp2.resize(nbuffers), "Failed to resize the temporary matrix.");
@@ -181,9 +232,9 @@ namespace ttns
                 CALL_AND_HANDLE(res[i].reallocate(maxworkspace), "Failed to reszie temporary matrix.");
 
             }
-            if (batch > 1)
+            if (batch > 1 && !batch_reserve_unchanged)
             {
-                const size_t stack = batch_workspace_size(maxcapacity, batch);
+                const size_t stack = batch_workspace_size(bcap, batch);
                 const size_t terms = (batch * term < default_term_batch_budget) ? (batch * term) : default_term_batch_budget;
                 for (size_t i = 0; i < term_results.size(); ++i)
                 {
@@ -299,6 +350,7 @@ namespace ttns
             buf = 0;
             batch = 1;
             term = 0;
+            bcap = 0;
         }
 
         template <typename state_type>

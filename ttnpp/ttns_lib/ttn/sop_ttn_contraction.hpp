@@ -67,6 +67,11 @@ namespace ttns
                 B.copy_mode_structure(A);
             }
 
+            // B is placed the same way as A, and A's own nodes are (re-)stamped from their
+            // current sizes before they are read below.
+            B.copy_residency_policy(A);
+            A.apply_residency_policy();
+
             bool include_constant_contribution = (std::abs(Op.Eshift()) > cutoff);
 
             // now we iterate over every node in the tensor networks and we use the sizes of op and A to determine the sizes of B.
@@ -129,6 +134,7 @@ namespace ttns
                         logging::error(ex.what());
                         RAISE_EXCEPTION("Failed to determine size of output TN.  Error at branch node.");
                     }
+                    B.stamp_node(i);
                 }
                 // if we are at a leaf node.  First we check to make sure we can perform the requested truncation then
                 else
@@ -155,6 +161,7 @@ namespace ttns
                         logging::error(ex.what());
                         RAISE_EXCEPTION("Failed to determine size of output TN.  Error at branch node.");
                     }
+                    B.stamp_node(i);
                 }
             }
 
@@ -173,6 +180,8 @@ namespace ttns
 
             dispatch_work_items<backend>(A.size(), backend::get_internal_dispatch_num_threads(), 0, [&](size_type i, size_type)
             {
+                linalg::residency::current_side_scope<backend> _side(B.node_placement(i));
+
                 const auto &op = cinf[i];
                 const auto &a = A[i]();
                 auto &b = B[i]();
@@ -205,6 +214,8 @@ namespace ttns
 
             for (size_type i = 0; i < A.size(); ++i)
             {
+                linalg::residency::current_side_scope<backend> _side(B.node_placement(i));
+
                 const auto &op = cinf[i];
                 const auto &a = A[i]();
                 auto &b = B[i]();
@@ -655,6 +666,11 @@ namespace ttns
                 B.copy_mode_structure(A);
             }
 
+            // B is placed the same way as A, and A's own nodes are (re-)stamped from their
+            // current sizes before they are read below.
+            B.copy_residency_policy(A);
+            A.apply_residency_policy();
+
             bool include_constant_contribution = (std::abs(Op.Eshift()) > cutoff);
 
             for (size_type i = 0; i < A.size(); ++i)
@@ -709,6 +725,7 @@ namespace ttns
                         logging::error(ex.what());
                         RAISE_EXCEPTION("Failed to determine size of output TN.  Error at branch node.");
                     }
+                    B.stamp_node(i);
                 }
                 else
                 {
@@ -733,6 +750,7 @@ namespace ttns
                         logging::error(ex.what());
                         RAISE_EXCEPTION("Failed to determine size of output TN.  Error at branch node.");
                     }
+                    B.stamp_node(i);
                 }
             }
 
@@ -747,6 +765,8 @@ namespace ttns
             const auto &cinf = Op.contraction_info();
             for (size_type i = 0; i < A.size(); ++i)
             {
+                linalg::residency::current_side_scope<backend> _side(B.node_placement(i));
+
                 const auto &op = cinf[i];
                 const auto &a = A[i]();
                 auto &b = B[i]();
@@ -773,6 +793,8 @@ namespace ttns
             const auto &cinf = Op.contraction_info();
             for (size_type i = 0; i < A.size(); ++i)
             {
+                linalg::residency::current_side_scope<backend> _side(B.node_placement(i));
+
                 const auto &op = cinf[i];
                 const auto &a = A[i]();
                 auto &b = B[i]();

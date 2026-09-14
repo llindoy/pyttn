@@ -15,8 +15,10 @@
 #ifndef PYTTN_LINALG_UTILS_GENRANDOM_HPP_
 #define PYTTN_LINALG_UTILS_GENRANDOM_HPP_
 
+#include <cstddef>
 #include <random>
 #include <type_traits>
+#include <vector>
 #include "../linalg_forward_decl.hpp"
 #include "../linalg_type_traits.hpp"
 
@@ -135,42 +137,43 @@ namespace linalg
             return random_normal<T>::generate(m_rng, dist);
         }
 
+        // The single point at which normally distributed values are drawn.  Every
+        // other fill_normal overload funnels through here so that a raw host
+        // buffer, a std::vector and a dense tensor of the same length all consume
+        // exactly the same values in exactly the same order.  This is what lets
+        // the cuda engine's host mirrored path (see genrandom.cuh) reproduce a
+        // blas run's stream element for element.
         template <typename T>
-        void fill_normal(std::vector<T> &arr)
+        void fill_normal(T *ptr, std::size_t n)
         {
             using real_type = typename get_real_type<T>::type;
             std::normal_distribution<real_type> dist(0, 1);
 
-            for (size_t i = 0; i < arr.size(); ++i)
+            for (std::size_t i = 0; i < n; ++i)
             {
-                arr[i] = random_normal<T>::generate(m_rng, dist);
+                ptr[i] = random_normal<T>::generate(m_rng, dist);
             }
         }
 
+        template <typename T>
+        void fill_normal(std::vector<T> &arr)
+        {
+            fill_normal(arr.data(), arr.size());
+        }
+
+        // dense blas tensors and slices index their buffer flatly (operator()(i)
+        // is m_buffer[i]), so filling through the raw pointer visits exactly the
+        // same elements in the same order as the element loop used to.
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, blas_backend>::value, void>::type>
         void fill_normal(ArrType &arr)
         {
-            using T = typename traits<ArrType>::value_type;
-            using real_type = typename get_real_type<T>::type;
-            std::normal_distribution<real_type> dist(0, 1);
-
-            for (size_t i = 0; i < arr.size(); ++i)
-            {
-                arr(i) = random_normal<T>::generate(m_rng, dist);
-            }
+            fill_normal(arr.buffer(), arr.size());
         }
 
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, blas_backend>::value, void>::type>
         void fill_normal(ArrType &&arr)
         {
-            using T = typename traits<ArrType>::value_type;
-            using real_type = typename get_real_type<T>::type;
-            std::normal_distribution<real_type> dist(0, 1);
-
-            for (size_t i = 0; i < arr.size(); ++i)
-            {
-                arr(i) = random_normal<T>::generate(m_rng, dist);
-            }
+            fill_normal(arr.buffer(), arr.size());
         }
 
         const std::mt19937 &rng() const { return m_rng; }

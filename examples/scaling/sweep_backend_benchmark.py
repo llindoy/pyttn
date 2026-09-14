@@ -30,18 +30,19 @@ Each run reports the setup time, the mean/standard deviation of the per-step wal
 backends, and appends a row to ``--csv``.  The script is written to be run under
 ``nsys profile`` on the cuda backend.
 
-On the cuda backend, the heterogeneous residency policy (see
-``pyttn.ttns.algorithms._residency_kwargs``) can be exercised with ``--gpu-threshold``
-/ ``--gpu-return-threshold`` (passed straight through to the ``tdvp``/``dmrg`` factory
-as ``gpu_threshold=``/``gpu_return_threshold=``), or with the ``--heterogeneous`` convenience
-flag, which opts into the planned ``(32768, 16384)`` band (``gpu_only=False``) and may
-not be combined with an explicit ``--gpu-threshold``.  These are silently unused on
-the blas backend (a single memory space has no such policy).  After the warmup steps
-the residency registry's transfer counters are reset; the timed portion then reports
-``sweep.residency_stats()`` (cumulative ``bytes_host_to_device``/``bytes_device_to_host``/``n_syncs``) and
-``sweep.device_resident_nodes(A)``/``sweep.number_boundary_edges(A)`` as measured after
-the last timed step, and adds them (blank on blas) plus ``nnodes`` (the tree's node
-count) to the CSV row.
+On the cuda backend, the heterogeneous residency policy can be exercised with
+``--gpu-threshold`` / ``--gpu-return-threshold``, or with the ``--heterogeneous``
+convenience flag, which opts into the planned ``(32768, 16384)`` band and may not be
+combined with an explicit ``--gpu-threshold``.  The policy is a property of the STATE,
+so these are applied as ``A.gpu_threshold``/``A.gpu_return_threshold`` on the ttn/ms_ttn
+after it is built and before the sweeping object is constructed; they are silently
+unused on the blas backend (a single memory space has no such policy).  After the warmup
+steps the residency registry's transfer counters are reset; the timed portion then
+reports ``sweep.residency_stats()`` (cumulative
+``bytes_host_to_device``/``bytes_device_to_host``/``n_syncs``, process wide) and
+``A.device_resident_nodes()``/``A.number_boundary_edges()`` as measured after the last
+timed step, and adds them (blank on blas) plus ``nnodes`` (the tree's node count) to
+the CSV row.
 
 Usage::
 
@@ -103,24 +104,30 @@ def _count_nodes(A):
     return rec(A.node(0))
 
 
-def _residency_kwargs(args):
-    """Resolve ``--gpu-threshold``/``--gpu-return-threshold``/``--heterogeneous`` into the
-    ``tdvp``/``dmrg`` factory's residency kwargs.
+#: The heterogeneous placement band --heterogeneous opts into.
+HETEROGENEOUS_BAND = (1 << 15, 1 << 14)
+
+
+def _apply_residency_policy(args, A):
+    """Resolve ``--gpu-threshold``/``--gpu-return-threshold``/``--heterogeneous``
+    onto the STATE, which is where the policy lives.
 
     Only meaningful on the cuda backend (the blas backend has no residency
-    policy, and passing a nonzero ``gpu_threshold`` there raises by design -
-    see ``pyttn.ttns.algorithms._residency_kwargs``), so this returns ``{}``
-    on blas regardless of what was requested.
+    policy, and a nonzero ``gpu_threshold`` there raises by design), so this
+    does nothing on blas regardless of what was requested.
     """
     if args.backend != "cuda":
-        return {}
+        return A
     if args.heterogeneous:
-        kwargs = {"gpu_only": False}
+        threshold, ret = HETEROGENEOUS_BAND
     else:
-        kwargs = {"gpu_threshold": args.gpu_threshold}
+        threshold, ret = args.gpu_threshold, None
     if args.gpu_return_threshold is not None:
-        kwargs["gpu_return_threshold"] = args.gpu_return_threshold
-    return kwargs
+        ret = args.gpu_return_threshold
+    A.gpu_threshold = threshold
+    if ret is not None:
+        A.gpu_return_threshold = ret
+    return A
 
 
 def _cuda_env():
@@ -251,29 +258,19 @@ def main():
     p.add_argument("--tag", type=str, default="")
     p.add_argument("--gpu-threshold", type=int, default=0,
                    help="cuda only: heterogeneous residency policy device threshold "
-                        "(elements), passed to tdvp()/dmrg() as gpu_threshold=. "
+                        "(elements), set on the state as A.gpu_threshold. "
                         "0 (default) disables the policy (pure device). Mutually "
                         "exclusive with --heterogeneous.")
     p.add_argument("--gpu-return-threshold", type=int, default=None,
                    help="cuda only: heterogeneous residency policy host threshold "
-                        "(elements), passed as gpu_return_threshold=. Default: "
+                        "(elements), set on the state as A.gpu_return_threshold. Default: "
                         "the C++ default (16384), or the --heterogeneous band's 16384.")
-    p.add_argument("--residency-trace", action="store_true",
-                   help="cuda only: turn the residency registry's diagnostic trace on for the "
-                        "timed steps (it is reset alongside the transfer counters after the "
-                        "warmup) and print it to stderr at the end. The trace captures a "
-                        "backtrace per transfer, so the step times of a traced run are NOT "
-                        "comparable with an untraced one.")
-    p.add_argument("--trace-top", type=int, default=25,
-                   help="cuda only: how many call sites each --residency-trace histogram prints.")
-    p.add_argument("--trace-frames", type=int, default=14,
-                   help="cuda only: how many stack frames of each traced call site to print.")
     p.add_argument("--freeze-sets", action="store_true",
                    help="holstein_tdvp only: enable multiset set freezing (tdvp(freeze_sets=True)) "
                         "so that sets carrying negligible weight drop out of the sweep.")
     p.add_argument("--heterogeneous", action="store_true",
                    help="cuda only: convenience for the planned heterogeneous band "
-                        "(gpu_only=False, i.e. gpu_threshold=32768, "
+                        "(gpu_threshold=32768, "
                         "gpu_return_threshold=16384 unless --gpu-return-threshold "
                         "overrides it). Errors if combined with an explicit "
                         "--gpu-threshold.")
@@ -310,31 +307,34 @@ def main():
         args.backend,
     )
 
-    residency_kwargs = dict(_residency_kwargs(args), num_threads=args.sweep_threads)
+    # the placement policy is a property of the state, so it is set before the
+    # sweeping object that will read it is built
+    _apply_residency_policy(args, A)
+    sweep_kwargs = dict(num_threads=args.sweep_threads)
     if args.set_var_threads > 1:
         if args.adaptive or args.case == "sbm_dmrg":
             p.error("--set-var-threads is only accepted by the fixed-chi tdvp factory")
-        residency_kwargs["set_var_num_threads"] = args.set_var_threads
+        sweep_kwargs["set_var_num_threads"] = args.set_var_threads
     if args.freeze_sets:
         if args.case != "holstein_tdvp":
             p.error("--freeze-sets applies to the multiset holstein_tdvp case only")
-        residency_kwargs = dict(residency_kwargs, freeze_sets=True,
+        sweep_kwargs = dict(sweep_kwargs, freeze_sets=True,
                                 freeze_weight_absolute_tolerance=1e-8,
                                 freeze_predicted_absolute_tolerance=1e-8,
                                 freeze_estimator_actions=1)
     if args.case == "sbm_dmrg":
-        sweep = dmrg(A, h, krylov_dim=args.krylov_dim, **residency_kwargs)
+        sweep = dmrg(A, h, krylov_dim=args.krylov_dim, **sweep_kwargs)
         observe = sweep.E
     else:
         if args.adaptive:
             sweep = tdvp(A, h, krylov_dim=args.krylov_dim, expansion="subspace",
                          subspace_krylov_dim=args.subspace_krylov_dim,
-                         subspace_neigs=args.subspace_neigs, **residency_kwargs)
+                         subspace_neigs=args.subspace_neigs, **sweep_kwargs)
             sweep.spawning_threshold = args.spawning_threshold
             sweep.unoccupied_threshold = args.unoccupied_threshold
             sweep.minimum_unoccupied = 0
         else:
-            sweep = tdvp(A, h, krylov_dim=args.krylov_dim, **residency_kwargs)
+            sweep = tdvp(A, h, krylov_dim=args.krylov_dim, **sweep_kwargs)
         sweep.dt = args.dt
         sweep.coefficient = -1.0j
         sweep.expmv_tol = 1e-10
@@ -344,30 +344,24 @@ def main():
     for i in range(args.warmup + args.nsteps):
         if args.backend == "cuda" and i == args.warmup:
             sweep.reset_residency_stats()
-            if args.residency_trace:
-                pyttn.ttnpp.cuda.residency_trace_reset()
-                pyttn.ttnpp.cuda.residency_trace(True)
         if args.backend == "cuda" and args.step_csv:
             # the counters are cumulative, so a per-step figure is a difference
             before = sweep.residency_stats()
         _, ti = _timed(lambda: sweep.step(A, h), args.backend)
-        if args.backend == "cuda" and args.residency_trace and i >= args.warmup:
-            # so that the trace can report its counts per step
-            pyttn.ttnpp.cuda.residency_trace_mark_step()
         obs = observe()
         maxchi = A.maximum_bond_dimension()
         extra = ""
         if args.step_csv:
             row = dict(tag=args.tag, case=args.case, backend=args.backend,
                        threads=os.environ.get("OMP_NUM_THREADS", ""),
-                       gpu_threshold=("" if args.backend != "cuda" else sweep.gpu_threshold),
+                       gpu_threshold=("" if args.backend != "cuda" else A.gpu_threshold),
                        step=i, warmup=int(i < args.warmup), maxchi=maxchi,
                        t_s=f"{ti:.5f}", obs=f"{obs:.12f}")
             if args.backend == "cuda":
                 after = sweep.residency_stats()
                 row.update(
-                    device_nodes=sweep.device_resident_nodes(A),
-                    boundary_edges=sweep.number_boundary_edges(A),
+                    device_nodes=A.device_resident_nodes(),
+                    boundary_edges=A.number_boundary_edges(),
                     bytes_host_to_device=after["bytes_host_to_device"] - before["bytes_host_to_device"],
                     bytes_device_to_host=after["bytes_device_to_host"] - before["bytes_device_to_host"],
                     n_syncs=after["n_syncs"] - before["n_syncs"],
@@ -394,28 +388,22 @@ def main():
                 w.writeheader()
             w.writerows(step_rows)
 
-    if args.backend == "cuda" and args.residency_trace:
-        # off before the dump, so that the dump's own registry lock acquisition
-        # is not counted into the phase totals it is about to print
-        pyttn.ttnpp.cuda.residency_trace(False)
-        pyttn.ttnpp.cuda.residency_trace_dump(args.trace_top, args.trace_frames)
-
     if args.backend == "cuda":
         residency_stats = sweep.residency_stats()
-        device_nodes = sweep.device_resident_nodes(A)
-        boundary_edges = sweep.number_boundary_edges(A)
-        gpu_threshold = sweep.gpu_threshold
-        gpu_return_threshold = sweep.gpu_return_threshold
+        device_nodes = A.device_resident_nodes()
+        boundary_edges = A.number_boundary_edges()
+        gpu_threshold = A.gpu_threshold
+        gpu_return_threshold = A.gpu_return_threshold
         print(f"residency  gpu_threshold={gpu_threshold}  gpu_return_threshold={gpu_return_threshold}  "
               f"device_nodes={device_nodes}  boundary_edges={boundary_edges}  "
               f"bytes_host_to_device={residency_stats['bytes_host_to_device']}  bytes_device_to_host={residency_stats['bytes_device_to_host']}  "
               f"n_syncs={residency_stats['n_syncs']}  "
               f"scratch_crossings={residency_stats['scratch_crossings']}  "
-              f"scoped_fast={residency_stats['scoped_fast']}  "
-              f"host_fast={residency_stats['host_fast']}", flush=True)
+              f"slow_resolutions={residency_stats['slow_resolutions']}  "
+              f"cache_hits={residency_stats['cache_hits']}", flush=True)
     else:
         residency_stats = {"bytes_host_to_device": "", "bytes_device_to_host": "", "n_syncs": "", "scratch_crossings": "",
-                           "scoped_fast": "", "host_fast": ""}
+                           "slow_resolutions": "", "cache_hits": ""}
         device_nodes = ""
         boundary_edges = ""
         gpu_threshold = ""
@@ -435,8 +423,8 @@ def main():
         bytes_host_to_device=residency_stats["bytes_host_to_device"], bytes_device_to_host=residency_stats["bytes_device_to_host"],
         n_syncs=residency_stats["n_syncs"],
         scratch_crossings=residency_stats["scratch_crossings"],
-        scoped_fast=residency_stats["scoped_fast"],
-        host_fast=residency_stats["host_fast"],
+        slow_resolutions=residency_stats["slow_resolutions"],
+        cache_hits=residency_stats["cache_hits"],
         nstreams=(pyttn.ttnpp.cuda.linalg.backend.nstreams() if args.backend == "cuda" else ""),
         sweep_threads=args.sweep_threads, set_var_threads=args.set_var_threads,
     )

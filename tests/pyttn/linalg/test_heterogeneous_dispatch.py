@@ -12,21 +12,20 @@
 
 """Heterogeneous CPU/GPU dispatch for the cuda backend.
 
-Every entry point of ``backend_algebra<cuda_backend>`` asks the residency
-registry which side its terms live on and, when the answer is the host, runs
-the same operation through ``backend_algebra<blas_backend>`` on the
-allocations' host mirrors.  These tests drive that from both ends:
+Every entry point of ``backend_algebra<cuda_backend>`` runs on the side of the
+node update scope it is inside, and when that side is the host it runs the same
+operation through ``backend_algebra<blas_backend>`` on the allocations' host
+mirrors.  These tests drive that from both ends:
 
-  * with no preference set anywhere the registry is quiet, every operation takes
-    its device fast path, and the results are the reference;
-  * with one term marked host preferred the same operation runs on the host,
-    which is checked BOTH by the numbers agreeing with the device reference and
-    by the output allocation ending up host valid and device invalid - the
-    latter is what distinguishes "ran on the host" from "the preference was
-    ignored";
-  * a preference on an unrelated allocation takes every operation off its fast
-    path (host_state_count() is no longer zero, so choose() and the acquires do
-    real work) without changing any answer.
+  * outside any scope the registry is quiet, every operation takes its device
+    fast path, and the results are the reference;
+  * inside a host scope the same operation runs on the host, which is checked
+    BOTH by the numbers agreeing with the device reference and by the output
+    allocation ending up host valid and device invalid - the latter is what
+    distinguishes "ran on the host" from "the scope was ignored";
+  * once any allocation has been left host valid the whole process is off its
+    fast path (host_state_count() is no longer zero, so every acquire does real
+    work) without any answer changing.
 """
 
 import os
@@ -48,7 +47,7 @@ gpu = tp.cuda.linalg
 cpu = tp.linalg
 backend = tp.cuda.linalg.backend
 
-if not hasattr(cuda, "residency_set_preference"):
+if not hasattr(cuda, "residency_side_scope"):
     pytest.skip("residency python bindings not built", allow_module_level=True)
 
 TOL = 1e-12
@@ -77,20 +76,9 @@ def _np(t):
     return np.array(cpu.matrix_real(t), copy=True)
 
 
-class preference:
-    """Scoped residency preference, so a test cannot leak one into the next."""
-
-    def __init__(self, tensor, pref):
-        self._t = tensor
-        self._p = pref
-
-    def __enter__(self):
-        cuda.residency_set_preference(self._t, self._p)
-        return self._t
-
-    def __exit__(self, *exc):
-        cuda.residency_set_preference(self._t, "none")
-        return False
+def side(pref):
+    """A node update scope fixing the side the block runs on."""
+    return cuda.residency_side_scope(pref)
 
 
 def _rng(seed=20260902):
@@ -102,45 +90,33 @@ def _rng(seed=20260902):
 # ---------------------------------------------------------------------------
 
 
-def test_registry_is_quiet_with_no_preferences():
+def test_registry_is_quiet_outside_any_scope():
     base = cuda.residency_host_state_count()
     a = _mat(_rng().random((8, 8)))
     assert cuda.residency_size() >= 1
-    # a freshly filled tensor is device only: no preference, no host copy, so it
-    # adds nothing to the count that every backend call short circuits on
+    # a freshly filled tensor is device only: no host mirror, so it adds nothing
+    # to the count that every backend call short circuits on
     assert cuda.residency_host_state_count() == base
-    assert cuda.residency_get_preference(a) == "none"
     assert cuda.residency_is_device_valid(a)
     assert not cuda.residency_is_host_valid(a)
 
 
-def test_preference_roundtrip_and_counting():
-    a = _mat(_rng().random((8, 8)))
+def test_host_scope_creates_a_mirror():
+    r = _rng()
+    a, b = _mat(r.random((8, 8))), _mat(r.random((8, 8)))
     base = cuda.residency_host_state_count()
-    assert cuda.residency_get_preference(a) == "none"
-    cuda.residency_set_preference(a, "host")
-    assert cuda.residency_get_preference(a) == "host"
-    assert cuda.residency_host_state_count() == base + 1
-    cuda.residency_set_preference(a, "device")
-    assert cuda.residency_get_preference(a) == "device"
-    assert cuda.residency_host_state_count() == base + 1
-    cuda.residency_set_preference(a, "none")
-    assert cuda.residency_get_preference(a) == "none"
-    assert cuda.residency_host_state_count() == base
+    with side("host"):
+        c = a @ b
+        assert cuda.residency_is_host_valid(c)
+        assert not cuda.residency_is_device_valid(c)
+    # the terms had to be paged in, so they own a host mirror from here on
+    assert cuda.residency_is_host_valid(a)
+    assert cuda.residency_host_state_count() > base
 
 
-def test_invalid_preference_rejected():
-    a = _mat(_rng().random((4, 4)))
+def test_invalid_scope_side_rejected():
     with pytest.raises(Exception):
-        cuda.residency_set_preference(a, "somewhere_else")
-
-
-def test_poison_toggle():
-    was = cuda.residency_poison_enabled()
-    cuda.residency_poison(not was)
-    assert cuda.residency_poison_enabled() == (not was)
-    cuda.residency_poison(was)
-    assert cuda.residency_poison_enabled() == was
+        cuda.residency_side_scope("somewhere_else")
 
 
 # ---------------------------------------------------------------------------
@@ -155,11 +131,11 @@ def _matmul(an, bn):
 
 def _matmul_host(an, bn):
     A, B = _mat(an), _mat(bn)
-    with preference(A, "host"):
+    with side("host"):
         C = A @ B
         # the host path leaves the RESULT host valid and the device copy stale;
         # that is what says the operation really moved rather than the
-        # preference being ignored
+        # scope being ignored
         assert cuda.residency_is_host_valid(C)
         assert not cuda.residency_is_device_valid(C)
         return _np(C)
@@ -190,7 +166,7 @@ def test_transpose_host_matches_device(dtype):
     ref = _np(_mat(an).transpose())
 
     A = _mat(an)
-    with preference(A, "host"):
+    with side("host"):
         # numbers only: which backend entry point a transpose expression lands
         # on depends on the expression machinery, so the "did it really run on
         # the host" assertion is made where it is unambiguous, on gemm and on
@@ -212,7 +188,7 @@ def test_copy_host_matches_device(dtype):
     ref = _np(gpu.matrix_complex(A) if A.complex_dtype() else gpu.matrix_real(A))
 
     B = _mat(an)
-    with preference(B, "host"):
+    with side("host"):
         C = gpu.matrix_complex(B) if B.complex_dtype() else gpu.matrix_real(B)
         got = _np(C)
 
@@ -234,7 +210,7 @@ def test_copy_matrix_subblock_host_matches_device(dtype):
     ref = _np(A)
 
     B = _mat(full)
-    with preference(B, "host"):
+    with side("host"):
         B.set_subblock(block)
         # tensor_details::set_subblock calls copy_matrix_subblock directly, so
         # the destination must have come back host valid and device stale
@@ -254,13 +230,12 @@ def test_copy_matrix_subblock_host_matches_device(dtype):
 # ---------------------------------------------------------------------------
 
 
-def test_unrelated_preference_leaves_device_results_identical():
-    """A preference somewhere else takes the whole run off its fast path.
+def test_unrelated_host_state_leaves_device_results_identical():
+    """A host mirror somewhere else takes the whole run off its fast path.
 
-    host_state_count() stops being zero, so every choose() and every acquire in
-    the library does real work instead of returning after one atomic load.  None
-    of that may change a bit of an operation whose own terms are device
-    resident.
+    host_state_count() stops being zero, so every acquire in the library does
+    real work instead of returning after one atomic load.  None of that may
+    change a bit of an operation that runs outside any scope.
     """
     r = _rng(17)
     an = r.random((20, 20))
@@ -268,23 +243,26 @@ def test_unrelated_preference_leaves_device_results_identical():
 
     ref = _matmul(an, bn)
 
-    spectator = _mat(r.random((4, 4)))
+    # leave two unrelated allocations host valid, which is what the fast path
+    # short circuits on
+    sa, sb = _mat(r.random((4, 4))), _mat(r.random((4, 4)))
     base = cuda.residency_host_state_count()
-    with preference(spectator, "host"):
-        assert cuda.residency_host_state_count() == base + 1
-        got = _matmul(an, bn)
+    with side("host"):
+        _ = sa @ sb
+    assert cuda.residency_host_state_count() > base
 
+    got = _matmul(an, bn)
     assert np.array_equal(ref, got)
 
 
-def test_device_preference_pins_to_the_device():
-    """An explicit device preference must keep the operation on the device."""
+def test_device_scope_pins_to_the_device():
+    """An explicit device scope must keep the operation on the device."""
     r = _rng(19)
     an = r.random((9, 9))
     bn = r.random((9, 9))
 
     A, B = _mat(an), _mat(bn)
-    with preference(A, "device"):
+    with side("device"):
         C = A @ B
         assert cuda.residency_is_device_valid(C)
         assert not cuda.residency_is_host_valid(C)
@@ -300,10 +278,10 @@ def test_host_dispatch_is_reversible():
     bn = r.random((8, 8))
 
     A, B = _mat(an), _mat(bn)
-    with preference(A, "host"):
+    with side("host"):
         C = A @ B
-    # C came back from the host; with no preference left, the next product runs
-    # on the device and has to page C back in
+    # C came back from the host; outside any scope the next product runs on the
+    # device and has to page C back in
     D = C @ B
     got = _np(D)
     assert np.max(np.abs(got - (an @ bn) @ bn)) < 1e-10
@@ -316,7 +294,7 @@ def test_transfers_are_accounted():
     A, B = _mat(an), _mat(bn)
     cuda.residency_reset_stats()
     before = cuda.residency_stats()
-    with preference(A, "host"):
+    with side("host"):
         _np(A @ B)
     after = cuda.residency_stats()
     # running on the host has to have paged the terms across at least once
@@ -336,7 +314,8 @@ def test_dmrg_unchanged_off_the_fast_path():
     entry point the algorithm touches (gemm, gemv, the expression trees, the
     decompositions, the strided copies) with host_state_count() nonzero, so none
     of them can take a short circuit, and compares against the same run made
-    with the registry quiet.
+    with the registry quiet.  The sweep itself runs outside any scope in both
+    cases, so it must be bit-for-bit the same run.
     """
     from pyttn import (
         SOP,
@@ -377,12 +356,14 @@ def test_dmrg_unchanged_off_the_fast_path():
 
     ref = energy()
 
-    spectator = _mat(_rng(31).random((4, 4)))
+    sr = _rng(31)
+    sa, sb = _mat(sr.random((4, 4))), _mat(sr.random((4, 4)))
     base = cuda.residency_host_state_count()
-    with preference(spectator, "host"):
-        assert cuda.residency_host_state_count() == base + 1
-        got = energy()
+    with side("host"):
+        _ = sa @ sb
+    assert cuda.residency_host_state_count() > base
 
+    got = energy()
     assert ref == got
 
 
@@ -459,7 +440,7 @@ def test_transpose_beta_matches_blas_semantics(dtype, beta):
     assert np.max(np.abs(dev - expect)) < 1e-12
 
     A2, C2 = _mat(a), _mat(c0)
-    with preference(C2, "host"):
+    with side("host"):
         hook(A2, C2, False, alpha, b)
         assert cuda.residency_is_host_valid(C2)
         assert not cuda.residency_is_device_valid(C2)
@@ -481,7 +462,7 @@ def test_transpose_conjugate(dtype):
     assert np.max(np.abs(dev - a.conj().T)) < 1e-12
 
     A2, C2 = _mat(a), _mat(np.zeros((7, 5), dtype=a.dtype))
-    with preference(C2, "host"):
+    with side("host"):
         hook(A2, C2, True, one, zero)
         host = _np(C2)
     assert np.max(np.abs(host - dev)) < TOL
@@ -515,7 +496,7 @@ def test_batched_transpose_uses_each_batch(dtype, beta):
     assert np.max(np.abs(dev[1] - dev[0])) > 1e-3
 
     A2, C2 = _ten3(a), _ten3(c0)
-    with preference(C2, "host"):
+    with side("host"):
         hook(A2, C2, False, alpha, b)
         assert cuda.residency_is_host_valid(C2)
         host = _np3(C2)
@@ -541,7 +522,7 @@ def test_trace_matches_blas_stride_convention(dtype, incx):
     assert abs(dev - expect) < 1e-12
 
     X2 = _vec(x)
-    with preference(X2, "host"):
+    with side("host"):
         host = hook(X2, incx)
     assert abs(host - dev) < TOL
 
@@ -564,7 +545,7 @@ def test_subtraction_assign_real_to_complex_subtracts():
 
     D2 = _vec(dest0)
     S2 = gpu.vector_real(np.ascontiguousarray(src))
-    with preference(D2, "host"):
+    with side("host"):
         sub(S2, D2)
         assert cuda.residency_is_host_valid(D2)
         assert not cuda.residency_is_device_valid(D2)
@@ -656,7 +637,7 @@ def test_csrmv_all_operators(dtype, op):
 
     A2 = gpu_csr(coo, nrows, ncols)
     X2, Y2 = _vec(x), _vec(y0)
-    with preference(Y2, "host"):
+    with side("host"):
         hook(A2, X2, Y2, op, alpha, beta)
         assert cuda.residency_is_host_valid(Y2)
         host = _npv(Y2)
@@ -665,20 +646,14 @@ def test_csrmv_all_operators(dtype, op):
 
 @pytest.mark.parametrize("dtype", ["real", "complex"])
 def test_same_backend_copy_follows_the_placement(dtype):
-    """A device-to-device copy must not drag its terms back to the device.
+    """A copy inside a host scope must run on the host like everything else.
 
     It carries no arithmetic, so where it runs looks like it cannot matter.  It
-    does: a copy issued on the device leaves BOTH allocations device-only, and
-    choose()'s "wherever the most term bytes already are" rule then sends
-    every later operation on them to the device too.  A placement therefore
-    stops propagating at the first copy - which is how a run that asked for a
-    host placement ended up alternating between the two backends for the same
-    buffers, and with it the same recurrence (see
-    tests/pyttn/algorithms/test_heterogeneous_residency_cpp.py
-    ::test_shift_invert_all_host_matches_pure_device).
+    does: a copy issued on the device leaves BOTH allocations device-only, so a
+    later host side read of either has to page them back across.
 
-    So: a copy between two host-placed allocations stays on the host, copies the
-    right bytes, and leaves the destination host valid and device invalid.
+    So: a copy made inside a host scope stays on the host, copies the right
+    bytes, and leaves the destination host valid and device invalid.
     """
     hook = getattr(cuda, "linalg_assign_tensor" + _suffix(dtype))
     r = _rng(211)
@@ -691,16 +666,16 @@ def test_same_backend_copy_follows_the_placement(dtype):
     assert np.max(np.abs(_np(B) - a)) == 0.0
     assert cuda.residency_is_device_valid(B)
 
-    # host placement: the copy follows it
+    # host scope: the copy follows it
     A2, B2 = _mat(a), _mat(z)
-    with preference(A2, "host"), preference(B2, "host"):
+    with side("host"):
         # A2's contents start on the device, so the copy has to page them in
         hook(A2, B2)
-        assert cuda.residency_is_host_valid(B2), "a host placed copy left the destination host invalid"
-        assert not cuda.residency_is_device_valid(B2), "a host placed copy ran on the device anyway"
-        assert cuda.residency_is_host_valid(A2), "a host placed copy left the source host invalid"
+        assert cuda.residency_is_host_valid(B2), "a host scoped copy left the destination host invalid"
+        assert not cuda.residency_is_device_valid(B2), "a host scoped copy ran on the device anyway"
+        assert cuda.residency_is_host_valid(A2), "a host scoped copy left the source host invalid"
         host = _np(B2)
-    assert np.max(np.abs(host - a)) == 0.0, "a host placed copy did not copy the right bytes"
+    assert np.max(np.abs(host - a)) == 0.0, "a host scoped copy did not copy the right bytes"
 
 
 @pytest.mark.parametrize("dtype", ["real", "complex"])
@@ -730,7 +705,7 @@ def test_gesvdj_host_returns_v_not_vh(dtype, econ):
         if pref is None:
             hook(A, S, U, V, econ, True)
         else:
-            with preference(V, pref):
+            with side(pref):
                 hook(A, S, U, V, econ, True)
         return np.array(cpu.vector_real(S), copy=True), _np(U), _np(V)
 
@@ -760,7 +735,7 @@ def test_gesvdj_values_only():
         if pref is None:
             hook(A, S, U, V, 1, False)
         else:
-            with preference(S, pref):
+            with side(pref):
                 hook(A, S, U, V, 1, False)
         return np.array(cpu.vector_real(S), copy=True)
 

@@ -246,16 +246,16 @@ namespace ttns
                                 CALL_AND_HANDLE(dense_engine::row_factors(flat, dims, spinds), "Failed to decode the dense section's child multi-index.");
                                 if (diagonal)
                                 {
-                                    CALL_AND_HANDLE(kpo::kron_prod([&hslice](size_t nu, size_t cri)
+                                    CALL_AND_HANDLE(kpo::kron_prod([&hslice](size_t nu, size_t cri) -> decltype(auto)
                                                                    { return hslice[nu]().spf(cri); },
                                                                    spinds, A(row), temp[ti], HA[ti]),
                                                     "Failed to apply kronecker product operator for a dense section entry.");
                                 }
                                 else
                                 {
-                                    CALL_AND_HANDLE(kpo::kron_prod([&hslice](size_t nu, size_t cri)
+                                    CALL_AND_HANDLE(kpo::kron_prod([&hslice](size_t nu, size_t cri) -> decltype(auto)
                                                                    { return hslice[nu]().spf(cri); },
-                                                                   [&hslice](size_t nu)
+                                                                   [&hslice](size_t nu) -> decltype(auto)
                                                                    { return hslice[nu]().spf_id(); },
                                                                    spinds, A(row), A(col), temp[ti], HA[ti]),
                                                     "Failed to apply kronecker product operator for a dense section entry.");
@@ -426,16 +426,16 @@ namespace ttns
 
                                     if (diagonal)
                                     {
-                                        CALL_AND_HANDLE(kpo::kron_prod([&h_p](size_t nu, size_t cri)
+                                        CALL_AND_HANDLE(kpo::kron_prod([&h_p](size_t nu, size_t cri) -> decltype(auto)
                                                                        { return h_p[nu]().spf(cri); },
                                                                        sib, A(row), HA[ti], temp[ti]),
                                                         "Failed to evaluate action of kronecker product operator.");
                                     }
                                     else
                                     {
-                                        CALL_AND_HANDLE(kpo::kron_prod([&h_p](size_t nu, size_t cri)
+                                        CALL_AND_HANDLE(kpo::kron_prod([&h_p](size_t nu, size_t cri) -> decltype(auto)
                                                                        { return h_p[nu]().spf(cri); },
-                                                                       [&h_p](size_t nu)
+                                                                       [&h_p](size_t nu) -> decltype(auto)
                                                                        { return h_p[nu]().spf_id(); },
                                                                        sib, A(row), A(col), mode, HA[ti], temp[ti]),
                                                         "Failed to evaluate action of kronecker product operator.");

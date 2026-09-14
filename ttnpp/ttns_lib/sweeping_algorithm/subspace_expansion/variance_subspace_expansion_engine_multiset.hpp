@@ -117,6 +117,7 @@ namespace ttns
                 m_ss_expand.set_sizing_full(m_sizing_full);
                 m_ss_expand.initialise(A, ham, neigenvalues);
                 m_eigensolver.mode() = utils::eigenvalue_target::largest_magnitude;
+                configure_expansion_krylov(m_eigensolver);
             }
             catch (const std::exception &ex)
             {
@@ -152,6 +153,7 @@ namespace ttns
                 CALL_AND_HANDLE(m_ss_expand.clear(), "Failed to clear multiset subspace expansion object.");
                 CALL_AND_HANDLE(m_eigensolver.clear(), "Failed to clear the krylov subspace engine.");
                 m_eigensolver.mode() = utils::eigenvalue_target::largest_magnitude;
+                configure_expansion_krylov(m_eigensolver);
             }
             catch (const std::exception &ex)
             {
@@ -195,6 +197,7 @@ namespace ttns
             {
                 CALL_AND_HANDLE(m_eigensolver.resize(2 * k, m_eigensolver_max_capacity), "Failed to enlarge the krylov subspace engine for revival expansion.");
                 m_eigensolver.mode() = utils::eigenvalue_target::largest_magnitude;
+                configure_expansion_krylov(m_eigensolver);
                 m_ss_expand.set_worker_eigensolver(m_eigensolver);
             }
         }

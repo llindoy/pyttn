@@ -206,29 +206,11 @@ namespace linalg
             CALL_AND_HANDLE(m_buffer = allocator::allocate(m_totcapacity), "Failed to allocate dynamic rank tensor object.  Error when allocating the buffer.");
         }
 
-    protected:
-        using residency_policy = residency::policy<backend_type>;
-
-        inline residency::preference capture_preference() const
-        {
-            return (m_buffer == nullptr ? residency::preference::none : residency_policy::get_preference(static_cast<const void *>(m_buffer)));
-        }
-
-        inline void apply_preference(residency::preference p)
-        {
-            if (p != residency::preference::none && m_buffer != nullptr)
-            {
-                residency_policy::set_preference(static_cast<const void *>(m_buffer), p);
-            }
-        }
-
     public:
         inline void reallocate(size_type capacity)
         {
-            const residency::preference pref = capture_preference();
             CALL_AND_HANDLE(deallocate(), "Failed to reallocate dynamic rank tensor object.  Error when deallocating the previously allocated buffer.");
             CALL_AND_HANDLE(allocate(capacity), "Failed to reallocate dynamic rank tensor object.  Error when allocating the new buffer.");
-            CALL_AND_RETHROW(apply_preference(pref));
         }
 
         inline void reserve(size_type capacity)
@@ -240,7 +222,6 @@ namespace linalg
                 if (m_buffer != nullptr)
                 {
                     CALL_AND_HANDLE(memtransfer<backend_type>::copy(m_buffer, m_totsize, temp), "Failed to reserve storage for the dynamic rank tensor object.  Failed when copying the current buffer into the new storage buffer.");
-                    CALL_AND_HANDLE(residency_policy::inherit_preference(static_cast<const void *>(temp), static_cast<const void *>(m_buffer)), "Failed to carry the residency preference of the buffer object over to its expanded copy.");
                     CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Failed to reserve storage for the dynamic rank tensor object.  Failed to deallocate the previous buffer object.");
                 }
                 m_buffer = temp;
@@ -256,7 +237,6 @@ namespace linalg
                 device_pointer temp = nullptr;
                 CALL_AND_HANDLE(temp = allocator::allocate(m_totsize), "Failed to shrink the buffer object.  Error when allocating the new storage buffer.");
                 CALL_AND_HANDLE(memtransfer<backend_type>::copy(m_buffer, m_totsize, temp), "Failed to shrink the buffer object.  Failed when copying the current buffer into the new storage buffer.");
-                CALL_AND_HANDLE(residency_policy::inherit_preference(static_cast<const void *>(temp), static_cast<const void *>(m_buffer)), "Failed to carry the residency preference of the buffer object over to its shrunk copy.");
                 CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Failed to shrink the buffer object.  Failed to deallocate the previous buffer object.");
                 m_buffer = temp;
                 temp = nullptr;
@@ -275,14 +255,12 @@ namespace linalg
                 init_stride();
                 if (m_totcapacity < mtotsize)
                 {
-                    const residency::preference pref = capture_preference();
                     if (m_buffer != nullptr)
                     {
                         CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Failed to resize dynamic rank tensor object.  Error when deallocating previous buffer.");
                     }
                     CALL_AND_HANDLE(m_buffer = allocator::allocate(mtotsize), "Failed to resize dynamic rank tensor object.  Error when allocating the buffer.");
                     m_totcapacity = mtotsize;
-                    CALL_AND_RETHROW(apply_preference(pref));
                 }
                 m_totsize = mtotsize;
             }

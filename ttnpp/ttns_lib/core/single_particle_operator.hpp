@@ -451,7 +451,7 @@ namespace ttns
                     CALL_AND_HANDLE(dense_engine::single_particle(cinf, B, buffer, hspf, B.size(1), A.size(1), ti, max_rows_per_chunk,
                                                                   [&](const std::vector<std::array<size_type, 2>> &sp)
                                                                   {
-                                                                      kpo::kron_prod([&hspf](size_t nu, size_t cri){ return hspf[nu]().spf(cri); },[&hspf](size_t nu){ return hspf[nu]().spf_id(); },sp, B, A, buffer.temp[ti], buffer.HA[ti]);
+                                                                      kpo::kron_prod([&hspf](size_t nu, size_t cri) -> decltype(auto){ return hspf[nu]().spf(cri); },[&hspf](size_t nu) -> decltype(auto){ return hspf[nu]().spf_id(); },sp, B, A, buffer.temp[ti], buffer.HA[ti]);
                                                                   }),
                                     "Failed to evaluate the dense section of the single particle operator.");
                 }
@@ -661,7 +661,7 @@ namespace ttns
         template <typename spfnode, typename Atype>
         static void kron_prod(const spfnode &op, const cinftype &cinf, size_type ind, size_type ri, const Atype &A, mat &temp, mat &res)
         {
-            CALL_AND_RETHROW(kpo::kron_prod([&op](size_t nu, size_t cri)
+            CALL_AND_RETHROW(kpo::kron_prod([&op](size_t nu, size_t cri) -> decltype(auto)
                                             { return op[nu]().spf(cri); }, cinf[ind].spf_indexing()[ri], A, temp, res));
         }
 
@@ -670,8 +670,8 @@ namespace ttns
         static void kron_prod(const spfnode &op, const cinftype &cinf, size_type ind, size_type ri, const Btype &B, const Atype &A, mat &temp, mat &res)
         {
             ASSERT(op().has_identity(), "Cannot apply rectangular hamiltonian without having identity matrices bound");
-            CALL_AND_RETHROW(kpo::kron_prod([&op](size_t nu, size_t cri)
-                                            { return op[nu]().spf(cri); }, [&op](size_t nu)
+            CALL_AND_RETHROW(kpo::kron_prod([&op](size_t nu, size_t cri) -> decltype(auto)
+                                            { return op[nu]().spf(cri); }, [&op](size_t nu) -> decltype(auto)
                                             { return op[nu]().spf_id(); }, cinf[ind].spf_indexing()[ri], B, A, temp, res));
         }
 

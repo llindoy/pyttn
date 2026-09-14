@@ -44,6 +44,14 @@ namespace ttns
             size_type nset = m_operator.nset();
             ASSERT(r.nset() == nset, "Failed to evaluate ms_sop_ttn_contraction.  Output ms_ttn does not have a compatible number of sets.");
 
+            // Place the result ms_ttn the same way as the operand once, before any row is
+            // evaluated - the rows are slices of r and read this policy through slice.obj().
+            if (r.gpu_threshold() == 0 && m_ttn_ref.gpu_threshold() != 0)
+            {
+                r.copy_residency_policy(m_ttn_ref);
+            }
+            r.apply_residency_policy();
+
             for (size_type row = 0; row < nset; ++row)
             {
                 size_type nci = m_operator.nrow(row);

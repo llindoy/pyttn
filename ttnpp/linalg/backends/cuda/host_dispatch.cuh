@@ -99,80 +99,73 @@ namespace linalg
             }
         } // namespace detail
 
-        //which side an operation runs on
+        // Which side an operation runs on: the side of the enclosing node
+        // update, or the device outside any update.  The operands are not
+        // inspected.
         template <typename... Ptrs>
-        static inline side choose(const void *out, Ptrs... ins)
-        {
-            if (residency::registry::host_state_count() == 0){return side::device;}
-            const void *terms[] = {out, static_cast<const void *>(ins)...};
-            side s = side::device;
-            if (residency::registry::scoped_choose(terms, sizeof...(Ptrs) + 1, s)){return s;}
-            bool all_registered = false;
-            CALL_AND_RETHROW(s = residency::registry::choose_n(terms, sizeof...(Ptrs) + 1, &all_registered));
-            if (s == side::host && !all_registered){return side::device;}
-            return s;
-        }
+        static inline side choose(const void *, Ptrs...) { return residency::current_side(); }
 
-        //choose side a runtime term list wants to run on
-        static inline side choose_list(const void *const *terms, std::size_t n)
-        {
-            if (residency::registry::host_state_count() == 0){return side::device;}
-            side s = side::device;
-            if (residency::registry::scoped_choose(terms, n, s)){return s;}
-            bool all_registered = false;
-            CALL_AND_RETHROW(s = residency::registry::choose_n(terms, n, &all_registered));
-            if (s == side::host && !all_registered){return side::device;}
-            return s;
-        }
+        static inline side choose_list(const void *const *, std::size_t) { return residency::current_side(); }
 
         //handle host side terms
 
-        // read nbytes of ptr on host 
+        // read nbytes of ptr on host
         template <typename T>
         static inline const host_type<T> *host_read(const T *ptr, std::size_t nbytes)
         {
-            std::size_t avail = 0;
             void *m = nullptr;
-            CALL_AND_HANDLE(m = residency::registry::acquire_host_mirror(static_cast<const void *>(ptr), &avail, nullptr, nullptr, nbytes), "Failed to acquire the host mirror of an term.");
+            CALL_AND_HANDLE(m = residency::acquire(static_cast<const void *>(ptr), nbytes, side::host, residency::access::read), "Failed to acquire the host mirror of an term.");
             ASSERT(m != nullptr, "Failed to run an operation on the host.  One of its terms does not belong to a registered device allocation.");
-            return detail::mirror_of<const T>(m, avail, nbytes);
+            return detail::mirror_of<const T>(m, 0, nbytes);
         }
 
         // write nbytes to ptr on host
         template <typename T>
         static inline host_type<T> *host_write(T *ptr, std::size_t nbytes)
         {
-            std::size_t avail = 0;
             void *m = nullptr;
-            CALL_AND_HANDLE(m = residency::registry::acquire_host_mirror_write(static_cast<const void *>(ptr), nbytes, false, &avail), "Failed to acquire the host mirror of an output term.");
+            CALL_AND_HANDLE(m = residency::acquire(static_cast<const void *>(ptr), nbytes, side::host, residency::access::write), "Failed to acquire the host mirror of an output term.");
             ASSERT(m != nullptr, "Failed to run an operation on the host.  One of its terms does not belong to a registered device allocation.");
-            return detail::mirror_of<T>(m, avail, nbytes);
+            return detail::mirror_of<T>(m, 0, nbytes);
         }
 
         // read and write to pointer on host
         template <typename T>
         static inline host_type<T> *host_read_write(T *ptr, std::size_t nbytes)
         {
-            std::size_t avail = 0;
             void *m = nullptr;
-            CALL_AND_HANDLE(m = residency::registry::acquire_host_mirror_write(static_cast<const void *>(ptr), nbytes, true, &avail), "Failed to acquire the host mirror of an in/out term.");
+            CALL_AND_HANDLE(m = residency::acquire(static_cast<const void *>(ptr), nbytes, side::host, residency::access::read_write), "Failed to acquire the host mirror of an in/out term.");
             ASSERT(m != nullptr, "Failed to run an operation on the host.  One of its terms does not belong to a registered device allocation.");
-            return detail::mirror_of<T>(m, avail, nbytes);
+            return detail::mirror_of<T>(m, 0, nbytes);
         }
 
         //host read but keeping device element type
         template <typename T>
         static inline const T *host_read_raw(const T *ptr, std::size_t nbytes){return reinterpret_cast<const T *>(host_read(ptr, nbytes));}
 
+        // Device side terms.  With no host state anywhere every allocation is
+        // valid on the device and nothing needs to be done (pure device path).
         template <typename T>
-        static inline void device_read(const T *ptr, std::size_t nbytes){CALL_AND_HANDLE(residency::registry::acquire_read(static_cast<const void *>(ptr), nbytes, side::device), "Failed to resolve the residency of an term read on the device.");}
+        static inline void device_read(const T *ptr, std::size_t nbytes)
+        {
+            if (residency::registry::host_state_count() == 0){return;}
+            CALL_AND_HANDLE(residency::acquire(static_cast<const void *>(ptr), nbytes, side::device, residency::access::read), "Failed to resolve the residency of an term read on the device.");
+        }
 
         template <typename T>
-        static inline void device_write(T *ptr, std::size_t nbytes){CALL_AND_HANDLE(residency::registry::acquire_write(static_cast<const void *>(ptr), nbytes, side::device), "Failed to resolve the residency of an term written on the device.");}
+        static inline void device_write(T *ptr, std::size_t nbytes)
+        {
+            if (residency::registry::host_state_count() == 0){return;}
+            CALL_AND_HANDLE(residency::acquire(static_cast<const void *>(ptr), nbytes, side::device, residency::access::write), "Failed to resolve the residency of an term written on the device.");
+        }
 
         // read and write on device
         template <typename T>
-        static inline void device_read_write(T *ptr, std::size_t nbytes){CALL_AND_HANDLE(residency::registry::aquire_readevice_write(static_cast<const void *>(ptr), nbytes, side::device), "Failed to resolve the residency of an term read and written on the device.");}
+        static inline void device_read_write(T *ptr, std::size_t nbytes)
+        {
+            if (residency::registry::host_state_count() == 0){return;}
+            CALL_AND_HANDLE(residency::acquire(static_cast<const void *>(ptr), nbytes, side::device, residency::access::read_write), "Failed to resolve the residency of an term read and written on the device.");
+        }
 
         // device read for every argument that is an object pointer ignoring the rest.
         static inline void device_read_pointer_args() {}
@@ -191,7 +184,6 @@ namespace linalg
             template <typename T>
             static inline void heev(char jobz, char uplo, int n, T *A, int lda, T *W)
             {
-                residency::detail::trace_phase tp(residency::detail::phase::host_lapack);
                 using blas_alg = backend_algebra<blas_backend>;
                 T query(0);
                 CALL_AND_HANDLE(blas_alg::heev(jobz, uplo, n, A, lda, W, &query, -1), "Failed to query the host workspace size for heev.");
@@ -203,7 +195,6 @@ namespace linalg
             template <typename T>
             static inline void heev(char jobz, char uplo, int n, std::complex<T> *A, int lda, T *W)
             {
-                residency::detail::trace_phase tp(residency::detail::phase::host_lapack);
                 using blas_alg = backend_algebra<blas_backend>;
                 std::complex<T> query(0);
                 std::vector<T> rwork(static_cast<std::size_t>(3 * n > 1 ? 3 * n : 1));
@@ -216,7 +207,6 @@ namespace linalg
             template <typename T>
             static inline void gesvd(char jobu, char jobv, int m, int n, T *A, int lda, T *S, T *U, int ldu, T *VT, int ldvt)
             {
-                residency::detail::trace_phase tp(residency::detail::phase::host_lapack);
                 using blas_alg = backend_algebra<blas_backend>;
                 T query(0);
                 CALL_AND_HANDLE(blas_alg::gesvd(jobu, jobv, m, n, A, lda, S, U, ldu, VT, ldvt, &query, -1), "Failed to query the host workspace size for gesvd.");
@@ -228,7 +218,6 @@ namespace linalg
             template <typename T>
             static inline void gesvd(char jobu, char jobv, int m, int n, std::complex<T> *A, int lda, T *S, std::complex<T> *U, int ldu, std::complex<T> *VT, int ldvt)
             {
-                residency::detail::trace_phase tp(residency::detail::phase::host_lapack);
                 using blas_alg = backend_algebra<blas_backend>;
                 const int mn = (m < n ? m : n);
                 std::vector<T> rwork(static_cast<std::size_t>(5 * mn > 1 ? 5 * mn : 1));

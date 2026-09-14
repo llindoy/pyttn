@@ -45,6 +45,10 @@ namespace ttns
         virtual void setup_output_network_topology(ms_ttn<T, backend> &o) const = 0;
         virtual void contribute_row(size_type row, ttnExpression<T, backend> &expr) = 0;
 
+        // The heterogeneous residency placement policy of this term's operand ms_ttn, if it has
+        // one.  Used to place the result ms_ttn the same way as its first operand.
+        virtual bool operand_residency_policy(size_type &, size_type &) const { return false; }
+
         const T &coeff() const { return m_coeff; }
         void operator*=(T c) { m_coeff *= c; }
         void operator/=(T c) { m_coeff /= c; }
@@ -87,6 +91,13 @@ namespace ttns
         void contribute_row(size_type row, ttnExpression<T, backend> &expr) override
         {
             expr += ttn_scal_op<ket_slice_type>(m_ttn_ref.slice(row), this->m_coeff);
+        }
+
+        bool operand_residency_policy(size_type &threshold, size_type &return_threshold) const override
+        {
+            threshold = m_ttn_ref.gpu_threshold();
+            return_threshold = m_ttn_ref.gpu_return_threshold();
+            return true;
         }
 
         std::unique_ptr<msttnExpressionTermBase<T, backend>> clone() const override
@@ -154,6 +165,13 @@ namespace ttns
             }
         }
 
+        bool operand_residency_policy(size_type &threshold, size_type &return_threshold) const override
+        {
+            threshold = m_ttn_ref.gpu_threshold();
+            return_threshold = m_ttn_ref.gpu_return_threshold();
+            return true;
+        }
+
         std::unique_ptr<msttnExpressionTermBase<T, backend>> clone() const override
         {
             return std::make_unique<ms_sop_ttn_contraction_term<T, backend>>(m_operator, m_ttn_ref, this->m_coeff);
@@ -174,10 +192,10 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
         using real_type = typename linalg::get_real_type<T>::type;
 
-        msttnExpression() : m_size(0), m_eval(eval_mode::exact), m_nsweeps(1), m_tol(0), m_nbond(0), m_als_guess(eval_mode::none), m_full_contraction(false), m_nthreads(1), m_gpu_threshold(0), m_gpu_return_threshold(size_type(1) << 14) {}
+        msttnExpression() : m_size(0), m_eval(eval_mode::exact), m_nsweeps(1), m_tol(0), m_nbond(0), m_als_guess(eval_mode::none), m_full_contraction(false), m_nthreads(1) {}
 
         msttnExpression(const msttnExpression &other)
-            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads), m_gpu_threshold(other.m_gpu_threshold), m_gpu_return_threshold(other.m_gpu_return_threshold)
+            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads)
         {
             for (auto &&term : other.m_terms)
             {
@@ -199,8 +217,6 @@ namespace ttns
                 m_als_guess = other.m_als_guess;
                 m_full_contraction = other.m_full_contraction;
                 m_nthreads = other.m_nthreads;
-                m_gpu_threshold = other.m_gpu_threshold;
-                m_gpu_return_threshold = other.m_gpu_return_threshold;
                 for (auto &&term : other.m_terms)
                 {
                     m_terms.push_back(term->clone());
@@ -326,6 +342,26 @@ namespace ttns
 
             ASSERT(r.nset() == m_size, "Failed to evaluate msttnExpression.  Output ms_ttn does not have a compatible number of sets.");
 
+            // Place the result ms_ttn the same way as the first operand that carries a
+            // heterogeneous residency policy, then stamp every node from its current size before
+            // any row is evaluated.  The rows are slices of r, so their per-node placement
+            // decisions (made inside ttnExpression) read this policy through slice.obj().
+            if (r.gpu_threshold() == 0)
+            {
+                size_type threshold = 0;
+                size_type return_threshold = 0;
+                for (auto &&term : m_terms)
+                {
+                    if (term->operand_residency_policy(threshold, return_threshold) && threshold != 0)
+                    {
+                        r.gpu_threshold(threshold);
+                        r.gpu_return_threshold(return_threshold);
+                        break;
+                    }
+                }
+            }
+            r.apply_residency_policy();
+
             for (size_type row = 0; row < m_size; ++row)
             {
                 ttnExpression<T, backend> expr;
@@ -349,8 +385,6 @@ namespace ttns
                     expr.als_guess() = m_als_guess;
                     expr.tol() = m_tol;
                     expr.nbond() = m_nbond;
-                    expr.gpu_threshold() = m_gpu_threshold;
-                    expr.gpu_return_threshold() = m_gpu_return_threshold;
 
                     ttn<T, backend> trial;
                     if (m_als_guess == eval_mode::none)
@@ -384,12 +418,6 @@ namespace ttns
         const eval_mode &als_guess() const { return m_als_guess; }
         eval_mode &als_guess() { return m_als_guess; }
 
-        // Residency band for the per row als sweeps, in node tensor elements (0 = device only).
-        const size_type &gpu_threshold() const { return m_gpu_threshold; }
-        size_type &gpu_threshold() { return m_gpu_threshold; }
-        const size_type &gpu_return_threshold() const { return m_gpu_return_threshold; }
-        size_type &gpu_return_threshold() { return m_gpu_return_threshold; }
-
         bool &full_contraction() { return m_full_contraction; }
         const bool &full_contraction() const { return m_full_contraction; }
 
@@ -404,8 +432,6 @@ namespace ttns
         real_type m_tol;
         size_type m_nbond;
         eval_mode m_als_guess;
-        size_type m_gpu_threshold;
-        size_type m_gpu_return_threshold;
         bool m_full_contraction;
         size_type m_nthreads;
     };

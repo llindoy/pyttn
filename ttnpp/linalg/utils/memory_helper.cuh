@@ -24,9 +24,14 @@
 
 #include "../linalg_forward_decl.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <type_traits>
+#include <vector>
 
 namespace linalg
 {
@@ -138,6 +143,192 @@ namespace linalg
             }
         } // namespace poison
 
+        /*
+         * A recycling cache for device allocations made inside a host scope.
+         *
+         * Node updates that run on the host still create and destroy the same
+         * device backed temporaries as a device update does, and each pair
+         * costs a cudaMallocFromPoolAsync / cudaFreeAsync (about a microsecond
+         * each), a registry insert and erase, and on first host access a mirror
+         * malloc and free.  On the multiset Holstein benchmark with every node
+         * on the host that is of the order of a hundred thousand pairs per step.
+         * None of it buys anything: the block is handed straight back.
+         *
+         * So inside a host scope a freed block is parked instead of freed and
+         * the next allocation of the same size class takes it back.  This is
+         * only done inside a host scope, where it is safe to reuse a block
+         * immediately: host scope work reaches device memory only through the
+         * residency transfers, which synchronise the whole device first, so no
+         * kernel can still be reading a parked block by the time its bytes are
+         * touched again.  Outside a host scope (a pure device run never enters
+         * one) the allocator behaves exactly as it did before.
+         *
+         * Size classes keep the hit rate high without unbounded waste: a
+         * multiple of 256 B up to 64 KB, then three bits of mantissa, so a
+         * recycled block is never more than 12.5 % larger than the request.
+         * The record's byte count is the class size; it is a capacity, and
+         * nothing in the registry needs it to be the exact request.
+         */
+        class allocator_cache
+        {
+        public:
+            struct cache_stats
+            {
+                std::size_t parked_bytes = 0;
+                std::size_t parked_blocks = 0;
+                std::uint64_t hits = 0;
+                std::uint64_t misses = 0;
+                std::uint64_t parks = 0;
+                std::uint64_t evictions = 0;
+            };
+
+            //blocks at or below this size are rounded to a multiple of it
+            static constexpr std::size_t small_step = 256;
+            static constexpr std::size_t small_limit = std::size_t(64) << 10;
+            //blocks larger than this are never cached
+            static constexpr std::size_t max_block = std::size_t(64) << 20;
+            static constexpr std::size_t blocks_per_class = 64;
+            static constexpr std::size_t default_limit = std::size_t(256) << 20;
+
+            // The class nbytes is served from, or 0 when the request is too
+            // large to cache.
+            static inline std::size_t size_class(std::size_t nbytes)
+            {
+                if (nbytes == 0 || nbytes > max_block){return 0;}
+                if (nbytes <= small_limit){return (nbytes + small_step - 1) & ~(small_step - 1);}
+                //three bits of mantissa: step = 2^(floor(log2(n)) - 3), itself a
+                //multiple of 256 for every n above small_limit
+                std::size_t e = 0;
+                for (std::size_t v = nbytes; v > 1; v >>= 1){++e;}
+                const std::size_t step = std::size_t(1) << (e - 3);
+                const std::size_t rounded = ((nbytes + step - 1) / step) * step;
+                return (rounded > max_block ? 0 : rounded);
+            }
+
+            static inline std::size_t limit() { return detail_limit(); }
+            static inline void set_limit(std::size_t bytes)
+            {
+                std::lock_guard<std::mutex> lock(detail_mutex());
+                detail_limit() = bytes;
+            }
+
+            static inline cache_stats stats()
+            {
+                std::lock_guard<std::mutex> lock(detail_mutex());
+                return detail_stats();
+            }
+
+            // Take a block of the class cls, or nullptr.  The record is reset
+            // to the state a fresh allocation would leave it in.
+            static inline void *take(std::size_t cls)
+            {
+                void *res = nullptr;
+                {
+                    std::lock_guard<std::mutex> lock(detail_mutex());
+                    cache_stats &s = detail_stats();
+                    auto it = detail_bins().find(cls);
+                    if (it == detail_bins().end() || it->second.empty())
+                    {
+                        ++s.misses;
+                        return nullptr;
+                    }
+                    res = it->second.back();
+                    it->second.pop_back();
+                    s.parked_bytes -= cls;
+                    --s.parked_blocks;
+                    ++s.hits;
+                }
+                CALL_AND_HANDLE(residency::registry::recycle(res, cls), "Failed to recycle a parked device allocation.");
+                return res;
+            }
+
+            // Park a block instead of freeing it.  Returns false when the block
+            // is not a registered allocation or the caps are already met, in
+            // which case the caller frees it the usual way.
+            static inline bool park(void *dev)
+            {
+                std::size_t bytes = 0;
+                CALL_AND_HANDLE(bytes = residency::registry::park(dev), "Failed to park a device allocation.");
+                if (bytes == 0 || bytes > max_block){return false;}
+                std::lock_guard<std::mutex> lock(detail_mutex());
+                cache_stats &s = detail_stats();
+                std::vector<void *> &bin = detail_bins()[bytes];
+                if (bin.size() >= blocks_per_class || s.parked_bytes + bytes > detail_limit())
+                {
+                    ++s.evictions;
+                    return false;
+                }
+                bin.push_back(dev);
+                s.parked_bytes += bytes;
+                ++s.parked_blocks;
+                ++s.parks;
+                return true;
+            }
+
+            //free every parked block
+            static inline void clear()
+            {
+                std::vector<void *> blocks;
+                {
+                    std::lock_guard<std::mutex> lock(detail_mutex());
+                    for (auto &bin : detail_bins())
+                    {
+                        blocks.insert(blocks.end(), bin.second.begin(), bin.second.end());
+                        bin.second.clear();
+                    }
+                    detail_bins().clear();
+                    cache_stats &s = detail_stats();
+                    s.parked_bytes = 0;
+                    s.parked_blocks = 0;
+                }
+                for (void *p : blocks)
+                {
+                    CALL_AND_HANDLE(residency::registry::remove(p), "Failed to unregister a parked device allocation from the residency registry.");
+                    CALL_AND_HANDLE(free_block(p), "Failed to free a parked device allocation.");
+                }
+            }
+
+            // The raw device free, matched to the path the block was allocated
+            // on (see cuda_device_pool_in_use).
+            static inline void free_block(void *p)
+            {
+                if (p == nullptr){return;}
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
+                if (cuda_device_pool_in_use())
+                {
+                    CALL_AND_HANDLE(cuda_safe_call(cudaFreeAsync(p, cudaStream_t(0))), "Failed to deallocate memory buffer.");
+                    return;
+                }
+#endif
+                CALL_AND_HANDLE(cuda_safe_call(cudaFree(p)), "Failed to deallocate memory buffer.");
+            }
+
+        private:
+            static inline std::mutex &detail_mutex()
+            {
+                static std::mutex m;
+                return m;
+            }
+
+            static inline std::map<std::size_t, std::vector<void *>> &detail_bins()
+            {
+                static std::map<std::size_t, std::vector<void *>> b;
+                return b;
+            }
+
+            static inline cache_stats &detail_stats()
+            {
+                static cache_stats s;
+                return s;
+            }
+
+            static inline std::size_t &detail_limit()
+            {
+                static std::size_t l = default_limit;
+                return l;
+            }
+        };
+
         template <typename T>
         class allocator<T, cuda_backend>
         {
@@ -147,43 +338,71 @@ namespace linalg
             // Device buffer allocation.
             static inline T* allocate(size_type n)
             {
-                T* res = nullptr;
-                const size_type nbytes = n * sizeof(T);
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
-                void *pool = cuda_backend::environment().memory_pool();
-                if (pool != nullptr)
+                std::size_t nbytes = static_cast<std::size_t>(n) * sizeof(T);
+                // Inside a host scope the recycling cache is consulted first and
+                // a miss allocates the rounded class size so that the block can
+                // be reused later.  Outside one (every allocation of a pure
+                // device run) this is a thread local load and a compare.
+                if (residency::current_side() == residency::side::host)
                 {
-                    cuda_device_pool_in_use() = true;
-                    CALL_AND_HANDLE(cuda_safe_call(cudaMallocFromPoolAsync(reinterpret_cast<void **>(&res), nbytes, static_cast<cudaMemPool_t>(pool), cudaStream_t(0))), "Failed to allocate memory buffer from the device memory pool.");
-                    // diagnostic only; a no-op unless PYTTN_CUDA_POISON_ALLOC is set
-                    CALL_AND_HANDLE(poison::fill(static_cast<void *>(res), nbytes), "Failed to poison a pooled device allocation.");
-                    CALL_AND_HANDLE(residency::registry::add(const_cast<void *>(static_cast<const void *>(res)), nbytes), "Failed to register a pooled device allocation with the residency registry.");
-                    return res;
+                    const std::size_t cls = allocator_cache::size_class(nbytes);
+                    if (cls != 0)
+                    {
+                        void *cached = nullptr;
+                        CALL_AND_HANDLE(cached = allocator_cache::take(cls), "Failed to take a device allocation from the recycling cache.");
+                        if (cached != nullptr)
+                        {
+                            // diagnostic only; a no-op unless PYTTN_CUDA_POISON_ALLOC is set
+                            CALL_AND_HANDLE(poison::fill(cached, cls), "Failed to poison a recycled device allocation.");
+                            return static_cast<T *>(cached);
+                        }
+                        nbytes = cls;
+                    }
                 }
-#endif
-                CALL_AND_HANDLE(cuda_safe_call(cudaMalloc(&res, nbytes)), "Failed to allocate memory buffer.");
-                // diagnostic only; a no-op unless PYTTN_CUDA_POISON_ALLOC is set
-                CALL_AND_HANDLE(poison::fill(static_cast<void *>(res), nbytes), "Failed to poison a device allocation.");
-                CALL_AND_HANDLE(residency::registry::add(const_cast<void *>(static_cast<const void *>(res)), nbytes), "Failed to register a device allocation with the residency registry.");
-                return res;
+                return static_cast<T *>(allocate_raw(nbytes));
             }
 
             static inline void deallocate(T *&v)
             {
                 if (v != nullptr)
                 {
-                    CALL_AND_HANDLE(residency::registry::remove(const_cast<void *>(static_cast<const void *>(v))), "Failed to unregister a device allocation from the residency registry.");
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
-                    if (cuda_device_pool_in_use())
+                    if (residency::current_side() == residency::side::host)
                     {
-                        CALL_AND_HANDLE(cuda_safe_call(cudaFreeAsync(static_cast<void *>(v), cudaStream_t(0))), "Failed to deallocate memory buffer.");
-                        v = nullptr;
-                        return;
+                        bool parked = false;
+                        CALL_AND_HANDLE(parked = allocator_cache::park(static_cast<void *>(v)), "Failed to park a device allocation in the recycling cache.");
+                        if (parked)
+                        {
+                            v = nullptr;
+                            return;
+                        }
                     }
-#endif
-                    CALL_AND_HANDLE(cuda_safe_call(cudaFree(v)), "Failed to deallocate memory buffer.");
+                    CALL_AND_HANDLE(residency::registry::remove(const_cast<void *>(static_cast<const void *>(v))), "Failed to unregister a device allocation from the residency registry.");
+                    CALL_AND_HANDLE(allocator_cache::free_block(static_cast<void *>(v)), "Failed to deallocate memory buffer.");
                 }
                 v = nullptr;
+            }
+
+        private:
+            static inline void *allocate_raw(std::size_t nbytes)
+            {
+                void *res = nullptr;
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
+                void *pool = cuda_backend::environment().memory_pool();
+                if (pool != nullptr)
+                {
+                    cuda_device_pool_in_use() = true;
+                    CALL_AND_HANDLE(cuda_safe_call(cudaMallocFromPoolAsync(&res, nbytes, static_cast<cudaMemPool_t>(pool), cudaStream_t(0))), "Failed to allocate memory buffer from the device memory pool.");
+                    // diagnostic only; a no-op unless PYTTN_CUDA_POISON_ALLOC is set
+                    CALL_AND_HANDLE(poison::fill(res, nbytes), "Failed to poison a pooled device allocation.");
+                    CALL_AND_HANDLE(residency::registry::add(res, nbytes), "Failed to register a pooled device allocation with the residency registry.");
+                    return res;
+                }
+#endif
+                CALL_AND_HANDLE(cuda_safe_call(cudaMalloc(&res, nbytes)), "Failed to allocate memory buffer.");
+                // diagnostic only; a no-op unless PYTTN_CUDA_POISON_ALLOC is set
+                CALL_AND_HANDLE(poison::fill(res, nbytes), "Failed to poison a device allocation.");
+                CALL_AND_HANDLE(residency::registry::add(res, nbytes), "Failed to register a device allocation with the residency registry.");
+                return res;
             }
         };
 
@@ -216,75 +435,73 @@ namespace linalg
             public:
                 using size_type = typename traits<cuda_backend>::size_type;
 
+                // Resolve the residency of a copy's terms.  Returns true when
+                // the copy has been served entirely through host mirrors and
+                // the caller has nothing left to do.
+                //
+                //   device -> host (unregistered host memory): served from the
+                //     mirror whenever the host copy is valid, no side decision
+                //     involved; otherwise the source is read on the device.
+                //   host -> device: inside a host scope the destination mirror
+                //     is written directly; otherwise a device side write.
+                //   device -> device: inside a host scope both mirrors are used;
+                //     otherwise a device read and a device write.
                 template <typename T, typename size_type>
                 static inline bool acquire_terms(const T *const src, size_type n, T *const dest, cudaMemcpyKind type)
                 {
+                    using residency::access;
+                    using residency::side;
                     const std::size_t nbytes = static_cast<std::size_t>(n) * sizeof(T);
+                    const bool host_scope = (residency::current_side() == side::host);
                     if (type == cudaMemcpyDeviceToHost)
                     {
-                        if (!residency::registry::is_valid_on(src, residency::side::device))
+                        const void *mirror = nullptr;
+                        CALL_AND_RETHROW(mirror = residency::registry::host_mirror_if_valid(static_cast<const void *>(src), nbytes));
+                        if (mirror != nullptr)
                         {
-                            std::size_t avail = 0;
-                            void *mirror = residency::registry::acquire_host_mirror(src, &avail, nullptr, nullptr, nbytes);
-                            if (mirror != nullptr && avail >= nbytes)
-                            {
-                                std::memcpy(static_cast<void *>(dest), mirror, nbytes);
-                                return true;
-                            }
+                            std::memcpy(static_cast<void *>(dest), mirror, nbytes);
+                            return true;
                         }
+                        if (residency::registry::host_state_count() != 0){CALL_AND_RETHROW(residency::acquire(static_cast<const void *>(src), nbytes, side::device, access::read));}
                         return false;
                     }
                     if (type == cudaMemcpyHostToDevice)
                     {
-                        if (residency::registry::host_state_count() != 0)
+                        if (host_scope)
                         {
-                            const void *ops[1] = {static_cast<const void *>(dest)};
-                            bool all_registered = false;
-                            residency::side s = residency::side::device;
-                            if (!residency::registry::scoped_choose(ops, 1, s))
+                            void *hdest = nullptr;
+                            CALL_AND_HANDLE(hdest = residency::acquire(static_cast<const void *>(dest), nbytes, side::host, access::write), "Failed to acquire the host mirror of a host to device copy's destination.");
+                            if (hdest != nullptr)
                             {
-                                CALL_AND_RETHROW(s = residency::registry::choose_n(ops, 1, &all_registered));
-                            }
-                            else{all_registered = true;}
-                            if (all_registered && s == residency::side::host)
-                            {
-                                std::size_t avail = 0;
-                                void *hdest = nullptr;
-                                CALL_AND_HANDLE(hdest = residency::registry::acquire_host_mirror_write(static_cast<const void *>(dest), nbytes, false, &avail), "Failed to acquire the host mirror of a host to device copy's destination.");
-                                if (hdest != nullptr && avail >= nbytes)
-                                {
-                                    std::memmove(hdest, static_cast<const void *>(src), nbytes);
-                                    return true;
-                                }
+                                std::memmove(hdest, static_cast<const void *>(src), nbytes);
+                                return true;
                             }
                         }
-                        CALL_AND_RETHROW(residency::registry::acquire_write(dest, nbytes, residency::side::device, false));
+                        if (residency::registry::host_state_count() != 0){CALL_AND_RETHROW(residency::acquire(static_cast<const void *>(dest), nbytes, side::device, access::write));}
                         return false;
                     }
                     if (type == cudaMemcpyDeviceToDevice)
                     {
-                        const void *ops[2] = {static_cast<const void *>(dest), static_cast<const void *>(src)};
-                        bool all_registered = false;
-                        residency::side s = residency::side::device;
-                        CALL_AND_RETHROW(s = residency::registry::choose_n(ops, 2, &all_registered));
-                        if (all_registered && s == residency::side::host)
+                        if (host_scope)
                         {
-                            std::size_t src_avail = 0;
-                            std::size_t dest_avail = 0;
                             void *hsrc = nullptr;
                             void *hdest = nullptr;
-
-                            CALL_AND_HANDLE(hsrc = residency::registry::acquire_host_mirror(static_cast<const void *>(src), &src_avail, nullptr, nullptr, nbytes), "Failed to acquire the host mirror of a device to device copy's source.");
-                            CALL_AND_HANDLE(hdest = residency::registry::acquire_host_mirror_write(static_cast<const void *>(dest), nbytes, true, &dest_avail), "Failed to acquire the host mirror of a device to device copy's destination.");
-                            if (hsrc != nullptr && hdest != nullptr && src_avail >= nbytes && dest_avail >= nbytes)
+                            CALL_AND_HANDLE(hsrc = residency::acquire(static_cast<const void *>(src), nbytes, side::host, access::read), "Failed to acquire the host mirror of a device to device copy's source.");
+                            if (hsrc != nullptr)
+                            {
+                                CALL_AND_HANDLE(hdest = residency::acquire(static_cast<const void *>(dest), nbytes, side::host, access::write), "Failed to acquire the host mirror of a device to device copy's destination.");
+                            }
+                            if (hsrc != nullptr && hdest != nullptr)
                             {
                                 std::memmove(hdest, hsrc, nbytes);
                                 return true;
                             }
-
                         }
-                        CALL_AND_RETHROW(residency::registry::acquire_read(src, nbytes, residency::side::device));
-                        CALL_AND_RETHROW(residency::registry::acquire_write(dest, nbytes, residency::side::device));
+                        if (residency::registry::host_state_count() != 0)
+                        {
+                            CALL_AND_RETHROW(residency::acquire(static_cast<const void *>(src), nbytes, side::device, access::read));
+                            CALL_AND_RETHROW(residency::acquire(static_cast<const void *>(dest), nbytes, side::device, access::write));
+                        }
                     }
                     return false;
                 }
@@ -302,10 +519,6 @@ namespace linalg
                     {
                         CALL_AND_HANDLE(cuda_safe_call(cudaStreamSynchronize(stream)), "Failed to synchronise stream following host <-> device memory transfer.");
                     }
-                    if (type == cudaMemcpyHostToDevice)
-                    {
-                        CALL_AND_RETHROW(residency::registry::poison_stale(dest, residency::side::host));
-                    }
                 }
 
                 // Streamed copy.
@@ -316,12 +529,6 @@ namespace linalg
                     CALL_AND_HANDLE(served = acquire_terms(src, n, dest, type), "Failed to resolve the residency of a memory transfer's terms.");
                     if (served){return;}
                     CALL_AND_HANDLE(cuda_safe_call(cudaMemcpyAsync(dest, src, n * sizeof(T), type, stream)), "cudaMemcpyAsync call failed.");
-                    if (type == cudaMemcpyHostToDevice && residency::registry::poison())
-                    {
-                        // debug only: the deferred poisoning must not race the copy
-                        CALL_AND_HANDLE(cuda_safe_call(cudaStreamSynchronize(stream)), "Failed to synchronise stream before poisoning a stale host mirror.");
-                        CALL_AND_RETHROW(residency::registry::poison_stale(dest, residency::side::host));
-                    }
                 }
 
                 template <typename T, size_t D>

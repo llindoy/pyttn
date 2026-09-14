@@ -92,18 +92,31 @@ from heterogeneous_golden import (  # noqa: E402
 _TOL = {"blas": 1e-10, "cuda": 1e-8}
 _ALLOCATE_FULL_SETTINGS = (None, True, False)
 
+# The adaptive tdvp case in this file spawns near-null bond directions (the
+# two-site variance has genuine but tiny eigenvalues just above the spawning
+# threshold), so the bond matrices are numerically singular and the lazy/full
+# workspace round-off (~1e-15) is amplified to ~5e-9 in the populations two
+# steps later.  Traced 2026-09-14: not a batching effect - the batched site
+# action is a pure float reorder of the per-term one (dense wavefunctions agree
+# to 1e-15).  Before the subspace-expansion Krylov honoured the requested Ritz
+# count (deflated restart on breakdown) it only showed at
+# PYTTN_TERM_BATCH_SIZE > 1; now it is uniform across batch sizes.
+_ADAPTIVE_TOL = 1e-8
 
-def _tol(backend: str) -> float:
+
+def _tol(backend: str, adaptive: bool = False) -> float:
+    if adaptive:
+        return max(_TOL[backend], _ADAPTIVE_TOL)
     return _TOL[backend]
 
 
-def _device_only(sweep):
-    """See heterogeneous_golden._device_only: pin a cuda sweep object to the
-    pure-device path so the residency policy (opt-in, off by default) never
-    confounds a lazy-allocation comparison with a placement change."""
-    if hasattr(sweep, "gpu_threshold"):
-        sweep.gpu_threshold = 0
-    return sweep
+def _device_only(A):
+    """See heterogeneous_golden._device_only: pin a state to the pure-device
+    path so the residency policy (opt-in, off by default) never confounds a
+    lazy-allocation comparison with a placement change.  The policy lives on
+    the state, so this is what has to be pinned, not the sweep."""
+    A.gpu_threshold = 0
+    return A
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +288,7 @@ def _make_sweep(algo, A, ham, alg_full, backend):
     if algo == "tdvp":
         sweep.dt = 0.05
         sweep.coefficient = -1.0j
-    _device_only(sweep)
+    _device_only(A)
     return sweep
 
 
@@ -460,7 +473,7 @@ def _assert_traces_agree(algo, e_lazy, e_full, p_lazy, p_full, tol):
 @pytest.mark.parametrize("algo", ["dmrg", "tdvp"])
 def test_lazy_and_full_single_set_observables_agree(backend, algo):
     lazy_A, full_A, h_lazy, h_full, obs_lazy, obs_full = _single_set_pair(backend)
-    tol = _tol(backend)
+    tol = _tol(backend, adaptive=(algo == "tdvp"))
 
     sweep_lazy = _make_sweep(algo, lazy_A, h_lazy, None, backend)
     sweep_full = _make_sweep(algo, full_A, h_full, None, backend)
@@ -539,7 +552,7 @@ def test_pickle_round_trip_mid_run_then_continue(backend, algo):
     re-derive the right buffer sizes from the reloaded, possibly-grown tree.
     """
     lazy_A, _, h_lazy, _, obs_lazy, _ = _single_set_pair(backend)
-    tol = _tol(backend)
+    tol = _tol(backend, adaptive=(algo == "tdvp"))
 
     sweep = _make_sweep(algo, lazy_A, h_lazy, None, backend)
     _observable_trace(algo, lazy_A, h_lazy, obs_lazy, 2, sweep)

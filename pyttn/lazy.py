@@ -102,10 +102,11 @@ class lazy:
     :type nsweeps: int, optional
     :param als_guess: The ALS guess mode to use. (Default: None)
     :type als_guess: pyttn.ttnpp.eval_mode, optional
-    :param gpu_threshold: (for cuda backend + ALS) threshold for shifting tensors to GPU (Default: None)
-    :type gpu_threshold: int, optional
-    :param gpu_return_threshold: Threshold for placing result on host. (Default: None)
-    :type gpu_return_threshold: int, optional
+
+    .. note::
+       The heterogeneous residency placement policy is a property of the state, not of an
+       expression: set `gpu_threshold`/`gpu_return_threshold` on the ttn/ms_ttn the expression's
+       terms refer to.
     """
 
     def __init__(
@@ -117,8 +118,6 @@ class lazy:
         als_guess=None,
         full_contraction=None,
         nthreads=None,
-        gpu_threshold=None,
-        gpu_return_threshold=None,
     ):
         self._settings = {
             "mode": mode,
@@ -128,8 +127,6 @@ class lazy:
             "als_guess": als_guess,
             "full_contraction": full_contraction,
             "nthreads": nthreads,
-            "gpu_threshold": gpu_threshold,
-            "gpu_return_threshold": gpu_return_threshold,
         }
 
     def __enter__(self):

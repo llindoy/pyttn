@@ -36,6 +36,20 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
         using ancestor_index = typename ttn<T, backend>::ancestor_index;
 
+        // The placement of a node's work.  The state owns the policy, this engine only opens the
+        // scope it asks for.  With the policy off every placement is preference::none and no scope
+        // is ever opened.
+        using side_scope = linalg::residency::current_side_scope<backend>;
+
+        // A contraction that touches two nodes runs on the side of the larger of the two, ties
+        // going to the first.
+        template <typename state_type>
+        static inline linalg::residency::preference pair_placement(const state_type &psi, size_type ind, size_type other)
+        {
+            if (psi.node_element_count(other) > psi.node_element_count(ind)){return psi.node_placement(other);}
+            return psi.node_placement(ind);
+        }
+
     protected:
         linalg::tensor<T, 4, backend> m_temp1;
         linalg::tensor<T, 4, backend> m_temp2;
@@ -78,6 +92,8 @@ namespace ttns
             {
                 RAISE_EXCEPTION("Failed to compute rdm of single mode.  Mode index out of bounds.")
             }
+            CALL_AND_HANDLE(psi.apply_residency_policy(), "Failed to apply the residency placement policy of the state.");
+
             if(!psi.has_orthogonality_centre())
             {
                 CALL_AND_HANDLE(psi.orthogonalise(), "Failed to orthogonalise input psi tensor.");
@@ -96,7 +112,10 @@ namespace ttns
             CALL_AND_HANDLE(psi.set_orthogonality_centre(lid), "Failed to shift orthogonality centre to required position");
 
             //now we can set the value of ret.  This is very easy to do, it is just a simple matrix multiplication
-            CALL_AND_HANDLE(ret = psi[lid]().as_matrix()*linalg::adjoint(psi[lid]().as_matrix()), "Failed to compute RDM contraction");
+            {
+                side_scope _side(psi.node_placement(lid));
+                CALL_AND_HANDLE(ret = psi[lid]().as_matrix()*linalg::adjoint(psi[lid]().as_matrix()), "Failed to compute RDM contraction");
+            }
 
             //finally we return the orthogonality centre to where it started
             CALL_AND_HANDLE(psi.set_orthogonality_centre(ortho_centre), "Failed to shift orthogonality centre to required position");
@@ -113,7 +132,8 @@ namespace ttns
             size_type t2 = 0;
             
             while(next_node != root)
-            {   
+            {
+                side_scope _side(pair_placement(psi, next_node, cur_node));
                 size_type cid = psi[cur_node].child_id();
                 auto Pt = psi[next_node]().as_rank_4(cid);
 
@@ -170,11 +190,14 @@ namespace ttns
         template <typename state_type>
         void _two_body_density_root(const state_type& psi, size_type mode1, size_type node1, size_type mode2, size_type node2, size_type root, linalg::tensor<T, 4, backend>& temp1, linalg::tensor<T, 4, backend>& temp2, matrix_type& ret)
         {
+            //the whole root contraction runs on the side the common root is placed on
+            side_scope _side(psi.node_placement(root));
+
             //get the node index of the required leaf node
             size_type lid1 = psi.get_leaf_index(mode1);
             size_type lid2 = psi.get_leaf_index(mode2);
 
-            //First we contract the root node into itself 
+            //First we contract the root node into itself
             size_type cid1 = psi[node1].child_id();
             size_type cid2 = psi[node2].child_id();
 
@@ -241,6 +264,7 @@ namespace ttns
                     RAISE_EXCEPTION("Failed to compute rdm of single mode.  Mode index out of bounds.")
                 }
                 CALL_AND_HANDLE(this->resize(psi, true), "Failed to resize internal buffer for rdm evaluation.");
+                CALL_AND_HANDLE(psi.apply_residency_policy(), "Failed to apply the residency placement policy of the state.");
 
                 if(!psi.has_orthogonality_centre())
                 {

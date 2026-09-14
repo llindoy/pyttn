@@ -143,9 +143,8 @@ def node_element_counts(A) -> list:
     """Depth-first list of tensor element counts for every node in ``A``.
 
     Works for both a plain ``ttn`` (one tensor per node) and an ``ms_ttn``
-    (``nset`` tensors per node, one per set - each contributes its own entry,
-    in set order, since that is what a per-tensor residency policy would place
-    independently).
+    (``nset`` tensors per node, one per set).  For a multiset node the largest
+    set tensor determines its placement, matching the sweeping policy.
     """
     is_multiset = is_ms_ttn(A)
     sizes = []
@@ -154,8 +153,7 @@ def node_element_counts(A) -> list:
         if is_multiset:
             data = node.data()
             nmodes = data[0].nmodes()
-            for d in data:
-                sizes.append(int(np.asarray(d.as_matrix()).size))
+            sizes.append(max(int(np.asarray(d.as_matrix()).size) for d in data))
         else:
             data = node.data()
             nmodes = data.nmodes()
@@ -213,26 +211,26 @@ def _seeded_ttn(topo, backend, capacity=None, dtype=np.complex128, seed=3, norma
     return A
 
 
-def _device_only(sweep):
-    """Pin a sweeping object to the pure-device path.
+def _device_only(A):
+    """Pin a state to the pure-device path.
 
-    The C++ residency policy is opt in (``gpu_threshold`` defaults to 0), so
-    this is currently what a fresh object already does.  It is pinned anyway:
-    the golden data is the pre-residency cuda result, and ``gpu_threshold = 0``
-    is the ONE setting whose contract is bit-for-bit identity with it, so the
-    cases say so rather than inheriting it from a default that could move.  Any
-    non-zero threshold places nodes smaller than the return threshold on the
-    host - for cases as small as these, the whole state - which is a deliberate
-    change of WHERE the arithmetic happens, and so of its rounding.  A no-op on
-    the blas backend, whose sweeping objects have no such property.
+    The residency policy is a property of the STATE and is opt in
+    (``gpu_threshold`` defaults to 0), so this is currently what a fresh state
+    already does.  It is pinned anyway: the golden data is the pre-residency
+    cuda result, and ``gpu_threshold = 0`` is the ONE setting whose contract is
+    bit-for-bit identity with it, so the cases say so rather than inheriting it
+    from a default that could move.  Any non-zero threshold places nodes
+    smaller than the return threshold on the host - for cases as small as these,
+    the whole state - which is a deliberate change of WHERE the arithmetic
+    happens, and so of its rounding.  A no-op on the blas backend, which has a
+    single memory space.
 
-    :param sweep: The sweeping object to pin.
-    :type sweep: a pyttn sweeping algorithm object
-    :returns: ``sweep``, so this can wrap a construction in place.
+    :param A: The ttn/ms_ttn to pin.
+    :type A: Union[ttn, ms_ttn]
+    :returns: ``A``, so this can wrap a construction in place.
     """
-    if hasattr(sweep, "gpu_threshold"):
-        sweep.gpu_threshold = 0
-    return sweep
+    A.gpu_threshold = 0
+    return A
 
 
 # ---------------------------------------------------------------------------
@@ -333,7 +331,7 @@ def _case_ttn_dmrg_onesite(backend):
     h = sop_operator(H, A, sysinf)
     obs = _site_observables(A, sysinf, N, "sz", [0, N // 2, N - 1])
     sweep = dmrg(A, h, krylov_dim=10)
-    _device_only(sweep)
+    _device_only(A)
     mel = matrix_element(A, nbuffers=1)
 
     energies, populations, bonds = [], [], []
@@ -364,7 +362,7 @@ def _case_ttn_dmrg_adaptive(backend):
     sweep = dmrg(A, h, krylov_dim=10, expansion="subspace", subspace_krylov_dim=10, subspace_neigs=4)
     sweep.spawning_threshold = 1e-6
     sweep.minimum_unoccupied = 0
-    _device_only(sweep)
+    _device_only(A)
     mel = matrix_element(A, nbuffers=1)
 
     energies, populations, bonds = [], [], []
@@ -391,7 +389,7 @@ def _case_ttn_tdvp_onesite(backend):
     sweep = tdvp(A, h, krylov_dim=10)
     sweep.dt = dt
     sweep.coefficient = -1.0j
-    _device_only(sweep)
+    _device_only(A)
     mel = matrix_element(A, nbuffers=1)
 
     energies, populations, bonds = [], [], []
@@ -423,7 +421,7 @@ def _case_ttn_tdvp_adaptive(backend):
     sweep.minimum_unoccupied = 0
     sweep.dt = dt
     sweep.coefficient = -1.0j
-    _device_only(sweep)
+    _device_only(A)
     mel = matrix_element(A, nbuffers=1)
 
     energies, populations, bonds = [], [], []
@@ -455,7 +453,7 @@ def _case_ttn_tdvp_time_dependent(backend):
     sweep.dt = dt
     sweep.coefficient = -1.0j
     sweep.freeze_saturated_nodes = True
-    _device_only(sweep)
+    _device_only(A)
     mel = matrix_element(A, nbuffers=1)
 
     energies, populations, bonds = [], [], []
@@ -483,7 +481,7 @@ def _case_ttn_dmrg_freeze_saturated(backend):
     obs = _site_observables(A, sysinf, N, "sz", [0, N // 2, N - 1])
     sweep = dmrg(A, h, krylov_dim=12)
     sweep.freeze_saturated_nodes = True
-    _device_only(sweep)
+    _device_only(A)
     mel = matrix_element(A, nbuffers=1)
 
     energies, populations, bonds = [], [], []
@@ -526,7 +524,7 @@ def _case_ms_ttn_dmrg(backend):
     A = _ms_deterministic_state(nset, nbose, topo, backend)
     op = ms_sop_operator(H, A, modes)
     sweep = dmrg(A, op, krylov_dim=10)
-    _device_only(sweep)
+    _device_only(A)
     mel = matrix_element(A, nbuffers=1)
 
     energies, populations, bonds = [], [], []
@@ -593,7 +591,7 @@ def _case_ms_ttn_tdvp_adaptive(backend):
     warm = tdvp(A, op, krylov_dim=10)
     warm.dt = dt
     warm.coefficient = -1.0j
-    _device_only(warm)
+    _device_only(A)
     for _ in range(nwarm):
         warm.step(A, op)
 
@@ -602,7 +600,7 @@ def _case_ms_ttn_tdvp_adaptive(backend):
     sweep.minimum_unoccupied = 0
     sweep.dt = dt
     sweep.coefficient = -1.0j
-    _device_only(sweep)
+    _device_only(A)
     mel = matrix_element(A, nbuffers=1)
 
     energies, populations, bonds = [], [], []
@@ -642,7 +640,7 @@ def _case_ms_ttn_set_freezing(backend):
     sweep.freeze_saturated_nodes = True
     sweep.dt = dt
     sweep.coefficient = -1.0j
-    _device_only(sweep)
+    _device_only(A)
     mel = matrix_element(A, nbuffers=1)
 
     energies, populations, bonds = [], [], []

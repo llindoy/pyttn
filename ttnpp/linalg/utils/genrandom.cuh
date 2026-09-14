@@ -130,70 +130,40 @@ namespace linalg
     class random_engine<cuda_backend>
     {
     public:
-        // constructors for random number generation
-        random_engine() : m_active(false) { initialise(); }
+        // The device generator is created lazily: constructing an engine (and in
+        // particular derive()ing thousands of them per sweep) must not pay for a
+        // curandCreateGenerator + curandSetPseudoRandomGeneratorSeed, the latter of
+        // which launches a ~200us seeding kernel.  The generator is created the
+        // first time a fill actually runs on the device, at which point m_seed and
+        // the recorded stream position are applied.
+        random_engine() {}
         template <typename I>
-        random_engine(I seed) : m_active(false)
-        {
-            initialise();
-            set_seed(seed);
-        }
+        random_engine(I seed) { set_seed(seed); }
 
-        random_engine(const random_engine &o)
-        {
-            if (o.active())
-            {
-                m_active = false;
-                initialise();
-            }
-            set_seed(o.seed());
-            m_ngenerated = o.ngenerated();
-            m_active = o.active();
-            restore_position();
-        }
+        random_engine(const random_engine &o) { assign_from(o); }
         random_engine(random_engine &&o)
         {
-            if (o.active())
-            {
-                m_active = false;
-                initialise();
-            }
-            set_seed(o.seed());
-            m_ngenerated = o.ngenerated();
-            m_active = o.active();
-            restore_position();
-
+            assign_from(o);
             o.clear();
         }
         ~random_engine() { clear(); }
         random_engine &operator=(const random_engine &o)
         {
-            clear();
-            if (o.active())
+            if (this != &o)
             {
-                m_active = false;
-                initialise();
+                clear();
+                assign_from(o);
             }
-            set_seed(o.seed());
-            m_ngenerated = o.ngenerated();
-            m_active = o.active();
-            restore_position();
             return *this;
         }
         random_engine &operator=(random_engine &&o)
         {
-            clear();
-            if (o.active())
+            if (this != &o)
             {
-                m_active = false;
-                initialise();
+                clear();
+                assign_from(o);
+                o.clear();
             }
-            set_seed(o.seed());
-            m_ngenerated = o.ngenerated();
-            m_active = o.active();
-            restore_position();
-
-            o.clear();
             return *this;
         }
 
@@ -201,12 +171,21 @@ namespace linalg
         std::uint64_t ngenerated() const { return m_ngenerated; }
         unsigned long long seed() const { return m_seed; }
 
+        // Seeding is legal on an inactive (not yet created) generator - the seed is
+        // simply recorded and applied when the device generator is created.
         template <typename I>
         void set_seed(I seed)
         {
-            ASSERT(m_active, "Cannot set seed of inactive pseudo random number generator.");
-            m_seed = seed;
-            curand_safe_call(curandSetPseudoRandomGeneratorSeed(m_gen, m_seed));
+            m_seed = static_cast<unsigned long long>(seed);
+            m_ngenerated = 0;
+            if (m_active)
+            {
+                curand_safe_call(curandSetPseudoRandomGeneratorSeed(m_gen, m_seed));
+            }
+            // keep the host stream in lock step with the device stream so that a run
+            // executed entirely on the host draws what a blas_backend run with the
+            // same seed draws
+            m_host.set_seed(seed);
         }
 
         // An independent engine determined entirely by this engine's seed and index.  Used
@@ -221,38 +200,40 @@ namespace linalg
             z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
             z = z ^ (z >> 31);
             random_engine child;
-            child.set_seed(z);
+            // records the seed only - no curand generator is created here
+            child.m_seed = z;
+            child.m_ngenerated = 0;
+            // the host side child is derived with the blas engine's own rule (which
+            // probes the mt19937 state rather than a seed value) so that the derived
+            // host stream is identical to the one a blas_backend engine with the same
+            // seed would hand to the same work item
+            child.m_host = m_host.derive(index);
             return child;
         }
 
-        // curand writes straight into the array's device buffer, whatever side
-        // the surrounding node update runs on - the placed run has to consume
-        // exactly the pure device random stream.  The fill is therefore
-        // declared to the residency registry as a device write and then, when
-        // the update is host scoped, the generated window is published to the
-        // host mirror so that the host reads which follow do not page the
-        // whole allocation in (see registry::publish_device_write).
+        // When the surrounding node update is host placed the random vector is drawn
+        // from the host mt19937 engine straight into the host mirror: the placed run
+        // then consumes exactly the stream a blas_backend run would, and no curand
+        // generator (nor its seeding kernel) is ever created for these engines.
+        // Otherwise curand writes straight into the array's device buffer.  The fill
+        // is declared to the residency registry as a device write and then, when the
+        // update is host scoped, the generated window is published to the host mirror
+        // so that the host reads which follow do not page the whole allocation in
+        // (see registry::publish_device_write).
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, cuda_backend>::value, void>::type>
         void fill_normal(ArrType &array)
         {
-            using T = typename traits<ArrType>::device_value_type;
-            const std::size_t nbytes = array.size() * sizeof(T);
-            CALL_AND_RETHROW(residency::registry::acquire_write(array.buffer(), nbytes, residency::side::device));
-            CALL_AND_HANDLE(m_ngenerated += generate_norm_vec<T>::generate(m_gen, array.buffer(), array.size()), "Failed to generate normal valued terms");
-            CALL_AND_RETHROW(residency::registry::publish_device_write(array.buffer(), nbytes));
+            CALL_AND_RETHROW(fill_normal_impl(array));
         }
 
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, cuda_backend>::value, void>::type>
         void fill_normal(ArrType &&array)
         {
-            initialise();
-            using T = typename traits<ArrType>::device_value_type;
-            const std::size_t nbytes = array.size() * sizeof(T);
-            CALL_AND_RETHROW(residency::registry::acquire_write(array.buffer(), nbytes, residency::side::device));
-            CALL_AND_HANDLE(m_ngenerated += generate_norm_vec<T>::generate(m_gen, array.buffer(), array.size()), "Failed to generate normal valued terms");
-            CALL_AND_RETHROW(residency::registry::publish_device_write(array.buffer(), nbytes));
+            CALL_AND_RETHROW(fill_normal_impl(array));
         }
 
+        const linalg::random_engine<blas_backend> &host_engine() const { return m_host; }
+        linalg::random_engine<blas_backend> &host_engine() { return m_host; }
 
         // Restore the generator's position in its sequence.  set_seed resets
         // curand to the start of the stream, so a copied/moved engine must
@@ -268,16 +249,58 @@ namespace linalg
         }
 
     protected:
+        template <typename ArrType>
+        void fill_normal_impl(ArrType &array)
+        {
+            using T = typename traits<ArrType>::device_value_type;
+            // the host mirror holds the same values in the host representation of the
+            // device value type (cuda::std::complex<U> -> std::complex<U>), which the
+            // tensor already exposes as its value_type
+            using HT = typename traits<ArrType>::value_type;
+            static_assert(sizeof(HT) == sizeof(T), "Host and device value types of a dense tensor must be layout compatible.");
+
+            const std::size_t nbytes = array.size() * sizeof(T);
+            if (residency::current_side() == residency::side::host)
+            {
+                void *hptr = nullptr;
+                CALL_AND_RETHROW(hptr = residency::acquire(array.buffer(), nbytes, residency::side::host, residency::access::write));
+                ASSERT(hptr != nullptr || array.size() == 0, "Failed to generate normal valued terms.  Unable to acquire the host mirror of the array.");
+                CALL_AND_HANDLE(m_host.fill_normal(static_cast<HT *>(hptr), array.size()), "Failed to generate normal valued terms");
+                return;
+            }
+
+            initialise();
+            CALL_AND_RETHROW(residency::acquire(array.buffer(), nbytes, residency::side::device, residency::access::write));
+            CALL_AND_HANDLE(m_ngenerated += generate_norm_vec<T>::generate(m_gen, array.buffer(), array.size()), "Failed to generate normal valued terms");
+            CALL_AND_RETHROW(residency::registry::publish_device_write(array.buffer(), nbytes));
+        }
+
+        // copy the state of another engine.  The device generator is only created if
+        // the source actually had one; otherwise the seed and position are carried and
+        // the generator is created on first device use.
+        void assign_from(const random_engine &o)
+        {
+            m_active = false;
+            m_seed = o.m_seed;
+            m_ngenerated = o.m_ngenerated;
+            m_host = o.m_host;
+            if (o.m_active)
+            {
+                initialise();
+            }
+        }
+
         void initialise()
         {
             if (!m_active)
             {
-                m_ngenerated = 0;
                 m_active = true;
                 curand_safe_call(curandCreateGenerator(&m_gen, CURAND_RNG_PSEUDO_DEFAULT));
                 // pin the generator to m_seed so that seed() and derive() describe the
                 // stream a default constructed engine actually produces
                 curand_safe_call(curandSetPseudoRandomGeneratorSeed(m_gen, m_seed));
+                // a lazily created generator may already owe a stream offset
+                restore_position();
             }
         }
 
@@ -290,6 +313,7 @@ namespace linalg
             m_active = false;
             m_ngenerated = 0;
             m_seed = 0;
+            m_host = linalg::random_engine<blas_backend>();
         }
 
     protected:
@@ -297,6 +321,8 @@ namespace linalg
         bool m_active = false;
         std::uint64_t m_ngenerated = 0;
         unsigned long long m_seed = 0;
+        //host engine used whenever the surrounding node update is host placed
+        linalg::random_engine<blas_backend> m_host;
     };
 
 } // namespace linalg

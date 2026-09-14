@@ -10,20 +10,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-"""The heterogeneous residency policy's Python factory kwargs.
+"""The heterogeneous residency policy's Python surface, which lives on the STATE.
 
-``tdvp``/``dmrg``/``ShiftInvertDMRG`` accept three kwargs - ``gpu_threshold``,
-``gpu_return_threshold`` and ``gpu_only`` - that are popped out of ``**kwargs``
-before the C++ constructor sees them (it does not accept any of them) and
-applied afterwards as properties on the constructed cuda engine only; see
-``pyttn/ttns/algorithms/_residency_kwargs.py`` for the shared logic and
-``test_heterogeneous_residency_cpp.py`` for the underlying C++-bound properties these
-kwargs sit on top of.
+``ttn``/``ms_ttn`` carry the policy as properties - ``gpu_threshold`` and
+``gpu_return_threshold`` (read/write), plus ``gpu_only()``,
+``apply_residency_policy()``, ``device_resident_nodes()``,
+``number_boundary_edges()`` and ``node_preference(id)`` - and every engine that
+touches the state applies whatever placement it finds there.  The sweeping
+algorithms (``tdvp``/``dmrg``/``ShiftInvertDMRG``) therefore neither accept the
+old ``gpu_threshold``/``gpu_return_threshold``/``gpu_only`` factory kwargs nor
+expose the properties themselves; passing one now raises ``TypeError`` from the
+C++ constructor, exactly as any other unknown kwarg does.
 
-This module tests the Python-level kwarg plumbing itself (defaults, the
-``gpu_only`` convenience alias, conflicting values, blas validation, pickling)
-rather than the residency policy's numerical effect, which is already covered
-by ``test_heterogeneous_residency_cpp.py``.
+This module tests that Python-level surface (defaults, the setter rules, the
+blas behaviour, serialisation, and the rejection of the removed kwargs) rather
+than the residency policy's numerical effect, which is already covered by
+``test_heterogeneous_residency_cpp.py``.
 """
 
 import os
@@ -40,7 +42,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend_utils import requires_cuda  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from heterogeneous_golden import _seeded_ttn, _tfim  # noqa: E402
+from heterogeneous_golden import (  # noqa: E402
+    _ms_deterministic_state,
+    _seeded_ttn,
+    _tfim,
+    node_element_counts,
+)
 
 from pyttn import (  # noqa: E402
     ShiftInvertDMRG,
@@ -50,8 +57,12 @@ from pyttn import (  # noqa: E402
     tdvp,
 )
 
-#: The planned heterogeneous placement band (see _residency_kwargs.py).
+#: The heterogeneous placement band the drivers use.  Nothing resolves it for
+#: the caller any more - the state is set explicitly.
 BAND = (1 << 15, 1 << 14)
+
+#: The C++ default of gpu_return_threshold, which survives gpu_threshold = 0.
+DEFAULT_RETURN_THRESHOLD = 1 << 14
 
 
 def _case(backend):
@@ -59,7 +70,7 @@ def _case(backend):
 
     Small enough that constructing (not running) every one of the five
     factory variants below on it is cheap; the tests here are about the
-    kwarg plumbing, not about actually sweeping.
+    python surface, not about actually sweeping.
     """
     N, chi = 4, 4
     topo = ntreeBuilder.mps_tree([2] * N, chi)
@@ -103,117 +114,203 @@ FACTORIES = {
     "shift_invert_dmrg": _make_shift_invert_dmrg,
 }
 
+#: The kwargs the factories used to accept and must now reject outright.
+REMOVED_KWARGS = [
+    {"gpu_threshold": 0},
+    {"gpu_threshold": 1 << 15},
+    {"gpu_return_threshold": 1 << 14},
+    {"gpu_only": True},
+    {"gpu_only": False},
+]
+
 
 # ---------------------------------------------------------------------------
-# 1. blas: the kwargs are accepted-and-ignored in their "no policy requested"
-#    form, and rejected when they ask for an actual host placement that blas
-#    (a single memory space) cannot give.
+# 1. the removed factory kwargs
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("name", sorted(FACTORIES))
-def test_blas_accepts_no_op_residency_kwargs(name):
+@pytest.mark.parametrize("kwargs", REMOVED_KWARGS, ids=lambda k: "_".join(f"{a}={b}" for a, b in k.items()))
+def test_factories_reject_the_removed_residency_kwargs_blas(name, kwargs):
+    """The factories no longer pop these out of **kwargs, so they reach the
+    C++ constructor and are rejected there like any other unknown kwarg.  No
+    shim is kept: a script that still passes them must move them to the state,
+    and a silent no-op would hide a placement that never happened."""
     A, h = _case("blas")
-    make = FACTORIES[name]
-    # the defaults
-    make(A, h)
-    # explicitly spelled out, still a no-op on blas
-    make(A, h, gpu_only=True)
-    make(A, h, gpu_threshold=0)
-    make(A, h, gpu_only=True, gpu_threshold=0, gpu_return_threshold=999)
+    with pytest.raises(TypeError):
+        FACTORIES[name](A, h, **kwargs)
+
+
+@requires_cuda
+@pytest.mark.parametrize("name", sorted(FACTORIES))
+@pytest.mark.parametrize("kwargs", REMOVED_KWARGS, ids=lambda k: "_".join(f"{a}={b}" for a, b in k.items()))
+def test_factories_reject_the_removed_residency_kwargs_cuda(name, kwargs):
+    A, h = _case("cuda")
+    with pytest.raises(TypeError):
+        FACTORIES[name](A, h, **kwargs)
 
 
 @pytest.mark.parametrize("name", sorted(FACTORIES))
-def test_blas_rejects_gpu_only_false(name):
+def test_engines_do_not_carry_the_policy(name):
+    """The sweeps lost the whole placement surface; only the process-wide
+    registry counters stayed on them."""
     A, h = _case("blas")
+    sweep = FACTORIES[name](A, h)
+    for attr in ("gpu_threshold", "gpu_return_threshold", "gpu_only",
+                 "device_resident_nodes", "number_boundary_edges", "node_preference"):
+        assert not hasattr(sweep, attr), f"{name} still exposes {attr}"
+
+
+# ---------------------------------------------------------------------------
+# 2. blas: the state answers the single-memory-space values, and refuses to
+#    pretend it can split.
+# ---------------------------------------------------------------------------
+
+
+def test_blas_state_reports_no_policy():
+    A, _ = _case("blas")
+    assert A.gpu_threshold == 0
+    assert A.gpu_only()
+    # a single memory space: there is no device to place anything on, and no
+    # bond can straddle a boundary that does not exist
+    assert A.device_resident_nodes() == 0
+    assert A.number_boundary_edges() == 0
+    assert A.node_preference(0) == "none"
+    # applying the (off) policy is a no-op rather than an error
+    A.apply_residency_policy()
+    assert A.node_preference(0) == "none"
+
+
+def test_blas_state_accepts_zero_threshold():
+    """Setting the policy off explicitly is accepted, so a script can flip
+    backend= without editing the lines that set the band to 0."""
+    A, _ = _case("blas")
+    A.gpu_threshold = 0
+    assert A.gpu_threshold == 0
+
+
+def test_blas_state_rejects_a_nonzero_threshold():
+    A, _ = _case("blas")
     with pytest.raises(ValueError):
-        FACTORIES[name](A, h, gpu_only=False)
-
-
-@pytest.mark.parametrize("name", sorted(FACTORIES))
-def test_blas_rejects_nonzero_gpu_threshold(name):
-    A, h = _case("blas")
-    with pytest.raises(ValueError):
-        FACTORIES[name](A, h, gpu_threshold=8)
+        A.gpu_threshold = 1 << 15
 
 
 # ---------------------------------------------------------------------------
-# 2. cuda: the actual resolution semantics (defaults, gpu_only alias, explicit
-#    round trip, conflicts, pickling)
+# 3. cuda: defaults, the setter rules, and the placement the state stamps
 # ---------------------------------------------------------------------------
 
 
 @requires_cuda
-def test_cuda_defaults_are_gpu_only():
-    A, h = _case("cuda")
-    sweep = dmrg(A, h, krylov_dim=4)
-    assert sweep.gpu_only()
-    assert sweep.gpu_threshold == 0
+def test_cuda_state_defaults_are_gpu_only():
+    A, _ = _case("cuda")
+    assert A.gpu_only()
+    assert A.gpu_threshold == 0
+    assert A.gpu_return_threshold == DEFAULT_RETURN_THRESHOLD
 
 
 @requires_cuda
-def test_cuda_gpu_only_false_gives_planned_band():
-    A, h = _case("cuda")
-    sweep = dmrg(A, h, krylov_dim=4, gpu_only=False)
-    assert not sweep.gpu_only()
-    assert sweep.gpu_threshold == BAND[0]
-    assert sweep.gpu_return_threshold == BAND[1]
+def test_cuda_state_band_round_trip():
+    A, _ = _case("cuda")
+    A.gpu_threshold = BAND[0]
+    assert not A.gpu_only()
+    assert A.gpu_threshold == BAND[0]
+    assert A.gpu_return_threshold == BAND[1]
+
+    A.gpu_return_threshold = 100
+    assert A.gpu_return_threshold == 100
+
+    # lowering the device threshold takes the return threshold with it
+    A.gpu_threshold = 64
+    A.gpu_return_threshold = 32
+    assert (A.gpu_threshold, A.gpu_return_threshold) == (64, 32)
+
+    # and the return threshold may never be raised above it
+    with pytest.raises(Exception):
+        A.gpu_return_threshold = 128
 
 
 @requires_cuda
-def test_cuda_gpu_only_false_respects_explicit_return_threshold():
-    A, h = _case("cuda")
-    sweep = dmrg(A, h, krylov_dim=4, gpu_only=False, gpu_return_threshold=100)
-    assert sweep.gpu_threshold == BAND[0]
-    assert sweep.gpu_return_threshold == 100
+def test_cuda_state_stamps_and_reports_placement():
+    """apply_residency_policy() is what turns the band into per-node
+    placements, and the diagnostics read those stamps back."""
+    A, _ = _case("cuda")
+    n = len(node_element_counts(_seeded_ttn(ntreeBuilder.mps_tree([2] * 4, 4), "blas", seed=1)))
+
+    # off: no stamp anywhere, so every node runs on the device
+    A.apply_residency_policy()
+    assert A.device_resident_nodes() == n
+    assert A.number_boundary_edges() == 0
+    assert {A.node_preference(i) for i in range(n)} == {"none"}
+
+    # all host
+    A.gpu_threshold = 2**62
+    A.gpu_return_threshold = 2**62
+    A.apply_residency_policy()
+    assert A.device_resident_nodes() == 0
+    assert A.number_boundary_edges() == 0
+    assert {A.node_preference(i) for i in range(n)} == {"host"}
+
+    # all device
+    A.gpu_threshold = 1
+    A.gpu_return_threshold = 1
+    A.apply_residency_policy()
+    assert A.device_resident_nodes() == n
+    assert {A.node_preference(i) for i in range(n)} == {"device"}
+
+    # and back off again: the stamps are cleared, which is what restores the
+    # registry-free pure-device path
+    A.gpu_threshold = 0
+    A.apply_residency_policy()
+    assert {A.node_preference(i) for i in range(n)} == {"none"}
+    assert A.device_resident_nodes() == n
 
 
 @requires_cuda
-def test_cuda_explicit_thresholds_round_trip():
-    A, h = _case("cuda")
-    sweep = dmrg(A, h, krylov_dim=4, gpu_threshold=64, gpu_return_threshold=32)
-    assert sweep.gpu_threshold == 64
-    assert sweep.gpu_return_threshold == 32
+def test_cuda_ms_ttn_carries_the_same_policy():
+    nset, nbose, chi = 3, 3, 4
+    topo = ntreeBuilder.mps_tree([nbose] * nset, chi)
+    A = _ms_deterministic_state(nset, nbose, topo, "cuda")
+
+    assert A.gpu_threshold == 0
+    assert A.gpu_only()
+    A.gpu_threshold = BAND[0]
+    assert A.gpu_return_threshold == BAND[1]
+    # a slice reads its parent's policy, which is where it is owned
+    assert A.slice(0).gpu_threshold == BAND[0]
+    assert A.slice(0).gpu_only() == A.gpu_only()
+
+    A.gpu_threshold = 2**62
+    A.gpu_return_threshold = 2**62
+    A.apply_residency_policy()
+    assert A.device_resident_nodes() == 0
 
 
 @requires_cuda
-def test_cuda_gpu_only_true_is_a_noop_default():
-    A, h = _case("cuda")
-    sweep = dmrg(A, h, krylov_dim=4, gpu_only=True)
-    assert sweep.gpu_only()
-    assert sweep.gpu_threshold == 0
-
-
-@requires_cuda
-def test_cuda_conflicting_gpu_only_and_threshold_raise():
-    A, h = _case("cuda")
-    with pytest.raises(ValueError):
-        dmrg(A, h, krylov_dim=4, gpu_only=True, gpu_threshold=64)
-
-
-@requires_cuda
-def test_cuda_kwargs_pickle_roundtrip():
-    """The thresholds are in the cereal archive, so pickling an engine
-    constructed through the kwargs carries them - see test_dmrg_serialise.py
-    for the pattern this follows."""
-    A, h = _case("cuda")
-    sweep = dmrg(A, h, krylov_dim=4, gpu_threshold=64, gpu_return_threshold=32)
-    sweep2 = pickle.loads(pickle.dumps(sweep))
-    assert sweep2.gpu_threshold == 64
-    assert sweep2.gpu_return_threshold == 32
+def test_cuda_policy_is_not_serialised():
+    """The thresholds are deliberately NOT in the cereal archive: a state
+    reloaded on another machine (or with no GPU at all) comes back as the
+    pure-device default rather than carrying a placement that may not suit
+    where it landed."""
+    A, _ = _case("cuda")
+    A.gpu_threshold = 64
+    A.gpu_return_threshold = 32
+    B = pickle.loads(pickle.dumps(A))
+    assert B.gpu_threshold == 0
+    assert B.gpu_return_threshold == DEFAULT_RETURN_THRESHOLD
 
 
 # ---------------------------------------------------------------------------
-# 3. end to end: gpu_only=False actually still gives the same physics
+# 4. end to end: opting a band in does not change the physics
 # ---------------------------------------------------------------------------
 
 
 @requires_cuda
-def test_cuda_gpu_only_false_matches_default_dynamics():
-    """TDVP(A, H, gpu_only=False) reproduces TDVP(A, H) energies over a few
-    steps - the kwarg opts a placement policy in, not a different physical
-    result (see test_heterogeneous_residency_cpp.py::test_all_host_matches_pure_cuda
-    for the analogous, more thorough C++-level check)."""
+def test_cuda_placed_state_matches_the_default_dynamics():
+    """A TDVP run on a state carrying the heterogeneous band reproduces the
+    energies of one on an untouched (pure device) state - the policy opts a
+    placement in, not a different physical result (see
+    test_heterogeneous_residency_cpp.py::test_all_host_matches_pure_cuda for
+    the analogous, more thorough C++-level check)."""
     from pyttn import matrix_element
 
     N, chi = 6, 6
@@ -227,11 +324,13 @@ def test_cuda_gpu_only_false_matches_default_dynamics():
     sweep1.coefficient = -1.0j
 
     A2 = _seeded_ttn(topo, "cuda", seed=3)
+    A2.gpu_threshold = BAND[0]
+    A2.gpu_return_threshold = BAND[1]
     h2 = sop_operator(H, A2, sysinf)
-    sweep2 = tdvp(A2, h2, krylov_dim=8, gpu_only=False)
+    sweep2 = tdvp(A2, h2, krylov_dim=8)
     sweep2.dt = 0.02
     sweep2.coefficient = -1.0j
-    assert not sweep2.gpu_only()
+    assert not A2.gpu_only()
 
     mel1 = matrix_element(A1, nbuffers=1)
     mel2 = matrix_element(A2, nbuffers=1)
@@ -240,4 +339,4 @@ def test_cuda_gpu_only_false_matches_default_dynamics():
         sweep2.step(A2, h2)
         e1 = complex(mel1(h1, A1))
         e2 = complex(mel2(h2, A2))
-        assert abs(e1 - e2) < 1e-8, f"gpu_only=False diverged from the default: {e1} vs {e2}"
+        assert abs(e1 - e2) < 1e-8, f"the placed state diverged from the default: {e1} vs {e2}"

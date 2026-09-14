@@ -18,6 +18,8 @@
 #include <common/tmp_funcs.hpp>
 #include <common/exception_handling.hpp>
 
+#include <linalg/backends/residency_types.hpp>
+
 #include "ttnTraits.hpp"
 
 namespace ttns
@@ -283,6 +285,21 @@ namespace ttns
 
         template <typename U>
         inline const_slice_ref operator[](U &&ind) const { return const_slice_ref(obj()[ind], m_slice_index); }
+
+        // the residency placement policy lives on the parent ms_ttn - a slice only reads it
+        size_type gpu_threshold() const { return obj().gpu_threshold(); }
+        size_type gpu_return_threshold() const { return obj().gpu_return_threshold(); }
+        bool gpu_only() const { return obj().gpu_only(); }
+        void apply_residency_policy() const { obj().apply_residency_policy(); }
+        linalg::residency::preference placement_for_count(size_type n, linalg::residency::preference prior) const { return obj().placement_for_count(n, prior); }
+        void stamp_node(size_type id) const { obj().stamp_node(id); }
+        size_type node_element_count(size_type id) const { return obj().node_element_count(id); }
+        linalg::residency::preference node_placement(size_type id) const { return obj().node_placement(id); }
+        template <typename other_type>
+        linalg::residency::preference pair_placement(size_type id, const other_type &other) const { return obj().pair_placement(id, other); }
+        size_type device_resident_nodes() const { return obj().device_resident_nodes(); }
+        size_type number_boundary_edges() const { return obj().number_boundary_edges(); }
+        linalg::residency::preference node_preference(size_type id) const { return obj().node_preference(id); }
 
         bool is_orthogonalised() const { return obj().is_orthogonalised(); }
         bool is_orthogonalised_at_root() const { return obj().is_orthogonalised_at_root(); }

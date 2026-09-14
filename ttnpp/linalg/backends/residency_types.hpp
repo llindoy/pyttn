@@ -32,8 +32,8 @@ namespace linalg
             host = 1
         };
 
-        //how allocation should be handled.  device/host are clear.  
-        //either treats it as scratch space - no syncing of results
+        //the side a node update runs on.  none means no update is in progress
+        //(every operation then runs on the device).  either is a scratch tag.
         enum class preference : std::uint8_t
         {
             none = 0,
@@ -42,24 +42,36 @@ namespace linalg
             either = 3
         };
 
+        //how an operation touches a buffer
+        enum class access : std::uint8_t
+        {
+            read = 1,
+            write = 2,
+            read_write = 3
+        };
+
         namespace masks
         {
             static constexpr std::uint8_t dev = 1;
             static constexpr std::uint8_t host = 2;
+            static constexpr std::uint8_t both = 3;
         } // namespace masks
 
         static inline constexpr std::uint8_t mask_of(side s) { return (s == side::host ? masks::host : masks::dev); }
 
-        // capture the number of transfers
+        // transfer and lookup counters of the residency registry
         struct transfer_stats
         {
             std::uint64_t bytes_host_to_device;
             std::uint64_t bytes_device_to_host;
+            //number of host <-> device transfers (each one is synchronous)
             std::uint64_t n_syncs;
-            //when scratch allocations are cross device
+            //cross side reads of scratch buffers
             std::uint64_t scratch_crossings;
-            std::uint64_t scoped_fast;
-            std::uint64_t host_fast;
+            //registry lookups that took the lock
+            std::uint64_t slow_resolutions;
+            //lookups answered from the thread local cache
+            std::uint64_t cache_hits;
         };
 
         //information about the side an update runs on
@@ -69,24 +81,45 @@ namespace linalg
             std::uint64_t id;
         };
 
-        //default class defining residency 
+        // Kept independent of the allocation registry so backend workers can
+        // inherit a node context without depending on CUDA memory management.
+        template <typename backend>
+        inline scope_state &scope_storage()
+        {
+            static thread_local scope_state state{preference::none, 0};
+            return state;
+        }
+
+        template <typename backend>
+        class inherited_side_scope
+        {
+        public:
+            explicit inherited_side_scope(scope_state state) : m_previous(scope_storage<backend>())
+            {
+                scope_storage<backend>() = state;
+            }
+            inherited_side_scope(const inherited_side_scope &) = delete;
+            inherited_side_scope &operator=(const inherited_side_scope &) = delete;
+            ~inherited_side_scope() { scope_storage<backend>() = m_previous; }
+
+        private:
+            scope_state m_previous;
+        };
+
+        //default class defining residency
         template <typename backend>
         struct policy
         {
-            static inline void set_preference(const void *, preference) {}
-            static inline preference get_preference(const void *) { return preference::none; }
-            static inline void inherit_preference(const void *, const void *) {}
             static inline void mark_scratch(const void *) {}
             static inline scope_state current_scope() { return scope_state{preference::none, 0}; }
             static inline void set_current_scope(scope_state) {}
             static inline std::uint64_t new_scope_id() { return 0; }
-            static inline side effective_side(const void *) { return side::device; }
             static inline transfer_stats stats() { return transfer_stats{0, 0, 0, 0, 0, 0}; }
             static inline void reset_stats() {}
         };
 
         //the current side the nodes local update occurs on.  For a given node the
-        //local updates for a given step will occur entirely on either host or device 
+        //local updates for a given step will occur entirely on either host or device
         template <typename backend>
         class current_side_scope
         {
