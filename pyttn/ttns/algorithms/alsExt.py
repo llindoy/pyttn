@@ -100,6 +100,7 @@ class ALS(metaclass=ABCMeta):
         num_threads: int = 1,
         set_var_num_threads: int = 1,
         allocate_full: Optional[bool] = None,
+        term_batch_size: int = 1,
     ) -> "ALS":
         """A factory method for constructing an ALS object bound to A's backend/dtype.
 
@@ -115,6 +116,8 @@ class ALS(metaclass=ABCMeta):
         :type set_var_num_threads: int, optional
         :param allocate_full: Which capacity the environment scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)
         :type allocate_full: bool, optional
+        :param term_batch_size: Per worker chunk cap of the environment's batched Kronecker product over a set of terms sharing a contraction pattern. 1 (the default) is the untouched per-term path. May also be changed after construction via the read/write `term_batch_size` property, which takes effect immediately rather than being deferred to the next `prepare_environment`. (Default: 1)
+        :type term_batch_size: int, optional
         :returns: The ALS evaluation object
         :rtype: ALS
         """
@@ -125,6 +128,7 @@ class ALS(metaclass=ABCMeta):
             num_threads=num_threads,
             set_var_num_threads=set_var_num_threads,
             allocate_full=allocate_full,
+            term_batch_size=term_batch_size,
         )
 
     @abstractmethod
@@ -136,6 +140,7 @@ class ALS(metaclass=ABCMeta):
         num_threads: int = 1,
         set_var_num_threads: int = 1,
         allocate_full: Optional[bool] = None,
+        term_batch_size: int = 1,
     ):
         """Reinitialise this ALS object for a new trial Tree Tensor Network and target ttnExpression.
 
@@ -151,6 +156,8 @@ class ALS(metaclass=ABCMeta):
         :type set_var_num_threads: int, optional
         :param allocate_full: Which capacity the environment scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)
         :type allocate_full: bool, optional
+        :param term_batch_size: Per worker chunk cap of the environment's batched Kronecker product over a set of terms sharing a contraction pattern. 1 (the default) is the untouched per-term path. (Default: 1)
+        :type term_batch_size: int, optional
         """
 
     @abstractmethod

@@ -330,8 +330,7 @@ namespace ttns
         // The lower edge of the hysteresis band, never above the upper one.
         size_type return_threshold() const { return (m_gpu_return_threshold < m_gpu_threshold ? m_gpu_return_threshold : m_gpu_threshold); }
 
-        // Adopt another state's placement policy.  Used by the engines that build a result tree so
-        // that it is placed the same way as its first operand.
+        // Adopt another state's placement policy.
         template <typename other_type>
         void copy_residency_policy(const other_type &o)
         {

@@ -15,37 +15,19 @@
 #ifndef PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_TDVP_ENGINE_HPP_
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_TDVP_ENGINE_HPP_
 
-#include <cstdlib>
 #ifdef PYTTN_PROFILE_SWEEP
 #include <chrono>
 #endif
-#include <iostream>
 #include <common/omp.hpp>
 #include <string_view>
 #include <utils/iterative_linear_algebra/expmv.hpp>
 
 #include "../../core/capacity_basis.hpp"
 #include "simple_update_parameter_list.hpp"
+#include "update_buffer.hpp"
 
 namespace ttns
 {
-// krylov subspace diagnostics
-inline bool expmvdiag_enabled()
-{
-    static const bool on = (std::getenv("PYTTN_EXPMVDIAG") != nullptr);
-    return on;
-}
-
-inline void expmvdiag_emit(const char *where, std::size_t order,
-                           std::size_t nev, std::size_t dim)
-{
-    if (!expmvdiag_enabled()) { return; }
-    std::cout << "EXPMV " << where << " order=" << order
-              << " nevals=" << nev << " dim=" << dim << std::endl;
-}
-
-
-
     // implementation of the tdvp update for a standard ttn type
     template <typename T, typename backend>
     class tdvp_engine<T, backend, ttn, sop_environment>
@@ -570,7 +552,6 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
                     CALL_AND_HANDLE(
                         nevals += m_expmv(mbuf.A(), m_dt / real_type(2.0), m_coeff, env.ceb, h, op, env.buffer()),
                         "Failed to evolve the branch coefficient matrix.");
-                    expmvdiag_emit("branch", m_expmv.current_order(), nevals, mbuf.A().size());
                     env.ceb.unset_pointer();
                 }
                 else
@@ -582,7 +563,6 @@ inline void expmvdiag_emit(const char *where, std::size_t order,
                     if (selection) env.cel.bind_selection(*selection);
                     CALL_AND_HANDLE(nevals += m_expmv(mbuf.A(), m_dt / real_type(2.0), m_coeff, env.cel, h, op, env.buffer()),
                         "Failed to evolve the leaf coefficient matrix.");
-                    expmvdiag_emit("leaf", m_expmv.current_order(), nevals, mbuf.A().size());
                     env.cel.unset_pointer();
                 }
 #ifdef PYTTN_PROFILE_SWEEP

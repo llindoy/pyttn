@@ -510,9 +510,6 @@ namespace ttns
             {
                 // now we apply the operator to the state
                 linalg::matrix<T, backend> temp = m_nodes[index]().as_matrix();
-                // as_matrix() hands back a rank 2 view, so the view overload of apply is the one
-                // that matches.  It dispatches to exactly the same templated kernel as the
-                // matrix overload used to.
                 auto tempview = temp.reinterpret_shape(temp.shape(0), temp.shape(1));
                 op.apply(tempview, m_nodes[index]().as_matrix());
                 this->mark_modified();

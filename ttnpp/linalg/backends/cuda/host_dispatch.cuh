@@ -99,9 +99,7 @@ namespace linalg
             }
         } // namespace detail
 
-        // Which side an operation runs on: the side of the enclosing node
-        // update, or the device outside any update.  The operands are not
-        // inspected.
+        // Which side an operation runs on
         template <typename... Ptrs>
         static inline side choose(const void *, Ptrs...) { return residency::current_side(); }
 

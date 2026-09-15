@@ -17,28 +17,6 @@
 
 #include "mkl_wrapper.hpp"
 
-/*
- * MKL's POINTER ARRAY batched gemm, cblas_?gemm_batch.
- *
- * mkl_wrapper.hpp already wraps the STRIDED form (cblas_?gemm_batch_strided),
- * which is what backend_algebra<blas_backend>::batched_gemm lowers to.  That
- * form can only express a batch whose per element terms sit at a constant
- * stride from one another, and the batched Kronecker product of Phase G needs
- * one that cannot: the term index and the npre index of a middle mode step are
- * two batch levels with different term strides (the operator is constant
- * across npre and varies across terms).  The group form below takes an explicit
- * array of pointers per term instead, with group_count = 1 - one group whose
- * every element shares the same transforms, extents and leading dimensions.
- *
- * Each element of the batch is an INDEPENDENT gemm - MKL makes no statement
- * about the order in which they are issued because there is no accumulation
- * between them (each writes its own C) - so this introduces no summation order
- * question of its own.
- *
- * These are `inline` rather than the bare non-inline definitions the rest of
- * mkl_wrapper.hpp uses, so that the header can be included from more than one
- * translation unit without an ODR violation at link time.
- */
 #ifdef USE_MKL
 
 namespace linalg

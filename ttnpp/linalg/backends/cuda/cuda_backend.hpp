@@ -68,10 +68,11 @@ namespace linalg
 
         // the initialisation routines for the cuda_backend are not thread safe.
         static void initialise(cuda_environment &&env);
-        static void initialise(size_type device_id = 0, size_type nstreams = 1);
+        static void initialise(size_type device_id = 0, size_type nstreams = 1, bool non_blocking_streams = false);
         static void destroy();
         static void synchronise();
         static void set_cublas_stream();
+        static bool non_blocking_streams();
 
         static size_type nstreams();
 

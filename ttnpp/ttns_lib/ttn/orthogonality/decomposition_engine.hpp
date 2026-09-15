@@ -20,7 +20,6 @@
 #include <common/logging.hpp>
 #include <linalg/decompositions/singular_value_decomposition/singular_value_decomposition.hpp>
 
-#include <cstdlib>
 #include <type_traits>
 #include <utility>
 
@@ -36,10 +35,9 @@ namespace ttns
             second_order_truncation = 2
         };
 
-        // How the site decompositions factorise a node tensor 
+        // How the site decompositions factorise a node tensor
         //   gesvd    - svd
         //   qr_first - Householder QR then SVD of R matrix - only useful for cuda
-        //PYTTN_NO_QR_FIRST=1 forces gesvd  - remove when working correctly
         enum decomposition_mode
         {
             gesvd = 0,
@@ -64,16 +62,6 @@ namespace ttns
             {
                 CALL_AND_RETHROW(eng(a, s, u, v, compute_full));
                 return true;
-            }
-
-            //DEBUG FLAG remove once confirmed working
-            static inline bool qr_only_disabled()
-            {
-                static const bool off = []() {
-                    const char *e = std::getenv("PYTTN_NO_QR_ONLY");
-                    return (e != nullptr && e[0] != '\0' && e[0] != '0');
-                }();
-                return off;
             }
         } // namespace detail
         template <typename T, typename backend = linalg::blas_backend, bool use_divide_and_conquer = true>
@@ -314,7 +302,7 @@ namespace ttns
                     const size_type maxchi = (economy ? minmn : A.shape(1));
                     // whether anything in this routine reads S
                     const bool s_read_here = (tol > real_type(0)) || (nchi > 0) || save_shost;
-                    const linalg::svd_mode smode = (dmode == decomposition_mode::gesvd) ? linalg::svd_mode::gesvd : ((allow_qr_only && !s_read_here && !detail::qr_only_disabled()) ? linalg::svd_mode::qr_only : linalg::svd_mode::qr_first);
+                    const linalg::svd_mode smode = (dmode == decomposition_mode::gesvd) ? linalg::svd_mode::gesvd : ((allow_qr_only && !s_read_here) ? linalg::svd_mode::qr_only : linalg::svd_mode::qr_first);
                     bool s_valid = true;
 
                     // check that the temporary arrays have the linalg::backend_algebra<backend>:: capacity

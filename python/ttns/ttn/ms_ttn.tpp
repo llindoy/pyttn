@@ -168,7 +168,7 @@ void init_msttn(py::module &m, const std::string &label)
         .def_property("decomposition_mode", [](const _msttn &o)
              { return o.orthogonality_engine().decomposition_mode(); }, [](_msttn &o, orthogonality::decomposition_mode m)
              { o.orthogonality_engine().decomposition_mode() = m; }, R"mydelim(
-            How the orthogonality sweeps factorise a node tensor (unit G-svd).  ``decomposition_mode.qr_first`` (the default) has the cuda backend Householder-QR a tall site matrix and SVD only the small R, and skips the singular values altogether (a QR alone) on a bond that is already at capacity when no truncation, bond cap, or subspace expansion can read them; ``decomposition_mode.gesvd`` restores the single whole-matrix cuSOLVER gesvd.  The blas backend's LAPACK gesvd already QR-preprocesses, so the setting changes nothing there.  The environment variable ``PYTTN_NO_QR_FIRST=1`` forces ``gesvd`` regardless, for A/B measurement.
+            How the orthogonality sweeps factorise a node tensor (unit G-svd).  ``decomposition_mode.qr_first`` (the default) has the cuda backend Householder-QR a tall site matrix and SVD only the small R, and skips the singular values altogether (a QR alone) on a bond that is already at capacity when no truncation, bond cap, or subspace expansion can read them; ``decomposition_mode.gesvd`` restores the single whole-matrix cuSOLVER gesvd.  The blas backend's LAPACK gesvd already QR-preprocesses, so the setting changes nothing there.
 
             )mydelim")
         .def("total_capacity", [](const _msttn &o)

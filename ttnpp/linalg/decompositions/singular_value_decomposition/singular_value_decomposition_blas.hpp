@@ -18,6 +18,7 @@
 #include "singular_value_decomposition_base.hpp"
 #include "../../backends/blas/blas_algebra.hpp"
 #include "../../backends/blas/blas_backend.hpp"
+#include "../qr/qr.hpp"
 
 
 namespace linalg
@@ -336,6 +337,7 @@ namespace linalg
         public:
             using int_type = typename traits<blas_backend>::int_type;
             using value_type = typename std::remove_cv<typename traits<matrix_type>::value_type>::type;
+            using real_type = typename get_real_type<value_type>::type;
             using backend_type = typename traits<matrix_type>::backend_type;
             using size_type = typename traits<backend_type>::size_type;
             using mem_trans = memory::transfer<backend_type, backend_type>;
@@ -345,6 +347,9 @@ namespace linalg
             typename helper::additional_working m_additional;
             tensor<value_type, 1, backend_type> m_work;
             tensor<value_type, 2, backend_type> m_mat;
+            // used only by the svd_mode::qr_only route (mode-aware operator() below);
+            // left default-constructed (no cost) until that route is first taken.
+            dense_matrix_qr<matrix_type> m_qr;
 
         public:
             dense_matrix_singular_value_decomposition() {}
@@ -514,6 +519,34 @@ namespace linalg
                     logging::error(ex.what());
                     RAISE_EXCEPTION("Failed to evaluate singular value decomposition.");
                 }
+            }
+
+            // Mode-aware entry point (mirrors the cuda engine's own signature, which is
+            // what decomposition_engine's svd_engine_has_mode SFINAE probes for).
+            // Returns whether S holds valid singular values (false for a genuinely
+            // honoured qr_only request).
+            //
+            // gesvd and qr_first are byte-identical on the blas backend: LAPACK's gesvd
+            // already performs an internal QR pre-reduction of a tall/wide matrix, so
+            // there is no separate "qr_first" optimisation to apply here (see the
+            // svd_mode documentation in singular_value_decomposition_base.hpp) - both
+            // modes, and a qr_only request for a full (non-economy) decomposition
+            // (which qr_only cannot honestly satisfy, exactly as the cuda engine's own
+            // qr_only falls back to gesvd whenever its own economy precondition does
+            // not hold), forward unchanged to the existing route below.
+            // Note: whether to ever pass svd_mode::qr_only down to an engine at all is
+            // decided one layer up, in ttns::orthogonality::decomposition_engine - by
+            // the time a concrete SVD engine sees mode == qr_only, that check has
+            // already run.
+            template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
+            valid_decomp_func<matrix_type, mat_type, bool, validate_real_vals_vecs_rl_type, vals_type, uvecs_type, vvecs_type> operator()(const mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh, bool compute_full, svd_mode mode)
+            {
+                if (mode == svd_mode::qr_only && !compute_full)
+                {
+                    CALL_AND_RETHROW(return compute_qr_only(mat, S, U, Vh));
+                }
+                CALL_AND_RETHROW(this->operator()(mat, S, U, Vh, compute_full));
+                return true;
             }
 
             template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
@@ -723,6 +756,39 @@ namespace linalg
                 CALL_AND_HANDLE(worksize = query_work_space_(U, S, Vh), "Failed to compute singular values matrix.  Failed to determine optimal work space.");
                 CALL_AND_HANDLE(resize_work_space(worksize), "Failed to compute singular value decomposition of matrix. Failed to resize the optimal workspace array.");
                 CALL_AND_HANDLE(helper::call_inplace(U.shape(0), U.shape(1), U.buffer(), U.shape(1), S.buffer(), Vh.buffer(), Vh.shape(1), m_work.buffer(), m_work.size(), m_additional), "Failed to compute singular value decomposition of matrix.   Failed to evaluate svd.");
+            }
+
+            // Economy QR in place of an economy SVD: A (m x n) = U * Vh with U <- Q
+            // (m x minmn, orthonormal columns) and Vh <- R (minmn x n), minmn =
+            // min(m, n).  This is exactly linalg::qr's own (Q, R) convention, so no
+            // reshuffling of either output is needed.  S is filled with a norm
+            // preserving placeholder (mirroring the cuda engine's own qr_only route)
+            // - it is never read by a caller that honestly requested qr_only (that is
+            // the precondition decomposition_engine enforces via s_read_here), but a
+            // deterministic, finite value is left in it regardless of that.  Returns
+            // s_valid = false, as the singular values were not actually computed.
+            template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
+            bool compute_qr_only(const mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh)
+            {
+                CALL_AND_HANDLE(svd_result_validation::minimal_singular_values(mat, S), "Failed to size the singular values array for the QR-only decomposition.");
+                CALL_AND_HANDLE(svd_result_validation::minimal_left_singular_vectors(mat, U), "Failed to size the left singular vectors array for the QR-only decomposition.");
+                CALL_AND_HANDLE(svd_result_validation::minimal_right_singular_vectors(mat, Vh), "Failed to size the right singular vectors array for the QR-only decomposition.");
+
+                CALL_AND_HANDLE(m_qr(mat, U, Vh), "Failed to evaluate the QR-only decomposition.");
+
+                // S's buffer holds exactly minmn = min(m, n) entries regardless of
+                // whether vals_type is a diagonal_matrix or a plain vector (both
+                // validated to that length just above), so derive the count from mat
+                // rather than assuming a particular shape() arity on S itself.
+                const size_type n = (mat.shape(0) < mat.shape(1)) ? mat.shape(0) : mat.shape(1);
+                if (n > 0)
+                {
+                    auto Vhvec = Vh.reinterpret_shape(Vh.shape(0) * Vh.shape(1));
+                    real_type frob2 = std::real(linalg::dot_product(linalg::conj(Vhvec), Vhvec));
+                    real_type placeholder = std::sqrt(frob2 / static_cast<real_type>(n));
+                    std::fill_n(S.buffer(), n, placeholder);
+                }
+                return false;
             }
         };
     } // namespace internal

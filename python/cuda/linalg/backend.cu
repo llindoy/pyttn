@@ -44,8 +44,7 @@ void initialise_cuda_backend(py::module &m)
                 non blocking stream rather than using the legacy default (null) stream for index 0.
                 This is required for work issued to different streams to genuinely overlap, but it
                 removes the implicit ordering that the backend's remaining null stream cudaMemcpy
-                calls rely on, so it is opt in.  May also be forced on for a whole process with the
-                PYTTN_CUDA_NON_BLOCKING_STREAMS environment variable. (Default: False)
+                calls rely on, so it is opt in. (Default: False)
             :type non_blocking_streams: bool, Optional
             )mydelim")
         .def("destroy", &cuda_environment::destroy, R"mydelim(
@@ -102,14 +101,20 @@ void initialise_cuda_backend(py::module &m)
         .def_static("environment", &cuda_backend::environment, py::return_value_policy::reference, R"mydelim(
             Access the cuda environment parameters bound to the backend object.
             )mydelim")
-        .def_static("initialise", [](size_type device_id, size_type nstreams)
-                    { cuda_backend::initialise(device_id, nstreams); }, py::arg("device_id") = 0, py::arg("nstreams") = 1, R"mydelim(
+        .def_static("initialise", [](size_type device_id, size_type nstreams, bool non_blocking_streams)
+                    { cuda_backend::initialise(device_id, nstreams, non_blocking_streams); }, py::arg("device_id") = 0, py::arg("nstreams") = 1, py::arg("non_blocking_streams") = false, R"mydelim(
             Initialise cuda backend passing a user defined environment object.
 
             :param device_id: The device id used for the cuda backend (Default: 0)
             :type device_id: int, optional
             :param nstreams: The maximum number of streams to use (Default: 1)
             :type nstreams: int, optional
+            :param non_blocking_streams: Whether to create every stream, index 0 included, as a
+                non blocking stream rather than using the legacy default (null) stream for index 0.
+                This is required for work issued to different streams to genuinely overlap, but it
+                removes the implicit ordering that the backend's remaining null stream cudaMemcpy
+                calls rely on, so it is opt in. (Default: False)
+            :type non_blocking_streams: bool, optional
             )mydelim")
         .def_static("destroy", &cuda_backend::destroy, R"mydelim(
             Clear the cuda_backend object.   Free any resources allocated.
@@ -125,6 +130,10 @@ void initialise_cuda_backend(py::module &m)
         .def_static("nstreams", &cuda_backend::nstreams, R"mydelim(
             :returns: The number of cuda streams the backend was initialised with.
             :rtype: int
+            )mydelim")
+        .def_static("non_blocking_streams", &cuda_backend::non_blocking_streams, R"mydelim(
+            :returns: Whether the backend's streams were created as non blocking streams.
+            :rtype: bool
             )mydelim")
         .def_static("stream_id", &cuda_backend::stream_id, R"mydelim(
             :returns: The stream index currently selected on the calling thread (default: 0).

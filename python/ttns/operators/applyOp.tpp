@@ -38,13 +38,14 @@ void init_apply_op(py::module &m, const std::string &label)
              "Add an operator that acts after everything already in the layer.")
         .def("size", &layer_type::size)
         .def("clear", &layer_type::clear)
-        .def("build", [](const layer_type &l, const _ttn &A, real_type tol_op, size_t nbond_op, size_t max_cluster_dim)
+        .def("build", [](const layer_type &l, const _ttn &A, real_type tol_op, size_t nbond_op, size_t max_cluster_dim, bool dense)
              {
                  op_ttno_options<T> o;
-                 o.tol_op = tol_op; o.nbond_op = nbond_op; o.max_cluster_dim = max_cluster_dim;
+                 o.tol_op = tol_op; o.nbond_op = nbond_op; o.max_cluster_dim = max_cluster_dim; o.dense = dense;
                  CALL_AND_RETHROW(return l.build(A, o)); },
-             py::arg("A"), py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("max_cluster_dim") = 4096,
-             "Build the ttno representing the whole layer, laid out on A's tree.")
+             py::arg("A"), py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("max_cluster_dim") = 4096, py::arg("dense") = true,
+             "Build the ttno representing the whole layer, laid out on A's tree.  dense selects whether "
+             "each branch node is emitted as a single dense block or as sparse (index, coefficient) terms.")
         .def("active_nodes", [](const layer_type &l, const _ttn &A)
              {
                  std::vector<bool> active;
@@ -92,6 +93,9 @@ void init_apply_op(py::module &m, const std::string &label)
     BIND_RW_PROPERTY(app, app_type, eval_mode, als_guess, "How the eval_mode.als trial is initialised.");
     BIND_RW_PROPERTY(app, app_type, bool, full_contraction, "Whether to merge every term in one pass rather than pairwise.");
     BIND_RW_PROPERTY(app, app_type, size_t, nthreads, "threads used by the evaluation.");
+    BIND_RW_PROPERTY(app, app_type, bool, restrict_active, "Whether the zipup/cbc/exact passes restrict themselves to the "
+                     "nodes the ttno actually acts on, copying every other node verbatim from the input.  Only takes "
+                     "effect when the input is root-canonical; on by default.");
 }
 
 template <typename real_type, typename backend>

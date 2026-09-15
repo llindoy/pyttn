@@ -142,20 +142,7 @@ namespace utils
             }
         }
 
-        /**
-         * Estimate the local power law of |f| as x -> x0 from one side.
-         *
-         * If |f| ~ h^p near x0, successive log-log slopes over a geometric
-         * ladder of probe points converge to p.  Returns 0 (i.e. "not
-         * singular") whenever too few usable samples are obtained, so a
-         * failed estimate can only fall back to the ordinary path.
-         *
-         * @param f the integrand
-         * @param x0 the location being probed
-         * @param dir +1 to approach from above, -1 from below
-         * @param hmax the largest probe offset
-         * @param nsamp the number of points in the geometric ladder
-         */
+        //estimate local powerlaw near a singularity
         template <typename RT, typename F>
         RT estimate_singular_exponent(F &&f, RT x0, RT dir, RT hmax, size_t nsamp = 14)
         {
@@ -166,78 +153,29 @@ namespace utils
             {
                 const RT h = hmax * std::pow(RT(10.0), -static_cast<RT>(i));
                 RT v;
-                try
-                {
-                    v = std::abs(f(x0 + dir * h));
-                }
-                catch (...)
-                {
-                    break;
-                }
-                if (!std::isfinite(v))
-                {
-                    break;
-                }
-                // f vanishes arbitrarily close to x0, so it is bounded there
-                // and nothing needs removing.  This is what a cutoff on the
-                // weight looks like: the sampled window still shows the
-                // singular slope, so reading the exponent off it would report a
-                // singularity that is not there and transform a regular
-                // integral.
-                if (v <= RT(0.0))
-                {
-                    return RT(0.0);
-                }
+                try{v = std::abs(f(x0 + dir * h));}
+                catch (...){break;}
+                if (!std::isfinite(v)){break;}
+
+                if (v <= RT(0.0)){return RT(0.0);}
                 lh.push_back(std::log(h));
                 lf.push_back(std::log(v));
             }
-            if (lh.size() < 4)
-            {
-                return RT(0.0);
-            }
+            if (lh.size() < 4){return RT(0.0);}
             std::vector<RT> slopes;
             slopes.reserve(lh.size());
             for (size_t i = 0; i + 1 < lh.size(); ++i)
             {
                 slopes.push_back((lf[i + 1] - lf[i]) / (lh[i + 1] - lh[i]));
             }
-            // the deepest slopes are the converged ones; a median over the last
-            // few is robust to a single noisy sample
+
             const size_t k = std::min<size_t>(3, slopes.size());
             std::vector<RT> tail(slopes.end() - k, slopes.end());
             std::sort(tail.begin(), tail.end());
             return tail[tail.size() / 2];
         }
 
-        /**
-         * Adaptive integration in the presence of integrable algebraic
-         * singularities at known locations.
-         *
-         * Subdivision alone cannot integrate an algebraic singularity: bisection
-         * buys only algebraic convergence against it, so for |x-x0|^p with p
-         * close to -1 the recursion exhausts max_iterations and throws (and a
-         * graded subdivision merely converges to a wrong value).  Instead, on
-         * each interval bounded by a singular point the substitution
-         *
-         *     x = x0 +- h u^q,   q = 1/(1+p),
-         *
-         * gives dx = h q u^(q-1) du and |x-x0|^p = h^p u^(qp), so the
-         * transformed integrand carries u^(qp+q-1) = u^0: the singularity is
-         * removed exactly and gauss-legendre regains spectral convergence.
-         *
-         * Only the LOCATIONS are supplied; the exponent on each side is measured
-         * from the integrand itself.  That matters because the same singular
-         * point carries different exponents for different integrands -- the
-         * modified moments integrate monic(x,i)*f(x), and a monic polynomial
-         * with a root at x0 raises the effective exponent by one, so a single
-         * caller-specified exponent would over-correct precisely those moments.
-         *
-         * Sides that measure as non-singular are integrated by the ordinary
-         * path, so passing an empty list reproduces adaptive_integrate exactly.
-         *
-         * @param singular_points locations of integrable singularities; those
-         *        outside (a,b) are ignored
-         */
+        //adaptive integrate that handles integrable singularities
         template <typename T, typename Integ, typename F, typename RT = typename linalg::get_real_type<T>::type>
         T adaptive_integrate_singular(F &&f, const Integ &integ, RT a, RT b, const std::vector<RT> &singular_points, bool use_abs = true, RT int_tol = 1e-10, bool rel = false, RT relerror = 1e-12, T remainder = 0.0, size_t max_iterations = 100, bool print_out = false, RT singular_tol = -0.05)
         {
@@ -245,23 +183,14 @@ namespace utils
             std::vector<RT> pts{a, b};
             for (const RT &x : singular_points)
             {
-                if (x > a && x < b)
-                {
-                    pts.push_back(x);
-                }
+                if (x > a && x < b){pts.push_back(x);}
             }
             std::sort(pts.begin(), pts.end());
             pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
 
             auto is_singular = [&](RT x)
             {
-                for (const RT &s : singular_points)
-                {
-                    if (x == s)
-                    {
-                        return true;
-                    }
-                }
+                for (const RT &s : singular_points){if (x == s){return true;}}
                 return false;
             };
 
@@ -271,15 +200,14 @@ namespace utils
                 const RT lo = pts[i], hi = pts[i + 1];
                 const bool sing_lo = is_singular(lo), sing_hi = is_singular(hi);
 
-                // no singular endpoint: ordinary adaptive integration
+                // no singular endpoints then integrate as usual
                 if (!sing_lo && !sing_hi)
                 {
                     CALL_AND_HANDLE(total += adaptive_integrate<T>(f, integ, lo, hi, use_abs, int_tol, rel, relerror, remainder, max_iterations, print_out), "Failed to evaluate regular subinterval.");
                     continue;
                 }
 
-                // singular at one end (if both, split at the midpoint so each
-                // piece has exactly one singular endpoint)
+                // singular at one end (
                 if (sing_lo && sing_hi)
                 {
                     const RT mid = (lo + hi) / RT(2.0);
@@ -296,13 +224,12 @@ namespace utils
 
                 if (p >= singular_tol)
                 {
-                    // measured as non-singular: nothing to remove
+                    // if the point is non singular then integrate as usual
                     CALL_AND_HANDLE(total += adaptive_integrate<T>(f, integ, lo, hi, use_abs, int_tol, rel, relerror, remainder, max_iterations, print_out), "Failed to evaluate subinterval measured as regular.");
                     continue;
                 }
 
-                // p <= -1 is not integrable; clamp so the transformation stays
-                // well defined and let the tolerance test report any failure
+                // attempt to handle any non-integrable points (with a clamp) - this will fail in adaptive_integrate
                 p = std::max(p, RT(-0.999));
                 const RT q = RT(1.0) / (RT(1.0) + p);
                 auto g = [&f, x0, dir, h, q](RT u)

@@ -145,7 +145,6 @@ namespace linalg
                         CALL_AND_HANDLE(*buf = allocator::allocate(_cap), "Failed to deserialize cpu buffer.  Error when allocating new buffer to store result in.");
                     }
                 }
-                //std::cerr << "load: " << s << " " << _cap << std::endl;
                 ASSERT(val.size() <= _cap, "Failed to deserialize cpu buffer.  Size read in is smaller than capacity read in.")
 
                 std::copy(val.begin(), val.end(), (*buf));

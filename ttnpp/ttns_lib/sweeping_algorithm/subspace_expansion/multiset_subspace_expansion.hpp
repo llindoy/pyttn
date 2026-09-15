@@ -21,8 +21,6 @@
 #include "../../core/capacity_basis.hpp"
 #include "../../core/matrix_element_buffer.hpp"
 #include <common/work_dispatcher.hpp>
-#include <cstdlib>
-#include <iostream>
 #include <memory>
 #include <utils/iterative_linear_algebra/arnoldi.hpp>
 #include <linalg/backends/residency_types.hpp>
@@ -138,13 +136,6 @@ namespace ttns
             ++m_stream_counter;
         }
 
-        /*
-         * (Re)size every buffer this engine reserves purely from the per-node
-         * (whole multiset node, SUM-over-sets) capacity - shared by initialise(),
-         * the cereal load(), and grow_to_fit().  Grow-only, exactly like
-         * subspace_expansion::reserve_buffers; m_allocated_neigenvalues must
-         * already hold the eigenpair block count this call should reserve.
-         */
         void reserve_buffers(size_type maxcapacity)
         {
             for (size_type i = 0; i < m_2s_1.size(); ++i)
@@ -157,9 +148,7 @@ namespace ttns
             CALL_AND_HANDLE(m_rvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
             CALL_AND_HANDLE(m_trvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
             CALL_AND_HANDLE(m_trvec2.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
-            // See the matching call in subspace_expansion::reserve_buffers: the
-            // parallel branch of the two site variance object binds its own
-            // per-worker slots and has to carry the same reserve.
+
             CALL_AND_HANDLE(m_twosite.set_worker_reserve(maxcapacity, matrix_element_buffer<T, backend>::workspace_size(maxcapacity)),
                             "Failed to reserve the two site variance object's per-worker scratch.");
             m_maxcapacity = maxcapacity;
@@ -177,8 +166,6 @@ namespace ttns
         ms_subspace_expansion &operator=(const ms_subspace_expansion &o) = default;
         ms_subspace_expansion &operator=(ms_subspace_expansion &&o) = default;
 
-        // See sop_environment::set_sizing_full: consulted the next time
-        // initialise() builds this engine's scratch, and by grow_to_fit thereafter.
         void set_sizing_full(bool full) { m_sizing_full = full; }
 
         void initialise(const ms_ttn<T, backend> &A, const env_type &sop, size_type neigs)
@@ -241,32 +228,15 @@ namespace ttns
                 RAISE_EXCEPTION("Failed to initialise the multiset subspace expansion engine.");
             }
         }
-
-        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
-        // Also grows the parallel-worker clones this engine owns: each is a full
-        // deep copy taken at set_expansion_nthreads() time (see there), so a
-        // growth after that point would otherwise leave them stale.
         void grow_to_fit(const capacity_summary &s)
         {
-            if (s.buffer_maxcapacity <= m_maxcapacity)
-            {
-                return;
-            }
+            if (s.buffer_maxcapacity <= m_maxcapacity){return;}
             CALL_AND_HANDLE(reserve_buffers(s.buffer_maxcapacity), "Failed to grow the multiset subspace expansion engine's buffers to fit the state.");
-            for (auto &buffer : m_worker_buffers)
-            {
-                CALL_AND_HANDLE(buffer.reallocate(m_maxcapacity, 1), "Failed to grow a multiset subspace expansion worker buffer.");
-            }
-            for (auto &solver : m_worker_eigensolvers)
-            {
-                CALL_AND_HANDLE(solver.resize(solver.krylov_dim(), m_maxcapacity), "Failed to grow a multiset subspace expansion worker eigensolver.");
-            }
+            for (auto &buffer : m_worker_buffers){CALL_AND_HANDLE(buffer.reallocate(m_maxcapacity, 1), "Failed to grow a multiset subspace expansion worker buffer.");}
+            for (auto &solver : m_worker_eigensolvers){CALL_AND_HANDLE(solver.resize(solver.krylov_dim(), m_maxcapacity), "Failed to grow a multiset subspace expansion worker eigensolver.");}
             for (auto &worker_ptr : m_worker_expansions)
             {
-                if (worker_ptr)
-                {
-                    CALL_AND_HANDLE(worker_ptr->grow_to_fit(s), "Failed to grow a multiset subspace expansion worker engine.");
-                }
+                if (worker_ptr){CALL_AND_HANDLE(worker_ptr->grow_to_fit(s), "Failed to grow a multiset subspace expansion worker engine.");}
             }
         }
 
@@ -335,23 +305,6 @@ namespace ttns
             m_worker_expansions.clear();
             m_worker_expansions.resize(nworkers);
             {
-                /*
-                 * A clone discards all three per-worker containers on the lines
-                 * below - it IS a worker - so it must not COPY them on the way in.
-                 * Both of the populated ones copy expensively: matrix_element_buffer
-                 * carries its RESERVE across a copy (see there), and each eigensolver
-                 * carries its Krylov basis, so copying the nworkers long vectors into
-                 * each of nworkers clones allocates, zero fills and immediately frees
-                 * O(nworkers^2) fully sized buffers.  Measured on the adaptive
-                 * multiset dmrg benchmark at eight workers, that was 24 GiB of
-                 * allocation per configure call - the dominant cost of the first
-                 * sweep, which is the one that reconfigures.
-                 *
-                 * Move them aside for the duration of the loop: each clone then
-                 * copy constructs the empty vectors it was about to clear anyway,
-                 * and this engine gets its own back untouched.  Nothing else about
-                 * the clones changes, so the expansion they compute is unaffected.
-                 */
                 auto solvers = std::move(m_worker_eigensolvers);
                 auto buffers = std::move(m_worker_buffers);
                 m_worker_eigensolvers.clear();
@@ -475,32 +428,6 @@ namespace ttns
                 }
                 else
                 {
-                    /*
-                     * Two phase - decide for EVERY set against the environment as it
-                     * stands on entry, and only then expand any of them - exactly as
-                     * the set-parallel branch above.
-                     *
-                     * Interleaving the two per set is not merely a different order.
-                     * apply_down_one_set(alpha) calls resize_env_node_for_set, which
-                     * reshapes the off diagonal (beta, alpha) environment blocks of
-                     * every set beta that couples to alpha, and a reshape DISCARDS
-                     * their contents: an environment block is keyed to the shape it was
-                     * computed in, and only the environment pass that follows the whole
-                     * expansion recomputes it (see observable_node_data::resize_matrices).
-                     * A decide_down_one_set(beta) issued after that reshape therefore
-                     * read the spf_id / mf_id blocks of a rectangular (beta, alpha)
-                     * block that nothing had written since it was reshaped - on cuda,
-                     * whatever the stream ordered memory pool last had in that block.
-                     * The multiset adaptive result was then a function of the process's
-                     * ALLOCATION HISTORY, and the discrete spawn decision one step later
-                     * flipped with it.
-                     *
-                     * Deciding first also makes this path agree with the set-parallel
-                     * one bit for bit, which is what the per-set random streams above
-                     * are there to guarantee: the cuda path is always serial (one device,
-                     * one solver per worker), so this branch is the one every cuda
-                     * multiset adaptive run takes.
-                     */
                     m_expanded_sets.assign(A1.nset(), 0);
                     m_expansion_plans.assign(A1.nset(), set_expansion_plan{});
                     for (size_type active_index = 0; active_index < nactive; ++active_index)
@@ -598,32 +525,6 @@ namespace ttns
                 }
                 else
                 {
-                    /*
-                     * Two phase - decide for EVERY set against the environment as it
-                     * stands on entry, and only then expand any of them - exactly as
-                     * the set-parallel branch above.
-                     *
-                     * Interleaving the two per set is not merely a different order.
-                     * apply_up_one_set(alpha) calls resize_env_node_for_set, which
-                     * reshapes the off diagonal (beta, alpha) environment blocks of
-                     * every set beta that couples to alpha, and a reshape DISCARDS
-                     * their contents: an environment block is keyed to the shape it was
-                     * computed in, and only the environment pass that follows the whole
-                     * expansion recomputes it (see observable_node_data::resize_matrices).
-                     * A decide_up_one_set(beta) issued after that reshape therefore
-                     * read the spf_id / mf_id blocks of a rectangular (beta, alpha)
-                     * block that nothing had written since it was reshaped - on cuda,
-                     * whatever the stream ordered memory pool last had in that block.
-                     * The multiset adaptive result was then a function of the process's
-                     * ALLOCATION HISTORY, and the discrete spawn decision one step later
-                     * flipped with it.
-                     *
-                     * Deciding first also makes this path agree with the set-parallel
-                     * one bit for bit, which is what the per-set random streams above
-                     * are there to guarantee: the cuda path is always serial (one device,
-                     * one solver per worker), so this branch is the one every cuda
-                     * multiset adaptive run takes.
-                     */
                     m_expanded_sets.assign(A1.nset(), 0);
                     m_expansion_plans.assign(A1.nset(), set_expansion_plan{});
                     for (size_type active_index = 0; active_index < nactive; ++active_index)
@@ -753,45 +654,20 @@ namespace ttns
                 nadd = twosite::count_truncation_survivors(m_S, neigs_evaluated, m_trunc_mode, local_svd_scale, m_spawning_threshold);
 
                 size_type grown = grown_eigenpair_request(neigs_request, nadd, neigs_evaluated, max_request, round);
-                if (grown == 0)
-                {
-                    break;
-                }
+                if (grown == 0){break;}
 
                 // The krylov subspace must hold at least as many vectors as eigenpairs requested
                 size_type krylov_dim = grown + 2;
-                if (krylov_dim > m_rvec.size())
-                {
-                    krylov_dim = m_rvec.size();
-                }
-                // The user-fixed ceiling bounds only this growth loop's enlargement; it
-                // must never push the subspace below the configured base krylov dim.
-                if (krylov_dim > m_max_spawn_krylov_dim)
-                {
-                    krylov_dim = m_max_spawn_krylov_dim;
-                }
-                if (krylov_dim < eigensolver.krylov_dim())
-                {
-                    krylov_dim = eigensolver.krylov_dim();
-                }
-                if (grown > krylov_dim)
-                {
-                    grown = krylov_dim;
-                }
-                if (grown <= neigs_request)
-                {
-                    break;
-                }
-                if (krylov_dim != eigensolver.krylov_dim())
-                {
-                    CALL_AND_HANDLE(eigensolver.resize(krylov_dim, solver_dim), "Failed to enlarge the subspace eigensolver krylov subspace.");
-                }
+                if (krylov_dim > m_rvec.size()){krylov_dim = m_rvec.size();}
+
+                if (krylov_dim > m_max_spawn_krylov_dim){krylov_dim = m_max_spawn_krylov_dim;}
+                if (krylov_dim < eigensolver.krylov_dim()){krylov_dim = eigensolver.krylov_dim();}
+                if (grown > krylov_dim){grown = krylov_dim;}
+                if (grown <= neigs_request){break;}
+                if (krylov_dim != eigensolver.krylov_dim()){CALL_AND_HANDLE(eigensolver.resize(krylov_dim, solver_dim), "Failed to enlarge the subspace eigensolver krylov subspace.");}
                 neigs_request = grown;
             }
 
-            // The enlargement lasts only for the growth loop - every bond must see the
-            // configured krylov dimension so that its result never depends on what an
-            // earlier bond requested.
             if (eigensolver.krylov_dim() != initial_krylov_dim)
             {
                 CALL_AND_HANDLE(eigensolver.resize(initial_krylov_dim, solver_dim), "Failed to restore the subspace eigensolver krylov subspace.");
@@ -819,14 +695,8 @@ namespace ttns
             bool subspace_spawning = m_spawning_threshold > 0 && m_energy_variance_expansion_enabled;
 
             // first check if the mode we are interested in has the capacity to be expanded
-            if (A2(alpha).dim(mode) >= A2(alpha).max_dim(mode) || A1(alpha).hrank() >= A1(alpha).max_hrank())
-            {
-                return plan;
-            }
-            if (m_max_dim != 0 && A1(alpha).hrank() >= m_max_dim)
-            {
-                return plan;
-            }
+            if (A2(alpha).dim(mode) >= A2(alpha).max_dim(mode) || A1(alpha).hrank() >= A1(alpha).max_hrank()){return plan;}
+            if (m_max_dim != 0 && A1(alpha).hrank() >= m_max_dim){return plan;}
 
             size_type max_add = A2(alpha).max_dim(mode) - A2(alpha).dim(mode);
             size_type max_add3 = m_max_dim - A1(alpha).hrank();
@@ -834,36 +704,21 @@ namespace ttns
 
             auto A2tens = A2(alpha).as_rank_3(mode);
             size_type max_dimension = A2tens.shape(0) * A2tens.shape(2);
-            if (A2tens.shape(1) >= max_dimension)
-            {
-                return plan;
-            }
+            if (A2tens.shape(1) >= max_dimension){return plan;}
 
             size_type n_unocc;
             CALL_AND_HANDLE(n_unocc = get_nunoccupied(pops, total_norm), "Failed determine the number of unoccupied vectors");
 
-            // The constructed variance terms now carry each source slice's amplitude
-            // through its bond matrix (see construct_two_site_energy_terms_lower), so the
-            // criterion scale normalises by the total norm only - no per-set weight here.
             real_type local_svd_scale = svd_scale / total_norm;
-            if (m_only_apply_when_no_unoccupied && n_unocc >= m_minimum_unoccupied)
-            {
-                return plan;
-            }
+            if (m_only_apply_when_no_unoccupied && n_unocc >= m_minimum_unoccupied){return plan;}
             plan.active = true;
 
             size_type max_add2 = max_dimension - A2tens.shape(1);
             max_add = max_add < max_add2 ? max_add : max_add2;
 
             size_type required_terms = 0;
-            if (n_unocc < m_minimum_unoccupied)
-            {
-                required_terms = m_minimum_unoccupied - n_unocc;
-            }
-            if (required_terms > max_add)
-            {
-                required_terms = max_add;
-            }
+            if (n_unocc < m_minimum_unoccupied){required_terms = m_minimum_unoccupied - n_unocc;}
+            if (required_terms > max_add){required_terms = max_add;}
 
             size_type nadd = 0;
             if (A1(alpha).shape(1) < A1(alpha).shape(0) && A1(alpha).shape(1) != 1 && subspace_spawning)
@@ -892,10 +747,7 @@ namespace ttns
                     CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_V, request_neigenvalues(alpha), max_add, mconjm, nterms, eigensolver, buf, local_svd_scale), "Failed to compute the two site variance eigenpairs.");
                     CALL_AND_HANDLE(m_V = linalg::conj(m_V), "Failed to conjugate the right singular vectors.");
 
-                    if (nadd > max_add)
-                    {
-                        nadd = max_add;
-                    }
+                    if (nadd > max_add){nadd = max_add;}
 #ifdef ALLOW_EVAL_BUT_DONT_APPLY
                     if (nadd != 0 && !m_eval_but_dont_apply)
 #else
@@ -925,29 +777,6 @@ namespace ttns
             return plan;
         }
 
-        // SPAWNDIAG: attribute each applied bond expansion to the mechanism that
-        // produced it.  plan.twosite_nadd comes from the energy-variance
-        // criterion; plan.unoccupied_add is the unoccupied top-up.  Enabled only
-        // when PYTTN_SPAWNDIAG is set, and only non-zero events are emitted, so
-        // this is inert in production and cheap in the loose-threshold regime
-        // where most bonds add nothing.  Diagnostic only - no behaviour change.
-        static inline bool spawndiag_enabled()
-        {
-            static const bool on = (std::getenv("PYTTN_SPAWNDIAG") != nullptr);
-            return on;
-        }
-
-        static inline void spawndiag_emit(const char *dir, size_type alpha, size_type mode,
-                                          size_type var_add, size_type unocc_add)
-        {
-            if (!spawndiag_enabled() || (var_add == 0 && unocc_add == 0))
-            {
-                return;
-            }
-            std::cout << "SPAWN " << dir << " set=" << alpha << " mode=" << mode
-                      << " var=" << var_add << " unocc=" << unocc_add << std::endl;
-        }
-
         template <typename BufType>
         bool apply_down_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, mat_type &r, env_node_type &h, const sop_node_type &hinf_node, linalg::random_engine<backend> &rng, BufType &buf, const set_expansion_plan &plan)
         {
@@ -955,8 +784,6 @@ namespace ttns
             {
                 return false;
             }
-            spawndiag_emit("down", alpha, mode, plan.twosite_ready ? plan.twosite_nadd : 0,
-                           plan.unoccupied_ready ? plan.unoccupied_add : 0);
             bool subspace_expanded = false;
             if (plan.twosite_ready)
             {
@@ -982,14 +809,6 @@ namespace ttns
         }
 
 
-
-        /*
-         * Decide and apply for ONE set, back to back.  UNUSED, and deliberately not
-         * called from down(): applying one set's expansion reshapes - and so discards -
-         * the off diagonal environment blocks that the NEXT set's decision reads, so
-         * the sets have to be decided in one phase and expanded in another.  See the
-         * two phase comment in down().  Kept only as the definition of the pair.
-         */
         template <typename IntegType, typename BufType>
         bool down_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, bond_matrix_type &rset, const dmat_type &pops, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
         {
@@ -1006,14 +825,8 @@ namespace ttns
             bool unoccupied_spawning = m_unoccupied_threshold > 0;
             bool subspace_spawning = m_spawning_threshold > 0 && m_energy_variance_expansion_enabled;
 
-            if (A1(alpha).hrank() >= A1(alpha).max_hrank())
-            {
-                return plan;
-            }
-            if (m_max_dim != 0 && A1(alpha).hrank() >= m_max_dim)
-            {
-                return plan;
-            }
+            if (A1(alpha).hrank() >= A1(alpha).max_hrank()){return plan;}
+            if (m_max_dim != 0 && A1(alpha).hrank() >= m_max_dim){return plan;}
 
             size_type max_add = A1(alpha).max_hrank() - A1(alpha).hrank();
             size_type max_add3 = m_max_dim - A1(alpha).hrank();
@@ -1021,36 +834,21 @@ namespace ttns
 
             size_type max_dimension = A1(alpha).shape(0);
             auto A2tens = A2(alpha).as_rank_3(mode);
-            if (A1(alpha).shape(1) >= max_dimension)
-            {
-                return plan;
-            }
+            if (A1(alpha).shape(1) >= max_dimension){return plan;}
 
             size_type n_unocc;
             CALL_AND_HANDLE(n_unocc = get_nunoccupied(pops, total_norm), "Failed determine the number of unoccupied vectors");
-            if (m_only_apply_when_no_unoccupied && n_unocc >= m_minimum_unoccupied)
-            {
-                return plan;
-            }
+            if (m_only_apply_when_no_unoccupied && n_unocc >= m_minimum_unoccupied){return plan;}
             plan.active = true;
 
-            // The constructed variance terms now carry each source slice's amplitude
-            // through its bond matrix (see construct_two_site_energy_terms_lower), so the
-            // criterion scale normalises by the total norm only - no per-set weight here.
             real_type local_svd_scale = svd_scale / total_norm;
 
             size_type max_add2 = max_dimension - A1(alpha).shape(1);
             max_add = max_add < max_add2 ? max_add : max_add2;
 
             size_type required_terms = 0;
-            if (n_unocc < m_minimum_unoccupied)
-            {
-                required_terms = m_minimum_unoccupied - n_unocc;
-            }
-            if (required_terms > max_add)
-            {
-                required_terms = max_add;
-            }
+            if (n_unocc < m_minimum_unoccupied){required_terms = m_minimum_unoccupied - n_unocc;}
+            if (required_terms > max_add){required_terms = max_add;}
 
             size_type nadd = 0;
             if (A2tens.shape(1) < A2tens.shape(0) * A2tens.shape(2) && A2tens.shape(1) != 1 && subspace_spawning)
@@ -1078,10 +876,7 @@ namespace ttns
                     bool mconjm = false;
                     CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_U, request_neigenvalues(alpha), max_add, mconjm, nterms, eigensolver, buf, local_svd_scale), "Failed to compute the two site variance eigenpairs.");
 
-                    if (nadd > max_add)
-                    {
-                        nadd = max_add;
-                    }
+                    if (nadd > max_add){nadd = max_add;}
 #ifdef ALLOW_EVAL_BUT_DONT_APPLY
                     if (nadd != 0 && !m_eval_but_dont_apply)
 #else
@@ -1119,8 +914,6 @@ namespace ttns
             {
                 return false;
             }
-            spawndiag_emit("up", alpha, mode, plan.twosite_ready ? plan.twosite_nadd : 0,
-                           plan.unoccupied_ready ? plan.unoccupied_add : 0);
             bool subspace_expanded = false;
             if (plan.twosite_ready)
             {
@@ -1145,13 +938,6 @@ namespace ttns
             return subspace_expanded;
         }
 
-        /*
-         * Decide and apply for ONE set, back to back.  UNUSED, and deliberately not
-         * called from up(): applying one set's expansion reshapes - and so discards -
-         * the off diagonal environment blocks that the NEXT set's decision reads, so
-         * the sets have to be decided in one phase and expanded in another.  See the
-         * two phase comment in up().  Kept only as the definition of the pair.
-         */
         template <typename IntegType, typename BufType>
         bool up_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, bond_matrix_type &rset, const dmat_type &pops, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
         {

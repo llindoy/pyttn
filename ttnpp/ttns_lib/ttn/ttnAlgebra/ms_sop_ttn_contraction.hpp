@@ -44,12 +44,7 @@ namespace ttns
             size_type nset = m_operator.nset();
             ASSERT(r.nset() == nset, "Failed to evaluate ms_sop_ttn_contraction.  Output ms_ttn does not have a compatible number of sets.");
 
-            // Place the result ms_ttn the same way as the operand once, before any row is
-            // evaluated - the rows are slices of r and read this policy through slice.obj().
-            if (r.gpu_threshold() == 0 && m_ttn_ref.gpu_threshold() != 0)
-            {
-                r.copy_residency_policy(m_ttn_ref);
-            }
+            if (r.gpu_threshold() == 0 && m_ttn_ref.gpu_threshold() != 0){r.copy_residency_policy(m_ttn_ref);}
             r.apply_residency_policy();
 
             for (size_type row = 0; row < nset; ++row)
@@ -67,10 +62,7 @@ namespace ttns
 
                     typename sop_operator<T, backend>::tree_type cinf_copy;
                     CALL_AND_HANDLE(cinf_copy.construct_topology(m_operator.contraction_info()), "Failed to construct topology while materialising a single-set sop_operator from a multiset_sop_operator block.");
-                    for (auto z : common::zip(cinf_copy, m_operator.contraction_info()))
-                    {
-                        std::get<0>(z)() = std::get<1>(z)()[row][ci];
-                    }
+                    for (auto z : common::zip(cinf_copy, m_operator.contraction_info())){std::get<0>(z)() = std::get<1>(z)()[row][ci];}
 
                     ops[ci] = sop_operator<T, backend>(std::move(cinf_copy), m_operator.mode_operators(row, ci), m_operator.Eshift_val(row, ci));
 
@@ -95,10 +87,7 @@ namespace ttns
                     expr.nbond() = nbond;
 
                     ttn<T, backend> trial;
-                    if (als_guess == eval_mode::none)
-                    {
-                        trial = r.slice(row);
-                    }
+                    if (als_guess == eval_mode::none){trial = r.slice(row);}
                     CALL_AND_HANDLE(expr.evaluate(trial), "Failed to evaluate ms_sop_ttn_contraction (ALS mode) for one row.");
 
                     auto out_slice = r.slice(row);

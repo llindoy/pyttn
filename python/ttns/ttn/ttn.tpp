@@ -295,7 +295,7 @@ void init_ttn(py::module &m, const std::string &label)
          .def_property("decomposition_mode", [](const _ttn &o)
               { return o.orthogonality_engine().decomposition_mode(); }, [](_ttn &o, orthogonality::decomposition_mode m)
               { o.orthogonality_engine().decomposition_mode() = m; }, R"mydelim(
-            How the orthogonality sweeps factorise a node tensor (unit G-svd).  ``decomposition_mode.qr_first`` (the default) has the cuda backend Householder-QR a tall site matrix and SVD only the small R, and skips the singular values altogether (a QR alone) on a bond that is already at capacity when no truncation, bond cap, or subspace expansion can read them; ``decomposition_mode.gesvd`` restores the single whole-matrix cuSOLVER gesvd.  The blas backend's LAPACK gesvd already QR-preprocesses, so the setting changes nothing there.  The environment variable ``PYTTN_NO_QR_FIRST=1`` forces ``gesvd`` regardless, for A/B measurement.
+            How the orthogonality sweeps factorise a node tensor (unit G-svd).  ``decomposition_mode.qr_first`` (the default) has the cuda backend Householder-QR a tall site matrix and SVD only the small R, and skips the singular values altogether (a QR alone) on a bond that is already at capacity when no truncation, bond cap, or subspace expansion can read them; ``decomposition_mode.gesvd`` restores the single whole-matrix cuSOLVER gesvd.  The blas backend's LAPACK gesvd already QR-preprocesses, so the setting changes nothing there.
 
             )mydelim")
          .def("total_capacity", [](const _ttn &o)
@@ -482,6 +482,9 @@ void init_ttn(py::module &m, const std::string &label)
               { return o.orthogonality_centre(); }, "For details see :meth:`pyttn.ttn_dtype.orthogonality_centre`")
          .def("is_orthogonalised", [](const _ttn &o)
               { return o.is_orthogonalised(); }, "For details see :meth:`pyttn.ttn_dtype.is_orthogonalised`")
+         .def("is_orthogonalised_at_root", [](const _ttn &o)
+              { return o.is_orthogonalised_at_root(); }, "Whether this ttn has an orthogonality centre and it is the root - the "
+              "precondition apply_operator(s)'s active-node restriction (restrict_active) checks before using any active mask.")
 
          .def("force_set_orthogonality_centre", static_cast<void (_ttn::*)(size_t)>(&_ttn::force_set_orthogonality_centre))
          .def("force_set_orthogonality_centre", static_cast<void (_ttn::*)(const std::list<size_t> &)>(&_ttn::force_set_orthogonality_centre), "For details see :meth:`pyttn.ttn_dtype.force_set_orthogoanlity_centre`")
@@ -599,42 +602,54 @@ void init_ttn(py::module &m, const std::string &label)
               {CALL_AND_RETHROW(return o.apply_operator(op, tol, nchi,zipup));}, py::arg(), py::arg("tol")=-1.0, py::arg("nchi")=0, py::arg("zipup")=false)
          .def("apply_operator", [](_ttn &o, Optype &op, ttns::eval_mode mode, size_t nbond, real_type tol,
                                    size_t nsweeps, ttns::eval_mode als_guess, bool full_contraction,
-                                   size_t nthreads, bool force_ttno, real_type tol_op, size_t nbond_op)
+                                   size_t nthreads, bool force_ttno, real_type tol_op, size_t nbond_op, bool dense,
+                                   bool restrict_active)
               {
                     ttns::apply_options<T> a;
                     a.mode = mode; a.nbond = nbond; a.tol = tol; a.nsweeps = nsweeps;
                     a.als_guess = als_guess; a.full_contraction = full_contraction;
-                    a.nthreads = nthreads; a.force_ttno = force_ttno;
-                    a.op_opts.tol_op = tol_op; a.op_opts.nbond_op = nbond_op;
+                    a.nthreads = nthreads; a.force_ttno = force_ttno; a.restrict_active = restrict_active;
+                    a.op_opts.tol_op = tol_op; a.op_opts.nbond_op = nbond_op; a.op_opts.dense = dense;
                     CALL_AND_RETHROW(return ttns::apply_operator(o, op, a)); },
               py::arg("op"), py::arg("mode") = ttns::eval_mode::exact, py::arg("nbond") = 0,
               py::arg("tol") = 0.0, py::arg("nsweeps") = 1, py::arg("als_guess") = ttns::eval_mode::none,
               py::arg("full_contraction") = false, py::arg("nthreads") = 1, py::arg("force_ttno") = false,
-              py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0,
+              py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("dense") = true, py::arg("restrict_active") = true,
               "Apply a dense operator acting on any number of modes.  One- and two-body operators use "
               "the specialised in-place paths unless force_ttno is set; larger ones are decomposed into "
               "a ttno over the subtree spanning the modes they act on.  mode/nbond/tol control the "
               "approximation of the *result*; tol_op/nbond_op that of the *operator* itself (which for a "
-              "unitary gate also breaks its unitarity, so both default to exact).")
+              "unitary gate also breaks its unitarity, so both default to exact).  dense selects whether "
+              "each branch node of that ttno is emitted as a single dense block or as sparse "
+              "(index, coefficient) terms; ignored when mode is eval_mode.als, which always uses sparse "
+              "cores.  restrict_active restricts the zipup/cbc/exact evaluation to the nodes the ttno "
+              "actually acts on when self is root-canonical, copying every other node verbatim; on by "
+              "default, exposed mainly to compare against the unrestricted path.")
          .def("apply_operators", [](_ttn &o, const std::vector<Optype> &ops, ttns::eval_mode mode, size_t nbond,
                                     real_type tol, size_t nsweeps, ttns::eval_mode als_guess, bool full_contraction,
-                                    size_t nthreads, real_type tol_op, size_t nbond_op, size_t max_cluster_dim)
+                                    size_t nthreads, bool force_ttno, real_type tol_op, size_t nbond_op, size_t max_cluster_dim, bool dense,
+                                    bool restrict_active)
               {
                     ttns::apply_options<T> a;
                     a.mode = mode; a.nbond = nbond; a.tol = tol; a.nsweeps = nsweeps;
                     a.als_guess = als_guess; a.full_contraction = full_contraction;
-                    a.nthreads = nthreads;
+                    a.nthreads = nthreads; a.force_ttno = force_ttno; a.restrict_active = restrict_active;
                     a.op_opts.tol_op = tol_op; a.op_opts.nbond_op = nbond_op;
-                    a.op_opts.max_cluster_dim = max_cluster_dim;
+                    a.op_opts.max_cluster_dim = max_cluster_dim; a.op_opts.dense = dense;
                     CALL_AND_RETHROW(return ttns::apply_operators(o, ops, a)); },
               py::arg("ops"), py::arg("mode") = ttns::eval_mode::exact, py::arg("nbond") = 0,
               py::arg("tol") = 0.0, py::arg("nsweeps") = 1, py::arg("als_guess") = ttns::eval_mode::none,
-              py::arg("full_contraction") = false, py::arg("nthreads") = 1,
-              py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("max_cluster_dim") = 4096,
+              py::arg("full_contraction") = false, py::arg("nthreads") = 1, py::arg("force_ttno") = false,
+              py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("max_cluster_dim") = 4096, py::arg("dense") = true,
+              py::arg("restrict_active") = true,
               "Apply an ordered product of operators as a single ttno, in one sweep.  ops[0] acts first.  "
               "Operators acting on disjoint modes commute and cost nothing extra to combine, even when "
               "their paths through the tree overlap; operators sharing a mode are fused densely over the "
-              "union of their supports, where the order matters.")
+              "union of their supports, where the order matters.  When every operator is one body and "
+              "targets a distinct mode, no ttno is built at all - force_ttno bypasses that short circuit.  "
+              "restrict_active restricts the zipup/cbc/exact evaluation to the nodes the ttno actually "
+              "acts on when self is root-canonical, copying every other node verbatim; on by default, "
+              "exposed mainly to compare against the unrestricted path.")
          .def("apply_operator", [](_ttn &o, siteop &op, bool shift_orthogonality)
               { CALL_AND_RETHROW(return o.apply_operator(op, shift_orthogonality)); }, py::arg(), py::arg("shift_orthogonality") = true)
          .def("apply_operator", [](_ttn &o, prodop &op, bool shift_orthogonality)

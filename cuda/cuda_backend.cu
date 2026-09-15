@@ -66,11 +66,11 @@ namespace linalg
         cuda_backend::initialise_empty_ones_buffers();
         environment() = std::move(env);
     }
-    void cuda_backend::initialise(size_type device_id, size_type nstreams)
+    void cuda_backend::initialise(size_type device_id, size_type nstreams, bool non_blocking_streams)
     {
         CALL_AND_HANDLE(memory::allocator_cache::clear(), "Failed to initialise cuda_backend.  Error when clearing the device allocation recycling cache.");
         cuda_backend::initialise_empty_ones_buffers();
-        CALL_AND_HANDLE(environment().init(device_id, nstreams), "Failed to initialise cuda_backend.  Error when initialising the cuda environment object.");
+        CALL_AND_HANDLE(environment().init(device_id, nstreams, non_blocking_streams), "Failed to initialise cuda_backend.  Error when initialising the cuda environment object.");
     }
 
     void cuda_backend::destroy()
@@ -105,6 +105,7 @@ namespace linalg
         CALL_AND_HANDLE(cublas_safe_call(cublasSetStream(hCublas(), hCuda())), "Failed to set the current value of the cublas stream.");
     }
 
+    bool cuda_backend::non_blocking_streams() { return environment().non_blocking_streams(); }
     cuda_backend::size_type cuda_backend::nstreams() { return environment().nstreams(); }
     cuda_backend::size_type cuda_backend::stream_id() { return environment().stream_id(); }
     void cuda_backend::set_stream_id(cuda_backend::size_type id) { environment().set_stream_id(id); }

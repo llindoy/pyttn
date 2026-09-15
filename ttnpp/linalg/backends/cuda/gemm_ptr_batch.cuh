@@ -267,8 +267,6 @@ namespace linalg
             const T *const *dB = reinterpret_cast<const T *const *>(device + count);
             T *const *dC = reinterpret_cast<T *const *>(device + 2 * count);
 
-            using algebra = backend_algebra<cuda_backend>;
-            typename algebra::ct_prof_scope _ctp(algebra::ct_prof_fmt("gemm_ptr_batch opA=%d opB=%d m=%lld n=%lld k=%lld nb=%lld", (int)opA, (int)opB,(long long)m, (long long)n, (long long)k, (long long)count));
             CALL_AND_HANDLE(cublas_ptr::gemm_batched(hCublas(), map_op(opA), map_op(opB), m, n, k, &alpha, dA, lda, dB, ldb, &beta, dC, ldc, static_cast<int>(count)), "Failed to compute a cublas pointer array batched gemm.");
         }
     };

@@ -218,7 +218,6 @@ namespace utils
                         mx -= E * x;
                         m_residues[iter - 1] = std::sqrt(
                             std::real(linalg::dot_product(linalg::conj(m_x), m_x)));
-                        // std::cerr << E << " " << m_residues[iter-1] << std::endl;
                         if (m_residues[iter - 1] / std::abs(E) < m_eps)
                         {
                             m_residues.resize(iter);
@@ -267,7 +266,6 @@ namespace utils
                                                   return abs(std::get<0>(a)) > abs(std::get<0>(b));
                                               });
                                 }
-                                // std::cerr << m_vals << std::endl;
                             }
                             catch (const std::exception &ex)
                             {
@@ -278,7 +276,6 @@ namespace utils
 
                         // get the largest eigenvalue and corresponding eigenvector
                         get_vecs_and_vals(E, x);
-                        // std::cerr << 1.0/E << std::endl;
                     }
                 }
                 return false;

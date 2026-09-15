@@ -29,18 +29,6 @@
 #include <array>
 #include <vector>
 
-// PROBE (unit H, diagnostic only - every hook below is off unless its environment
-// variable is set, and with none set this file is byte-for-byte the branch's own).
-#include <cstdlib>
-#include <cstdio>
-#include <chrono>
-#include <map>
-#include <mutex>
-#include <string>
-#include <cstdarg>
-#include <vector>
-#include <algorithm>
-
 #include <limits>
 #include <tuple>
 #include <utility>
@@ -494,7 +482,6 @@ public:
             }
             heterogeneous::device_read(X, xb);
             heterogeneous::device_read(Y, yb);
-            ct_prof_scope _ctp(ct_prof_fmt("dot          N=%lld", (long long)N));
             CALL_AND_HANDLE(return cublas::dot(hCublas(), conj, N, X, INCX, Y, INCY), "Failed to compute dot product using cuda backend.");
         }
 
@@ -539,7 +526,6 @@ public:
             {
                 heterogeneous::device_write(y, yb);
             }
-            ct_prof_scope _ctp(ct_prof_fmt("gemv         op=%d m=%lld n=%lld incx=%lld incy=%lld", (int)trans, (long long)m, (long long)n, (long long)incx, (long long)incy));
             CALL_AND_HANDLE(cublas::gemv(hCublas(), map_op(trans), m, n, &alpha, A, lda, x, incx, &beta, y, incy), "Failed to compute general matrix vector product using cuda backend.");
         }
 
@@ -591,8 +577,6 @@ public:
             {
                 heterogeneous::device_write(C, cb);
             }
-            ct_prof_scope _ctp(ct_prof_fmt("gemm         opA=%d opB=%d m=%lld n=%lld k=%lld", (int)TRANSA, (int)TRANSB, (long long)M, (long long)N, (long long)K));
-
             //////////////////////////////////////////////////////////////////////////////
             //  C(1 x 1) = ALPHA * op(A)(1 x K) . op(B)(K x 1) + BETA * C - an INNER      //
             //  PRODUCT written as a gemm.                                                //
@@ -647,17 +631,10 @@ public:
                         mat = B; vec = A; incv = sa; op = CUBLAS_OP_T; dispatch = true;
                     }
                 }
-                if (dispatch && !gemm_inner_product_disabled())
+                if (dispatch)
                 {
                     CALL_AND_HANDLE(cublas::gemv(hCublas(), op, K, 1, &ALPHA, mat, K, vec, incv, &BETA, C, 1), "Failed to compute general matrix matrix product using cuda backend (inner product dispatch).");
                     return;
-                }
-                if (!dispatch)
-                {
-                    // PROBE: an inner product this route could not take, so the caller
-                    // still pays the single block gemm.  Recorded separately so an
-                    // unhandled layout is visible rather than silent.
-                    ct_prof_record(ct_prof_fmt("gemm-1x1-MISSED opA=%d opB=%d k=%lld lda=%lld ldb=%lld", (int)TRANSA, (int)TRANSB, (long long)K, (long long)LDA, (long long)LDB), 0.0);
                 }
             }
 
@@ -685,54 +662,6 @@ public:
             CALL_AND_HANDLE(cublas::gemm(hCublas(), map_op(TRANSA), map_op(TRANSB), M, N, K, &ALPHA, A, LDA, B, LDB, &BETA, C, LDC), "Failed to compute general matrix matrix product using cuda backend.");
         }
 
-
-        //////////////////////////////////////////////////////////////////////////////////
-        //  C_b(m x n) = alpha op(A_b)(m x k) op(B_b)(k x n) + beta C_b, b < batchCount,   //
-        //  with A_b = A + b*strideA and so on.                                            //
-        //                                                                                 //
-        //  A batch whose per batch blocks are CONTIGUOUS in the degenerate direction is    //
-        //  one gemm, not batchCount of them.  contract_mode(M, X, mode) - the n mode       //
-        //  product that every kron_prod in the sweep is built from - lowers to this call   //
-        //  with batchCount running over the modes BEFORE `mode` and m over the modes       //
-        //  AFTER it, so contracting the LAST mode of a node whose hrank is 1 gives m == 1: //
-        //  batchCount products of a single row against a shared operator (strideB == 0).   //
-        //  At the root of a chi = 256 multiset tree that is one call issuing 65 536 gemms  //
-        //  of (1 x 256).(256 x 256), and cuBLAS gives each one a 32 x 16 output tile over  //
-        //  a 1 x 256 result, which is 7x slower than the same arithmetic as a single gemm. //
-        //                                                                                 //
-        //  With m == 1 the batch index and the destination's own column index are the      //
-        //  SAME index, so stacking the rows over b is a reshape and not a copy:            //
-        //                                                                                 //
-        //      C'(n x batchCount) = alpha op(B)^T (n x k) A'(k x batchCount) + beta C'     //
-        //                                                                                 //
-        //  with A' the whole A buffer read as a column major k x batchCount matrix of      //
-        //  leading dimension strideA and C' the whole C buffer read as n x batchCount of   //
-        //  leading dimension strideC.  That reshape is exact - it addresses the same       //
-        //  elements the batched call does - exactly when                                   //
-        //                                                                                 //
-        //    (i)   strideB == 0, so op(B) is one shared matrix rather than a batch;        //
-        //    (ii)  op(A_b)'s single row is CONTIGUOUS in k (its k stride is 1: lda == 1    //
-        //          untransposed, or any lda transposed) and strideA >= k;                  //
-        //    (iii) op(C_b)'s single row is contiguous in n (ldc == 1) and strideC >= n;    //
-        //    (iv)  op(B)^T is expressible as a cublas op - n -> T, t -> N, c -> C - and A  //
-        //          is not conjugated, since A' enters untransposed and a gemm has no       //
-        //          conjugate-without-transpose operation.  op_h on B and op_c/op_h on A    //
-        //          are exactly the cases that need one, and fall through.                  //
-        //                                                                                 //
-        //  n == 1 is the mirror image with the roles of the two terms exchanged (the    //
-        //  shared term is A, strideA == 0, and C_b's single COLUMN is contiguous for    //
-        //  any ldc), and batchCount == 1 is not a batch at all.  Everything else - a       //
-        //  degenerate extent whose per batch blocks are strided, k == 1 (whose result is   //
-        //  rank 3 in (m, n, b) and so is not a gemm at all), or a conjugation that needs   //
-        //  op_c - is left on the batched call and, when profiling, recorded as a miss so   //
-        //  an unhandled degenerate shape is visible rather than silent.                    //
-        //                                                                                 //
-        //  alpha and beta are the gemm's own, so an accumulating call stays one call.  The //
-        //  blas backend is deliberately untouched: its strided batch is a loop of gemms    //
-        //  with no degeneracy problem, and folding it would change host summation          //
-        //  blocking.  PYTTN_NO_BATCH_FOLD=1 restores the batched call while leaving the     //
-        //  G-dot 1 x 1 gemv dispatch in place; PYTTN_NO_DOT_DISPATCH=1 turns off both.      //
-        //////////////////////////////////////////////////////////////////////////////////
         template <typename T>
         static inline void
         batched_gemm(transform_type opA, transform_type opB, int_type m, int_type n, int_type k, T alpha, const T *A, int_type lda, long long int strideA, const T *B, int_type ldb, long long int strideB, T beta, T *C, int_type ldc, long long int strideC, int_type batchCount)
@@ -740,16 +669,12 @@ public:
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend batched_gemm call failed.  The cuda environment has not yet been initialised.");
 
             // a batch of one is a gemm, which has degenerate extent routes of its own
-            if (batchCount == 1 && !batch_fold_disabled())
+            if (batchCount == 1)
             {
                 CALL_AND_HANDLE(gemm(opA, opB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc), "Failed to compute a batch of one as a single gemm.");
                 return;
             }
-            // Batch b lives at A + b*strideA etc, so each term spans
-            // stride*(batchCount-1) + (one matrix) elements.  A: read.  B:
-            // read.  C: written but NOT as a contiguous prefix whenever
-            // strideC exceeds one matrix, so it is acquired read-modify-write
-            // unconditionally.
+
             const std::size_t bc = (batchCount > 0 ? static_cast<std::size_t>(batchCount) - 1 : 0);
             const bool trans_a = (opA == transform_type::t || opA == transform_type::h);
             const bool trans_b = (opB == transform_type::t || opB == transform_type::h);
@@ -772,7 +697,7 @@ public:
             heterogeneous::device_read(B, bb);
             heterogeneous::device_read_write(C, cb);
 
-            if (!batch_fold_disabled() && batchCount > 1 && k > 0 && m > 0 && n > 0)
+            if (batchCount > 1 && k > 0 && m > 0 && n > 0)
             {
                 const bool conj_a = (opA == transform_type::h || opA == transform_type::c);
                 const bool conj_b = (opB == transform_type::h || opB == transform_type::c);
@@ -788,7 +713,6 @@ public:
                 {
                     // op(B)^T (n x k): stored k x n needs a transpose, stored n x k does not
                     const cublasOperation_t opX = (opB == transform_type::n) ? CUBLAS_OP_T : ((opB == transform_type::t) ? CUBLAS_OP_N : CUBLAS_OP_C);
-                    ct_prof_scope _ctp(ct_prof_fmt("batched-fold m=1 opA=%d opB=%d n=%lld k=%lld nb=%lld", (int)opA, (int)opB, (long long)n, (long long)k, (long long)batchCount));
                     CALL_AND_HANDLE(cublas::gemm(hCublas(), opX, CUBLAS_OP_N, n, batchCount, k, &alpha, B, ldb, A, static_cast<int_type>(strideA), &beta, C, static_cast<int_type>(strideC)), "Failed to compute a single row strided batch as one gemm");
                     return;
                 }
@@ -797,25 +721,11 @@ public:
                     strideC >= static_cast<long long int>(m) && strideC <= imax)
                 {
                     const cublasOperation_t opX = (opA == transform_type::n) ? CUBLAS_OP_N : ((opA == transform_type::t) ? CUBLAS_OP_T : CUBLAS_OP_C);
-                    ct_prof_scope _ctp(ct_prof_fmt("batched-fold n=1 opA=%d opB=%d m=%lld k=%lld nb=%lld", (int)opA, (int)opB, (long long)m, (long long)k, (long long)batchCount));
                     CALL_AND_HANDLE(cublas::gemm(hCublas(), opX, CUBLAS_OP_N, m, batchCount, k, &alpha, A, lda, B, static_cast<int_type>(strideB), &beta, C, static_cast<int_type>(strideC)), "Failed to compute a single column strided batch as one gemm");
                     return;
                 }
-                if ((m == 1 || n == 1 || k == 1) && ct_prof_enabled())
-                {
-                    // PROBE: a degenerate extent this route could not fold, so the caller
-                    // still pays the batched call.  Recorded with the strides that decided
-                    // it, so an unhandled layout is visible rather than silent.
-                    ct_prof_record(ct_prof_fmt("batched-MISSED opA=%d opB=%d m=%lld n=%lld k=%lld nb=%lld lda=%lld ldb=%lld ldc=%lld sa=%lld sb=%lld sc=%lld",
-                                               (int)opA, (int)opB, (long long)m, (long long)n, (long long)k, (long long)batchCount,
-                                               (long long)lda, (long long)ldb, (long long)ldc, strideA, strideB, strideC),
-                                   0.0);
-                }
             }
 
-            ct_prof_scope _ctp(ct_prof_fmt("batched_gemm opA=%d opB=%d m=%lld n=%lld k=%lld nb=%lld lda=%lld ldb=%lld ldc=%lld sa=%lld sb=%lld sc=%lld",
-                                           (int)opA, (int)opB, (long long)m, (long long)n, (long long)k, (long long)batchCount,
-                                           (long long)lda, (long long)ldb, (long long)ldc, strideA, strideB, strideC));
             CALL_AND_HANDLE(cublas::batched_gemm(hCublas(), map_op(opA), map_op(opB), m, n, k, &alpha, A, lda, strideA, B, ldb, strideB, &beta, C, ldc, strideC, batchCount), "Failed to cublas strided batched gemm");
         }
 
@@ -831,7 +741,7 @@ public:
             // `ones` gemv that reduces it both exist only to sum over the batch, and there
             // is nothing to sum.  This is what the blas backend's loop already does for
             // batchCount == 1, so the two backends agree on it exactly.
-            if (batchCount == 1 && !batch_fold_disabled())
+            if (batchCount == 1)
             {
                 CALL_AND_HANDLE(gemm(opA, opB, m, n, k, alpha, A, lda, B, ldb, beta, res, ldc), "Failed to compute a batch of one outer contraction as a single gemm.");
                 return;
@@ -867,7 +777,6 @@ public:
                     }
                 }
             }
-            ct_prof_scope _ctp(ct_prof_fmt("outer_contr  opA=%d opB=%d m=%lld n=%lld k=%lld nb=%lld", (int)opA, (int)opB, (long long)m, (long long)n, (long long)k, (long long)batchCount));
             T b(0.0);
             // first we go ahead and perform the many parallel small matrix products required
             CALL_AND_HANDLE(batched_gemm(opA, opB, m, n, k, alpha, A, lda, strideA, B, ldb, strideB, b, C, ldc, strideC, batchCount), "Failed to compute contraction of outer indices of two rank three tensors.  Failed to compute the contraction over the last index.");
@@ -1119,37 +1028,6 @@ public:
         }
 
     private:
-        /*
-         * Residency resolution for the elementwise expression tree evaluators.
-         *
-         * The tree is a value holding its leaves' device pointers, so moving an
-         * evaluation to the host is a matter of resolving each of those
-         * pointers to the corresponding place in its allocation's host mirror
-         * and then reading the tree with the SAME operator[]s, which are
-         * __host__ __device__ for exactly this reason (see
-         * algebra/expressions/elemental/cuda/expression.cuh).  remap_expression
-         * and visit_expression_leaves are found by argument dependent lookup on
-         * the expression type.
-         *
-         * res: written (MODE 0) or read+written (MODE 1 add, MODE 2 subtract),
-         * spanning (n-1)*stride+1 elements.  Every leaf: read.  A leaf's own
-         * extent is not needed - the registry moves whole allocations - so the
-         * leaves are acquired with an extent of zero, which acquire_read
-         * ignores.
-         *
-         * Returns true when the evaluation has been performed here, on the
-         * host, and the caller must not launch its kernel.  Only ever called
-         * once something in the run is host resident; the caller's fast path is
-         * a single relaxed atomic load.
-         */
-        /*
-         * The contiguous host evaluation of an elementwise expression tree.
-         *
-         * Kept in its own function so that the loop the vectoriser sees has a
-         * compile time unit stride and a single, statically known accumulation
-         * mode.  MODE 0 assigns, 1 adds, 2 subtracts, matching the three
-         * evaluate_*_expression_tree entry points.
-         */
         static constexpr size_type host_evaluate_parallel_min = 4096;
 
         template <int MODE, typename H, typename expr>
@@ -1182,19 +1060,10 @@ public:
             const bool res_rmw = (MODE != 0) || (stride != 1);
             if (residency::current_side() == residency::side::host)
             {
-                // Resolve every input before publishing the output write.  The
-                // resulting expression holds direct host pointers; evaluation
-                // performs no residency work, including for aliased operands.
-                const expr he = remap_expression(e, [](auto *p)
-                {
-                    return heterogeneous::host_read_raw(p, std::size_t(0));
-                });
+                const expr he = remap_expression(e, [](auto *p){return heterogeneous::host_read_raw(p, std::size_t(0));});
                 auto *hres = res_rmw ? heterogeneous::host_read_write(res, rb)
                                      : heterogeneous::host_write(res, rb);
-                if (stride == 1)
-                {
-                    host_evaluate<MODE>(hres, n, he);
-                }
+                if (stride == 1){host_evaluate<MODE>(hres, n, he);}
                 else
                 {
                     for (size_type i = 0; i < n; ++i)
@@ -1207,16 +1076,9 @@ public:
                 return true;
             }
 
-            visit_expression_leaves(e, [](const void *p)
-                                    { CALL_AND_HANDLE(residency::acquire(p, 0, residency::side::device, residency::access::read), "Failed to resolve the residency of an expression tree leaf."); });
-            if (res_rmw)
-            {
-                heterogeneous::device_read_write(res, rb);
-            }
-            else
-            {
-                heterogeneous::device_write(res, rb);
-            }
+            visit_expression_leaves(e, [](const void *p){ CALL_AND_HANDLE(residency::acquire(p, 0, residency::side::device, residency::access::read), "Failed to resolve the residency of an expression tree leaf."); });
+            if (res_rmw){heterogeneous::device_read_write(res, rb);}
+            else{heterogeneous::device_write(res, rb);}
             return false;
         }
 
@@ -1225,10 +1087,7 @@ public:
         static inline void evaluate_expression_tree(T *res, size_type n, const expr &e)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
-            if (residency::registry::host_state_count() != 0 && dispatch_expression_tree<0>(res, n, size_type(1), e))
-            {
-                return;
-            }
+            if (residency::registry::host_state_count() != 0 && dispatch_expression_tree<0>(res, n, size_type(1), e)){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1239,10 +1098,7 @@ public:
         static inline void evaluate_add_expression_tree(T *res, size_type n, const expr &e)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
-            if (residency::registry::host_state_count() != 0 && dispatch_expression_tree<1>(res, n, size_type(1), e))
-            {
-                return;
-            }
+            if (residency::registry::host_state_count() != 0 && dispatch_expression_tree<1>(res, n, size_type(1), e)){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1253,10 +1109,7 @@ public:
         static inline void evaluate_sub_expression_tree(T *res, size_type n, const expr &e)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
-            if (residency::registry::host_state_count() != 0 && dispatch_expression_tree<2>(res, n, size_type(1), e))
-            {
-                return;
-            }
+            if (residency::registry::host_state_count() != 0 && dispatch_expression_tree<2>(res, n, size_type(1), e)){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1267,10 +1120,7 @@ public:
         static inline void evaluate_expression_tree_strided(T *res, size_type n, size_type stride, const expr &e)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
-            if (residency::registry::host_state_count() != 0 && dispatch_expression_tree<0>(res, n, stride, e))
-            {
-                return;
-            }
+            if (residency::registry::host_state_count() != 0 && dispatch_expression_tree<0>(res, n, stride, e)){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1281,10 +1131,7 @@ public:
         static inline void evaluate_add_expression_tree_strided(T *res, size_type n, size_type stride, const expr &e)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
-            if (residency::registry::host_state_count() != 0 && dispatch_expression_tree<1>(res, n, stride, e))
-            {
-                return;
-            }
+            if (residency::registry::host_state_count() != 0 && dispatch_expression_tree<1>(res, n, stride, e)){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1295,10 +1142,7 @@ public:
         static inline void evaluate_sub_expression_tree_strided(T *res, size_type n, size_type stride, const expr &e)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
-            if (residency::registry::host_state_count() != 0 && dispatch_expression_tree<2>(res, n, stride, e))
-            {
-                return;
-            }
+            if (residency::registry::host_state_count() != 0 && dispatch_expression_tree<2>(res, n, stride, e)){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1311,16 +1155,6 @@ public:
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend transpose call failed.  The cuda environment has not yet been initialised.");
             ASSERT(in != out, "Failed to evaluate cuda_backend::transpose.  The input and output buffers must not be the same.");
-            // in: read, m*n elements.  out: read+write when beta is nonzero,
-            // written otherwise; m*n elements.
-            //
-            // out = alpha*op(in) + beta*OUT.  The geam call used to pass `in`
-            // as its second (beta) term, so beta multiplied the INPUT, which
-            // is not what backend_algebra<blas_backend>::transpose computes
-            // (`B = alpha*opa(A) + beta*B`).  The blas semantics are the
-            // reference, so the beta term is now `out` itself - the in place
-            // form geam supports, since the second term is untransposed and
-            // aliases C - and any beta can be dispatched to either side.
             const std::size_t nb = static_cast<std::size_t>(m) * static_cast<std::size_t>(n) * sizeof(T);
             if constexpr (heterogeneous::is_host_value<T>::value)
             {
@@ -1339,25 +1173,12 @@ public:
             CALL_AND_HANDLE(cublas::geam(hCublas(), map_op(op), map_op(transform_type::n), m, n, &alpha, in, n, &beta, out, m, out, m), "Failed to evaluate cuda_backend::transpose.  Error when calling geam.");
         }
 
-        // we might want to modify this in the future so that it uses a specialised kernel for performing the batched transpose operation.  This is likely to lead to improved performance
-        // for problems in which the overhead of the kernel launches dominates the time to run the operation.
         template <typename T>
         static inline void batched_transpose(bool conj, size_type m, size_type n, const T &alpha, const T *in, const T &beta, T *out, size_type batchCount)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend batched_transpose call failed.  The cuda environment has not yet been initialised.");
             ASSERT(in != out, "Failed to evaluate cuda_backend::batched_transpose.  The input and output buffers must not be the same.");
-            // in: read, m*n*batchCount elements.  out: read+write when beta is
-            // nonzero, written otherwise; the same count (the batches are
-            // contiguous, skip == m*n).
-            //
-            // Two defects in the geam loop below are fixed here, both against
-            // backend_algebra<blas_backend>::batched_transpose as the
-            // reference.  It used to pass `in` rather than `in + bskip` as its
-            // transposed term, so every batch transposed the FIRST block;
-            // and it passed `in + bskip` as the beta term, so beta
-            // multiplied the input rather than the output.  With those fixed
-            // the two backends agree for every batch count and every beta, so
-            // the whole operation is dispatchable.
+
             const std::size_t nb = static_cast<std::size_t>(m) * static_cast<std::size_t>(n) * static_cast<std::size_t>(batchCount) * sizeof(T);
             if constexpr (heterogeneous::is_host_value<T>::value)
             {
@@ -1382,12 +1203,7 @@ public:
                 cuda_backend::environment().increment_stream_id();
             }
             cuda_backend::environment().reset_stream_id();
-            // Ordering guard for the round robin dispatch above.  The geam calls
-            // were issued to streams owned by the environment, so wait on those
-            // streams rather than on the whole device: with a single stream
-            // every geam went to the caller's own stream, otherwise the loop
-            // really did spread the batch over several of them.  (Previously an
-            // unchecked, whole device cudaDeviceSynchronize.)
+
             if (cuda_backend::environment().nstreams() == 1)
             {
                 CALL_AND_HANDLE(cuda_backend::environment().stream_synchronise(), "Failed to evaluate cuda_backend::batched_transpose.  Error when synchronising the stream.");
@@ -1404,20 +1220,6 @@ public:
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend copy operation failed.  The cuda environment has not yet been initialised.");
             // Issue the device-to-device copy on the caller's current stream
-            // rather than the legacy default stream.  On the apply path this
-            // primitive is invoked from the decomposition engine and the leaf /
-            // branch merges; running it on the current stream keeps it correctly
-            // ordered against the kernels around it when several compute streams
-            // are active (a bare cudaMemcpy on the null stream would not be
-            // ordered against a non-blocking stream).  With a single stream the
-            // current stream simply is that stream, so ordering is unchanged.
-            //
-            // The copy reads src and overwrites dest on the device, so both
-            // allocations have to be device resident afterwards; see
-            // residency.cuh.  Both calls collapse to an atomic load while no
-            // allocation in the run is host resident.
-            //
-            // src: read, n elements.  dest: written, n elements.
             const std::size_t nb = static_cast<std::size_t>(n) * sizeof(T);
             if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
             {
@@ -1436,9 +1238,6 @@ public:
         static inline void rank_3_strided_copy(const T *src, size_type n1, size_type n2, size_type n3, T *dest, size_type n4)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
-            // src: read, n1*n2*n3 elements.  dest: STRIDED write of the same
-            // n1*n2*n3 elements spread over n1*n4*n3 - the (n4 - n2) rows it
-            // skips per slice stay live, so it is acquired read-modify-write.
             const std::size_t sb = static_cast<std::size_t>(n1) * static_cast<std::size_t>(n2) * static_cast<std::size_t>(n3) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(n1) * static_cast<std::size_t>(n4) * static_cast<std::size_t>(n3) * sizeof(T);
             if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
@@ -1463,10 +1262,6 @@ public:
         static inline void rank_3_strided_append(const T *src, size_type n1, size_type n2, size_type n3, size_type iadd, T *dest, size_type n4)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
-            // src (the pad): read, n1*iadd*n3 elements (indexed (j*n1+i)*n3+k
-            // with j < iadd, i < n1).  dest: STRIDED write of rows n2..n2+iadd
-            // of each slice, spanning n1*n4*n3; everything else in that span
-            // stays live, so read-modify-write.
             const std::size_t sb = static_cast<std::size_t>(n1) * static_cast<std::size_t>(iadd) * static_cast<std::size_t>(n3) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(n1) * static_cast<std::size_t>(n4) * static_cast<std::size_t>(n3) * sizeof(T);
             if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
@@ -1491,13 +1286,6 @@ public:
         static inline void assign(const T *src, size_type n, T *dest, T beta = T(0))
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend assign operation failed.  The cuda environment has not yet been initialised.");
-            // Matches the blas backend's semantics: beta == 0 overwrites dest,
-            // otherwise dest = beta*dest + src.  The previous implementation
-            // launched addition_assign_array unconditionally (dest += src,
-            // beta ignored), silently accumulating into stale destination
-            // memory whenever dest was not already zero-filled.
-            // src: read, n elements.  dest: written for beta == 0, read+write
-            // (dest = beta*dest + src) otherwise; n elements either way.
             const std::size_t nb = static_cast<std::size_t>(n) * sizeof(T);
             if constexpr (heterogeneous::is_host_value<T>::value)
             {
@@ -1510,18 +1298,10 @@ public:
                     return;
                 }
             }
-            if (beta == T(0))
-            {
-                // copy() resolves the residency of both buffers itself
-                CALL_AND_RETHROW(copy(src, n, dest));
-            }
+            if (beta == T(0)){CALL_AND_RETHROW(copy(src, n, dest));}
             else
             {
-                if (beta != T(1))
-                {
-                    // scal() resolves dest's residency itself
-                    CALL_AND_RETHROW(scal(static_cast<int_type>(n), beta, dest, 1));
-                }
+                if (beta != T(1)){CALL_AND_RETHROW(scal(static_cast<int_type>(n), beta, dest, 1));}
                 heterogeneous::device_read(src, nb);
                 heterogeneous::device_read_write(dest, nb);
                 size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
@@ -1535,13 +1315,12 @@ public:
         static inline void addition_assign(const T *src, size_type n, T *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
-            // src: read, n elements.  dest: read+write (dest += src), n elements.
+
             const std::size_t nb = static_cast<std::size_t>(n) * sizeof(T);
             if constexpr (heterogeneous::is_host_value<T>::value)
             {
                 if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
                 {
-                    // reads resolved before the write; see host_dispatch.cuh
                     const auto *hsrc = heterogeneous::host_read(src, nb);
                     auto *hdest = heterogeneous::host_read_write(dest, nb);
                     CALL_AND_HANDLE(backend_algebra<blas_backend>::addition_assign(hsrc, n, hdest), "Host addition_assign call failed.");
@@ -1561,13 +1340,11 @@ public:
         static inline void subtraction_assign(const T *src, size_type n, T *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
-            // src: read, n elements.  dest: read+write (dest -= src), n elements.
             const std::size_t nb = static_cast<std::size_t>(n) * sizeof(T);
             if constexpr (heterogeneous::is_host_value<T>::value)
             {
                 if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
                 {
-                    // reads resolved before the write; see host_dispatch.cuh
                     const auto *hsrc = heterogeneous::host_read(src, nb);
                     auto *hdest = heterogeneous::host_read_write(dest, nb);
                     CALL_AND_HANDLE(backend_algebra<blas_backend>::subtraction_assign(hsrc, n, hdest), "Host subtraction_assign call failed.");
@@ -1586,12 +1363,10 @@ public:
         static inline void copy_real_to_complex(const T *src, size_type n, cuda::std::complex<T> *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend copy_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
-            // src: read, n reals.  dest: written, n complex.
             const std::size_t sb = static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(n) * sizeof(cuda::std::complex<T>);
             if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
             {
-                // reads resolved before the write; see host_dispatch.cuh
                 const auto *hsrc = heterogeneous::host_read(src, sb);
                 auto *hdest = heterogeneous::host_write(dest, db_);
                 CALL_AND_HANDLE(backend_algebra<blas_backend>::copy_real_to_complex(hsrc, n, hdest), "Host copy_real_to_complex call failed.");
@@ -1609,7 +1384,6 @@ public:
         static inline void addition_assign_real_to_complex(const T *src, size_type n, cuda::std::complex<T> *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
-            // src: read, n reals.  dest: read+write (dest += src), n complex.
             const std::size_t sb = static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(n) * sizeof(cuda::std::complex<T>);
             if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
@@ -1628,12 +1402,6 @@ public:
             cuda_kernels::addition_assign_real_to_complex_array<<<dg, db, 0, hCuda()>>>(src, n, dest);
         }
 
-        // This used to launch the ADDITION kernel, so on the device it computed
-        // dest += src rather than dest -= src.  It now launches the matching
-        // subtraction kernel and so agrees with
-        // backend_algebra<blas_backend>::subtraction_assign_real_to_complex,
-        // which is the reference; the two sides can therefore be dispatched
-        // interchangeably like every other entry point.
         template <typename T>
         static inline void subtraction_assign_real_to_complex(const T *src, size_type n, cuda::std::complex<T> *dest)
         {
@@ -1661,25 +1429,7 @@ public:
         static inline void copy_matrix_subblock(size_type m1, size_type n1, const T *src, size_type lda, T *dest, size_type ldb)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend copy_matrix_subblock operation failed.  The cuda environment has not yet been initialised.");
-            // lda/ldb are src's/dest's own row strides respectively (matching blas_algebra's
-            // identical copy_matrix_subblock: dest[i*ldb+j] = src[i*lda+j]) - cudaMemcpy2D's own
-            // parameter order is (dst, dpitch, src, spitch, ...), so dpitch must come from ldb and
-            // spitch from lda, not the other way around (this was previously swapped, which only
-            // produced a wrong result/cudaErrorInvalidValue for calls where lda != ldb).
-            // Issue on the caller's current stream (see copy() above): this is an
-            // apply-path device-to-device copy invoked from the decomposition
-            // engine, and it must stay ordered against the surrounding kernels
-            // once more than one compute stream is active.  A single stream makes
-            // this identical to the previous blocking null-stream copy.
-            //
-            // This writes a STRIDED subblock, so the bytes it skips over stay
-            // live; the destination is acquired for reading on the device first
-            // (a strided write is never the prefix that lets acquire_write skip
-            // that) so that they are not lost.  m1*ldb is the extent of dest the
-            // subblock spans, not the number of bytes written.
-            //
-            // src: read, m1*lda elements.  dest: strided write of an m1 x n1
-            // block over an m1*ldb span, so read-modify-write.
+
             const std::size_t sb = static_cast<std::size_t>(m1) * static_cast<std::size_t>(lda) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(m1) * static_cast<std::size_t>(ldb) * sizeof(T);
             if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
@@ -1700,9 +1450,7 @@ public:
         static inline void fill_n(T *dest, size_type n, const T &val)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend fill_n operation failed.  The cuda environment has not yet been initialised.");
-            // dest: written, n elements.  There is no blas_backend::fill_n, so
-            // the host analogue is std::fill_n over the mirror, which is what
-            // the blas backend's callers use directly.
+
             const std::size_t nb = static_cast<std::size_t>(n) * sizeof(T);
             if (heterogeneous::choose(dest) == heterogeneous::side::host)
             {
@@ -1721,18 +1469,8 @@ public:
         static inline void func_fill_1(T *res, size_type m, Func &&f, Args &&...args)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend func_fill_1 operation failed.  The cuda environment has not yet been initialised.");
-            // res: written, m elements.  DEVICE ONLY.
-            //
-            // f is a device callable (the call sites in determinant.cuh and
-            // linear_solver.cu use __host__ __device__ lambdas, so f itself
-            // could run on the host) but the argument pack it is applied to
-            // carries RAW DEVICE POINTERS - the matrix buffer and the pivot
-            // array in both of those call sites - which the dispatch layer has
-            // no way to translate to host mirrors, since it does not know which
-            // of the arguments are buffers or how long they are.  Running the
-            // functor on the host would therefore dereference device memory.
-            // The fill stays on the device and its inputs are made device
-            // resident here.
+
+            // The fill stays on the device and its inputs are made device resident here.
             heterogeneous::device_write(res, static_cast<std::size_t>(m) * sizeof(T));
             heterogeneous::device_read_pointer_args(args...);
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
@@ -1745,7 +1483,6 @@ public:
         static inline void func_fill_2(T *res, size_type m, size_type n, Func &&f, Args &&...args)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend func_fill_2 operation failed.  The cuda environment has not yet been initialised.");
-            // res: written, m*n elements.  DEVICE ONLY - see func_fill_1.
             heterogeneous::device_write(res, static_cast<std::size_t>(m) * static_cast<std::size_t>(n) * sizeof(T));
             heterogeneous::device_read_pointer_args(args...);
             dim3 dg, db;
@@ -1781,7 +1518,7 @@ public:
         static inline void func_fill_3(T *res, size_type m, size_type n, size_type o, Func &&f, Args &&...args)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend func_fill_3 operation failed.  The cuda environment has not yet been initialised.");
-            // res: written, m*n*o elements.  DEVICE ONLY - see func_fill_1.
+            //  DEVICE ONLY 
             heterogeneous::device_write(res, static_cast<std::size_t>(m) * static_cast<std::size_t>(n) * static_cast<std::size_t>(o) * sizeof(T));
             heterogeneous::device_read_pointer_args(args...);
             dim3 dg, db;
@@ -1849,9 +1586,7 @@ public:
         {
             ASSERT(n <= n2 && m <= m2, "fill_block call failed.  The subblock is larger than the full matrix.");
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend func_fill_2 operation failed.  The cuda environment has not yet been initialised.");
-            // src: read, m*n elements.  dest: written, ALL m2*n2 elements - the
-            // block is copied in and the surrounding padding is zeroed, by both
-            // backends - so it is a full write of its window.
+
             const std::size_t sb = static_cast<std::size_t>(m) * static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(m2) * static_cast<std::size_t>(n2) * sizeof(T);
             if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
@@ -1901,9 +1636,6 @@ public:
             static_assert(D <= meta_type::max_rank, "cuda backend set_tensor_block call failed.  D exceeds the maximum rank supported by the copy_tensor_subblock_nd kernel.");
 
             {
-                // src: read, prod(src_dims) elements.  dest: STRIDED write of
-                // that many elements placed at `skip` inside a prod(dest_dims)
-                // tensor, so read-modify-write over the whole destination.
                 std::size_t sn = 1;
                 std::size_t dn = 1;
                 for (size_type k = 0; k < D; ++k)
@@ -1941,12 +1673,6 @@ public:
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
 
-            // src_stride/src_dims/dest_stride/skip are small host-resident arrays (D <= a handful
-            // of elements) which the kernel cannot dereference from host memory.  They used to be
-            // staged through four cudaMalloc + blocking cudaMemcpy + cudaFree triples per call;
-            // they are now copied into a plain stack-resident POD struct and handed to the kernel
-            // BY VALUE, which lands them in constant parameter space with no device allocation,
-            // no host-to-device transfer and no implicit stream synchronisation at all.
             meta_type meta{};
             meta.D = D;
             for(size_type k = 0; k < D; ++k)
@@ -1960,12 +1686,6 @@ public:
             cuda_kernels::copy_tensor_subblock_nd<<<dg, db, 0, hCuda()>>>(src, dest, meta, n);
         }
 
-        //arbitrary-rank fallback for D beyond whatever compile-time dispatch the caller maintains -
-        //src_dims/dest_dims/skip are ordinary host arrays of runtime length D (the strides derived
-        //from them are computed here, on the host, then staged to device memory exactly as the
-        //compile-time-D overload above does).  D must not exceed cuda_kernels::copy_tensor_subblock_nd's
-        //MAX_D template parameter (32 by default), since the kernel keeps a per-thread coordinate
-        //array of that fixed size on its local stack.
         template <typename T>
         static inline void set_tensor_block(const T* src, const size_type* src_dims, T* dest, const size_type* dest_dims, const size_type* skip, size_type D)
         {
@@ -2024,13 +1744,7 @@ public:
             cuda_kernels::copy_tensor_subblock_nd<<<dg, db, 0, hCuda()>>>(src, dest, meta, n);
         }
 
-        // GPU port of sop_ttn_contraction.hpp's add_block - see that file's own comment for the
-        // meaning of lcoeff/coeff_index/Adims/dest_stride (the same dest_dims/offset generalisation
-        // used there).  Adims/dest_stride are host-resident (built once per add_block call, small -
-        // length nmodes()+1), staged to device memory exactly like set_tensor_block above.  Ai is a
-        // device buffer of shape (Ai_rows, Ai_cols); Bv (dest) is the destination's own device
-        // buffer, scatter-accumulated into atomically (see cuda_kernels::scatter_accumulate_block's
-        // own comment for why this needs atomics rather than plain placement).
+        // GPU port of sop_ttn_contraction.hpp's add_block 
         template <typename T>
         static inline void scatter_accumulate_block(const T &lcoeff, size_type coeff_index, const T *Ai, size_type Ai_rows, size_type Ai_cols, T *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &dest_stride)
         {
@@ -2042,15 +1756,8 @@ public:
             size_t nelem = Ai_rows * Ai_cols;
 
             {
-                // Ai: read, Ai_rows*Ai_cols elements.  Bv: SCATTERED
-                // accumulation (+=) into coeff_index + sum_d coord[d]*
-                // dest_stride[d] + ah*dest_stride[N], so both read and written,
-                // over a span running to the largest such index.
                 std::size_t last = static_cast<std::size_t>(coeff_index);
-                for (size_type d = 0; d < N; ++d)
-                {
-                    last += (Adims[d] > 0 ? Adims[d] - 1 : 0) * dest_stride[d];
-                }
+                for (size_type d = 0; d < N; ++d){last += (Adims[d] > 0 ? Adims[d] - 1 : 0) * dest_stride[d];}
                 last += (Ai_cols > 0 ? Ai_cols - 1 : 0) * dest_stride[N];
                 const std::size_t bvb = (last + 1) * sizeof(T);
                 const std::size_t aib = nelem * sizeof(T);
@@ -2073,28 +1780,16 @@ public:
             dim3 dg((nelem + nthreads - 1) / nthreads);
             dim3 db(nthreads);
 
-            // Adims/dest_stride go to the kernel by value in its constant parameter space rather
-            // than through a per-call cudaMalloc + blocking cudaMemcpy + cudaFree pair.
+            // Adims/dest_stride go to the kernel by value 
             meta_type meta{};
             meta.N = N;
-            for (size_type k = 0; k < N; ++k)
-            {
-                meta.Adims[k] = Adims[k];
-            }
-            for (size_type k = 0; k < N + 1; ++k)
-            {
-                meta.dest_stride[k] = dest_stride[k];
-            }
+            for (size_type k = 0; k < N; ++k){meta.Adims[k] = Adims[k];}
+            for (size_type k = 0; k < N + 1; ++k){meta.dest_stride[k] = dest_stride[k];}
 
             cuda_kernels::scatter_accumulate_block<<<dg, db, 0, hCuda()>>>(Ai, Ai_rows, Ai_cols, meta, lcoeff, coeff_index, Bv);
         }
 
-        // GPU port of sop_ttn_contraction.hpp's add_dense_block - see that function and
-        // cuda_kernels::scatter_accumulate_dense_block for the index algebra.  `w` is the node's
-        // dense coefficient block (device-resident, nrows x dw) and base0 is the term's own
-        // placement offset, precomputed on the host exactly as the blas path does.  The whole
-        // dense section goes in one launch: issuing one scatter_accumulate_block per (row, column)
-        // pair instead would cost nrows*dw launches.
+        // GPU port of sop_ttn_contraction.hpp's add_dense_block
         template <typename T>
         static inline void scatter_accumulate_dense_block(const T &rcoeff, size_type base0, const T *Ai, size_type Ai_rows, size_type Ai_cols, const T *w, size_type nrows, size_type dw, T *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &dense_dims, const std::vector<size_type> &dest_stride)
         {
@@ -2105,17 +1800,9 @@ public:
             ASSERT(dense_dims.size() == N, "cuda backend scatter_accumulate_dense_block call failed.  The dense block's child dimensions do not match the node's number of children.");
 
             size_t nelem = nrows * dw * Ai_rows * Ai_cols;
-            if (nelem == 0)
-            {
-                return;
-            }
+            if (nelem == 0){return;}
 
             {
-                // Ai: read, Ai_rows*Ai_cols elements.  w (the dense
-                // coefficients): read, nrows*dw elements.  Bv: SCATTERED
-                // accumulation into base0 + cbase(flat) + adoff(ad) + o*Ai_cols
-                // + ah, so read and written, spanning up to the largest such
-                // index.
                 std::size_t last = static_cast<std::size_t>(base0);
                 for (size_type d = 0; d < N; ++d)
                 {
@@ -2130,7 +1817,6 @@ public:
                 {
                     if (heterogeneous::choose(Bv, Ai, w) == heterogeneous::side::host)
                     {
-                        // reads resolved before the write; see host_dispatch.cuh
                         const auto *hAi = heterogeneous::host_read(Ai, aib);
                         const auto *hw = heterogeneous::host_read(w, wb);
                         auto *hBv = heterogeneous::host_read_write(Bv, bvb);
@@ -2147,9 +1833,7 @@ public:
             dim3 dg((nelem + nthreads - 1) / nthreads);
             dim3 db(nthreads);
 
-            // Adims/dense_dims/dest_stride go to the kernel by value in its constant parameter
-            // space rather than through three per-call cudaMalloc + blocking cudaMemcpy + cudaFree
-            // triples.
+            // Adims/dense_dims/dest_stride go to the kernel by value
             meta_type meta{};
             meta.N = N;
             for (size_type k = 0; k < N; ++k)
@@ -2157,10 +1841,7 @@ public:
                 meta.Adims[k] = Adims[k];
                 meta.dense_dims[k] = dense_dims[k];
             }
-            for (size_type k = 0; k < N + 1; ++k)
-            {
-                meta.dest_stride[k] = dest_stride[k];
-            }
+            for (size_type k = 0; k < N + 1; ++k){meta.dest_stride[k] = dest_stride[k];}
 
             cuda_kernels::scatter_accumulate_dense_block<<<dg, db, 0, hCuda()>>>(Ai, Ai_rows, Ai_cols, w, nrows, dw, meta, rcoeff, base0, Bv);
         }
@@ -2169,10 +1850,7 @@ public:
         static inline void transfer_coo_tuple_to_csr(const std::vector<std::tuple<index_type, index_type, T>> &coo, U *vals, index_type *colinds)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend transfer_coo_tuple_to_csr operation failed.  The cuda environment has not yet been initialised.");
-            // vals: written, coo.size() values.  colinds: written, coo.size()
-            // indices.  Both are filled from the host side tuple vector, so the
-            // host path is simply the blas entry point applied to the mirrors -
-            // no staging buffer and no transfer at all.
+
             using host_value = remove_cvref_t<heterogeneous::host_type<U>>;
             if constexpr (std::is_same<host_value, T>::value && std::is_same<index_type, typename traits<blas_backend>::index_type>::value)
             {
@@ -2199,15 +1877,7 @@ public:
                 h_vals[i] = std::get<2>(coo[i]);
             }
 
-            // and now we copy the results.  vals and colinds are the device side
-            // buffers being FILLED, so the host staging arrays are the sources
-            // and the device buffers the destinations; the two transfers used
-            // to name their arguments the other way round, which under
-            // cudaMemcpyHostToDevice copied the (uninitialised) device buffers
-            // over the staging arrays and left the csr matrix holding whatever
-            // the allocator had handed out.  Fixed here, with the destinations
-            // declared to the registry as device side writes, so that the
-            // operation can also run on the host (below) and agree.
+            // and now we copy the results. 
             CALL_AND_HANDLE(residency::acquire(vals, n * sizeof(U), residency::side::device, residency::access::write), "Failed to resolve the residency of a csr value buffer.");
             CALL_AND_HANDLE(residency::acquire(colinds, n * sizeof(index_type), residency::side::device, residency::access::write), "Failed to resolve the residency of a csr column index buffer.");
             CALL_AND_HANDLE(cuda_safe_call((cudaMemcpy(vals, reinterpret_cast<const U *>(h_vals), n * sizeof(U), cudaMemcpyHostToDevice))), "Failed to transfer coo tuple to csr object.  cudaMemcpy call failed.");
@@ -2222,17 +1892,7 @@ public:
         static inline void heev(eig_mode jobz, fill_mode uplo, int_type n, T *A, int_type lda, typename get_real_type<T>::type *W, T *work, int_type lwork, int *devinfo)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend heev call failed.  The cuda environment has not yet been initialised.");
-            // A: read+write (overwritten with the eigenvectors), lda*n
-            // elements.  W: written, n reals.  work: device scratch, lwork
-            // elements, read+written.  devinfo: written, one int.
-            //
-            // The host path does not reuse `work`: its length came from a
-            // cuSOLVER buffer size query and means nothing to LAPACK, which is
-            // asked for its own optimal length instead (see
-            // heterogeneous::lapack::heev).  `work` is therefore left untouched -
-            // scratch whose contents nothing reads across the call - and
-            // devinfo's mirror is set to zero, since the blas heev reports a
-            // failure by raising rather than through info.
+
             const std::size_t ab = static_cast<std::size_t>(lda) * static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t wb = static_cast<std::size_t>(n) * sizeof(typename get_real_type<T>::type);
             const std::size_t kb = static_cast<std::size_t>(lwork) * sizeof(T);
@@ -2253,12 +1913,10 @@ public:
             heterogeneous::device_read_write(work, kb);
             heterogeneous::device_write(devinfo, sizeof(int));
             {
-                ct_prof_scope _ctp(ct_prof_fmt("heev         n=%lld", (long long)n));
                 CALL_AND_HANDLE(cusolver::heev(hCusolver(), map_eig_mode(jobz), map_fill(uplo), n, A, lda, W, work, lwork, devinfo), "cuda backend heev call failed.  Error when calling heev.");
             }
         }
-        // A size query: it reads no data on either side and so needs no
-        // residency resolution.
+
         template <typename T>
         static inline void heev_buffersize(eig_mode jobz, fill_mode uplo, int_type n, T *A, int_type lda, typename get_real_type<T>::type *W, int *lwork)
         {
@@ -2271,12 +1929,7 @@ public:
         static inline void getrf(int_type m, int_type n, T *A, int_type lda, T *work, int *ipiv, int *devinfo)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend getrf call failed.  The cuda environment has not yet been initialised.");
-            // A: read+write (overwritten by its LU factors), lda*n elements.
-            // ipiv: written, min(m,n) ints (1 based on both sides).  work:
-            // device scratch, whose length is a cuSOLVER answer and which
-            // LAPACK does not use, so the host path leaves it alone.  devinfo:
-            // written, one int, zeroed on the host path because the blas getrf
-            // raises rather than reporting through info.
+
             const std::size_t ab = static_cast<std::size_t>(lda) * static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t pb = static_cast<std::size_t>(m < n ? m : n) * sizeof(int);
             if constexpr (heterogeneous::is_host_value<T>::value)
@@ -2293,15 +1946,13 @@ public:
             }
             heterogeneous::device_read_write(A, ab);
             heterogeneous::device_write(ipiv, pb);
-            // scratch of unknown length; the write covers the allocation from
-            // its base, which is all acquire_write needs to know
+
             heterogeneous::device_write(work, 0);
             heterogeneous::device_write(devinfo, sizeof(int));
             CALL_AND_HANDLE(cusolver::getrf(hCusolver(), m, n, A, lda, work, ipiv, devinfo), "cuda backend getrf call failed.  Error when calling getrf.");
         }
 
-        // A size query: it reads no data on either side and so needs no
-        // residency resolution.
+
         template <typename T>
         static inline void getrf_buffersize(int_type m, int_type n, T *A, int_type lda, int *lwork)
         {
@@ -2314,27 +1965,7 @@ public:
         static inline void gesvd(const char jobu, const char jobv, const int_type m, const int_type n, T *A, const int_type lda, typename get_real_type<T>::type *S, T *U, const int_type ldu, T *VT, const int_type ldvt, T *work, const int_type lwork, typename get_real_type<T>::type *rwork, int *devinfo)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend heev call failed.  The cuda environment has not yet been initialised.");
-            // A: read+write (destroyed by the factorisation), lda*n elements.
-            // S: written, min(m,n) reals.  U: written, at most ldu*m elements.
-            // VT: written, at most ldvt*n.  work / rwork: scratch, written.
-            // devinfo: written, one int.
-            //
-            // U is referenced only when jobu != 'N', and VT only when
-            // jobv != 'N'; under 'N' neither backend touches the corresponding
-            // pointer at all.  Several call sites exploit that by passing a
-            // HOST STACK ADDRESS for the unused output (see
-            // singular_value_decomposition_cuda.cuh's values-only path, which
-            // passes &VT and &U with jobu == jobv == 'N').  Such a pointer
-            // belongs to no registered allocation, so leaving it in the term
-            // set would have heterogeneous::choose veto the dispatch for an term
-            // the call never reads or writes.  It is therefore excluded from
-            // both the choice and the acquires, and a local stands in for it in
-            // the LAPACK call.  Anything other than 'N' stays conservative: an
-            // unregistered U or VT that really is an output still pins the call
-            // to the device.
-            //
-            // As for heev, the host path sizes its own LAPACK workspace rather
-            // than reusing cuSOLVER's.
+
             const bool uses_u = (jobu != 'N');
             const bool uses_vt = (jobv != 'N');
             const bool u_write = (jobu == 'A' || jobu == 'S');
@@ -2342,7 +1973,7 @@ public:
             const std::size_t ab = static_cast<std::size_t>(lda) * static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t sb = static_cast<std::size_t>(m < n ? m : n) * sizeof(typename get_real_type<T>::type);
             const std::size_t ub = static_cast<std::size_t>(ldu) * static_cast<std::size_t>(m) * sizeof(T);
-            //the span 'A' writes is the whole of U, 'S' only its first min(m,n) columns
+
             const std::size_t uw = static_cast<std::size_t>(ldu) * static_cast<std::size_t>(jobu == 'A' ? m : (m < n ? m : n)) * sizeof(T);
             const std::size_t vb = static_cast<std::size_t>(ldvt) * static_cast<std::size_t>(n) * sizeof(T);
             if constexpr (heterogeneous::is_host_value<T>::value)
@@ -2351,14 +1982,8 @@ public:
                 std::size_t nops = 0;
                 terms[nops++] = static_cast<const void *>(A);
                 terms[nops++] = static_cast<const void *>(S);
-                if (uses_u)
-                {
-                    terms[nops++] = static_cast<const void *>(U);
-                }
-                if (uses_vt)
-                {
-                    terms[nops++] = static_cast<const void *>(VT);
-                }
+                if (uses_u){terms[nops++] = static_cast<const void *>(U);}
+                if (uses_vt){terms[nops++] = static_cast<const void *>(VT);}
                 terms[nops++] = static_cast<const void *>(devinfo);
 
                 if (heterogeneous::choose_list(terms, nops) == heterogeneous::side::host)
@@ -2366,14 +1991,7 @@ public:
                     using host_value = remove_cvref_t<heterogeneous::host_type<T>>;
                     host_value u_unused{};
                     host_value vt_unused{};
-                    // every term whose contents matter first, then the pure
-                    // writes.  Under jobu 'A' the factorisation writes the
-                    // whole ldu x m span of U and under 'S' the ldu x min(m,n)
-                    // prefix of it, and jobv 'A' / 'S' both write the whole
-                    // ldvt x n span of VT, so those are pure writes of a
-                    // contiguous prefix.  Any other job code (in practice 'O',
-                    // which leaves the factor in A) stays read-modify-write
-                    // because it is not this call that decides what survives.
+
                     auto *hA = heterogeneous::host_read_write(A, ab);
                     host_value *hU = (uses_u ? (u_write ? heterogeneous::host_write(U, uw) : heterogeneous::host_read_write(U, ub)) : &u_unused);
                     host_value *hVT = (uses_vt ? (vt_write ? heterogeneous::host_write(VT, vb) : heterogeneous::host_read_write(VT, vb)) : &vt_unused);
@@ -2400,13 +2018,10 @@ public:
             heterogeneous::device_write(rwork, 0);
             heterogeneous::device_write(devinfo, sizeof(int));
             {
-                ct_prof_scope _ctp(ct_prof_fmt("gesvd        m=%lld n=%lld", (long long)m, (long long)n));
                 CALL_AND_HANDLE(cusolver::gesvd(hCusolver(), jobu, jobv, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, rwork, devinfo), "cuda backend gesvd call failed.  Error when calling gesvd.");
             }
         }
 
-        // A size query: it reads no data on either side and so needs no
-        // residency resolution.
         template <typename T>
         struct gesvd_buffersize
         {
@@ -2417,9 +2032,6 @@ public:
             }
         };
 
-        // A size query: cusolver's gesvdj_bufferSize inspects only the shapes,
-        // not the contents, so like the other buffer size queries this needs no
-        // residency resolution.
         template <typename T>
         static inline void gesvdj_buffersize(eig_mode jobz, const int_type econ, const int_type m, const int_type n, T *A, const int_type lda, typename get_real_type<T>::type *S, T *U, const int_type ldu, T *VT, const int_type ldvt, int &lwork, void* params)
         {
@@ -2432,18 +2044,7 @@ public:
         static inline void gesvdj(eig_mode jobz, const int_type econ, const int_type m, const int_type n, T *A, const int_type lda, typename get_real_type<T>::type *S, T *U, const int_type ldu, T *VT, const int_type ldvt, T *work, const int_type lwork, int *devinfo, void* params)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend heev call failed.  The cuda environment has not yet been initialised.");
-            // A: read+write (destroyed).  S: written, min(m,n) reals.  U:
-            // written, at most ldu*m.  VT: written, at most ldvt*n.  work:
-            // device scratch.  devinfo: written, one int.
-            //
-            // cusolverDn's Jacobi SVD returns V, where LAPACK's gesvd returns
-            // V^H, so the host path has to conjugate transpose the factor that
-            // heterogeneous::lapack::gesvd produces before it lands in this routine's
-            // VT (really V) buffer.  econ selects the thin (jobu/jobvt = 'S')
-            // or full ('A') factorisation; jobz == no_vectors asks for the
-            // singular values alone.  The gesvdj tolerance / sweep limit in
-            // `params` has no analogue on the host path, which is exact to
-            // machine precision and so at least as accurate.
+
             const int_type kmn = (m < n ? m : n);
             const int_type kv = (econ != 0 ? kmn : n);
             const std::size_t ab = static_cast<std::size_t>(lda) * static_cast<std::size_t>(n) * sizeof(T);
@@ -2474,9 +2075,7 @@ public:
                     else
                     {
                         const char job = (econ != 0 ? 'S' : 'A');
-                        // LAPACK writes V^H as a kv x n column major block; the
-                        // caller's buffer wants V, an n x kv block of leading
-                        // dimension ldvt, so it is staged and transposed
+
                         std::vector<host_value> vt_tmp(static_cast<std::size_t>(kv) * static_cast<std::size_t>(n));
                         CALL_AND_HANDLE(heterogeneous::lapack::gesvd(job, job, m, n, hA, lda, hS, hU, ldu, vt_tmp.data(), kv), "Host gesvdj call failed.");
                         for (int_type j = 0; j < kv; ++j)
@@ -2498,29 +2097,16 @@ public:
             heterogeneous::device_write(work, static_cast<std::size_t>(lwork) * sizeof(T));
             heterogeneous::device_write(devinfo, sizeof(int));
             {
-                ct_prof_scope _ctp(ct_prof_fmt("gesvdj       m=%lld n=%lld", (long long)m, (long long)n));
                 CALL_AND_HANDLE(cusolver::gesvdj(hCusolver(), map_eig_mode(jobz), econ, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, devinfo, static_cast<gesvdjInfo_t>(params)), "cuda backend gesvd call failed.  Error when calling gesvd.");
             }
         }
 
-        ///////////////////////////////////////////////////////////////////////
-        //  Householder QR pieces for the QR-first tall skinny SVD (unit      //
-        //  G-svd, singular_value_decomposition_cuda.cuh).  Column major,     //
-        //  cusolver semantics.                                               //
-        //                                                                    //
-        //  These are DEVICE ONLY entry points: the composite that calls them //
-        //  has already resolved the residency of its terms with the same  //
-        //  term list gesvd uses and takes the gesvd (host LAPACK) route   //
-        //  when that answer is the host, so a host mirror is never asked to  //
-        //  run a geqrf.  The acquires below page a host resident term in  //
-        //  should one ever arrive here, which is correct, just not the fast  //
-        //  path.                                                             //
-        ///////////////////////////////////////////////////////////////////////
+        //  Householder QR pieces 
         template <typename T>
         static inline void geqrf(const int_type m, const int_type n, T *A, const int_type lda, T *tau, T *work, const int_type lwork, int *devinfo)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend geqrf call failed.  The cuda environment has not yet been initialised.");
-            // A: read+write, lda*n.  tau: written, min(m,n).  work: scratch.  devinfo: one int.
+
             const std::size_t ab = static_cast<std::size_t>(lda) * static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t tb = static_cast<std::size_t>(m < n ? m : n) * sizeof(T);
             heterogeneous::device_read_write(A, ab);
@@ -2528,12 +2114,10 @@ public:
             heterogeneous::device_write(work, 0);
             heterogeneous::device_write(devinfo, sizeof(int));
             {
-                ct_prof_scope _ctp(ct_prof_fmt("geqrf        m=%lld n=%lld", (long long)m, (long long)n));
                 CALL_AND_HANDLE(cusolver::geqrf(hCusolver(), m, n, A, lda, tau, work, lwork, devinfo), "cuda backend geqrf call failed.");
             }
         }
 
-        // A size query: reads no data on either side, no residency resolution.
         template <typename T>
         static inline void geqrf_buffersize(const int_type m, const int_type n, T *A, const int_type lda, int &lwork)
         {
@@ -2553,7 +2137,6 @@ public:
             heterogeneous::device_write(work, 0);
             heterogeneous::device_write(devinfo, sizeof(int));
             {
-                ct_prof_scope _ctp(ct_prof_fmt("orgqr        m=%lld n=%lld", (long long)m, (long long)n));
                 CALL_AND_HANDLE(cusolver::orgqr(hCusolver(), m, n, k, A, lda, tau, work, lwork, devinfo), "cuda backend orgqr call failed.");
             }
         }
@@ -2565,7 +2148,6 @@ public:
             CALL_AND_HANDLE(cusolver::orgqr_buffersize(hCusolver(), m, n, k, A, lda, tau, &lwork), "cuda backend orgqr_buffersize call failed.");
         }
 
-        // C (m x n) <- Q C with Q the m x m product of the k reflectors held in A (lda x k)
         template <typename T>
         static inline void ormqr_left(const int_type m, const int_type n, const int_type k, const T *A, const int_type lda, const T *tau, T *C, const int_type ldc, T *work, const int_type lwork, int *devinfo)
         {
@@ -2579,7 +2161,6 @@ public:
             heterogeneous::device_write(work, 0);
             heterogeneous::device_write(devinfo, sizeof(int));
             {
-                ct_prof_scope _ctp(ct_prof_fmt("ormqr        m=%lld n=%lld k=%lld", (long long)m, (long long)n, (long long)k));
                 CALL_AND_HANDLE(cusolver::ormqr(hCusolver(), CUBLAS_SIDE_LEFT, CUBLAS_OP_N, m, n, k, A, lda, tau, C, ldc, work, lwork, devinfo), "cuda backend ormqr call failed.");
             }
         }
@@ -2591,16 +2172,12 @@ public:
             CALL_AND_HANDLE(cusolver::ormqr_buffersize(hCusolver(), CUBLAS_SIDE_LEFT, CUBLAS_OP_N, m, n, k, A, lda, tau, C, ldc, &lwork), "cuda backend ormqr_buffersize call failed.");
         }
 
-        // zero the strictly lower triangle of the leading n x n block of a column major
-        // matrix of leading dimension ldr (device resident)
+        // zero the strictly lower triangle of the leading n x n block of a column major matrix
         template <typename T>
         static inline void zero_strict_lower_col_major(const size_type n, T *R, const size_type ldr)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend zero_strict_lower_col_major call failed.  The cuda environment has not yet been initialised.");
-            if (n < 2)
-            {
-                return;
-            }
+            if (n < 2){return;}
             heterogeneous::device_read_write(R, static_cast<std::size_t>(ldr) * static_cast<std::size_t>(n) * sizeof(T));
             const size_type total = n * n;
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
@@ -2626,10 +2203,7 @@ public:
                 extentB[i] = dimsB[i];
                 strideB[i] = _strideB[i];
             }
-            // in: read, strideA[0]*dimsA[0] elements (the tensor's own span).
-            // out: written, the same number of elements, permuted - the
-            // permutation covers every element of the result, so it is a full
-            // write of its window.
+
             {
                 const std::size_t nel = (dimsA.size() == 0 ? 0 : static_cast<std::size_t>(_strideA[0]) * static_cast<std::size_t>(dimsA[0]));
                 const std::size_t nb = nel * sizeof(T);
@@ -2647,268 +2221,31 @@ public:
                 heterogeneous::device_read(in, nb);
                 heterogeneous::device_write(out, nb);
             }
-            ct_prof_scope _ctp(ct_prof_fmt("tens_transp  nel=%lld rank=%lld", (long long)(dimsA.size() == 0 ? 0 : (long long)_strideA[0] * (long long)dimsA[0]), (long long)dimsA.size()));
             CALL_AND_HANDLE(cutensor::transpose<T>(hCutensor(), hCuda(), in, extentA, strideA, out, extentB, strideB, inds), "Failed to compute tensor transpose.")
         }
 
-        ///////////////////////////////////////////////////////////////////////////////////
-        //  tensordot (unit D3): one cutensorContract over the ORIGINAL terms.        //
-        ///////////////////////////////////////////////////////////////////////////////////
-        //  The blas backend evaluates a tensordot as "permute whichever terms cannot
-        //  be used as they lie, then a single GEMM".  cuTENSOR needs neither half of
-        //  that: the mode labels themselves say which index of A pairs with which index
-        //  of B and in what order the result's indices come out, so the contraction runs
-        //  straight off the terms' own buffers with no materialised permutation and
-        //  no permutation buffer to allocate.  Conjugation is likewise an term
-        //  attribute (CUTENSOR_OP_CONJ) rather than an extra pass, so the conjugation
-        //  workspace the GEMM route needs does not exist here either.
-        //
-        //  alpha and beta are cuTENSOR's own, so an accumulation (res += / res -=) and a
-        //  scalar prefactor are folded into the same single call rather than costing a
-        //  temporary and a second pass.
-        //
-        //  Everything below is a pure function of the shapes: the plan (and every
-        //  descriptor it owns) comes from the cuda_environment's cache, so a contraction
-        //  that is repeated - which, in a sweep, every contraction is - builds nothing.
-        ///////////////////////////////////////////////////////////////////////////////////
     private:
-        // The elementwise operator id an term enters the contraction under.  A
-        // conjugation of a REAL term is a no-op that cuTENSOR need not be told about,
-        // and telling it would only split the plan cache in two.
+        // The elementwise operator id an term enters the contraction under. 
         template <typename T>
-        static inline int tensordot_unary(bool conj)
-        {
-            return (conj && is_cuda_complex<T>::value) ? 1 : 0;
-        }
+        static inline int tensordot_unary(bool conj){return (conj && is_cuda_complex<T>::value) ? 1 : 0;}
 
         static inline std::size_t tensordot_nelements(const std::vector<int64_t> &ext)
         {
             std::size_t n = 1;
-            for (const auto &e : ext)
-            {
-                n *= static_cast<std::size_t>(e);
-            }
+            for (const auto &e : ext){n *= static_cast<std::size_t>(e);}
             return n;
         }
 
-    private:
-        ///////////////////////////////////////////////////////////////////////////////////
-        //  PROBE: per-descriptor timing of every cutensorContract this process issues.   //
-        //                                                                               //
-        //  PYTTN_CT_PROFILE=1 brackets each contraction with a stream synchronisation    //
-        //  and accumulates the elapsed time against the shape triple, then prints the    //
-        //  table at exit.  The synchronisation serialises the sweep, so wall clock       //
-        //  numbers taken under it are not comparable with an unprofiled run - the point  //
-        //  is the ATTRIBUTION, not the total.                                            //
-        ///////////////////////////////////////////////////////////////////////////////////
-        struct ct_prof_row
-        {
-            std::size_t count = 0;
-            double ns = 0.0;
-            double worst = 0.0;
-        };
-
-        // deliberately leaked: an atexit handler registered BEFORE these were first
-        // touched would otherwise run after their destructors and read freed keys
-        static std::map<std::string, ct_prof_row> &ct_prof_table()
-        {
-            static std::map<std::string, ct_prof_row> *t = new std::map<std::string, ct_prof_row>();
-            return *t;
-        }
-
-        static std::mutex &ct_prof_mutex()
-        {
-            static std::mutex *m = new std::mutex();
-            return *m;
-        }
-
-        static void ct_prof_dump()
-        {
-            std::lock_guard<std::mutex> lock(ct_prof_mutex());
-            std::vector<std::pair<std::string, ct_prof_row>> rows(ct_prof_table().begin(), ct_prof_table().end());
-            std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.second.ns > b.second.ns; });
-            double total = 0.0;
-            std::size_t ncalls = 0;
-            for (const auto &r : rows)
-            {
-                total += r.second.ns;
-                ncalls += r.second.count;
-            }
-            std::fprintf(stderr, "CTPROF total %.6f s over %zu contractions in %zu shapes\n", total * 1e-9, ncalls, rows.size());
-            for (const auto &r : rows)
-            {
-                std::fprintf(stderr, "CTPROF %10.6f s  %8zu calls  %10.4f ms/call  %10.4f ms max  %5.1f%%  %s\n",
-                             r.second.ns * 1e-9, r.second.count, r.second.ns * 1e-6 / static_cast<double>(r.second.count),
-                             r.second.worst * 1e-6, (total > 0 ? 100.0 * r.second.ns / total : 0.0), r.first.c_str());
-            }
-            std::fflush(stderr);
-        }
-
-        // PROBE kill switch: PYTTN_NO_DOT_DISPATCH=1 restores the pre-fix behaviour
-        // (the 1 x 1 gemm), so the same binary measures both sides of the change.
-        static bool gemm_inner_product_disabled()
-        {
-            static const bool off = []() {
-                const char *e = std::getenv("PYTTN_NO_DOT_DISPATCH");
-                return (e != nullptr && e[0] != '\0' && e[0] != '0');
-            }();
-            return off;
-        }
-
-        // PROBE kill switch for the degenerate-extent strided batch folds (unit G-dot2).
-        // PYTTN_NO_BATCH_FOLD=1 restores the batched call while LEAVING the G-dot 1 x 1
-        // gemv dispatch in place, which is what isolates this unit's effect from that
-        // one's; PYTTN_NO_DOT_DISPATCH=1 turns off both, as it did before.
-        static bool batch_fold_disabled()
-        {
-            static const bool off = []() {
-                const char *e = std::getenv("PYTTN_NO_BATCH_FOLD");
-                return (e != nullptr && e[0] != '\0' && e[0] != '0');
-            }();
-            return off || gemm_inner_product_disabled();
-        }
-
-        static bool ct_prof_enabled()
-        {
-            static const bool on = []() {
-                const char *e = std::getenv("PYTTN_CT_PROFILE");
-                const bool v = (e != nullptr && e[0] != '\0' && e[0] != '0');
-                if (v)
-                {
-                    std::atexit(&backend_algebra<cuda_backend>::ct_prof_dump);
-                }
-                return v;
-            }();
-            return on;
-        }
-
     public:
-        // PROBE: a scope that attributes the device time between its construction and
-        // its destruction to `key`.  It synchronises at both ends, so it serialises the
-        // stream - attribution, not throughput.
-        struct ct_prof_scope
-        {
-            std::string key;
-            std::chrono::steady_clock::time_point t0;
-            bool on;
-            explicit ct_prof_scope(std::string k) : key(std::move(k)), on(ct_prof_enabled())
-            {
-                if (on)
-                {
-                    cudaStreamSynchronize(hCuda());
-                    t0 = std::chrono::steady_clock::now();
-                }
-            }
-            ~ct_prof_scope()
-            {
-                if (on)
-                {
-                    cudaStreamSynchronize(hCuda());
-                    ct_prof_record(key, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count());
-                }
-            }
-        };
 
-        static std::string ct_prof_fmt(const char *fmt, ...)
-        {
-            // the key is only ever read when profiling is on, and this is called on
-            // every device entry point, so building it is short circuited when it is off
-            if (!ct_prof_enabled())
-            {
-                return std::string();
-            }
-            char buf[256];
-            va_list ap;
-            va_start(ap, fmt);
-            vsnprintf(buf, sizeof(buf), fmt, ap);
-            va_end(ap);
-            return std::string(buf);
-        }
-
-    private:
-        static void ct_prof_append(std::string &s, const std::vector<int64_t> &v)
-        {
-            s += '[';
-            for (std::size_t i = 0; i < v.size(); ++i)
-            {
-                if (i != 0)
-                {
-                    s += ',';
-                }
-                s += std::to_string(v[i]);
-            }
-            s += ']';
-        }
-
-        static void ct_prof_append(std::string &s, const std::vector<int32_t> &v)
-        {
-            s += '[';
-            for (std::size_t i = 0; i < v.size(); ++i)
-            {
-                if (i != 0)
-                {
-                    s += ',';
-                }
-                s += std::to_string(v[i]);
-            }
-            s += ']';
-        }
-
-        static std::string ct_prof_key(const std::vector<int64_t> &extA, const std::vector<int32_t> &modeA, bool conjA,
-                                       const std::vector<int64_t> &extB, const std::vector<int32_t> &modeB, bool conjB,
-                                       const std::vector<int64_t> &extC, const std::vector<int32_t> &modeC,
-                                       std::size_t ws, unsigned alignA, unsigned alignB, unsigned alignC)
-        {
-            std::string s = "A";
-            ct_prof_append(s, extA);
-            ct_prof_append(s, modeA);
-            s += conjA ? "C" : "-";
-            s += " B";
-            ct_prof_append(s, extB);
-            ct_prof_append(s, modeB);
-            s += conjB ? "C" : "-";
-            s += " C";
-            ct_prof_append(s, extC);
-            ct_prof_append(s, modeC);
-            s += " ws=" + std::to_string(ws);
-            s += " al=" + std::to_string(alignA) + "/" + std::to_string(alignB) + "/" + std::to_string(alignC);
-            return s;
-        }
-
-        static void ct_prof_record(const std::string &key, double ns)
-        {
-            std::lock_guard<std::mutex> lock(ct_prof_mutex());
-            auto &row = ct_prof_table()[key];
-            ++row.count;
-            row.ns += ns;
-            if (ns > row.worst)
-            {
-                row.worst = ns;
-            }
-        }
-
-    public:
-        /**
-         * @brief The workspace, in bytes, that the cached plan for this contraction needs.
-         *
-         * Answered without touching any data, so a call site can size and bind a
-         * workspace before the contraction is ever evaluated.  C may be null - it is only
-         * consulted for its alignment, and a null pointer reports the 256 byte alignment
-         * of a base allocation, which is what a destination that is a whole tensor has.
-         *
-         * @return The plan's required workspace in bytes, or 0 if the cuda environment is
-         *     not initialised (in which case there is nothing to size for yet).
-         */
+        //tensor dot workspace in bytes that the plan for this contraction needs
         template <typename T>
         static inline std::size_t tensordot_workspace(
             const T *A, const std::vector<int64_t> &extA, const std::vector<int64_t> &strA, const std::vector<int32_t> &modeA, bool conjA,
             const T *B, const std::vector<int64_t> &extB, const std::vector<int64_t> &strB, const std::vector<int32_t> &modeB, bool conjB,
             const T *C, const std::vector<int64_t> &extC, const std::vector<int64_t> &strC, const std::vector<int32_t> &modeC)
         {
-            if (!cuda_backend::environment().is_initialised())
-            {
-                return 0;
-            }
+            if (!cuda_backend::environment().is_initialised()){return 0;}
             using ctt = cutensor::cutensor_type<T>;
             std::size_t ws = 0;
             CALL_AND_HANDLE(cuda_backend::environment().acquire_plan(
@@ -2920,21 +2257,7 @@ public:
             return ws;
         }
 
-        /**
-         * @brief D = alpha op(A) op(B) + beta C, in one cutensorContract.
-         *
-         * C and D are the same buffer, as they are for every accumulation this library
-         * performs; beta == 0 overwrites it (and, as with a gemm, does not read it).
-         *
-         * @param bound_ws A workspace the caller has already bound, or null.  It is used
-         *     when it is at least as large as the plan asks for; otherwise an owning
-         *     device scratch buffer is allocated through the ordinary device allocator -
-         *     never a raw cudaMalloc, so the allocation is registered with the residency
-         *     registry like every other device buffer - and released before returning.
-         * @return true when the contraction ran on the device.  false means the terms
-         *     are currently host resident and the caller must run its own host route; no
-         *     device work has been issued and nothing has been transferred.
-         */
+        // D = alpha op(A) op(B) + beta C, in one cutensorContract.
         template <typename T>
         static inline bool tensordot_contract(
             const T *A, const std::vector<int64_t> &extA, const std::vector<int64_t> &strA, const std::vector<int32_t> &modeA, bool conjA,
@@ -2944,33 +2267,21 @@ public:
             void *bound_ws, std::size_t bound_ws_bytes)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend tensordot call failed.  The cuda environment has not yet been initialised.");
+           
+            if constexpr (heterogeneous::is_host_value<T>::value)
+            {
+                // A host resident contraction has no cuTENSOR so return to the caller telling it nothing was ran
+                if (heterogeneous::choose(C, A, B) == heterogeneous::side::host){return false;}
+            }
 
-            // A, B: read in full.  C: read as well as written whenever beta is non zero,
-            // a pure write of the whole result otherwise.
             const std::size_t nba = tensordot_nelements(extA) * sizeof(T);
             const std::size_t nbb = tensordot_nelements(extB) * sizeof(T);
             const std::size_t nbc = tensordot_nelements(extC) * sizeof(T);
 
-            if constexpr (heterogeneous::is_host_value<T>::value)
-            {
-                // A host resident contraction has no cuTENSOR route: hand it back to the
-                // caller, which still has its transpose + host GEMM path.  Nothing has
-                // been read, written or transferred at this point.
-                if (heterogeneous::choose(C, A, B) == heterogeneous::side::host)
-                {
-                    return false;
-                }
-            }
             heterogeneous::device_read(A, nba);
             heterogeneous::device_read(B, nbb);
-            if (beta == T(0.0))
-            {
-                heterogeneous::device_write(C, nbc);
-            }
-            else
-            {
-                heterogeneous::device_read_write(C, nbc);
-            }
+            if (beta == T(0.0)){heterogeneous::device_write(C, nbc);}
+            else{heterogeneous::device_read_write(C, nbc);}
 
             using ctt = cutensor::cutensor_type<T>;
             std::size_t ws = 0;
@@ -2982,19 +2293,13 @@ public:
                                 &ws, tensordot_unary<T>(conjA), tensordot_unary<T>(conjB)),
                             "Failed to acquire the cached contraction plan.");
 
-            // the ordinary device allocator, so the scratch is served from the
-            // environment's memory pool and registered with the residency registry like
-            // every other device buffer (a raw cudaMalloc would be neither)
             using workspace_allocator = memory::allocator<T, cuda_backend>;
 
             void *wsptr = nullptr;
             T *owned = nullptr;
             if (ws != 0)
             {
-                if (bound_ws != nullptr && bound_ws_bytes >= ws)
-                {
-                    wsptr = bound_ws;
-                }
+                if (bound_ws != nullptr && bound_ws_bytes >= ws){wsptr = bound_ws;}
                 else
                 {
                     const std::size_t nel = (ws + sizeof(T) - 1) / sizeof(T);
@@ -3003,13 +2308,6 @@ public:
                 }
             }
 
-            const bool profile = ct_prof_enabled();
-            std::chrono::steady_clock::time_point t0;
-            if (profile)
-            {
-                cudaStreamSynchronize(hCuda());
-                t0 = std::chrono::steady_clock::now();
-            }
             try
             {
                 CALL_AND_HANDLE(cutensor_safe_call(cutensorContract(hCutensor(), reinterpret_cast<cutensorPlan_t>(cached),
@@ -3026,14 +2324,6 @@ public:
                 }
                 throw;
             }
-            if (profile)
-            {
-                cudaStreamSynchronize(hCuda());
-                const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
-                ct_prof_record(ct_prof_key(extA, modeA, conjA, extB, modeB, conjB, extC, modeC, ws,
-                                           cutensor::pointer_alignment(A), cutensor::pointer_alignment(B), cutensor::pointer_alignment(C)),
-                               ns);
-            }
             if (owned != nullptr)
             {
                 CALL_AND_HANDLE(workspace_allocator::deallocate(owned), "Failed to release the cutensor contraction workspace.");
@@ -3046,10 +2336,6 @@ public:
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend is_equal call failed.  The cuda environment has not yet been initialised.");
 
-            // red: read, N elements; the product of them is returned as a host
-            // scalar, so there is no output allocation and red decides the
-            // side.  d_result / d_temp below are cub's own cudaMalloc scratch,
-            // untracked by the registry and reached only on the device path.
             const std::size_t nb = N * sizeof(T);
             if constexpr (heterogeneous::is_host_value<T>::value)
             {
@@ -3058,10 +2344,7 @@ public:
                     const auto *hred = heterogeneous::host_read(red, nb);
                     using host_value = remove_cvref_t<heterogeneous::host_type<T>>;
                     host_value acc(1.0);
-                    for (size_t i = 0; i < N; ++i)
-                    {
-                        acc *= hred[i];
-                    }
+                    for (size_t i = 0; i < N; ++i){acc *= hred[i];}
                     return heterogeneous::dval(acc);
                 }
             }

@@ -39,11 +39,6 @@ namespace ttns
         inline void report(std::size_t wsize, std::size_t capacity, const char *site)
         {
             if (wsize <= capacity){return;}
-            static const bool fatal = []() -> bool
-            {
-                const char *v = std::getenv("PYTTN_WORKSPACE_RESERVE_FATAL");
-                return (v != nullptr && v[0] == '1');
-            }();
             static std::mutex m;
             static std::set<std::string> seen;
             const std::string msg = std::string("workspace reserve outrun at ") + site + ": the mean field tensordot wants " + std::to_string(wsize) + " elements, the bound slot reserves " + std::to_string(capacity) + ".  The buffer will be reallocated mid sweep.";
@@ -51,7 +46,6 @@ namespace ttns
                 std::lock_guard<std::mutex> lock(m);
                 if (seen.insert(std::string(site)).second){logging::warn(msg);}
             }
-            if (fatal){throw std::runtime_error(msg);}
         }
     } // namespace mean_field_workspace
 
@@ -75,20 +69,6 @@ namespace ttns
         ASSERT(X.size() == Y.size(), "Failed to accumulate coeff*X into Y via axpy.  X and Y have different sizes.");
         CALL_AND_HANDLE(linalg::backend_algebra<backend_type>::axpy(Y.size(), device_value_type(coeff), X.buffer(), 1, Y.buffer(), 1),
                         "Failed to accumulate coeff*X into Y via axpy.");
-    }
-
-    //term batch size used for benchmarking
-    inline std::size_t default_term_batch_size()
-    {
-        const char *v = std::getenv("PYTTN_TERM_BATCH_SIZE");
-        if (v == nullptr){return 1;}
-        try
-        {
-            long val = std::stol(v);
-            if (val < 1){return 1;}
-            return static_cast<std::size_t>(val);
-        }
-        catch (...){return 1;}
     }
 
     namespace helper

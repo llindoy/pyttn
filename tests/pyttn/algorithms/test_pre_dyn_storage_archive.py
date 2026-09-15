@@ -69,7 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend_utils import requires_cuda  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from heterogeneous_golden import _boson_chain, _holstein_ring, _seeded_ttn  # noqa: E402
+from reference_models import _boson_chain, _holstein_ring, _seeded_ttn  # noqa: E402
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 META_PATH = DATA_DIR / "pre_dyn_storage_meta.json"

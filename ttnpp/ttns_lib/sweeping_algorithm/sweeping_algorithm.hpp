@@ -36,9 +36,6 @@
 /* Information about sweeping algorithms */
 #include "sweeping_forward_decl.hpp"
 
-/* The key updating algorithms */
-#include "update/energy_debug_update.hpp"
-
 namespace ttns
 {
 
@@ -356,6 +353,16 @@ namespace ttns
         // The (maxcapacity, buffer_maxcapacity) the buffers are sized against
         std::array<size_type, 2> synced_capacity() const{return std::array<size_type, 2>{{m_synced_maxcapacity, m_synced_buffer_maxcapacity}};}
         bool sizing_full() const { return m_env.sizing_full(); }
+
+        // Per worker chunk cap of the environment's batched Kronecker product
+        // over a set of terms sharing a contraction pattern.  1 (the default)
+        // is the untouched per-term path used throughout today; values > 1
+        // route dense/sparse site, spf, mf and two-site-variance evaluation
+        // through the batched primitives instead.  See environment_type::
+        // set_term_batch_size for when a post-construction change takes
+        // effect (immediately, not deferred to the next prepare_environment).
+        size_type term_batch_size() const { return m_env.term_batch_size(); }
+        void set_term_batch_size(size_type batch) { m_env.set_term_batch_size(batch); }
 
     protected:
         //record the capacity every buffer was sized with - used by grow to fit
@@ -1147,9 +1154,6 @@ namespace ttns
 #endif
 
     }; // class sweeping_algorithm
-
-    template <typename T, typename backend>
-    using one_site_debug = sweeping_algorithm<T, backend, ttn, energy_debug_engine, sop_environment, single_site>;
 
 } // namespace ttns
 

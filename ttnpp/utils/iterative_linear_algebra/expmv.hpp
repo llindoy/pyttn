@@ -76,9 +76,7 @@ namespace utils
         linalg::diagonal_matrix<value_type, linalg::blas_backend> m_vals;
         linalg::diagonal_matrix<value_type, linalg::blas_backend> m_expmat;
 
-        // only used when method==pade - a dense copy of the (already
-        // operator-shifted) small Hessenberg matrix, and the eigenvector-
-        // free scaling-and-squaring exponential utility itself.
+        //pade arguments
         linalg::matrix<value_type, linalg::blas_backend> m_Hdense;
         linalg::pade_matrix_exponential<value_type, linalg::blas_backend> m_pade;
 
@@ -417,8 +415,7 @@ namespace utils
             {
                 if constexpr (method == propagator_method::pade)
                 {
-                    // evaluate u = exp(dt*coeff*H)*e1 without ever forming
-                    // an eigendecomposition of H - using pade
+                    // evaluate u = exp(dt*coeff*H)*e1 using pade
                     auto H = m_arnoldi.H();
                     CALL_AND_HANDLE(m_Hdense.resize(m_cur_order, m_cur_order), "Failed to resize dense Hessenberg buffer.");
                     CALL_AND_HANDLE(m_Hdense = trans(H), "Failed to copy Hessenberg matrix to dense buffer.");

@@ -65,7 +65,6 @@ namespace utils
             }
         }
         return -1;
-        std::cerr << "max_iter exceeded: failed to converge roots." << std::endl;
     }
 }
 

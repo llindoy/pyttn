@@ -192,7 +192,14 @@ namespace ttns
             std::vector<operator_data<T>> m_spf;
             std::vector<operator_data<T>> m_mf;
             std::vector<literal::coeff<T>> m_coeff;
-            
+
+            std::vector<size_t> m_mfr_cache;
+            bool m_mfr_cached = false;
+
+            bool m_compact_mf = false;
+            size_t m_compact_mf_count = 0;
+            std::vector<bool> m_compact_mf_identity;
+
         public:
             node_op_info() {}
             node_op_info(const std::vector<operator_data<T>> &spf, const std::vector<operator_data<T>> &mf) : m_spf(spf), m_mf(mf) {}
@@ -231,6 +238,36 @@ namespace ttns
                 }
                 m_mf.clear();
                 m_mf.shrink_to_fit();
+                clear_mf_r_cache();
+                clear_compact_mf();
+            }
+
+            size_t nmf() const { return m_compact_mf ? m_compact_mf_count : m_mf.size(); }
+
+            bool mf_is_identity(size_t i) const
+            {
+                if (m_compact_mf)
+                {
+                    ASSERT(i < m_compact_mf_count, "Failed to access mean-field identity flag.  Index out of bounds.");
+                    return m_compact_mf_identity[i];
+                }
+                ASSERT(i < m_mf.size(), "Failed to access mean-field identity flag.  Index out of bounds.");
+                return m_mf[i].is_identity();
+            }
+
+            void set_compact_mf(std::vector<bool> &&identity)
+            {
+                m_compact_mf = true;
+                m_compact_mf_count = identity.size();
+                m_compact_mf_identity = std::move(identity);
+            }
+
+            void clear_compact_mf()
+            {
+                m_compact_mf = false;
+                m_compact_mf_count = 0;
+                m_compact_mf_identity.clear();
+                m_compact_mf_identity.shrink_to_fit();
             }
 
 #ifdef CEREAL_LIBRARY_FOUND
@@ -268,25 +305,53 @@ namespace ttns
 
             static inline void setup_r_indexing(const std::vector<size_t> &rs, std::vector<operator_data<T>> &op)
             {
-                for (auto &o : op)
+                size_t nterms = rs.size();
+                std::vector<size_t> offsets(op.size() + 1, 0);
+                for (size_t r = 0; r < nterms; ++r)
                 {
-                    o.m_inds.reserve(rs.size());
+                    ASSERT(rs[r] < op.size(), "Failed to setup r indexing.  Operator index out of bounds.");
+                    ++offsets[rs[r] + 1];
                 }
-                for (size_t r = 0; r < rs.size(); ++r)
+                for (size_t i = 0; i < op.size(); ++i){offsets[i + 1] += offsets[i];}
+                std::vector<size_t> sorted(nterms);
+                std::vector<size_t> fill(offsets.begin(), offsets.end() - 1);
+                for (size_t r = 0; r < nterms; ++r){sorted[fill[rs[r]]++] = r;}
+                for (size_t i = 0; i < op.size(); ++i)
                 {
-                    op[rs[r]].m_inds.insert(r);
+                    op[i].m_inds.assign(sorted.begin() + offsets[i], sorted.begin() + offsets[i + 1], nterms);
                 }
             }
 
         public:
             void generate_mfr(std::vector<size_t> &rs, size_t nterms) const
             {
+                if (m_mfr_cached)
+                {
+                    ASSERT(m_mfr_cache.size() == nterms, "Failed to generate mf r array.  Cached array has the wrong size.");
+                    rs = m_mfr_cache;
+                    return;
+                }
                 CALL_AND_RETHROW(generate_r_array(m_mf, nterms, rs));
             }
 
             void setup_mf_r_indexing(const std::vector<size_t> &rs)
             {
+                clear_mf_r_cache();
                 setup_r_indexing(rs, m_mf);
+            }
+
+            // keep the dense term -> mean-field index map instead of building the per-operator index sets
+            void set_mf_r_cache(std::vector<size_t> &&rs)
+            {
+                m_mfr_cache = std::move(rs);
+                m_mfr_cached = true;
+            }
+
+            void clear_mf_r_cache()
+            {
+                m_mfr_cached = false;
+                m_mfr_cache.clear();
+                m_mfr_cache.shrink_to_fit();
             }
 
             void generate_spfr(std::vector<size_t> &rs, size_t nterms) const

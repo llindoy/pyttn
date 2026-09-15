@@ -517,7 +517,6 @@ namespace utils
                     auto H = m_arnoldi.H();
                     m_eigensolver(H, m_vals, m_rvecs, m_lvecs, true);
                     err_res = local_error_estimate(std::abs(dt), coeff / scale_factor);
-                    // std::cerr << iend << " " << dt << " " << err_res << std::endl;
                     if (ended_early)
                     {
                         m_cur_order = m_arnoldi.current_krylov_dim();

@@ -16,6 +16,10 @@
 #define PYTTN_TTNS_LIB_SOP_AUTOSOP_HPP_
 
 #include <utility>
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <unordered_map>
 #include <utils/product_iterator.hpp>
 #include <utils/bipartite_graph.hpp>
 
@@ -38,6 +42,65 @@ namespace ttns
         using site_ops_type = typename compressedSOP<T>::site_ops_type;
 
     protected:
+        class tuple_indexer
+        {
+        public:
+            tuple_indexer(const std::vector<size_t> &bounds, size_t expected_size) : m_bounds(bounds), m_packable(true)
+            {
+                uint64_t prod = 1;
+                for (size_t b : m_bounds)
+                {
+                    uint64_t bb = (b == 0 ? 1 : static_cast<uint64_t>(b));
+                    if (prod > std::numeric_limits<uint64_t>::max() / bb)
+                    {
+                        m_packable = false;
+                        break;
+                    }
+                    prod *= bb;
+                }
+                if (m_packable)
+                {
+                    m_packed.reserve(expected_size);
+                }
+            }
+
+            size_t insert(const std::vector<size_t> &key, bool &inserted)
+            {
+                if (m_packable)
+                {
+                    uint64_t k = 0;
+                    for (size_t i = 0; i < key.size(); ++i)
+                    {
+                        k = k * static_cast<uint64_t>(m_bounds[i] == 0 ? 1 : m_bounds[i]) + static_cast<uint64_t>(key[i]);
+                    }
+                    size_t next = m_packed.size();
+                    auto res = m_packed.emplace(k, next);
+                    inserted = res.second;
+                    return res.first->second;
+                }
+                else
+                {
+                    size_t next = m_ordered.size();
+                    auto res = m_ordered.emplace(key, next);
+                    inserted = res.second;
+                    return res.first->second;
+                }
+            }
+
+        protected:
+            std::vector<size_t> m_bounds;
+            bool m_packable;
+            std::unordered_map<uint64_t, size_t> m_packed;
+            std::map<std::vector<size_t>, size_t> m_ordered;
+        };
+
+        static inline void assign_sorted_unique(std::vector<size_t> &list, utils::term_indexing_array<size_t> &out, size_t nterms)
+        {
+            std::sort(list.begin(), list.end());
+            list.erase(std::unique(list.begin(), list.end()), list.end());
+            out.assign(list.begin(), list.end(), nterms);
+        }
+
         template <typename node_type>
         static inline void update_spf_leaf(const compressedSOP<T> &csop, node_type &n)
         {
@@ -173,9 +236,13 @@ namespace ttns
                 n[i]().generate_spfr(cspfr[i], nterms);
             }
 
-            std::map<std::vector<size_t>, size_t> ops;
+            std::vector<size_t> bounds(n.size());
+            for (size_t i = 0; i < n.size(); ++i)
+            {
+                bounds[i] = n[i]().spf().size();
+            }
+            tuple_indexer ops(bounds, nterms);
             std::vector<size_t> currop(n.size());
-            size_t ops_bound = 0;
 
             for (size_t r = 0; r < nterms; ++r)
             {
@@ -188,18 +255,9 @@ namespace ttns
                 }
 
                 // and see if this operator has been bound
-                auto it = ops.find(currop);
-                size_t opindex = ops_bound;
-                if (it != ops.end())
-                {
-                    opindex = it->second;
-                }
-                else
-                {
-                    ops[currop] = ops_bound;
-                    spf.push_back(auto_sop::operator_data<T>(auto_sop::opinfo({currop}, all_identity)));
-                    ++ops_bound;
-                }
+                bool inserted = false;
+                size_t opindex = ops.insert(currop, inserted);
+                if (inserted){spf.push_back(auto_sop::operator_data<T>(auto_sop::opinfo({currop}, all_identity)));}
                 spfr[r] = opindex;
             }
             n().setup_spf_r_indexing(spfr);
@@ -280,6 +338,8 @@ namespace ttns
         {
             ASSERT(n.is_root(), "node is not root.  Cannot set it to be a root.");
             n().mf().clear();
+            n().clear_mf_r_cache();
+            n().clear_compact_mf();
 
             utils::term_indexing_array<size_t> rempty;
             rempty.reserve(nterms);
@@ -290,38 +350,45 @@ namespace ttns
         }
 
         template <typename node_type>
-        static void update_mf(node_type &n, size_t nterms)
+        static void update_mf(node_type &n, size_t nterms, bool build_index_sets = true)
         {
             ASSERT(!n.is_root(), "Cannot update mf operator for root.");
             auto &mf = n().mf();
             mf.clear();
+            n().clear_mf_r_cache();
+            n().clear_compact_mf();
+            std::vector<bool> compact_identity;
 
             auto &np = n.parent();
 
-            std::map<std::vector<size_t>, size_t> ops;
             std::vector<size_t> currop(np.size());
-            size_t ops_bound = 0;
 
             std::vector<size_t> pmfr(nterms);
             std::vector<size_t> mfr(nterms);
 
             np().generate_mfr(pmfr, nterms);
             std::vector<std::vector<size_t>> cspfr(np.size());
-            for (size_t i = 0; i < np.size(); ++i)
+            std::vector<size_t> bounds(np.size());
+            bounds[0] = np().nmf();
+            for (size_t i = 0, bi = 1; i < np.size(); ++i)
             {
                 if (i != n.child_id())
                 {
                     cspfr[i].resize(nterms);
                     np[i]().generate_spfr(cspfr[i], nterms);
+                    bounds[bi++] = np[i]().spf().size();
                 }
             }
+            tuple_indexer ops(bounds, nterms);
+
+            if (!build_index_sets){compact_identity.reserve(nterms);}
 
             for (size_t r = 0; r < nterms; ++r)
             {
                 // add on the parent node term in the first index
                 currop[0] = pmfr[r];
 
-                bool all_identity = np().mf()[currop[0]].is_identity();
+                bool all_identity = np().mf_is_identity(currop[0]);
 
                 size_t sibling_index = 1;
                 // now the sibling operator indices
@@ -337,22 +404,26 @@ namespace ttns
                 }
 
                 // and see if this operator has been bound
-                auto it = ops.find(currop);
-                size_t opindex = ops_bound;
-                if (it != ops.end())
+                bool inserted = false;
+                size_t opindex = ops.insert(currop, inserted);
+                if (build_index_sets)
                 {
-                    opindex = it->second;
-                    mf[opindex].is_identity() = mf[opindex].is_identity() && all_identity;
+                    if (inserted){mf.push_back(auto_sop::operator_data<T>(auto_sop::opinfo({currop}, all_identity)));}
+                    else{mf[opindex].is_identity() = mf[opindex].is_identity() && all_identity;}
                 }
                 else
                 {
-                    ops[currop] = ops_bound;
-                    mf.push_back(auto_sop::operator_data<T>(auto_sop::opinfo({currop}, all_identity)));
-                    ++ops_bound;
+                    if (inserted){compact_identity.push_back(all_identity);}
+                    else{compact_identity[opindex] = compact_identity[opindex] && all_identity;}
                 }
                 mfr[r] = opindex;
             }
-            n().setup_mf_r_indexing(mfr);
+            if (build_index_sets){n().setup_mf_r_indexing(mfr);}
+            else
+            {
+                n().set_compact_mf(std::move(compact_identity));
+                n().set_mf_r_cache(std::move(mfr));
+            }
         }
 
         // determine the total number of terms we get in the proudct of the children nodes.
@@ -360,7 +431,7 @@ namespace ttns
         static inline size_t number_mf_products(node_type &n)
         {
             auto &np = n.parent();
-            size_t nprod = np().mf().size();
+            size_t nprod = np().nmf();
 
             for (size_t i = 0; i < np.size(); ++i)
             {
@@ -373,27 +444,26 @@ namespace ttns
         }
 
     protected:
-        // optimise this code to take into account the fact that we have a better storage of the r-index object.
         template <typename node_type>
-        static void form_bpg(const node_type &n, size_t nterms, utils::bipartite_graph<auto_sop::opinfo, size_t> &bpg, std::map<std::pair<size_t, size_t>, std::vector<size_t>> &repeated_edges, size_t spf_skip = 0)
+        static void form_bpg(const node_type &n, size_t nterms, utils::indexed_bipartite_graph<size_t> &bpg, std::map<std::pair<size_t, size_t>, std::vector<size_t>> &repeated_edges, size_t spf_skip = 0)
         {
             const auto &spf = n().spf();
-            const auto &mf = n().mf();
+            size_t nmf = n().nmf();
 
             // and now that we have reexpressed the spf node info for the node.  We go through and compute the optimal bipartition to compact the spf info
             // go ahead and compute the bipartite bipartite graph decomposition
-            bpg.resize(spf.size(), mf.size());
+            bpg.resize(spf.size(), nmf);
 
             for (size_t i = spf_skip; i < spf.size(); ++i)
             {
                 CALL_AND_HANDLE(
-                    bpg.add_U(spf[i].m_opdef),
+                    bpg.add_U(i),
                     "Failed to add spf operator to bipartite graph.");
             }
-            for (const auto &v : mf)
+            for (size_t j = 0; j < nmf; ++j)
             {
                 CALL_AND_HANDLE(
-                    bpg.add_V(v.m_opdef),
+                    bpg.add_V(j),
                     "Failed to add mf operator to bipartite graph.");
             }
 
@@ -421,7 +491,7 @@ namespace ttns
 
     protected:
         template <typename Bgraph, typename node_type>
-        static void optimise_spf_graph(const std::list<Bgraph> &sbpg, const std::map<std::pair<size_t, size_t>, std::vector<size_t>> &repeated_edges, const std::vector<literal::coeff<T>> &cr, node_type &n)
+        static void optimise_spf_graph(const std::vector<Bgraph> &sbpg, const std::map<std::pair<size_t, size_t>, std::vector<size_t>> &repeated_edges, const std::vector<literal::coeff<T>> &cr, node_type &n)
         {
             auto &spf = n().spf();
             size_t nterms = cr.size();
@@ -456,6 +526,7 @@ namespace ttns
 
                     // get the r indices included in this sum
                     utils::term_indexing_array<size_t> composite_rs(nterms);
+                    std::vector<size_t> composite_r_list;
 
                     auto_sop::opinfo oinf;
                     std::vector<literal::coeff<T>> accum_coeff;
@@ -470,7 +541,7 @@ namespace ttns
                         // didn't do this then the optimisation of the MF operators becomes considerably more challenging.
                         if (std::find(_U.begin(), _U.end(), _u) == _U.end())
                         {
-                            composite_rs.insert(_r);
+                            composite_r_list.push_back(_r);
 
                             // now we also go through and flag any additional rs that were repeated in the map and added those to
                             std::pair<size_t, size_t> m_inds({spfr[_r], mfr[_r]});
@@ -493,7 +564,7 @@ namespace ttns
                                 }
                                 for (size_t rsi = 0; rsi < it->second.size(); ++rsi)
                                 {
-                                    composite_rs.insert(it->second[rsi]);
+                                    composite_r_list.push_back(it->second[rsi]);
                                 }
                             }
                             else
@@ -509,6 +580,7 @@ namespace ttns
                     {
                         accum_coeff[0] = T(1.0);
                     }
+                    assign_sorted_unique(composite_r_list, composite_rs, nterms);
                     new_spf.push_back(auto_sop::operator_data<T>(oinf, composite_rs, accum_coeff));
 
                     utils::term_indexing_array<size_t> rtemp(nterms);
@@ -540,27 +612,25 @@ namespace ttns
                         const auto &ud = g.U_edges_data(u);
 
                         // get the r indices included in this sum
-                        utils::term_indexing_array<size_t> temp_rs(nterms);
-                        utils::term_indexing_array<size_t> connected_rs(nterms);
+                        std::vector<size_t> connected_list(ud.begin(), ud.end());
+                        std::sort(connected_list.begin(), connected_list.end());
+                        connected_list.erase(std::unique(connected_list.begin(), connected_list.end()), connected_list.end());
+                        std::vector<size_t> temp_list(connected_list);
 
-                        for (const auto &r : ud)
-                        {
-                            connected_rs.insert(r);
-                            temp_rs.insert(r);
-                        }
-
-                        for (const auto &r : connected_rs)
+                        for (const auto &r : connected_list)
                         {
                             // now we also go through and flag any additional rs that were repeated in the map and added those to
                             std::pair<size_t, size_t> m_inds({spfr[r], mfr[r]});
                             if (auto it = repeated_edges.find(m_inds); it != repeated_edges.end())
                             {
-                                for (size_t rsi = 0; rsi < it->second.size(); ++rsi)
-                                {
-                                    temp_rs.insert(it->second[rsi]);
-                                }
+                                temp_list.insert(temp_list.end(), it->second.begin(), it->second.end());
                             }
                         }
+
+                        utils::term_indexing_array<size_t> temp_rs(nterms);
+                        utils::term_indexing_array<size_t> connected_rs(nterms);
+                        assign_sorted_unique(temp_list, temp_rs, nterms);
+                        connected_rs.assign(connected_list.begin(), connected_list.end(), nterms);
 
                         // get the r indices that are present and have not been bound
                         utils::term_indexing_array<size_t>::set_intersection(r_remaining, temp_rs, connected_rs);
@@ -571,7 +641,7 @@ namespace ttns
 
                         std::vector<literal::coeff<T>> accum_coeff(1);
                         accum_coeff[0] = T(1.0);
-                        new_spf.push_back(auto_sop::operator_data<T>(g.U(u), connected_rs, accum_coeff));
+                        new_spf.push_back(auto_sop::operator_data<T>(spf[g.U(u)].m_opdef, connected_rs, accum_coeff));
 
                         // now get the complement of the connected_rs
                         utils::term_indexing_array<size_t>::complement(connected_rs, temp_rs);
@@ -617,7 +687,7 @@ namespace ttns
                     // if this isn't the root node then we need to actually work out the mf indexing objects.
                     else
                     {
-                        update_mf(n, nterms);
+                        update_mf(n, nterms, false);
                     }
                 }
                 // if it is our final time accessing this node throughout this tour, we go ahead and compute any composite operators that can
@@ -636,14 +706,14 @@ namespace ttns
 
                     // The first step is to construct a bipartite graph from the spf and mf node info
                     START_TIMER;
-                    utils::bipartite_graph<auto_sop::opinfo, size_t> bpg;
+                    utils::indexed_bipartite_graph<size_t> bpg;
                     std::map<std::pair<size_t, size_t>, std::vector<size_t>> repeated_edges;
                     form_bpg(n, nterms, bpg, repeated_edges, 0);
                     STOP_TIMER("Form BPG");
 
                     // and iterate through each graph separating out each connected subgraph
                     START_TIMER;
-                    std::list<decltype(bpg)> sbpg;
+                    std::vector<decltype(bpg)> sbpg;
                     decltype(bpg)::generate_connected_subgraphs(bpg, sbpg);
                     STOP_TIMER("Form connected Subgraphs");
 
@@ -655,13 +725,22 @@ namespace ttns
                     START_TIMER;
                     optimise_spf_graph(sbpg, repeated_edges, cr, n);
                     STOP_TIMER("Optimised SPF representation");
+
+                    //if we aren't at the root clear the unoptimised mf info now.
+                    if (!n.is_root())
+                    {
+                        n().mf().clear();
+                        n().mf().shrink_to_fit();
+                        n().clear_mf_r_cache();
+                        n().clear_compact_mf();
+                    }
                 }
             }
         }
 
     protected:
         template <typename Bgraph, typename node_type>
-        static void optimise_mf_graph(const std::list<Bgraph> &sbpg, const std::map<std::pair<size_t, size_t>, std::vector<size_t>> &repeated_edges, const std::vector<literal::coeff<T>> &cr, size_t ncomposite_spf, node_type &n, bool reorder_mf = false)
+        static void optimise_mf_graph(const std::vector<Bgraph> &sbpg, const std::map<std::pair<size_t, size_t>, std::vector<size_t>> &repeated_edges, const std::vector<literal::coeff<T>> &cr, size_t ncomposite_spf, node_type &n, bool reorder_mf = false)
         {
             auto &spf = n().spf();
             auto &mf = n().mf();
@@ -742,6 +821,7 @@ namespace ttns
 
                         // get the r indices included in this sum
                         utils::term_indexing_array<size_t> composite_rs(nterms);
+                        std::vector<size_t> composite_r_list;
                         for (auto z : common::zip(ve, vd))
                         {
                             const auto &_v = std::get<0>(z);
@@ -750,7 +830,7 @@ namespace ttns
                             // once again we will skip the terms that are in both minimum vertex covers
                             if (std::find(_V.begin(), _V.end(), _v) == _V.end())
                             {
-                                composite_rs.insert(_r);
+                                composite_r_list.push_back(_r);
 
                                 std::pair<size_t, size_t> m_inds({spfr[_r], mfr[_r]});
                                 ASSERT(mf[mfr[_r]].nterms() == 1, "Something went wrong when optimising the MF terms.  A composite MF was encountered when simple MFs were expected.");
@@ -771,7 +851,7 @@ namespace ttns
 
                                     for (size_t rsi = 0; rsi < it->second.size(); ++rsi)
                                     {
-                                        composite_rs.insert(it->second[rsi]);
+                                        composite_r_list.push_back(it->second[rsi]);
                                     }
                                 }
                                 else
@@ -787,6 +867,7 @@ namespace ttns
                         {
                             accum_coeff[0] = T(1.0);
                         }
+                        assign_sorted_unique(composite_r_list, composite_rs, nterms);
                         new_mf.push_back(auto_sop::operator_data<T>(oinf, composite_rs, accum_coeff));
                         utils::term_indexing_array<size_t> rtemp(nterms);
                         utils::term_indexing_array<size_t>::set_union(rbound, composite_rs, rtemp);
@@ -811,27 +892,25 @@ namespace ttns
                             const auto &vd = g.V_edges_data(v);
 
                             // get the r indices included in this sum
-                            utils::term_indexing_array<size_t> temp_rs(nterms);
-                            utils::term_indexing_array<size_t> connected_rs(nterms);
-                            for (auto z2 : common::zip(ve, vd))
-                            {
-                                const auto &_r = std::get<1>(z2);
-                                connected_rs.insert(_r);
-                                temp_rs.insert(_r);
-                            }
+                            std::vector<size_t> connected_list(vd.begin(), vd.end());
+                            std::sort(connected_list.begin(), connected_list.end());
+                            connected_list.erase(std::unique(connected_list.begin(), connected_list.end()), connected_list.end());
+                            std::vector<size_t> temp_list(connected_list);
 
-                            for (const auto &r : connected_rs)
+                            for (const auto &r : connected_list)
                             {
                                 // now we also go through and flag any additional rs that were repeated in the map and added those to
                                 std::pair<size_t, size_t> m_inds({spfr[r], mfr[r]});
                                 if (auto it = repeated_edges.find(m_inds); it != repeated_edges.end())
                                 {
-                                    for (size_t rsi = 0; rsi < it->second.size(); ++rsi)
-                                    {
-                                        temp_rs.insert(it->second[rsi]);
-                                    }
+                                    temp_list.insert(temp_list.end(), it->second.begin(), it->second.end());
                                 }
                             }
+
+                            utils::term_indexing_array<size_t> temp_rs(nterms);
+                            utils::term_indexing_array<size_t> connected_rs(nterms);
+                            assign_sorted_unique(temp_list, temp_rs, nterms);
+                            connected_rs.assign(connected_list.begin(), connected_list.end(), nterms);
                             utils::term_indexing_array<size_t>::set_intersection(r_remaining, temp_rs, connected_rs);
 
                             // if the intersection or r_remaining and temp_rs is less than the number of connected_rs this means that one
@@ -843,7 +922,7 @@ namespace ttns
                                 utils::term_indexing_array<size_t> rtemp(nterms);
                                 for (size_t i = 0; i < ncomposite_spf; ++i)
                                 {
-                                    if (new_mf[i].m_opdef == g.V(v))
+                                    if (new_mf[i].m_opdef == mf[g.V(v)].m_opdef)
                                     {
                                         found_operator = true;
                                         utils::term_indexing_array<size_t>::set_union(new_mf[i].m_inds, rrem, rtemp);
@@ -856,7 +935,7 @@ namespace ttns
 
                             std::vector<literal::coeff<T>> accum_coeff(1);
                             accum_coeff[0] = T(1.0);
-                            new_mf.push_back(auto_sop::operator_data<T>(g.V(v), connected_rs, accum_coeff));
+                            new_mf.push_back(auto_sop::operator_data<T>(mf[g.V(v)].m_opdef, connected_rs, accum_coeff));
 
                             // now get the complement of the connected_rs
                             utils::term_indexing_array<size_t>::complement(connected_rs, temp_rs);
@@ -939,14 +1018,14 @@ namespace ttns
 
                     // The first step is to construct a bipartite graph from the spf and mf node info
                     START_TIMER;
-                    utils::bipartite_graph<auto_sop::opinfo, size_t> bpg;
+                    utils::indexed_bipartite_graph<size_t> bpg;
                     std::map<std::pair<size_t, size_t>, std::vector<size_t>> repeated_edges;
                     form_bpg(n, nterms, bpg, repeated_edges, ncomposite_spf);
                     STOP_TIMER("Form BPG");
 
                     // and iterate through each graph separating out each connected subgraph
                     START_TIMER;
-                    std::list<decltype(bpg)> sbpg;
+                    std::vector<decltype(bpg)> sbpg;
                     decltype(bpg)::generate_connected_subgraphs(bpg, sbpg);
                     STOP_TIMER("Form connected Subgraphs");
 

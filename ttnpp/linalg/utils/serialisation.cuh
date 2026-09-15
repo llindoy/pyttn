@@ -154,7 +154,6 @@ namespace linalg
                         CALL_AND_HANDLE(*buf = gpu_allocator::allocate(_cap), "Failed to deserialize cpu buffer.  Error when allocating new buffer to store result in.");
                     }
                 }
-                //std::cerr << "load: " << s << " " << _cap << std::endl;
                 ASSERT(val.size() <= _cap, "Failed to deserialize cpu buffer.  Size read in is smaller than capacity read in.")
                 CALL_AND_HANDLE(memtransfer::copy(&val[0], val.size(), *buf), "Failed to deserialize cuda buffer.  Failed to copy temporary cpu buffer to gpu.");
 

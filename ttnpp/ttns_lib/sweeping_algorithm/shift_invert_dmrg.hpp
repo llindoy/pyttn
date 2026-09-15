@@ -53,7 +53,7 @@ namespace ttns
 
     public:
         _one_site_shift_invert_dmrg() : base_type() {}
-        _one_site_shift_invert_dmrg(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, ham, {krylov_dim, 1}, {opsum_nthreads, allocate_full}, {}, set_var_nthreads)
+        _one_site_shift_invert_dmrg(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt, size_type term_batch_size = 1) : base_type(A, ham, {krylov_dim, 1}, {opsum_nthreads, allocate_full, term_batch_size}, {}, set_var_nthreads)
         {
             ASSERT(opsum_nthreads == 1 || set_var_nthreads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
         }
@@ -64,18 +64,18 @@ namespace ttns
         _one_site_shift_invert_dmrg &operator=(const _one_site_shift_invert_dmrg &o) = default;
         _one_site_shift_invert_dmrg &operator=(_one_site_shift_invert_dmrg &&o) = default;
 
-        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
+        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt, size_type term_batch_size = 1)
         {
             ASSERT(opsum_nthreads == 1 || set_var_nthreads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
-            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, 1}, {opsum_nthreads, allocate_full}, {}, set_var_nthreads));
+            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, 1}, {opsum_nthreads, allocate_full, term_batch_size}, {}, set_var_nthreads));
         }
 
         // Unit G-svd: the shift-invert local solves (an unpreconditioned BiCGSTAB on
         // the nearly singular H_eff + shift) proved fragile under the round-off/phase
         // gauge of the QR-first site decomposition (adaptive TFIM, cuda, seed 1: repeated
         // non-finite iterates, wrong eigenvalue), so this sweep pins the state it sweeps
-        // to the whole-matrix gesvd - the numerics PYTTN_NO_QR_FIRST=1 selects globally -
-        // and leaves the QR-first default to every other algorithm.
+        // to the whole-matrix gesvd and leaves the QR-first default to every other
+        // algorithm.
         bool operator()(ttn_type &A, env_type &op, bool update_environment = false)
         {
             A.orthogonality_engine().decomposition_mode() = orthogonality::decomposition_mode::gesvd;
@@ -128,7 +128,7 @@ namespace ttns
 
     public:
         _adaptive_one_site_shift_invert_dmrg() : base_type() {}
-        _adaptive_one_site_shift_invert_dmrg(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, ham, {krylov_dim, 1}, {opsum_nthreads, allocate_full}, {eigensolver_krylov_dim, neigenvalues}, set_var_nthreads)
+        _adaptive_one_site_shift_invert_dmrg(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt, size_type term_batch_size = 1) : base_type(A, ham, {krylov_dim, 1}, {opsum_nthreads, allocate_full, term_batch_size}, {eigensolver_krylov_dim, neigenvalues}, set_var_nthreads)
         {
             ASSERT(opsum_nthreads == 1 || set_var_nthreads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
         }
@@ -139,18 +139,18 @@ namespace ttns
         _adaptive_one_site_shift_invert_dmrg &operator=(const _adaptive_one_site_shift_invert_dmrg &o) = default;
         _adaptive_one_site_shift_invert_dmrg &operator=(_adaptive_one_site_shift_invert_dmrg &&o) = default;
 
-        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
+        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt, size_type term_batch_size = 1)
         {
             ASSERT(opsum_nthreads == 1 || set_var_nthreads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
-            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, 1}, {opsum_nthreads, allocate_full}, {eigensolver_krylov_dim, neigenvalues}, set_var_nthreads));
+            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, 1}, {opsum_nthreads, allocate_full, term_batch_size}, {eigensolver_krylov_dim, neigenvalues}, set_var_nthreads));
         }
 
         // Unit G-svd: the shift-invert local solves (an unpreconditioned BiCGSTAB on
         // the nearly singular H_eff + shift) proved fragile under the round-off/phase
         // gauge of the QR-first site decomposition (adaptive TFIM, cuda, seed 1: repeated
         // non-finite iterates, wrong eigenvalue), so this sweep pins the state it sweeps
-        // to the whole-matrix gesvd - the numerics PYTTN_NO_QR_FIRST=1 selects globally -
-        // and leaves the QR-first default to every other algorithm.
+        // to the whole-matrix gesvd and leaves the QR-first default to every other
+        // algorithm.
         bool operator()(ttn_type &A, env_type &op, bool update_environment = false)
         {
             A.orthogonality_engine().decomposition_mode() = orthogonality::decomposition_mode::gesvd;

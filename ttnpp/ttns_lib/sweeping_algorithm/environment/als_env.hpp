@@ -262,6 +262,21 @@ namespace ttns
         // the sizing basis resolved by the last initialise().  See m_sizing_full.
         bool sizing_full() const { return m_sizing_full; }
 
+        // As sum_of_product_operator_env::term_batch_size()/set_term_batch_size():
+        // the setter takes effect immediately (a synchronous buffer reallocate
+        // when the environment is already initialised) rather than being
+        // deferred to the next grow_to_fit poll.
+        size_type term_batch_size() const { return m_term_batch_size; }
+
+        void set_term_batch_size(size_type batch)
+        {
+            m_term_batch_size = batch < 1 ? 1 : batch;
+            if (m_maxcapacity > 0 || m_maxsize > 0)
+            {
+                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_term, m_maxcapacity_batch), "Failed to reallocate the term-batch buffers to the new term_batch_size.");
+            }
+        }
+
         const buffer_type &buffer() const { return m_buf; }
         buffer_type &buffer() { return m_buf; }
 

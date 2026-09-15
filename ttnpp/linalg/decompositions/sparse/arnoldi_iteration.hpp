@@ -579,42 +579,7 @@ namespace linalg
         }
 
 
-        /*
-         * Continue an Arnoldi iteration whose Krylov space has just become
-         * invariant, instead of stopping at i vectors.
-         *
-         * Why this is needed.  utils::arnoldi restarts its iteration from the
-         * converged dominant Ritz vector (arnoldi.hpp: get_vecs_and_vals writes it
-         * into x[0], the next outer iteration seeds from x[0]).  A converged
-         * eigenvector generates a one-dimensional invariant subspace, so the very
-         * first step breaks down and the call returns ONE Ritz value however many
-         * were asked for.  The subspace expansion asks for up to twelve and uses
-         * the count it gets back, so it then sees only the dominant eigenvalue and
-         * spawns one bond direction - while the operator's genuine second, third,
-         * ... eigenvalues (measured here: 1.9e-8, 1.3e-8, 5.6e-9, ... against a
-         * leading 3.2e-7, all well clear of round-off) are simply never formed.
-         * Worse, whether the breakdown is detected at all depends on where the
-         * round-off residual of the converged vector falls relative to an absolute
-         * 1e-14: above it, the iteration carries on from the normalised residual -
-         * which has a component along every eigenvector - and all twelve come back.
-         * That is the observed dependence of the spawn count on the order the
-         * Hamiltonian sum was accumulated in (term batch size, thread count).
-         *
-         * The fix is to treat a breakdown as what it is - an exhausted invariant
-         * subspace, not an exhausted problem - and continue in its orthogonal
-         * complement.  The trial directions are the canonical basis vectors in
-         * order, so no RNG is involved and a run is reproducible; each is
-         * orthogonalised against q_0..q_{i-1} twice (one MGS pass loses
-         * orthogonality when the discarded component dominates) and accepted on the
-         * first one that keeps a usable norm.  With i < n at least one e_k must
-         * retain a component of 1/sqrt(n), so the 0.5/sqrt(n) cut only rejects
-         * directions that are genuinely inside the span.
-         *
-         * The Hessenberg coupling between the old block and the new one is exactly
-         * zero (that is what invariant means), and the caller sets it to a hard
-         * zero rather than to the round-off residual, which is what makes the
-         * resulting Ritz values independent of that residual.
-         */
+        //Continue an Arnoldi iteration whose Krylov space has just become invariant
         bool restart_from_fresh_direction(size_type i, bool use_chunked)
         {
             using std::sqrt;

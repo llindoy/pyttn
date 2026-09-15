@@ -45,6 +45,15 @@ namespace ttns
         //cutoff for discarding terms
         real_type term_cutoff = real_type(0);
         std::size_t max_cluster_dim = 4096;
+
+        // Emit each branch node's operator core as a single dense block
+        // (sop_operator::set_dense) instead of enumerating it as r_up*nb sparse
+        // (index, coefficient) terms.  Leaves always stay sparse regardless (one
+        // site_operator per operator-bond index).  On cuda this collapses the
+        // per-node scatter from one kernel launch per sparse entry down to a
+        // single scatter_accumulate_dense_block launch; not compatible with
+        // term_cutoff (mirrors ttn_to_sop_options::dense).
+        bool dense = true;
     };
 
     namespace op_ttno_detail
@@ -487,6 +496,42 @@ namespace ttns
             }
             size_type nb = product(bdims, 0, k);
 
+            if (opt.dense)
+            {
+                ASSERT(opt.term_cutoff == real_type(0), "Failed to build a ttno from an Op/op_layer.  op_ttno_options::dense and ::term_cutoff are not supported together.");
+                // set_dense (and the branch contraction's add_dense_block) need one
+                // dimension per ACTUAL child of this state node, not just the ones
+                // this cluster's core touches - core.child_slots may omit children
+                // with no acted-on leaf beneath them, which the sparse path below
+                // instead handles by simply never mentioning them in a term's
+                // spf_indexing (implicitly bond-1/identity there).  Expand to the
+                // full per-child list the same way kron_merge_core's own
+                // full_shape() does, 1 at every untouched slot.  That does not
+                // change nb or core.data's layout: a radix-1 digit has place value
+                // 1 wherever it sits in a mixed-radix decomposition, so inserting
+                // one changes neither the total count nor any other digit's stride.
+                size_type nchildren = node.size();
+                std::vector<size_type> full_bdims(nchildren, size_type(1));
+                for (size_type j = 0; j < k; ++j)
+                {
+                    full_bdims[core.child_slots[j]] = bdims[j];
+                }
+                // core.data is laid out [a][flat] (a the outer/slower index, matching
+                // the sparse enumeration below); set_dense wants the transpose of
+                // that, (flat, a) - the same (children-combo, own operator bond)
+                // convention ttn_to_sop's own dense branch core uses.
+                hmatrix densecore(nb, r_up);
+                for (size_type a = 0; a < r_up; ++a)
+                {
+                    for (size_type flat = 0; flat < nb; ++flat)
+                    {
+                        densecore(flat, a) = core.data[a * nb + flat];
+                    }
+                }
+                cinf.at(id)().set_dense(linalg::matrix<T, backend>(densecore), full_bdims);
+                continue;
+            }
+
             real_type cmax(0);
             for (const auto &v : core.data)
             {
@@ -526,7 +571,29 @@ namespace ttns
         // layer collapses that axis, so a root bond larger than one would write out of bounds.
         ASSERT(cinf.at(0)().nterms() == 1, "Failed to build a ttno from an Op.  The root operator bond must be one.");
 
-        CALL_AND_HANDLE(rebuild_mf_indexing<T>(cinf), "Failed to build the mean field indexing of the ttno.");
+        // rebuild_mf_indexing walks each node's parent's per-term spf_indexing
+        // (sttn_node_data::term(), which ASSERTs a non-dense index), so it cannot
+        // be run once any node in the tree is dense - mirrors ttn_to_sop.hpp's own
+        // opt.dense handling: a lightweight width-only pass replaces it, setting
+        // dense_mf_width on every node (sparse leaf or dense branch alike) whose
+        // own parent is dense.
+        if (opt.dense)
+        {
+            for (size_type id = 0; id < A.size(); ++id)
+            {
+                const auto &node = A.at(id);
+                if (node.is_root()){continue;}
+                const auto &pnd = cinf.at(node.parent().id())();
+                if (pnd.dense_width() > 0)
+                {
+                    cinf.at(id)().set_dense_mf_width(pnd.dense_child_dims()[node.child_id()]);
+                }
+            }
+        }
+        else
+        {
+            CALL_AND_HANDLE(rebuild_mf_indexing<T>(cinf), "Failed to build the mean field indexing of the ttno.");
+        }
 
         T Eshift(0.0);
         return op_type(std::move(cinf), std::move(mode_ops), Eshift);

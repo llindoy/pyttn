@@ -26,7 +26,7 @@ namespace linalg
     // treat its singular values as valid.
     //
     //   gesvd    - the bidiagonalisation of the whole matrix (cusolverDn gesvd),
-    //              the pre G-svd behaviour and the PYTTN_NO_QR_FIRST=1 fallback.
+    //              the pre G-svd behaviour.
     //   qr_first - Householder QR, SVD of the small R, U = Q U_R.  Same outputs
     //              as gesvd (U, S, V^H), at round off.
     //   qr_only  - QR alone: U <- Q, the V^H slot <- R (so that the product the

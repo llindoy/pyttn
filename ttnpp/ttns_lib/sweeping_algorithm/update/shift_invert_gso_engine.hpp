@@ -21,6 +21,7 @@
 #include <utils/iterative_linear_algebra/bicgstabl.hpp>
 #include "../../core/capacity_basis.hpp"
 #include "simple_update_parameter_list.hpp"
+#include "update_buffer.hpp"
 
 namespace ttns
 {

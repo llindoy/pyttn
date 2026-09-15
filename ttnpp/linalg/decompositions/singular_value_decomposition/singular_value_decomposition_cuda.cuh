@@ -22,8 +22,6 @@
 #include "../../backends/cuda/host_dispatch.cuh"
 
 #include <algorithm>
-#include <cstdlib>
-#include <string>
 
 //TODO: Need to fix the code here.  We want to get this working like the CPU code with both inplace and out of place operations.
 //In general we want to have this working with the decomposition engine object defined in singular_value_decomposition_blas.hpp
@@ -248,34 +246,16 @@ namespace linalg
             gesvdj_info_holder m_gesvdj;
 
         public:
-            //environment flag for turning off QR First
-            static bool qr_first_enabled()
-            {
-                static const bool on = []() { const char *e = std::getenv("PYTTN_NO_QR_FIRST"); return !(e != nullptr && e[0] != '\0' && e[0] != '0');}();
-                return on;
-            }
-            static double qr_first_aspect()
-            {
-                static const double a = []() {
-                    const char *e = std::getenv("PYTTN_QR_FIRST_ASPECT");
-                    if (e != nullptr && e[0] != '\0')
-                    {
-                        const double v = std::atof(e);
-                        if (v >= 1.0){return v;}
-                    }
-                    return 1.5;
-                }();
-                return a;
-            }
-            static bool qr_first_small_svd_jacobi()
-            {
-                static const bool j = []() { const char *e = std::getenv("PYTTN_QR_FIRST_SMALL_SVD"); return (e != nullptr && std::string(e) == "gesvdj");}();
-                return j;
-            }
+            // Aspect ratio above which a tall skinny matrix takes the QR-first route
+            // (Householder QR followed by an SVD of the small R factor) rather than a
+            // whole-matrix gesvd.
+            static constexpr double qr_first_aspect() { return 1.5; }
+
+            static bool qr_first_small_svd_jacobi() { return false; }
 
             static bool qr_first_eligible(size_type m, size_type n)
             {
-                if (!qr_first_enabled() || n == 0){return false;}
+                if (n == 0){return false;}
                 return static_cast<double>(m) >= qr_first_aspect() * static_cast<double>(n);
             }
 

@@ -239,17 +239,6 @@ namespace
     }
 
     thread_local std::uint64_t worker_device_generation = 0;
-
-    bool non_blocking_streams_requested_by_environment()
-    {
-        const char *v = std::getenv("PYTTN_CUDA_NON_BLOCKING_STREAMS");
-        if (v == nullptr)
-        {
-            return false;
-        }
-        const char c = v[0];
-        return !(c == '\0' || c == '0' || c == 'n' || c == 'N' || c == 'f' || c == 'F');
-    }
 } // namespace
 
 /*
@@ -344,7 +333,7 @@ void cuda_environment::init(int device_id, int nstreams, bool non_blocking_strea
 
     // set up the resources of each stream
     if (nstreams < 1){nstreams = 1;}
-    m_impl->non_blocking = non_blocking_streams || non_blocking_streams_requested_by_environment();
+    m_impl->non_blocking = non_blocking_streams;
     m_impl->streams.assign(static_cast<size_t>(nstreams), impl::stream_resources());
     impl::t_current_stream = 0;
 
@@ -594,9 +583,9 @@ void *cuda_environment::acquire_plan(int op_kind, int dtype, int compute,
                                      std::size_t *workspace_size_out, int unary_a, int unary_b) const
 {
     ASSERT(m_impl->initialised, "Failed to acquire a cutensor plan.  The cuda_environment has not been initialised.");
-    ASSERT(extA.size() == strA.size() && extA.size() == modeA.size(), "Failed to acquire a cutensor plan.  Operand A's extent, stride and mode arrays have different lengths.");
-    ASSERT(extB.size() == strB.size() && extB.size() == modeB.size(), "Failed to acquire a cutensor plan.  Operand B's extent, stride and mode arrays have different lengths.");
-    ASSERT(extC.size() == strC.size() && extC.size() == modeC.size(), "Failed to acquire a cutensor plan.  Operand C's extent, stride and mode arrays have different lengths.");
+    ASSERT(extA.size() == strA.size() && extA.size() == modeA.size(), "Failed to acquire a cutensor plan.  A's extent, stride and mode arrays have different lengths.");
+    ASSERT(extB.size() == strB.size() && extB.size() == modeB.size(), "Failed to acquire a cutensor plan.  B's extent, stride and mode arrays have different lengths.");
+    ASSERT(extC.size() == strC.size() && extC.size() == modeC.size(), "Failed to acquire a cutensor plan.  C's extent, stride and mode arrays have different lengths.");
 
     impl::plan_key key;
     key.op_kind = op_kind;

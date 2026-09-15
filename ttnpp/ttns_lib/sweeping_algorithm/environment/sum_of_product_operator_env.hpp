@@ -78,8 +78,12 @@ namespace ttns
             //If thebuffers should be resized to full
             std::optional<bool> allocate_full{};
 
-            // Per worker chunk cap of the batched Kronecker product over a terms (of fixed pattern)
-            size_type term_batch_size = static_cast<size_type>(default_term_batch_size());
+            // Per worker chunk cap of the batched Kronecker product over a terms (of fixed pattern).
+            // 1 (the default) is the untouched per-term path - see sweeping_algorithm's own
+            // trailing term_batch_size ctor/initialise argument, which is what actually sets this
+            // in practice (also exposed as a post-construction read/write property - python/ttns/
+            // algorithms/common_bindings.hpp's bind_lazy_allocation_diagnostics).
+            size_type term_batch_size = 1;
         };
 
         using buffer_type = matrix_element_buffer<T, backend>;
@@ -263,6 +267,30 @@ namespace ttns
         }
 
         bool sizing_full() const { return m_sizing_full; }
+
+        // The per worker chunk cap of the batched Kronecker product over a
+        // set of terms sharing a contraction pattern.  1 is the untouched
+        // per-term path.
+        size_type term_batch_size() const { return m_term_batch_size; }
+
+        // Sets the term batch size.  Unlike allocate_full (which is only
+        // resolved at initialise() time), this takes effect IMMEDIATELY: if
+        // the environment has already been initialised (m_maxcapacity > 0),
+        // the term-batch buffers are synchronously reallocated to the new
+        // size right here, rather than being deferred to the next
+        // prepare_environment()/grow_to_fit() call - that path only
+        // reallocates when the STATE's own physical capacity has grown
+        // (sweeping_algorithm::grow_to_fit's outer poll short circuits
+        // otherwise), so it would silently never pick up a batch size change
+        // on an already-converged run that never grows again.
+        void set_term_batch_size(size_type batch)
+        {
+            m_term_batch_size = batch < 1 ? 1 : batch;
+            if (m_maxcapacity > 0 || m_maxsize > 0)
+            {
+                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_term, m_maxcapacity_batch), "Failed to reallocate the term-batch buffers to the new term_batch_size.");
+            }
+        }
 
         const buffer_type &buffer() const { return m_buf; }
         buffer_type &buffer() { return m_buf; }

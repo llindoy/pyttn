@@ -90,12 +90,6 @@ namespace ttns
             case 6:
                 set_tensor_block_d<backend, U, 6>(src, src_dims, dest, dest_dims, skip);
                 break;
-            case 7:
-                set_tensor_block_d<backend, U, 7>(src, src_dims, dest, dest_dims, skip);
-                break;
-            case 8:
-                set_tensor_block_d<backend, U, 8>(src, src_dims, dest, dest_dims, skip);
-                break;
             default:
                 linalg::backend_algebra<backend>::set_tensor_block(src, src_dims.data(), dest, dest_dims.data(), skip.data(), D);
             }
@@ -124,11 +118,16 @@ namespace ttns
         virtual bool valid_topology_and_dimensions(const ttn<T, backend> &o) const = 0;
         virtual bool valid_topology_and_dimensions(const multiset_ttn_slice<T, backend, false> &o) const = 0;
 
-        // The heterogeneous residency placement policy of this term's operand tree, if it has
-        // one.  Used to place the result tree the same way as its first operand.
-        virtual bool operand_residency_policy(size_type &, size_type &) const { return false; }
-        // Place every node of this term's operand tree from its size before the operand is read.
-        virtual void apply_operand_residency_policy() const {}
+
+        virtual bool residency_policy(size_type &, size_type &) const { return false; }
+        virtual void apply_residency_policy() const {}
+
+        virtual bool is_node_active(size_type /*node_index*/) const { return true; }
+
+        virtual size_type hrank(size_type /*node_index*/) const { RAISE_EXCEPTION("This term type does not support the active-node restriction."); }
+
+        virtual void copy_node(size_type /*node_index*/, ttn<T, backend> & /*r*/) const { RAISE_EXCEPTION("This term type does not support the active-node restriction."); }
+        virtual void copy_node(size_type /*node_index*/, multiset_ttn_slice<T, backend, false> & /*r*/) const { RAISE_EXCEPTION("This term type does not support the active-node restriction."); }
 
         virtual void evaluate_scalar_operation(ttn<T, backend> &) const { RAISE_EXCEPTION("Term is not a scalar operation."); }
         virtual void evaluate_scalar_operation(multiset_ttn_slice<T, backend, false> &) const { RAISE_EXCEPTION("Term is not a scalar operation."); }
@@ -170,16 +169,10 @@ namespace ttns
     namespace ttn_algebra_detail
     {
         template <typename T, typename backend>
-        inline const std::vector<typename linalg::traits<backend>::size_type> &mode_dimensions_of(const ttn<T, backend> &ref)
-        {
-            return ref.mode_dimensions();
-        }
+        inline const std::vector<typename linalg::traits<backend>::size_type> &mode_dimensions_of(const ttn<T, backend> &ref){return ref.mode_dimensions();}
 
         template <typename T, typename backend, bool CONST>
-        inline const std::vector<typename linalg::traits<backend>::size_type> &mode_dimensions_of(const multiset_ttn_slice<T, backend, CONST> &ref)
-        {
-            return ref.obj().mode_dimensions();
-        }
+        inline const std::vector<typename linalg::traits<backend>::size_type> &mode_dimensions_of(const multiset_ttn_slice<T, backend, CONST> &ref){return ref.obj().mode_dimensions();}
     }
 
     // The generic expression term for handling ttn objects.  
@@ -210,10 +203,7 @@ namespace ttns
             return has_same_structure(o, m_ttn_ref) && ttn_algebra_detail::mode_dimensions_of(o) == ttn_algebra_detail::mode_dimensions_of(m_ttn_ref);
         }
 
-        bool is_leaf_node(size_type node_index) const override
-        {
-            return m_ttn_ref[node_index].is_leaf();
-        }
+        bool is_leaf_node(size_type node_index) const override{return m_ttn_ref[node_index].is_leaf();}
 
         void setup_output_network_topology(ttn<T, backend> &o) const override
         {
@@ -224,15 +214,33 @@ namespace ttns
             }
         }
         size_type als_ket_hrank(size_type node_index) const override { return m_ttn_ref[node_index].dataview(0).hrank(); }
+        size_type hrank(size_type node_index) const override { return m_ttn_ref[node_index].dataview(0).hrank(); }
 
-        bool operand_residency_policy(size_type &threshold, size_type &return_threshold) const override
+        bool residency_policy(size_type &threshold, size_type &return_threshold) const override
         {
             threshold = m_ttn_ref.gpu_threshold();
             return_threshold = m_ttn_ref.gpu_return_threshold();
             return true;
         }
 
-        void apply_operand_residency_policy() const override { m_ttn_ref.apply_residency_policy(); }
+        void apply_residency_policy() const override { m_ttn_ref.apply_residency_policy(); }
+
+        void copy_node(size_type node_index, ttn<T, backend> &r) const override
+        {
+            const auto &a = m_ttn_ref[node_index].dataview(0);
+            auto &rv = r[node_index].dataview(0);
+            rv.reallocate(a.hrank(), a.dims());
+            rv.resize(a.hrank(), a.dims());
+            rv.as_matrix() = a.as_matrix();
+        }
+        void copy_node(size_type node_index, multiset_ttn_slice<T, backend, false> &r) const override
+        {
+            const auto &a = m_ttn_ref[node_index].dataview(0);
+            auto &rv = r[node_index].dataview(0);
+            rv.reallocate(a.hrank(), a.dims());
+            rv.resize(a.hrank(), a.dims());
+            rv.as_matrix() = a.as_matrix();
+        }
 
     protected:
         ttn_ref m_ttn_ref;
@@ -265,6 +273,10 @@ namespace ttns
             ASSERT(has_same_structure(cinf, A), "Cannot perform sop ttn contraction.  The input sop and ttn do not have the same tensor network topologies.");
         }
 
+        void set_active_mask(std::vector<bool> mask) { m_active = std::move(mask); }
+
+        bool is_node_active(size_type node_index) const override{return m_active.empty() || m_active[node_index];}
+
         void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &temp, linalg::matrix<T, backend> &_HA, linalg::matrix<T, backend> &r) override
         {
             const auto &cinf = m_operator.contraction_info();
@@ -291,10 +303,7 @@ namespace ttns
             for (size_type ind = 0; ind < op.nterms(); ++ind)
             {
                 // if the mode is the identity operator then we just add on the matrix value of our tensor
-                if (op[ind].is_identity_spf())
-                {
-                    HA[ind] += a.as_matrix();
-                }
+                if (op[ind].is_identity_spf()){HA[ind] += a.as_matrix();}
                 else
                 {
                     // otherwise we iterate over all of the terms in this term apply the action of the operator
@@ -308,10 +317,7 @@ namespace ttns
                 }
             }
             // handle the nonzero energy shift term
-            if (m_includes_constant && !identity_added)
-            {
-                HA[op.nterms()] = a.as_matrix();
-            }
+            if (m_includes_constant && !identity_added){HA[op.nterms()] = a.as_matrix();}
 
             // Map the result into the appropriately sized tensor
             auto bv = r.reinterpret_shape(ophrank, a.as_matrix().shape(1), a.as_matrix().shape(0));
@@ -325,9 +331,7 @@ namespace ttns
             const auto &a = m_ttn_ref[node_index].dataview(0);
 
             // scatter-accumulate this term's own contribution directly into its designated sub-block of the output tensor            
-            CALL_AND_HANDLE(
-                (sop_ttn_contraction_engine<T, backend>::sop_ttn_contraction_branch(cinf, a, r, m_includes_constant, m_operator.Eshift(), this->m_coeff, dest_dims, offset)),
-                "Failed to evaluate sop ttn contraction at branch node.");
+            CALL_AND_HANDLE((sop_ttn_contraction_engine<T, backend>::sop_ttn_contraction_branch(cinf, a, r, m_includes_constant, m_operator.Eshift(), this->m_coeff, dest_dims, offset)),"Failed to evaluate sop ttn contraction at branch node.");
         }
 
         void result_size(size_type node_index, std::vector<size_type> &size) const override
@@ -339,14 +343,8 @@ namespace ttns
 
             size.resize(a.nmodes() + 1);
             size_type ophrank = op().nterms();
-            if (m_includes_constant)
-            {
-                ophrank += node_has_identity(op()) ? 0 : 1;
-            }
-            if (is_root)
-            {
-                ophrank = 1;
-            }
+            if (m_includes_constant){ophrank += node_has_identity(op()) ? 0 : 1;}
+            if (is_root){ophrank = 1;}
 
             if (m_ttn_ref[node_index].is_leaf())
             {
@@ -357,13 +355,9 @@ namespace ttns
             {
                 for (size_type cind = 0; cind < a.nmodes(); ++cind)
                 {
-                    // determine the bond dimension pointing downwards to the child node and optionally add on the identity term if it isn't present
-                    // and the sop includes a constant contribution
+                    // determine the bond dimension pointing downwards to the child node 
                     size_type opmode_dim = op[cind]().nterms();
-                    if (m_includes_constant)
-                    {
-                        opmode_dim += node_has_identity(op[cind]()) ? 0 : 1;
-                    }
+                    if (m_includes_constant){opmode_dim += node_has_identity(op[cind]()) ? 0 : 1;}
                     // work out the bond dimensions pointing to each of the children nodes
                     size[cind] = a.dim(cind) * (opmode_dim);
                 }
@@ -374,23 +368,15 @@ namespace ttns
 
         bool is_contraction() const override { return true; }
 
-        std::unique_ptr<ttnExpressionTermBase<T, backend>> clone() const override
-        {
-            return std::make_unique<sop_ttn_contraction<ttn_type>>(*this);
-        }
+        std::unique_ptr<ttnExpressionTermBase<T, backend>> clone() const override{return std::make_unique<sop_ttn_contraction<ttn_type>>(*this);}
 
-        size_type als_nterms(size_type node_index) const override
-        {
-            return m_operator.contraction_info()[node_index]().nterms();
-        }
+        size_type als_nterms(size_type node_index) const override{return m_operator.contraction_info()[node_index]().nterms();}
 
         void als_update_env_up(size_type node_index, const als_hnode &trial_node, als_slice_type env, als_buffer_type &buffer) override
         {
             using spo_core = single_particle_operator_engine<T, backend>;
             const auto &cinf = m_operator.contraction_info();
-            CALL_AND_HANDLE(
-                (spo_core::evaluate(m_operator, cinf[node_index], trial_node, m_ttn_ref[node_index], env, buffer)),
-                "Failed to evaluate ALS single particle operator environment update (sop_ttn_contraction term).");
+            CALL_AND_HANDLE((spo_core::evaluate(m_operator, cinf[node_index], trial_node, m_ttn_ref[node_index], env, buffer)),"Failed to evaluate ALS single particle operator environment update (sop_ttn_contraction term).");
         }
 
         void als_update_env_down(size_type node_index, const als_hnode &trial_parent_node, als_slice_type env, als_buffer_type &buffer) override
@@ -402,9 +388,7 @@ namespace ttns
             size_type mode = env.child_id();
             const auto &B = trial_parent_node.dataview(0);
             const auto &A = m_ttn_ref[node_index].parent().dataview(0);
-            CALL_AND_HANDLE(
-                (mfo_core::_evaluate_term(cinf_node(), cinf_p(), mode, B, A, buffer, env)),
-                "Failed to evaluate ALS mean field operator environment update (sop_ttn_contraction term).");
+            CALL_AND_HANDLE((mfo_core::_evaluate_term(cinf_node(), cinf_p(), mode, B, A, buffer, env)),"Failed to evaluate ALS mean field operator environment update (sop_ttn_contraction term).");
         }
 
         void als_env_tensor(size_type node_index, const als_hnode &trial_node, als_slice_type env, const als_buffer_type &buffer, linalg::matrix<T, backend> &result) const override
@@ -415,22 +399,15 @@ namespace ttns
             T Eshift = m_includes_constant ? m_operator.Eshift() : T(0.0);
 
             linalg::matrix<T, backend> contrib(result.shape(0), result.shape(1));
-            // site_action_leaf_helper::evaluate and
-            // site_action_branch_helper::evaluate both assign contrib from
-            // the first result-buffer slot rather than accumulating into a
-            // pre-zeroed buffer, so contrib need not be zeroed here.
+
             if (trial_node.is_leaf())
             {
-                CALL_AND_HANDLE(
-                    (site_action_leaf_helper::evaluate(A.as_matrix(), env(), cinf, m_operator.mode_operators(), Eshift, buffer, contrib, false)),
-                    "Failed to evaluate ALS environment tensor at leaf node (sop_ttn_contraction term).");
+                CALL_AND_HANDLE((site_action_leaf_helper::evaluate(A.as_matrix(), env(), cinf, m_operator.mode_operators(), Eshift, buffer, contrib, false)),"Failed to evaluate ALS environment tensor at leaf node (sop_ttn_contraction term).");
             }
             else
             {
                 const auto &B = trial_node.dataview(0);
-                CALL_AND_HANDLE(
-                    (site_action_branch_helper::evaluate(A, B, env, cinf, Eshift, buffer, contrib)),
-                    "Failed to evaluate ALS environment tensor at branch node (sop_ttn_contraction term).");
+                CALL_AND_HANDLE((site_action_branch_helper::evaluate(A, B, env, cinf, Eshift, buffer, contrib)),"Failed to evaluate ALS environment tensor at branch node (sop_ttn_contraction term).");
             }
             result += this->m_coeff * contrib;
         }
@@ -440,20 +417,14 @@ namespace ttns
         static inline bool node_has_identity(const ntype &op)
         {
             bool has_identity = false;
-
-            for (size_t ind = 0; ind < op.nterms(); ++ind)
-            {
-                if (op.is_identity_spf_at(ind))
-                {
-                    has_identity = true;
-                }
-            }
+            for (size_t ind = 0; ind < op.nterms(); ++ind){if (op.is_identity_spf_at(ind)){has_identity = true;}}
             return has_identity;
         }
 
     protected:
         const op_type &m_operator;
         bool m_includes_constant;
+        std::vector<bool> m_active;
     };
 
     template <typename ttn_type>
@@ -498,19 +469,13 @@ namespace ttns
         {
             const auto &a = m_ttn_ref[node_index]();
             size.resize(a.nmodes() + 1);
-            for (size_t i = 0; i < a.nmodes(); ++i)
-            {
-                size[i] = a.dim(i);
-            }
+            for (size_t i = 0; i < a.nmodes(); ++i){size[i] = a.dim(i);}
             size[a.nmodes()] = a.hrank();
         }
 
         bool is_contraction() const override { return false; }
 
-        std::unique_ptr<ttnExpressionTermBase<T, backend>> clone() const override
-        {
-            return std::make_unique<ttn_scal_op<ttn_type>>(*this);
-        }
+        std::unique_ptr<ttnExpressionTermBase<T, backend>> clone() const override{return std::make_unique<ttn_scal_op<ttn_type>>(*this);}
 
         void evaluate_scalar_operation(ttn<T, backend> &o) const override
         {
@@ -530,10 +495,7 @@ namespace ttns
         {
             const auto &B = trial_node.dataview(0);
             const auto &A = m_ttn_ref[node_index].dataview(0);
-            if (trial_node.is_leaf())
-            {
-                CALL_AND_HANDLE(env().spf_id() = linalg::adjoint(B.as_matrix()) * A.as_matrix(), "Failed to evaluate ALS identity spf at leaf node (ttn_scal_op term).");
-            }
+            if (trial_node.is_leaf()){CALL_AND_HANDLE(env().spf_id() = linalg::adjoint(B.as_matrix()) * A.as_matrix(), "Failed to evaluate ALS identity spf at leaf node (ttn_scal_op term).");}
             else
             {
                 using kpo = kronecker_product_operator_mel<T, backend>;
@@ -553,18 +515,13 @@ namespace ttns
             size_type mode = env.child_id();
             const auto &B = trial_parent_node.dataview(0);
             const auto &A = m_ttn_ref[node_index].parent().dataview(0);
-            CALL_AND_HANDLE(
-                (mfo_core::_evaluate_term(trivial_cinf, trivial_cinf, mode, B, A, buffer, env)),
-                "Failed to evaluate ALS identity mf at node (ttn_scal_op term).");
+            CALL_AND_HANDLE((mfo_core::_evaluate_term(trivial_cinf, trivial_cinf, mode, B, A, buffer, env)),"Failed to evaluate ALS identity mf at node (ttn_scal_op term).");
         }
 
         void als_env_tensor(size_type node_index, const als_hnode &trial_node, als_slice_type env, const als_buffer_type &/*buffer*/, linalg::matrix<T, backend> &result) const override
         {
             const auto &A = m_ttn_ref[node_index].dataview(0);
-            if (trial_node.is_leaf())
-            {
-                result += this->m_coeff * (A.as_matrix() * linalg::trans(env().mf_id()));
-            }
+            if (trial_node.is_leaf()){result += this->m_coeff * (A.as_matrix() * linalg::trans(env().mf_id()));}
             else
             {
                 using kpo = kronecker_product_operator_mel<T, backend>;
@@ -590,23 +547,14 @@ namespace ttns
             {
                 if (preserve_caller_value)
                 {
-                    for (auto &&term : terms)
-                    {
-                        ASSERT(term->valid_topology_and_dimensions(o), "Cannot fit ttnExpression to the provided ttn trial for eval_mode::als (als_guess is eval_mode::none, so the trial's own topology and physical dimensions must already match every term).");
-                    }
+                    for (auto &&term : terms){ASSERT(term->valid_topology_and_dimensions(o), "Cannot fit ttnExpression to the provided ttn trial for eval_mode::als (als_guess is eval_mode::none, so the trial's own topology and physical dimensions must already match every term).");}
                     return;
                 }
                 size_type index = 0;
                 for (auto &&term : terms)
                 {
-                    if (index == 0)
-                    {
-                        term->setup_output_network_topology(o);
-                    }
-                    else
-                    {
-                        ASSERT(term->valid_topology(o), "The terms do not all generate a ttn with the same topology.");
-                    }
+                    if (index == 0){term->setup_output_network_topology(o);}
+                    else{ASSERT(term->valid_topology(o), "The terms do not all generate a ttn with the same topology.");}
                     ++index;
                 }
             }
@@ -617,16 +565,9 @@ namespace ttns
         {
             using term_type = std::unique_ptr<ttnExpressionTermBase<T, backend>>;
             using size_type = typename ttnExpressionTermBase<T, backend>::size_type;
-
-            // a multiset_ttn_slice is a view into an already-allocated ms_ttn - unlike the plain-ttn
-            // specialisation above, there is no "construct_structure from the first term" step
-            // available 
             static inline void setup(multiset_ttn_slice<T, backend, false> &o, const std::list<term_type> &terms, bool /*preserve_caller_value*/ = false)
             {
-                for (auto &&term : terms)
-                {
-                    ASSERT(term->valid_topology_and_dimensions(o), "The terms do not all have the same topology and physical dimensions as the input ttn slice.");
-                }
+                for (auto &&term : terms){ASSERT(term->valid_topology_and_dimensions(o), "The terms do not all have the same topology and physical dimensions as the input ttn slice.");}
             }
         };
     }
@@ -650,49 +591,31 @@ namespace ttns
         using real_type = typename linalg::get_real_type<T>::type;
 
     protected:
-        // Per-worker scratch for the passes of the zipup / CBC evaluators.  A
-        // level-synchronous wavefront scheduler (the follow-up increment) may run
-        // the per-node routines of passes A/B/C on several workers concurrently;
-        // each concurrent worker must own an independent decomposition engine and
-        // its own set of temporaries so the node evaluations do not race on shared
-        // scratch.  This mirrors matrix_element_buffer, which pre-allocates one
-        // replicated set of working matrices per worker (nbuffers) and indexes
-        // them by a worker id.  The default is a single worker, so this holds
-        // exactly one engine and single-worker evaluation costs what it did
-        // before the replication was introduced.
+        // Per-worker scratch for the passes of the zipup / CBC.
         struct worker_scratch
         {
-            // leaf-merge staging buffer (formerly m_temp1) and the per-term leaf
-            // working buffers (formerly m_t1/m_t2/m_t3).
             linalg::matrix<T, backend> temp1;
             linalg::matrix<T, backend> t1;
             linalg::matrix<T, backend> t2;
             linalg::matrix<T, backend> t3;
 
-            // the decomposition engine used by every SVD / isometrisation in the
-            // passes (formerly the single m_decomp member).  Not reentrant, hence
-            // one per worker.
+            // the decomposition engine used in the passes 
             orthogonality::decomposition_engine<T, backend, false> decomp;
 
-            // CBC pass-B node-local factors (formerly hoisted above the pass-B
-            // node loop).
+            // CBC pass-B node-local factors 
             linalg::matrix<T, backend> b_U;
             linalg::matrix<T, backend> b_tm;
             linalg::matrix<T, backend> b_folded;
 
-            // CBC pass-C node-local factors (formerly hoisted above the pass-C
-            // node loop).
+            // CBC pass-C node-local factors
             linalg::matrix<T, backend> c_Smat;
             linalg::matrix<T, backend> c_Q;
             linalg::matrix<T, backend> c_V;
 
-            // singular-value scratch shared by that worker's pass-B and pass-C
-            // decompositions.
+            // singular-value scratch
             typename orthogonality::decomposition_engine<T, backend, false>::dmat_type S;
 
-            // Tag the worker's buffers as scratch so that a node scoped write never pages the
-            // previous node's contents across.  Called at every (re)allocation site; the engine's
-            // own workspace is left to the engine, as the sweep leaves it.
+            // Tag the worker's buffers as scratch so that we don't have host device transefrs
             void mark_buffers_scratch() const
             {
                 using namespace linalg::residency;
@@ -711,15 +634,9 @@ namespace ttns
         };
 
         std::list<term_type> m_terms;
-        // m_temp2 is only ever sized in resize_working() and read nowhere in the
-        // passes, so it stays a single (worker-independent) buffer.
-        linalg::matrix<T, backend> m_temp2;
         size_type m_size;
 
-        // one scratch set per worker; always sized to at least one, and grown to
-        // m_nworkers lazily (see ensure_workers()).  Not copied on assignment: it
-        // is pure scratch, rebuilt on demand, matching the historical behaviour
-        // where the decomposition engine was left fresh after a copy.
+        // one scratch set per worker
         std::vector<worker_scratch> m_workers;
 
         // zipup-only working state: whether the R factor has been moved to the parent
@@ -739,14 +656,7 @@ namespace ttns
 
         // combining N simultaneous terms via block-diagonal
         bool m_full_contraction;
-        //threading if not full contraction
         size_type m_nthreads;
-        // number of independent workers (decomposition engine + scratch + stream)
-        // the per-node pass routines may be dispatched across.  Defaults to 1, in
-        // which case every pass runs serially on worker 0 exactly as before.  The
-        // wavefront scheduler raises this; it is intentionally kept separate from
-        // m_nthreads (which controls the pairwise term-reduction dispatch) so that
-        // one does not silently perturb the other.
         size_type m_nworkers;
 
     public:
@@ -755,13 +665,7 @@ namespace ttns
         ttnExpression(const ttnExpression &other)
             : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads), m_nworkers(other.m_nworkers)
         {
-            // m_workers is deliberately not copied: it is scratch, rebuilt lazily
-            // by ensure_workers() on the next evaluation (exactly as the single
-            // decomposition engine was previously left default-constructed).
-            for (auto &&term : other.m_terms)
-            {
-                m_terms.push_back(term->clone());
-            }
+            for (auto &&term : other.m_terms){m_terms.push_back(term->clone());}
         }
 
         ttnExpression(ttnExpression &&other) = default;
@@ -780,11 +684,7 @@ namespace ttns
                 m_full_contraction = other.m_full_contraction;
                 m_nthreads = other.m_nthreads;
                 m_nworkers = other.m_nworkers;
-                // m_workers left as-is / rebuilt lazily; it is pure scratch.
-                for (auto &&term : other.m_terms)
-                {
-                    m_terms.push_back(term->clone());
-                }
+                for (auto &&term : other.m_terms){m_terms.push_back(term->clone());}
             }
             return *this;
         }
@@ -794,14 +694,8 @@ namespace ttns
         template <typename TermType>
         typename std::enable_if<std::is_base_of<ttnExpressionTermBase<T, backend>, TermType>::value, ttnExpression &>::type operator+=(const TermType &term)
         {
-            if (m_size == 0)
-            {
-                m_size = term.size();
-            }
-            else
-            {
-                ASSERT(term.size() == m_size, "Cannot add term to ttnExpression.  The expression and term do not have the same tn sizes.");
-            }
+            if (m_size == 0){m_size = term.size();}
+            else{ASSERT(term.size() == m_size, "Cannot add term to ttnExpression.  The expression and term do not have the same tn sizes.");}
 
             m_terms.push_back(std::make_unique<TermType>(term));
             return *this;
@@ -810,14 +704,8 @@ namespace ttns
         template <typename TermType>
         typename std::enable_if<std::is_base_of<ttnExpressionTermBase<T, backend>, TermType>::value, ttnExpression &>::type operator-=(const TermType &term)
         {
-            if (m_size == 0)
-            {
-                m_size = term.size();
-            }
-            else
-            {
-                ASSERT(term.size() == m_size, "Cannot add term to ttnExpression.  The expression and term do not have the same tn sizes.");
-            }
+            if (m_size == 0){m_size = term.size();}
+            else{ASSERT(term.size() == m_size, "Cannot add term to ttnExpression.  The expression and term do not have the same tn sizes.");}
 
             term_type _term = std::make_unique<TermType>(term);
             _term->operator*=(T(-1.0));
@@ -825,44 +713,22 @@ namespace ttns
             return *this;
         }
 
-        ttnExpression &operator+=(const ttn<T, backend> &A)
-        {
-            return this->operator+=(ttn_scal_op<ttn<T, backend>>(A));
-        }
-
-        ttnExpression &operator-=(const ttn<T, backend> &A)
-        {
-            return this->operator-=(ttn_scal_op<ttn<T, backend>>(A));
-        }
+        ttnExpression &operator+=(const ttn<T, backend> &A){return this->operator+=(ttn_scal_op<ttn<T, backend>>(A));}
+        ttnExpression &operator-=(const ttn<T, backend> &A){return this->operator-=(ttn_scal_op<ttn<T, backend>>(A));}
 
         // merge another expression's terms into this one -
         ttnExpression &operator+=(const ttnExpression &other)
         {
-            if (m_size == 0)
-            {
-                m_size = other.m_size;
-            }
-            else
-            {
-                ASSERT(other.m_size == 0 || other.m_size == m_size, "Cannot add ttnExpression to ttnExpression.  The two expressions do not have the same tn sizes.");
-            }
-            for (auto &&term : other.m_terms)
-            {
-                m_terms.push_back(term->clone());
-            }
+            if (m_size == 0){m_size = other.m_size;}
+            else{ASSERT(other.m_size == 0 || other.m_size == m_size, "Cannot add ttnExpression to ttnExpression.  The two expressions do not have the same tn sizes.");}
+            for (auto &&term : other.m_terms){m_terms.push_back(term->clone());}
             return *this;
         }
 
         ttnExpression &operator-=(const ttnExpression &other)
         {
-            if (m_size == 0)
-            {
-                m_size = other.m_size;
-            }
-            else
-            {
-                ASSERT(other.m_size == 0 || other.m_size == m_size, "Cannot subtract ttnExpression from ttnExpression.  The two expressions do not have the same tn sizes.");
-            }
+            if (m_size == 0){m_size = other.m_size;}
+            else{ASSERT(other.m_size == 0 || other.m_size == m_size, "Cannot subtract ttnExpression from ttnExpression.  The two expressions do not have the same tn sizes.");}
             for (auto &&term : other.m_terms)
             {
                 term_type _term = term->clone();
@@ -874,19 +740,13 @@ namespace ttns
 
         ttnExpression &operator*=(T coeff)
         {
-            for (auto &&term : m_terms)
-            {
-                term->operator*=(coeff);
-            }
+            for (auto &&term : m_terms){term->operator*=(coeff);}
             return *this;
         }
 
         ttnExpression &operator/=(T coeff)
         {
-            for (auto &&term : m_terms)
-            {
-                term->operator/=(coeff);
-            }
+            for (auto &&term : m_terms){term->operator/=(coeff);}
             return *this;
         }
 
@@ -904,15 +764,8 @@ namespace ttns
             {
                 CALL_AND_HANDLE(helper::prepare_output_structure<ttn_type>::setup(r, m_terms, m_eval == eval_mode::als && m_als_guess == eval_mode::none), "Failed to evaluate ttn expression.");
                 auto &&term = *(m_terms.begin());
-                // scalar operation shortcut if eval_mode is exact
-                if (term->is_contraction() || m_eval != eval_mode::exact)
-                {
-                    evaluate_expression(r);
-                }
-                else
-                {
-                    CALL_AND_HANDLE(term->evaluate_scalar_operation(r), "Failed to evaluate ttnExpression into ttn object.");
-                }
+                if (term->is_contraction() || m_eval != eval_mode::exact){evaluate_expression(r);}
+                else{CALL_AND_HANDLE(term->evaluate_scalar_operation(r), "Failed to evaluate ttnExpression into ttn object.");}
             }
             else
             {
@@ -938,19 +791,13 @@ namespace ttns
             T total(0);
             for (auto &&a : a_terms)
             {
-                for (auto &&b : b_terms)
-                {
-                    total += mel(a, b);
-                }
+                for (auto &&b : b_terms){total += mel(a, b);}
             }
             return total;
         }
 
         // ||expr|| = sqrt(<expr|expr>) 
-        real_type norm() const
-        {
-            CALL_AND_RETHROW(return std::sqrt(std::abs(dot(*this))));
-        }
+        real_type norm() const{CALL_AND_RETHROW(return std::sqrt(std::abs(dot(*this))));}
 
         const eval_mode &mode() const { return m_eval; }
         eval_mode &mode() { return m_eval; }
@@ -973,40 +820,21 @@ namespace ttns
         size_type &nthreads() { return m_nthreads; }
         const size_type &nthreads() const { return m_nthreads; }
 
-        // Number of independent workers (decomposition engine + scratch + stream)
-        // the per-node pass routines may be dispatched across.  Defaults to 1
-        // (serial, byte-identical to before).  Kept distinct from nthreads(),
-        // which drives the pairwise term-reduction dispatch.
         size_type &nworkers() { return m_nworkers; }
         const size_type &nworkers() const { return m_nworkers; }
-
-        // expressions are generically time independent for ALS
         bool is_time_dependent() const { return false; }
 
-        // number of terms in this expression
         size_type als_nterms() const { return static_cast<size_type>(m_terms.size()); }
 
         template <typename F>
-        void als_for_each_term(F &&f) const
-        {
-            for (auto &&term : m_terms)
-            {
-                f(*term);
-            }
-        }
+        void als_for_each_term(F &&f) const{for (auto &&term : m_terms){f(*term);}}
 
     protected:
-        // Ensure at least max(1, m_nworkers) worker scratch sets exist.  Only ever
-        // grows the vector, so worker 0's engine and buffers persist across
-        // evaluations (their internal allocations are reused) exactly as the
-        // single decomposition engine did before the per-worker replication.
+        // Ensure at least max(1, m_nworkers) worker scratch space exists
         void ensure_workers()
         {
             size_type need = (m_nworkers < size_type(1) ? size_type(1) : m_nworkers);
-            if (m_workers.size() < need)
-            {
-                m_workers.resize(need);
-            }
+            if (m_workers.size() < need){m_workers.resize(need);}
         }
 
         worker_scratch &worker(size_type w) { return m_workers[w]; }
@@ -1031,13 +859,8 @@ namespace ttns
 
         using side_scope = linalg::residency::current_side_scope<backend>;
 
-        // The side a node's work runs on: the band rule of the result tree applied to the merged
-        // (pre truncation) element count, with the node's current placement as the prior.
         template <typename ttn_type>
-        linalg::residency::preference node_pref(const ttn_type &r, size_type ni, size_type count) const
-        {
-            return r.placement_for_count(count, r.node_preference(ni));
-        }
+        linalg::residency::preference node_pref(const ttn_type &r, size_type ni, size_type count) const{return r.placement_for_count(count, r.node_preference(ni));}
 
         static size_type element_count(size_type hrank, const std::vector<size_type> &dims)
         {
@@ -1046,11 +869,7 @@ namespace ttns
             return n;
         }
 
-        // Apply every operand tree's own placement policy before its nodes are read.
-        void apply_operand_residency_policies() const
-        {
-            for (auto &&term : m_terms){term->apply_operand_residency_policy();}
-        }
+        void apply_residency_policies() const{for (auto &&term : m_terms){term->apply_residency_policy();}}
 
         // returns this leaf's merged hrank and fills resdimen with the physical dimension.
         size_type get_leaf_dimens(size_type ni, std::vector<size_type> &resdimen) const
@@ -1077,8 +896,7 @@ namespace ttns
             return res_hrank;
         }
 
-        // returns this branch's merged hrank and fills resdimen / resshape with the merged child
-        // dimensions and the full merged shape (the parent axis is not merged at the root).
+        // returns this branch's merged hrank and fills resdimen / resshape
         size_type get_branch_dimens(size_type ni, bool is_root, std::vector<size_type> &resdimen, std::vector<size_type> &resshape) const
         {
             size_type res_hrank = 0;
@@ -1106,16 +924,11 @@ namespace ttns
                         resshape.back() += termSize.back();
                         res_hrank += termSize.back();
                     }
-                    // if is_root: leave resshape's last entry and res_hrank exactly as the first term set them
                 }
             }
             return res_hrank;
         }
 
-        // ``res`` is templated because it is now handed a ttn node's persistent rank 2 view
-        // (from as_matrix()) as well as a plain matrix.  The only thing done to it here is the
-        // shape preserving assignment at the end: the caller has already resized the node to
-        // (prod(resdimen), res_hrank), which is exactly trans(temp1)'s shape.
         template <typename res_type>
         void evaluate_expression_exact_leaf(size_type ni, res_type &res, size_type w = 0)
         {
@@ -1150,7 +963,6 @@ namespace ttns
             size_type res_hrank = get_leaf_dimens(ni, resdimen);
             auto &rv = r[ni].dataview(0);
 
-            // exact: the merged tensor is the final one, so one placement decision serves both
             side_scope _side(node_pref(r, ni, element_count(res_hrank, resdimen)));
             rv.reallocate(res_hrank, resdimen);
             rv.resize(res_hrank, resdimen);
@@ -1171,22 +983,13 @@ namespace ttns
             for (auto &&term : m_terms)
             {
                 term->result_size(ni, termSize);
-                if (offset.empty())
-                {
-                    offset.assign(termSize.size(), 0);
-                }
+                if (offset.empty()){offset.assign(termSize.size(), 0);}
 
                 term->evaluate_branch_node(ni, offset, dest_dims, r);
 
                 size_type last = termSize.size() - 1;
-                for (size_type d = 0; d < last; ++d)
-                {
-                    offset[d] += termSize[d];
-                }
-                if (!is_root)
-                {
-                    offset[last] += termSize[last];
-                }
+                for (size_type d = 0; d < last; ++d){offset[d] += termSize[d];}
+                if (!is_root){offset[last] += termSize[last];}
             }
         }
 
@@ -1203,21 +1006,13 @@ namespace ttns
             side_scope _side(node_pref(r, ni, element_count(res_hrank, resdimen)));
             rv.reallocate(res_hrank, resdimen);
             rv.resize(res_hrank, resdimen);
-            // evaluate_expression_exact_branch writes into its destination through the virtual
-            // ttnExpressionTermBase::evaluate_branch_node interface (and, behind that, through
-            // sop_ttn_contraction_branch).  Both are typed on the node's own rank 2 view, which
-            // is what as_matrix() hands back; neither resizes it - the reallocate/resize pair
-            // immediately above has already put the node at its final shape - and both reach the
-            // destination only through fill_zeros()/buffer().
+
             evaluate_expression_exact_branch(rv.as_matrix(), resshape, ni, is_root);
             r.stamp_node(ni);
         }
 
-        // Place the result tree the same way as the first operand tree that carries a placement
-        // policy.  A multiset slice is a view of a ms_ttn that already owns the policy, so it is
-        // left alone.
         template <typename ttn_type>
-        void copy_operand_residency_policy(ttn_type &r)
+        void copy_residency_policy(ttn_type &r)
         {
             if constexpr (std::is_same<ttn_type, ttn<T, backend>>::value)
             {
@@ -1225,7 +1020,7 @@ namespace ttns
                 size_type return_threshold = 0;
                 for (auto &&term : m_terms)
                 {
-                    if (term->operand_residency_policy(threshold, return_threshold))
+                    if (term->residency_policy(threshold, return_threshold))
                     {
                         r.gpu_threshold(threshold);
                         r.gpu_return_threshold(return_threshold);
@@ -1239,22 +1034,18 @@ namespace ttns
         template <typename ttn_type>
         void evaluate_expression_exact(ttn_type &r)
         {
-            copy_operand_residency_policy(r);
-            apply_operand_residency_policies();
-
+            copy_residency_policy(r);
+            apply_residency_policies();
+            ensure_active_closure(r);
             // start off by resizing the working array so that it can store the maximum sized result
             resize_working();
 
-            for (size_t ni = 0; ni < m_size; ++ni)
+            for (size_t nii = 0; nii < m_size; ++nii)
             {
-                if (r[ni].is_leaf())
-                {
-                    evaluate_exact_leaf(r, ni);
-                }
-                else
-                {
-                    evaluate_exact_branch(r, ni);
-                }
+                size_type ni = static_cast<size_type>(nii);
+                if (!node_active(ni)){copy_inactive_node(r, ni); continue;}
+                if (r[ni].is_leaf()){evaluate_exact_leaf(r, ni);}
+                else{evaluate_exact_branch(r, ni);}
             }
         }
 
@@ -1271,11 +1062,6 @@ namespace ttns
             {
                 const auto &A = merged.as_matrix();
                 linalg::matrix<T, backend> U, V;
-                // The raw merged tensor's parent axis carries the operator bond as well as the
-                // state bond, so A is routinely far wider than it is tall.  Only min(m, n)
-                // singular triplets can be non-zero, so the decomposition is taken economy
-                // sized: allocating V and the engine's scratch at n x n instead costs a factor
-                // n/m more memory for no extra information.
                 const size_type minmn = (A.shape(0) < A.shape(1) ? A.shape(0) : A.shape(1));
                 U.resize(A.shape(0), minmn);
                 V.resize(minmn, A.shape(1));
@@ -1295,10 +1081,7 @@ namespace ttns
         void evaluate_expression_pairwise_reduce(ttn_type &r, eval_mode reduce_mode)
         {
             std::vector<term_type> current;
-            for (auto &&term : m_terms)
-            {
-                current.push_back(term->clone());
-            }
+            for (auto &&term : m_terms){current.push_back(term->clone());}
 
             std::deque<ttn<T, backend>> temporaries;
 
@@ -1308,10 +1091,7 @@ namespace ttns
                 bool odd_leftover = (current.size() % 2) != 0;
 
                 size_type base = temporaries.size();
-                for (size_type i = 0; i < npairs; ++i)
-                {
-                    temporaries.emplace_back();
-                }
+                for (size_type i = 0; i < npairs; ++i){temporaries.emplace_back();}
 
                 std::vector<ttnExpression<T, backend>> pair_exprs(npairs);
                 for (size_type i = 0; i < npairs; ++i)
@@ -1320,27 +1100,18 @@ namespace ttns
                     pair_exprs[i].m_eval = reduce_mode;
                     pair_exprs[i].m_nbond = m_nbond;
                     pair_exprs[i].m_tol = m_tol;
-                    pair_exprs[i].m_full_contraction = true; // defensive - size()==2 already forces this
+                    pair_exprs[i].m_full_contraction = true; 
                     pair_exprs[i].m_terms.push_back(std::move(current[2 * i]));
                     pair_exprs[i].m_terms.push_back(std::move(current[2 * i + 1]));
                 }
 
                 CALL_AND_HANDLE(
-                    dispatch_work_items<backend>(npairs, nthreads(), 0, [&](size_type i, size_type)
-                    {
-                        pair_exprs[i].evaluate(temporaries[base + i]);
-                    }),
+                    dispatch_work_items<backend>(npairs, nthreads(), 0, [&](size_type i, size_type){pair_exprs[i].evaluate(temporaries[base + i]);}),
                     "Failed to evaluate a pairwise sub-expression.");
 
                 std::vector<term_type> next(npairs + (odd_leftover ? 1 : 0));
-                for (size_type i = 0; i < npairs; ++i)
-                {
-                    next[i] = std::make_unique<ttn_scal_op<ttn<T, backend>>>(temporaries[base + i], T(1.0));
-                }
-                if (odd_leftover)
-                {
-                    next.back() = std::move(current.back());
-                }
+                for (size_type i = 0; i < npairs; ++i){next[i] = std::make_unique<ttn_scal_op<ttn<T, backend>>>(temporaries[base + i], T(1.0));}
+                if (odd_leftover){next.back() = std::move(current.back());}
                 current = std::move(next);
             }
 
@@ -1357,13 +1128,7 @@ namespace ttns
             CALL_AND_HANDLE(final_expr.evaluate(r), "Failed to evaluate the fully pairwise-reduced expression.");
         }
 
-        // Zipup / CBC pass A for a single node.  Reads m_carried[child] (written
-        // by the node's children, which have larger ids and so are processed
-        // first in the reverse-id loop) and writes r[ni] and m_carried[ni]; it
-        // touches no other node's slots.  All scratch is taken from worker w, so
-        // distinct nodes evaluated on distinct workers cannot race.  This is the
-        // unit a wavefront scheduler dispatches; the serial driver below calls it
-        // with worker 0.
+        // Zipup / first CBC pass for a single node.
         template <typename ttn_type>
         void zipup_node(ttn_type &r, size_type ni, size_type w = 0)
         {
@@ -1371,18 +1136,12 @@ namespace ttns
             bool is_leaf = r[ni].is_leaf();
             auto &rv = r[ni].dataview(0);
 
-            // the whole node - merge, child factors, decomposition and the stores into r[ni] and
-            // m_carried[ni] - runs on the side the merged size calls for
             side_scope _side(node_pref(r, ni, merged_element_count(ni, is_leaf, is_root)));
 
             ttn_node_data<T, backend> merged;
             CALL_AND_HANDLE(build_raw_merge_node(ni, is_leaf, is_root, merged, w), "Failed to build the raw merged tensor for zipup.");
 
-            if (is_leaf)
-            {
-                // a leaf has no children, so there is nothing to contract child factors into
-                finalize_zipup_node(rv, merged, is_root, ni, w);
-            }
+            if (is_leaf){finalize_zipup_node(rv, merged, is_root, ni, w);}
             else
             {
                 size_type nmodes_ni = merged.nmodes();
@@ -1403,10 +1162,7 @@ namespace ttns
                     ttn_node_data<T, backend> contracted = ttn_algebra_detail::apply_child_factors(merged, child_factors);
                     finalize_zipup_node(rv, contracted, is_root, ni, w);
                 }
-                else
-                {
-                    finalize_zipup_node(rv, merged, is_root, ni, w);
-                }
+                else{finalize_zipup_node(rv, merged, is_root, ni, w);}
             }
             r.stamp_node(ni);
         }
@@ -1420,30 +1176,63 @@ namespace ttns
                 return;
             }
 
-            copy_operand_residency_policy(r);
-            apply_operand_residency_policies();
+            copy_residency_policy(r);
+            apply_residency_policies();
             zipup_sweep(r);
         }
 
-        // The zipup pass proper (CBC pass A), on operand trees that are already placed.
+        // The full zipup pass
         template <typename ttn_type>
         void zipup_sweep(ttn_type &r)
         {
+            ensure_active_closure(r);
             resize_working();
             m_carried.clear();
             m_carried.resize(m_size);
 
-            // Serial (single-worker) driver.  A wavefront scheduler would replace
-            // this loop with a level-synchronous dispatch of zipup_node across
-            // workers; the bottom-up (reverse-id) order is the only ordering the
-            // per-node routine relies on.
             for (size_t ii = m_size; ii-- > 0;)
             {
-                zipup_node(r, static_cast<size_type>(ii), 0);
+                size_type ni = static_cast<size_type>(ii);
+                if (!node_active(ni)){copy_inactive_node(r, ni); continue;}
+                zipup_node(r, ni, 0);
             }
         }
 
-        // The element count of the raw merged tensor of a node, before any truncation.
+        std::vector<bool> m_active_closure;
+
+        template <typename ttn_type>
+        void ensure_active_closure(const ttn_type &r)
+        {
+            m_active_closure.assign(m_size, true);
+            if (m_terms.size() != 1){return;}
+            auto &&term = m_terms.front();
+            for (size_t ii = m_size; ii-- > 0;)
+            {
+                size_type ni = static_cast<size_type>(ii);
+                bool needs = term->is_node_active(ni) || (m_nbond != 0 && term->hrank(ni) > m_nbond);
+                if (!needs && !r[ni].is_leaf())
+                {
+                    size_type nmodes_ni = r[ni].size();
+                    for (size_type c = 0; c < nmodes_ni && !needs; ++c){if (m_active_closure[r[ni][c].id()]){needs = true;}}
+                }
+                m_active_closure[ni] = needs;
+            }
+        }
+
+        bool node_active(size_type ni) const { return m_active_closure[ni]; }
+
+        template <typename ttn_type>
+        void copy_inactive_node(ttn_type &r, size_type ni)
+        {
+            std::vector<size_type> sz;
+            m_terms.front()->result_size(ni, sz);
+            size_type hrank = sz.back();
+            std::vector<size_type> dims(sz.begin(), sz.end() - 1);
+            side_scope _side(node_pref(r, ni, element_count(hrank, dims)));
+            m_terms.front()->copy_node(ni, r);
+            r.stamp_node(ni);
+        }
+
         size_type merged_element_count(size_type ni, bool is_leaf, bool is_root) const
         {
             std::vector<size_type> resdimen;
@@ -1477,13 +1266,7 @@ namespace ttns
             }
         }
 
-        // CBC pass B for a single (non-leaf) node.  Reads m_carried[*] (read-only)
-        // and m_downward[ni]; writes m_downward[child] for each child mode of ni.
-        // Since the writes target the children's disjoint downward slots and all
-        // scratch is taken from worker w, distinct parents on distinct workers do
-        // not race.  The per-child-mode loop is itself an independent axis of
-        // concurrency (each k writes a different child slot) that a scheduler may
-        // later exploit; for now it runs serially on the one worker.
+        // CBC second pass for a single (non-leaf) node
         template <typename ttn_type>
         void cbc_pass_b_node(ttn_type &r, size_type ni, size_type w = 0)
         {
@@ -1498,19 +1281,16 @@ namespace ttns
             size_type nmodes_ni = merged.nmodes();
             for (size_type k = 0; k < nmodes_ni; ++k)
             {
-                // every child *except* k contributes its own Pass-A factor
+                // An inactive child's whole subtree is untouched
+                if (!node_active(r[ni][k].id())){continue;}
+
+                // every child *except* k contributes its own factor from the first phase
                 std::vector<const linalg::matrix<T, backend> *> child_factors(nmodes_ni, nullptr);
                 for (size_type c = 0; c < nmodes_ni; ++c)
                 {
-                    if (c == k)
-                    {
-                        continue;
-                    }
+                    if (c == k){continue;}
                     size_type child_id = r[ni][c].id();
-                    if (m_carried[child_id].size() > 0)
-                    {
-                        child_factors[c] = &m_carried[child_id];
-                    }
+                    if (m_carried[child_id].size() > 0){child_factors[c] = &m_carried[child_id];}
                 }
 
                 ttn_node_data<T, backend> cur;
@@ -1548,9 +1328,6 @@ namespace ttns
             m_downward.clear();
             m_downward.resize(m_size);
 
-            // Serial (single-worker) top-down driver.  A wavefront scheduler would
-            // replace this ascending-id loop with a level-synchronous dispatch of
-            // cbc_pass_b_node across workers.
             for (size_t ii = 0; ii < m_size; ++ii)
             {
                 size_type ni = static_cast<size_type>(ii);
@@ -1558,15 +1335,12 @@ namespace ttns
                 {
                     continue;
                 }
+                if (!node_active(ni)){continue;}
                 cbc_pass_b_node(r, ni, 0);
             }
         }
 
-        // CBC pass C for a single node.  Reads m_cbc_remainder[child] (written by
-        // ni's children, which have larger ids and so are already done in the
-        // reverse-id loop) and m_downward[ni] (read-only); writes r[ni] and
-        // m_cbc_remainder[ni].  Touches no other node's slots and uses only
-        // worker w's scratch, so distinct nodes on distinct workers do not race.
+        // CBC pass three for a single node.  
         template <typename ttn_type>
         void cbc_pass_c_node(ttn_type &r, size_type ni, size_type w = 0)
         {
@@ -1607,7 +1381,6 @@ namespace ttns
 
             if (is_root)
             {
-
                 rv.reallocate(W.hrank(), resdimen);
                 rv.resize(W.hrank(), resdimen);
                 CALL_AND_HANDLE(rv.as_matrix() = W.as_matrix(), "Failed to store the root tensor in CBC pass C.");
@@ -1615,7 +1388,6 @@ namespace ttns
                 return;
             }
 
-            // Eq. 12: take the parent-facing axis from raw down to its already-fixed chi.
             const auto &Lp = m_downward[ni];
             ASSERT(Lp.shape(0) == W.hrank(), "Failed to evaluate CBC pass C.  The downward factor's row count does not match the merged tensor's parent axis size.");
             ws.c_Smat.resize(W.dimen(), Lp.shape(1));
@@ -1626,15 +1398,14 @@ namespace ttns
             ws.c_V.resize(minmn, ws.c_Smat.shape(1));
             ws.mark_buffers_scratch();
             size_type chi;
-            CALL_AND_HANDLE(chi = ws.decomp(ws.c_Smat, ws.c_Q, ws.c_V, ws.S, real_type(0), size_type(0), false, orthogonality::truncation_mode::singular_values_truncation, false, true), "Failed to isometrise the node tensor in CBC pass C.");
+
+            CALL_AND_HANDLE(chi = ws.decomp(ws.c_Smat, ws.c_Q, ws.c_V, ws.S, real_type(0), size_type(0), false, orthogonality::truncation_mode::singular_values_truncation, false, true, orthogonality::decomposition_mode::qr_first, true), "Failed to isometrise the node tensor in CBC pass C.");
             ws.mark_buffers_scratch();
 
             rv.reallocate(chi, resdimen);
             rv.resize(chi, resdimen);
             CALL_AND_HANDLE(rv.as_matrix() = ws.c_Q, "Failed to store the isometric node tensor in CBC pass C.");
 
-            // Eq. 14: the factor handed to ni's own parent, in the (new, old) orientation
-            // apply_child_factors demands.
             m_cbc_remainder[ni].resize(chi, W.hrank());
             CALL_AND_HANDLE(m_cbc_remainder[ni] = linalg::adjoint(ws.c_Q) * W.as_matrix(), "Failed to evaluate the projected subsystem tensor in CBC pass C.");
             r.stamp_node(ni);
@@ -1647,12 +1418,11 @@ namespace ttns
             m_cbc_remainder.clear();
             m_cbc_remainder.resize(m_size);
 
-            // Serial (single-worker) bottom-up driver.  A wavefront scheduler would
-            // replace this reverse-id loop with a level-synchronous dispatch of
-            // cbc_pass_c_node across workers.
             for (size_t ii = m_size; ii-- > 0;)
             {
-                cbc_pass_c_node(r, static_cast<size_type>(ii), 0);
+                size_type ni = static_cast<size_type>(ii);
+                if (!node_active(ni)){copy_inactive_node(r, ni); continue;}
+                cbc_pass_c_node(r, ni, 0);
             }
         }
 
@@ -1666,8 +1436,8 @@ namespace ttns
                 return;
             }
 
-            copy_operand_residency_policy(r);
-            apply_operand_residency_policies();
+            copy_residency_policy(r);
+            apply_residency_policies();
 
             CALL_AND_HANDLE(zipup_sweep(r), "Failed to evaluate CBC pass A.");
             CALL_AND_HANDLE(evaluate_expression_cbc_pass_b(r), "Failed to evaluate CBC pass B.");
@@ -1680,21 +1450,12 @@ namespace ttns
         {
             if constexpr (std::is_same<ttn_type, ttn<T, backend>>::value)
             {
-                if (m_als_guess == eval_mode::zipup)
-                {
-                    evaluate_expression_zipup(r);
-                }
-                else if (m_als_guess == eval_mode::cbc)
-                {
-                    evaluate_expression_cbc(r);
-                }
-                copy_operand_residency_policy(r);
+                if (m_als_guess == eval_mode::zipup){evaluate_expression_zipup(r);}
+                else if (m_als_guess == eval_mode::cbc){evaluate_expression_cbc(r);}
+                copy_residency_policy(r);
 
                 als<T, backend> sweep(r, *this);
-                for (size_type i = 0; i < m_nsweeps; ++i)
-                {
-                    CALL_AND_HANDLE(sweep(r, *this), "Failed to perform ALS sweep.");
-                }
+                for (size_type i = 0; i < m_nsweeps; ++i){CALL_AND_HANDLE(sweep(r, *this), "Failed to perform ALS sweep.");}
             }
             else
             {
@@ -1705,8 +1466,6 @@ namespace ttns
         template <typename ttn_type>
         void evaluate_expression(ttn_type &r)
         {
-            // Make sure at least worker 0 (and, when requested, the full set of
-            // workers) exists before any per-node routine indexes into it.
             ensure_workers();
             switch (m_eval)
             {
@@ -1732,8 +1491,12 @@ namespace ttns
         {
             size_type max_dimen = 0;
             size_type max_leaf_term_dimen = 0;
-            for (size_t ni = 0; ni < m_size; ++ni)
+            for (size_t nii = 0; nii < m_size; ++nii)
             {
+                size_type ni = static_cast<size_type>(nii);
+
+                if (!node_active(ni)){continue;}
+
                 std::vector<size_type> resSize;
                 std::vector<size_type> termSize;
 
@@ -1744,15 +1507,9 @@ namespace ttns
                     {
                         ASSERT(termSize.size() == 2, "Invalid size array from leaf node.");
                         size_type td = termSize[0] * termSize[1];
-                        if (td > max_leaf_term_dimen)
-                        {
-                            max_leaf_term_dimen = td;
-                        }
+                        if (td > max_leaf_term_dimen){max_leaf_term_dimen = td;}
                     }
-                    if (resSize.size() == 0)
-                    {
-                        resSize = termSize;
-                    }
+                    if (resSize.size() == 0){resSize = termSize;}
                     else
                     {
                         ASSERT(resSize.size() == termSize.size(), "Failed to evaluate ttn expression the terms do not all have compatible dimensions");
@@ -1763,29 +1520,17 @@ namespace ttns
                         }
                         else
                         {
-                            for (size_type i = 0; i < termSize.size(); ++i)
-                            {
-                                resSize[i] += termSize[i];
-                            }
+                            for (size_type i = 0; i < termSize.size(); ++i){resSize[i] += termSize[i];}
                         }
                     }
                 }
                 size_type dimen = 1;
-                for (size_type i = 0; i < resSize.size(); ++i)
-                {
-                    dimen *= resSize[i];
-                }
-                if (dimen > max_dimen)
-                {
-                    max_dimen = dimen;
-                }
+                for (size_type i = 0; i < resSize.size(); ++i){dimen *= resSize[i];}
+                if (dimen > max_dimen){max_dimen = dimen;}
             }
 
-            // Every worker that may be dispatched needs its own staging buffers at
-            // the tree-wide maximum sizes; with the default single worker this is
-            // exactly the one set of buffers resized before.
+            // set up staging buffers for the required number of workers
             ensure_workers();
-            CALL_AND_HANDLE(m_temp2.resize(1, max_dimen), "Failed to resize working array.");
             for (auto &ws : m_workers)
             {
                 CALL_AND_HANDLE(ws.temp1.resize(1, max_dimen), "Failed to resize working array.");
@@ -1794,7 +1539,6 @@ namespace ttns
                 CALL_AND_HANDLE(ws.t3.resize(1, max_leaf_term_dimen), "Failed to resize working array.");
                 ws.mark_buffers_scratch();
             }
-            linalg::residency::mark_scratch<backend>(m_temp2);
         }
     };
 

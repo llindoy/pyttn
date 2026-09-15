@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend_utils import requires_cuda  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from heterogeneous_golden import (  # noqa: E402
+from reference_models import (  # noqa: E402
     _ms_deterministic_state,
     _seeded_ttn,
     _tfim,

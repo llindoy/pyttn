@@ -463,18 +463,238 @@ namespace utils
         return os;
     }
 
+    // a bipartite graph view of indices into other arrays.
+    template <typename Val>
+    class indexed_bipartite_graph
+    {
+    public:
+        indexed_bipartite_graph() : _nedge(0) {}
+        indexed_bipartite_graph(size_t n, size_t m) : _nedge(0) { resize(n, m); }
+        indexed_bipartite_graph(const indexed_bipartite_graph &o) = default;
+        indexed_bipartite_graph(indexed_bipartite_graph &&o) = default;
+        indexed_bipartite_graph &operator=(const indexed_bipartite_graph &o) = default;
+        indexed_bipartite_graph &operator=(indexed_bipartite_graph &&o) = default;
+
+        void clear()
+        {
+            _U.clear();
+            _V.clear();
+            _Eu.clear();
+            _Ev.clear();
+            _Eud.clear();
+            _Evd.clear();
+            _edge_exists.clear();
+            _nedge = 0;
+        }
+
+        void resize(size_t n, size_t m)
+        {
+            _U.reserve(n);
+            _Eu.reserve(n);
+            _Eud.reserve(n);
+            _V.reserve(m);
+            _Ev.reserve(m);
+            _Evd.reserve(m);
+            _edge_exists.reserve(m);
+        }
+
+        size_t add_U(size_t label)
+        {
+            _U.push_back(label);
+            _Eu.emplace_back();
+            _Eud.emplace_back();
+            return _U.size() - 1;
+        }
+
+        size_t add_V(size_t label)
+        {
+            _V.push_back(label);
+            _Ev.emplace_back();
+            _Evd.emplace_back();
+            _edge_exists.push_back(npos);
+            return _V.size() - 1;
+        }
+
+        bool add_edge(size_t u, size_t v, const Val &d)
+        {
+            ASSERT(u < _U.size() && v < _V.size(), "Failed to add edge.  Node indices out of bounds.");
+            if (_edge_exists[v] == u){return false;}
+            _edge_exists[v] = u;
+            _Eu[u].push_back(v);
+            _Ev[v].push_back(u);
+            _Eud[u].push_back(d);
+            _Evd[v].push_back(d);
+            ++_nedge;
+            return true;
+        }
+
+        size_t U(size_t i) const
+        {
+            ASSERT(i < _U.size(), "Failed to access U element.");
+            return _U[i];
+        }
+        size_t V(size_t i) const
+        {
+            ASSERT(i < _V.size(), "Failed to access V element.");
+            return _V[i];
+        }
+        const std::vector<size_t> &U_edges(size_t i) const
+        {
+            ASSERT(i < _Eu.size(), "Failed to access U element.");
+            return _Eu[i];
+        }
+        const std::vector<size_t> &V_edges(size_t i) const
+        {
+            ASSERT(i < _Ev.size(), "Failed to access V element.");
+            return _Ev[i];
+        }
+        const std::vector<Val> &U_edges_data(size_t i) const
+        {
+            ASSERT(i < _Eud.size(), "Failed to access U element.");
+            return _Eud[i];
+        }
+        const std::vector<Val> &V_edges_data(size_t i) const
+        {
+            ASSERT(i < _Evd.size(), "Failed to access V element.");
+            return _Evd[i];
+        }
+        size_t N() const { return _U.size(); }
+        size_t M() const { return _V.size(); }
+        size_t nedge() const { return _nedge; }
+
+        static void generate_connected_subgraphs(const indexed_bipartite_graph &G, std::vector<indexed_bipartite_graph> &SG)
+        {
+            size_t nodes_filled = 0;
+            std::vector<bool> Uc(G.N(), false);
+            std::vector<bool> Vc(G.M(), false);
+            std::vector<size_t> uloc(G.N(), npos);
+            std::vector<size_t> vloc(G.M(), npos);
+            size_t Ui = 0;
+
+            for (size_t i = 0; i < G.N(); ++i)
+            {
+                if (G.U_edges(i).empty())
+                {
+                    ++nodes_filled;
+                    Uc[i] = true;
+                }
+            }
+            for (size_t i = 0; i < G.M(); ++i)
+            {
+                if (G.V_edges(i).empty())
+                {
+                    ++nodes_filled;
+                    Vc[i] = true;
+                }
+            }
+
+            while (nodes_filled < G.N() + G.M())
+            {
+                bool Uifound = false;
+                for (size_t i = Ui; i < Uc.size() && !Uifound; ++i)
+                {
+                    if (!Uc[i])
+                    {
+                        Ui = i;
+                        Uifound = true;
+                    }
+                }
+
+                if (Uifound)
+                {
+                    SG.emplace_back();
+                    indexed_bipartite_graph &bcg = SG.back();
+                    std::stack<size_t> Us, Vs;
+                    Us.push(Ui);
+                    Uc[Ui] = true;
+                    uloc[Ui] = bcg.add_U(G.U(Ui));
+
+                    while (!Us.empty() || !Vs.empty())
+                    {
+                        if (!Us.empty())
+                        {
+                            size_t ui = Us.top();
+                            Us.pop();
+                            ++nodes_filled;
+
+                            const auto &connected_nodes = G.U_edges(ui);
+                            const auto &connected_nodes_d = G.U_edges_data(ui);
+                            for (size_t k = 0; k < connected_nodes.size(); ++k)
+                            {
+                                size_t vi = connected_nodes[k];
+                                if (!Vc[vi])
+                                {
+                                    vloc[vi] = bcg.add_V(G.V(vi));
+                                    Vs.push(vi);
+                                    Vc[vi] = true;
+                                }
+                                bcg.add_edge(uloc[ui], vloc[vi], connected_nodes_d[k]);
+                            }
+                        }
+
+                        if (!Vs.empty())
+                        {
+                            size_t vi = Vs.top();
+                            Vs.pop();
+                            ++nodes_filled;
+                            const auto &connected_nodes = G.V_edges(vi);
+                            for (size_t k = 0; k < connected_nodes.size(); ++k)
+                            {
+                                size_t ui = connected_nodes[k];
+                                if (!Uc[ui])
+                                {
+                                    uloc[ui] = bcg.add_U(G.U(ui));
+                                    Us.push(ui);
+                                    Uc[ui] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    bool Vifound = false;
+                    for (size_t i = 0; i < Vc.size(); ++i)
+                    {
+                        if (!Vc[i])
+                        {
+                            Vifound = true;
+                            SG.emplace_back();
+                            SG.back().add_V(G.V(i));
+                            Vc[i] = true;
+                            ++nodes_filled;
+                        }
+                    }
+                    ASSERT(Vifound, "Something went horribly wrong.  We haven't coloured all nodes, but no nodes were found to have not been coloured.");
+                }
+            }
+        }
+
+    protected:
+        static constexpr size_t npos = static_cast<size_t>(-1);
+        std::vector<size_t> _U;
+        std::vector<size_t> _V;
+        std::vector<std::vector<size_t>> _Eu;
+        std::vector<std::vector<size_t>> _Ev;                    bool Vifound = false;
+
+        std::vector<std::vector<Val>> _Eud;
+        std::vector<std::vector<Val>> _Evd;
+        std::vector<size_t> _edge_exists;
+        size_t _nedge;
+    };
+
     class bipartite_matching
     {
     public:
         bipartite_matching() : _nU(0), _nV(0) {}
-        template <typename T, typename V>
-        bipartite_matching(const bipartite_graph<T, V> &o)
+        template <typename Graph>
+        bipartite_matching(const Graph &o)
         {
             compute_maximal_matching(o);
         }
 
-        template <typename T, typename V>
-        size_t compute_maximal_matching(const bipartite_graph<T, V> &o)
+        template <typename Graph>
+        size_t compute_maximal_matching(const Graph &o)
         {
             _nU = o.N();
             _nV = o.M();
@@ -526,8 +746,8 @@ namespace utils
             return edg;
         }
 
-        template <typename T, typename Val>
-        std::pair<std::vector<size_t>, std::vector<size_t>> minimum_vertex_cover(const bipartite_graph<T, Val> &o) const
+        template <typename Graph>
+        std::pair<std::vector<size_t>, std::vector<size_t>> minimum_vertex_cover(const Graph &o) const
         {
             return _minimum_vertex_cover(o);
         }
@@ -536,8 +756,8 @@ namespace utils
         /*
          * This appears to work but it will be necessary to perform more testing before I am happy to use it in a production environment
          */
-        template <typename T, typename Val>
-        std::pair<std::vector<size_t>, std::vector<size_t>> _minimum_vertex_cover(const bipartite_graph<T, Val> &o) const
+        template <typename Graph>
+        std::pair<std::vector<size_t>, std::vector<size_t>> _minimum_vertex_cover(const Graph &o) const
         {
             std::vector<size_t> U, V;
             std::vector<bool> U_visited(_nU);
@@ -578,8 +798,8 @@ namespace utils
 
     protected:
         // perform the breadth first search to determine to construct the augmenting paths
-        template <typename T, typename V>
-        void bfs(const bipartite_graph<T, V> &o)
+        template <typename Graph>
+        void bfs(const Graph &o)
         {
             std::queue<int> q;
 
@@ -626,8 +846,8 @@ namespace utils
         }
 
         // perform the depth first search to add augmenting paths to the current matching
-        template <typename T, typename V>
-        bool dfs(const bipartite_graph<T, V> &o, int u)
+        template <typename Graph>
+        bool dfs(const Graph &o, int u)
         {
             // check the base case of the recursion
             for (auto v : o.U_edges(u))
@@ -659,8 +879,8 @@ namespace utils
             return false;
         }
 
-        template <typename T, typename V>
-        void dfs_visited_u(const bipartite_graph<T, V> &o, int u, std::vector<bool> &U_visited, std::vector<bool> &V_visited) const
+        template <typename Graph>
+        void dfs_visited_u(const Graph &o, int u, std::vector<bool> &U_visited, std::vector<bool> &V_visited) const
         {
             if (!U_visited[u])
             {

@@ -16,11 +16,6 @@
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SUBSPACE_EXPANSION_TWO_SITE_ENERGY_VARIATIONS_HPP_
 
 #include <algorithm>
-#include <cstdlib>
-#include <stdexcept>
-#include <mutex>
-#include <set>
-#include <string>
 #include <type_traits>
 
 #include "../../common/kronecker_product_operator_helper.hpp"
@@ -31,33 +26,8 @@
 
 namespace ttns
 {
-    /*
-     * Krylov settings the subspace-expansion eigensolver needs and no other
-     * caller of utils::arnoldi does.  See
-     * linalg::arnoldi_iteration::restart_from_fresh_direction for the mechanism.
-     *
-     * The operator is the projected two-site energy variance M^dag M, whose scale
-     * tracks how far the state is from the two-site manifold rather than the
-     * Hamiltonian - O(1e-7) once a bond is nearly converged.  utils::arnoldi
-     * restarts from the converged dominant Ritz vector, which spans a
-     * one-dimensional invariant subspace, so without the deflated restart the
-     * solver hands back one Ritz value however many were requested and the
-     * expansion sees only the leading eigenvalue.
-     *
-     * The relative floor exists only so that this breakdown is DETECTED
-     * deterministically.  It is not a cut on the Krylov space: it has to sit above
-     * the round-off residual of a converged Ritz vector and far below the smallest
-     * genuine Krylov direction.  Measured on the 6-site boson chain of
-     * tests/pyttn/algorithms/test_lazy_allocation_sweeps.py, the residuals of
-     * converged restart vectors run from 2.8e-16 up to 9.2e-10 of the operator
-     * scale, while the smallest genuine direction in a 14-step sequence is 1.4e-5;
-     * 1e-8 clears the former by an order of magnitude and sits three decades below
-     * the latter.  (It is also the sqrt(eps) scale one expects for the residual of
-     * a vector whose own convergence was measured on a squared operator.)
-     */
     static constexpr double subspace_expansion_breakdown_relative_threshold = 1e-8;
 
-    // applied wherever an expansion engine (re)configures its eigensolver
     template <typename solver_type>
     inline void configure_expansion_krylov(solver_type &solver)
     {
@@ -65,43 +35,6 @@ namespace ttns
         solver.breakdown_relative_threshold() = static_cast<real_type>(subspace_expansion_breakdown_relative_threshold);
         solver.deflated_restart() = true;
     }
-
-    namespace workspace_reserve
-    {
-        //debugging to ensure correct reserve sizes
-        inline bool fatal()
-        {
-            static const bool f = []() -> bool
-            {
-                const char *v = std::getenv("PYTTN_WORKSPACE_RESERVE_FATAL");
-                return (v != nullptr && v[0] == '1');
-            }();
-            return f;
-        }
-
-        inline void report(std::size_t wsize, std::size_t capacity, const char *site)
-        {
-            if (wsize <= capacity)
-            {
-                return;
-            }
-            static std::mutex m;
-            static std::set<std::string> seen;
-            const std::string msg = std::string("workspace reserve outrun at ") + site + ": tensordot wants " + std::to_string(wsize) + " elements, the bound slot reserves " + std::to_string(capacity) + ".  The buffer will be reallocated mid sweep.";
-            {
-                std::lock_guard<std::mutex> lock(m);
-                if (seen.insert(std::string(site)).second)
-                {
-                    logging::warn(msg);
-                }
-            }
-            if (fatal())
-            {
-                throw std::runtime_error(msg);
-            }
-        }
-    } // namespace workspace_reserve
-
 
     template <typename T, typename backend = linalg::blas_backend>
     class two_site_variations
@@ -360,7 +293,6 @@ namespace ttns
                                 const size_type wsize = contract_val.bound_workspace_size();
                                 if (wsize != 0)
                                 {
-                                    workspace_reserve::report(wsize, temp2[ti].capacity(), "two_site_energy_variations.hpp: mean field projector");
                                     CALL_AND_HANDLE(temp2[ti].resize(1, wsize), "Failed to resize working buffer.");
                                 }
                             }
@@ -475,7 +407,6 @@ namespace ttns
                                 const size_type wsize = contract_val.bound_workspace_size();
                                 if (wsize != 0)
                                 {
-                                    workspace_reserve::report(wsize, m_wtemp3[w].capacity(), "two_site_energy_variations.hpp: threaded forward two site energy variation");
                                     CALL_AND_HANDLE(m_wtemp3[w].resize(1, wsize), "Failed to resize working buffer.");
                                 }
                             }
@@ -557,7 +488,6 @@ namespace ttns
                                 const size_type wsize = contract_val.bound_workspace_size();
                                 if (wsize != 0)
                                 {
-                                    workspace_reserve::report(wsize, m_wtemp3[w].capacity(), "two_site_energy_variations.hpp: threaded adjoint two site energy variation");
                                     CALL_AND_HANDLE(m_wtemp3[w].resize(1, wsize), "Failed to resize working buffer.");
                                 }
                             }
@@ -593,7 +523,6 @@ namespace ttns
                                 const size_type wsize = contract_val.bound_workspace_size();
                                 if (wsize != 0)
                                 {
-                                    workspace_reserve::report(wsize, temp3.capacity(), "two_site_energy_variations.hpp: serial forward two site energy variation");
                                     CALL_AND_HANDLE(temp3.resize(1, wsize), "Failed to resize working buffer.");
                                 }
                             }
@@ -637,7 +566,6 @@ namespace ttns
                                 const size_type wsize = contract_val.bound_workspace_size();
                                 if (wsize != 0)
                                 {
-                                    workspace_reserve::report(wsize, temp3.capacity(), "two_site_energy_variations.hpp: serial adjoint two site energy variation");
                                     CALL_AND_HANDLE(temp3.resize(1, wsize), "Failed to resize working buffer.");
                                 }
                             }

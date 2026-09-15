@@ -51,6 +51,8 @@ addons/*
 
 !cuda_test
 !cuda_test/*
+# CUDA test executables are development-only and untracked
+cuda_test/test/
 
 
 #now we add the docs folder and its required folders
@@ -146,6 +148,8 @@ docs/source/__pycache__/
 !src
 !src/*.cpp
 !src/CMakeLists.txt
+# native test executables are development-only and untracked
+src/test/
 
 #now we include the tests file
 !tests
@@ -165,6 +169,8 @@ docs/source/__pycache__/
 !tests/pyttn/topology/*.py
 !tests/pyttn/simulation/*.py
 !tests/pyttn/ttns/*.py
+# development-only python tests (golden, allocation, flat dispatch) are untracked
+tests/pyttn/local/
 !tests/ttns/*
 !tests/ttns/**
 !tests/utils/*

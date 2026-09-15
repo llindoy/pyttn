@@ -45,9 +45,8 @@ namespace ttns
         virtual void setup_output_network_topology(ms_ttn<T, backend> &o) const = 0;
         virtual void contribute_row(size_type row, ttnExpression<T, backend> &expr) = 0;
 
-        // The heterogeneous residency placement policy of this term's operand ms_ttn, if it has
-        // one.  Used to place the result ms_ttn the same way as its first operand.
-        virtual bool operand_residency_policy(size_type &, size_type &) const { return false; }
+
+        virtual bool residency_policy(size_type &, size_type &) const { return false; }
 
         const T &coeff() const { return m_coeff; }
         void operator*=(T c) { m_coeff *= c; }
@@ -93,7 +92,7 @@ namespace ttns
             expr += ttn_scal_op<ket_slice_type>(m_ttn_ref.slice(row), this->m_coeff);
         }
 
-        bool operand_residency_policy(size_type &threshold, size_type &return_threshold) const override
+        bool residency_policy(size_type &threshold, size_type &return_threshold) const override
         {
             threshold = m_ttn_ref.gpu_threshold();
             return_threshold = m_ttn_ref.gpu_return_threshold();
@@ -165,7 +164,7 @@ namespace ttns
             }
         }
 
-        bool operand_residency_policy(size_type &threshold, size_type &return_threshold) const override
+        bool residency_policy(size_type &threshold, size_type &return_threshold) const override
         {
             threshold = m_ttn_ref.gpu_threshold();
             return_threshold = m_ttn_ref.gpu_return_threshold();
@@ -341,18 +340,13 @@ namespace ttns
             }
 
             ASSERT(r.nset() == m_size, "Failed to evaluate msttnExpression.  Output ms_ttn does not have a compatible number of sets.");
-
-            // Place the result ms_ttn the same way as the first operand that carries a
-            // heterogeneous residency policy, then stamp every node from its current size before
-            // any row is evaluated.  The rows are slices of r, so their per-node placement
-            // decisions (made inside ttnExpression) read this policy through slice.obj().
             if (r.gpu_threshold() == 0)
             {
                 size_type threshold = 0;
                 size_type return_threshold = 0;
                 for (auto &&term : m_terms)
                 {
-                    if (term->operand_residency_policy(threshold, return_threshold) && threshold != 0)
+                    if (term->residency_policy(threshold, return_threshold) && threshold != 0)
                     {
                         r.gpu_threshold(threshold);
                         r.gpu_return_threshold(return_threshold);
