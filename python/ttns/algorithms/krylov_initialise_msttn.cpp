@@ -12,14 +12,14 @@
  * limitations under the License
  */
 
-#include "bond_capacity_probe.tpp"
+#include "krylov_initialise.tpp"
 #include "../../pyttn_typedef.hpp"
 
-void initialise_bond_capacity_probe_ttn(py::module &m)
+void initialise_krylov_initialise_msttn(py::module &m)
 {
     using complex_type = std::complex<pyttn_real_type>;
-    init_bond_capacity_probe<complex_type, ttns::ttn, linalg::blas_backend>(m);
+    init_krylov_initialise<complex_type, ttns::ms_ttn, linalg::blas_backend>(m);
 #ifdef BUILD_REAL_TTN
-    init_bond_capacity_probe<pyttn_real_type, ttns::ttn, linalg::blas_backend>(m);
+    init_krylov_initialise<pyttn_real_type, ttns::ms_ttn, linalg::blas_backend>(m);
 #endif
 }

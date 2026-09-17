@@ -32,7 +32,7 @@ from pyttn import (
 )
 from pyttn.utils import ModeCombination
 
-from pyttn.ttnpp import bond_capacity_probe
+from pyttn.ttnpp import krylov_initialise
 
 
 def run_initial_step(A, h, sweep, dt, nstep=10):
@@ -152,13 +152,8 @@ def holstein_dynamics(ansatz, g, w0, J, N, chi1, beta=None, chi2=None, tmax=200,
 
     # set up the sum of product operator object for evolution
     h = ms_sop_operator(H, A, sysinf, nthreads=16)
-    probed_topo = bond_capacity_probe(
-        A, h, capacity, max_order=3, tol=1e-6, min_dim=initial_chi
-    )
-    print(topo)
-    print(probed_topo, flush=True)
-    A = ms_ttn(N, probed_topo, capacity, dtype=np.complex128)
-    A.set_state(coeff, state)
+    # fill the unoccupied single-particle functions with the short-time Krylov directions
+    krylov_initialise(A, h, dt, order=3)
     # setup the matrix element calculation object
     mel = matrix_element(A)
 

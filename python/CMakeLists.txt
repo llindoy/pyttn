@@ -32,7 +32,7 @@ if(NOT USE_CUDA)
         ttns/algorithms/dmrg_onesite_ttn.cpp ttns/algorithms/dmrg_shift_invert_ttn.cpp  ttns/algorithms/dmrg_adapt_ttn.cpp  ttns/algorithms/dmrg_onesite_msttn.cpp  ttns/algorithms/dmrg_adapt_msttn.cpp
         ttns/algorithms/tdvp_onesite_ttn.cpp  ttns/algorithms/tdvp_adapt_ttn.cpp  ttns/algorithms/tdvp_onesite_msttn.cpp  ttns/algorithms/tdvp_adapt_msttn.cpp
         ttns/algorithms/als_onesite_ttn.cpp
-        ttns/algorithms/bond_capacity_probe_ttn.cpp  ttns/algorithms/bond_capacity_probe_msttn.cpp
+        ttns/algorithms/krylov_initialise_ttn.cpp  ttns/algorithms/krylov_initialise_msttn.cpp
         ttns/algorithms/tci_ttn.cpp
     )
 else()
@@ -63,7 +63,7 @@ else()
         cuda/ttns/algorithms/dmrg_shift_invert_ttn.cu
         cuda/ttns/algorithms/tdvp_onesite_ttn.cu  cuda/ttns/algorithms/tdvp_adapt_ttn.cu  cuda/ttns/algorithms/tdvp_onesite_msttn.cu  cuda/ttns/algorithms/tdvp_adapt_msttn.cu
         cuda/ttns/algorithms/als_onesite_ttn.cu
-        cuda/ttns/algorithms/bond_capacity_probe_ttn.cu  cuda/ttns/algorithms/bond_capacity_probe_msttn.cu
+        cuda/ttns/algorithms/krylov_initialise_ttn.cu  cuda/ttns/algorithms/krylov_initialise_msttn.cu
         ttns/algorithms/tci_ttn.cpp
 
         ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu

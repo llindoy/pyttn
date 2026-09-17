@@ -15,9 +15,6 @@
 #ifndef PYTTN_UTILS_ITERATIVE_LINEAR_ALGEBRA_EXPMV_HPP_
 #define PYTTN_UTILS_ITERATIVE_LINEAR_ALGEBRA_EXPMV_HPP_
 
-#ifdef PYTTN_PROFILE_SWEEP
-#include <chrono>
-#endif
 #include <limits>
 #include <utility>
 #include <algorithm>
@@ -32,24 +29,6 @@
 namespace utils
 {
 
-    // Selects how expmv computes the small (krylov_dim x krylov_dim)
-    // projected-operator exponential:
-    //  - eigen_full (default): full eigendecomposition (hseqr+trevc, right
-    //    and left eigenvectors) every candidate Krylov order - the original
-    //    behaviour, unchanged.
-    //  - pade: a fully eigenvector-free order-search (based only on the
-    //    cheap Arnoldi breakdown magnitude hk1k(), no eigendecomposition at
-    //    all) plus a scaling-and-squaring Pade matrix exponential
-    //    (pade_matrix_exponential) for the final propagation, once the
-    //    order is fixed.  Immune to the biorthogonal-eigenvector-division
-    //    fragility that makes near-defective/near-degenerate small
-    //    Hessenberg matrices dangerous for hseqr+trevc (see
-    //    eigensolver_upper_hessenberg.hpp), and - being pure dense
-    //    matrix products plus one linear solve, no iterative/data-
-    //    dependent control flow - is a natural fit for batching many
-    //    independent small propagator evaluations concurrently.
-    // Opt-in only: existing callers (expmv<T,backend,adaptive>, with the
-    // template parameter defaulted) are unaffected.
     enum class propagator_method
     {
         eigen_full,
@@ -87,6 +66,9 @@ namespace utils
         linalg::matrix<value_type, linalg::blas_backend> m_rvecs;
         linalg::matrix<value_type, linalg::blas_backend> m_rvecsd;
         linalg::matrix<value_type, linalg::blas_backend> m_lvecs;
+        linalg::diagonal_matrix<value_type, linalg::blas_backend> m_vals_cache;
+        linalg::matrix<value_type, linalg::blas_backend> m_rvecs_cache;
+        linalg::matrix<value_type, linalg::blas_backend> m_lvecs_cache;
         linalg::vector<value_type, backend> m_vkry;
         linalg::vector<value_type, backend> m_vkry_prev;
         linalg::vector<value_type, backend> m_tempr;
@@ -190,18 +172,12 @@ namespace utils
             {
                 // sort and scale eigenvalues
                 CALL_AND_HANDLE(m_vals.resize(m_sorted_vals2.size()), "Failed to resize vals array.");
-                for (size_type i = 0; i < m_sorted_vals2.size(); ++i)
-                {
-                    m_vals[i] = std::get<0>(m_sorted_vals2[i]);
-                }
+                for (size_type i = 0; i < m_sorted_vals2.size(); ++i){m_vals[i] = std::get<0>(m_sorted_vals2[i]);}
                 CALL_AND_HANDLE(vals = m_vals / scalefactor, "Failed to copy the eigenvalues.");
 
                 // sort eigenvectors in krylov subspace
                 CALL_AND_HANDLE(m_lvecs = linalg::adjoint(m_rvecs), "Failed to store rvecs in temporary.");
-                for (size_type i = 0; i < m_sorted_vals2.size(); ++i)
-                {
-                    m_rvecs[i] = m_lvecs[std::get<1>(m_sorted_vals2[i])];
-                }
+                for (size_type i = 0; i < m_sorted_vals2.size(); ++i){m_rvecs[i] = m_lvecs[std::get<1>(m_sorted_vals2[i])];}
                 CALL_AND_HANDLE(m_rvecsd = m_rvecs, "Failed to copy rvecs to device.");
 
                 // and transform to original space
@@ -221,7 +197,7 @@ namespace utils
 
     protected:
         template <typename vec_type, typename... Args>
-        void determine_order(vec_type &x, real_type dt, value_type coeff, real_type scale_factor, bool &nan_encountered, real_type &err_res, Args &&...args)
+        void determine_order(vec_type &x, real_type dt, value_type coeff, real_type scale_factor, bool &nan_encountered, real_type &err_res, size_type order_guess, Args &&...args)
         {
             try
             {
@@ -229,18 +205,11 @@ namespace utils
                 size_type size = x.size();
                 size_type krylov_dim = std::min(m_krylov_dim, size);
                 size_type istride = std::min(m_istride, krylov_dim);
-                size_type order_start = 2;
+                size_type order_start = std::min(std::max(order_guess, size_type(2)), krylov_dim);
                 real_type emin = -1e10;
                 size_t imin = 0;
 
-#ifdef PYTTN_PROFILE_SWEEP
-                auto _t_reset = std::chrono::high_resolution_clock::now();
-#endif
                 CALL_AND_HANDLE(m_arnoldi.reset_zeros(), "Failed to reset arnoldi iteration.");
-#ifdef PYTTN_PROFILE_SWEEP
-                linalg::arnoldi_profile::get().reset_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_reset).count();
-                ++linalg::arnoldi_profile::get().nexpmv;
-#endif
                 size_type istart = 0;
                 nan_encountered = false;
                 size_type iend;
@@ -264,6 +233,7 @@ namespace utils
                             {
                                 m_cur_order = m_arnoldi.current_krylov_dim();
                                 err_res = 0;
+                                if (iend == order_start && order_start > 2){m_cur_order = refine_order_downward(dt, coeff, scale_factor, m_cur_order, istride, err_res);}
                                 return;
                             }
                             using std::abs;
@@ -273,6 +243,7 @@ namespace utils
                             if (hk1k < m_delta * m_eps * hscale || keep_running == false)
                             {
                                 m_cur_order = iend;
+                                if (iend == order_start && order_start > 2){m_cur_order = refine_order_downward(dt, coeff, scale_factor, iend, istride, err_res);}
                                 return;
                             }
                             istart = iend + 1;
@@ -307,16 +278,14 @@ namespace utils
                         {
                             bool ended_early = false;
                             CALL_AND_HANDLE(ended_early = m_arnoldi.partial_krylov_step(x, scale_factor, istart, iend, std::forward<Args>(args)...), "Failed to construct the krylov subspace using a arnoldi iteration");
-                            if (ended_early)
-                            {
-                                keep_running = false;
-                            }
+                            if (ended_early){keep_running = false;}
                             auto H = m_arnoldi.H();
                             m_eigensolver(H, m_vals, m_rvecs, m_lvecs, true);
                             err_res = local_error_estimate(std::abs(dt), coeff / scale_factor);
                             if (ended_early)
                             {
                                 m_cur_order = m_arnoldi.current_krylov_dim();
+                                if (iend == order_start && order_start > 2){m_cur_order = refine_order_downward(dt, coeff, scale_factor, m_cur_order, istride, err_res);}
                                 return;
                             }
                             mdtres[counter] = std::make_pair(std::abs(std::pow(m_eps / (err_res / std::abs(dt)), real_type(1.0 / m_arnoldi.current_krylov_dim())) * (std::abs(dt))), m_arnoldi.current_krylov_dim());
@@ -334,6 +303,7 @@ namespace utils
                             if (err_res / std::abs(dt) < m_delta * m_eps || keep_running == false)
                             {
                                 m_cur_order = iend;
+                                if (iend == order_start && order_start > 2){m_cur_order = refine_order_downward(dt, coeff, scale_factor, iend, istride, err_res);}
                                 return;
                             }
                             if (emin < 0 || err_res < emin)
@@ -372,11 +342,6 @@ namespace utils
                         }
                     }
                     m_cur_order = order;
-
-                    // the eigendecomposition/error estimate must correspond to
-                    // the order actually used by integrate_step; the previous
-                    // imin != iend condition could skip this re-finalisation
-                    // when the selected order differed from the built subspace
                     if (m_cur_order != m_arnoldi.current_krylov_dim())
                     {
                         m_arnoldi.finalise_krylov_rep(m_cur_order);
@@ -408,9 +373,6 @@ namespace utils
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to resize working arrays.");
             }
-#ifdef PYTTN_PROFILE_SWEEP
-            auto _t_small = std::chrono::high_resolution_clock::now();
-#endif
             try
             {
                 if constexpr (method == propagator_method::pade)
@@ -421,10 +383,7 @@ namespace utils
                     CALL_AND_HANDLE(m_Hdense = trans(H), "Failed to copy Hessenberg matrix to dense buffer.");
                     linalg::matrix<value_type, linalg::blas_backend> Xexp;
                     CALL_AND_HANDLE(Xexp = m_pade(m_Hdense, dt * coeff), "Failed to evaluate Pade matrix exponential.");
-                    for (size_type i = 0; i < m_cur_order; ++i)
-                    {
-                        m_temp1(i) = m_arnoldi.beta() * Xexp(i, 0);
-                    }
+                    for (size_type i = 0; i < m_cur_order; ++i){m_temp1(i) = m_arnoldi.beta() * Xexp(i, 0);}
                 }
                 else
                 {
@@ -442,24 +401,14 @@ namespace utils
                 logging::error(ex.what());
                 RAISE_NUMERIC("computing krylov subspace representation of the propagator.");
             }
-            catch (const std::exception &ex)
-            {
-                RAISE_EXCEPTION("Failed to compute krylov subspace representation of the propagator.");
-            }
-#ifdef PYTTN_PROFILE_SWEEP
-            auto _t_comb = std::chrono::high_resolution_clock::now();
-            linalg::arnoldi_profile::get().small_s += std::chrono::duration<double>(_t_comb - _t_small).count();
-#endif
+            catch (const std::exception &ex){RAISE_EXCEPTION("Failed to compute krylov subspace representation of the propagator.");}
             try
             {
                 // now we transform this vector to the device
                 m_vkry = m_temp1;
 
                 // and we construct our time evolved vector
-                if (!m_arnoldi.chunked_combine(m_vkry.buffer(), m_tempr.buffer()))
-                {
-                    m_tempr = trans(m_arnoldi.Q()) * m_vkry;
-                }
+                if (!m_arnoldi.chunked_combine(m_vkry.buffer(), m_tempr.buffer())){m_tempr = trans(m_arnoldi.Q()) * m_vkry;}
                 x.set_buffer(m_tempr);
             }
             catch (const common::invalid_value &ex)
@@ -472,9 +421,6 @@ namespace utils
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to apply propagator.");
             }
-#ifdef PYTTN_PROFILE_SWEEP
-            linalg::arnoldi_profile::get().combine_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_comb).count();
-#endif
         }
 
         // Pade based eigenvector evaluatino fallback 
@@ -490,15 +436,9 @@ namespace utils
                 CALL_AND_HANDLE(m_Hdense = trans(H), "Failed to copy Hessenberg matrix to dense buffer.");
                 linalg::matrix<value_type, linalg::blas_backend> Xexp;
                 CALL_AND_HANDLE(Xexp = m_pade(m_Hdense, dt * coeff), "Failed to evaluate Pade matrix exponential.");
-                for (size_type i = 0; i < m_cur_order; ++i)
-                {
-                    m_temp1(i) = m_arnoldi.beta() * Xexp(i, 0);
-                }
+                for (size_type i = 0; i < m_cur_order; ++i){m_temp1(i) = m_arnoldi.beta() * Xexp(i, 0);}
                 m_vkry = m_temp1;
-                if (!m_arnoldi.chunked_combine(m_vkry.buffer(), m_tempr.buffer()))
-                {
-                    m_tempr = trans(m_arnoldi.Q()) * m_vkry;
-                }
+                if (!m_arnoldi.chunked_combine(m_vkry.buffer(), m_tempr.buffer())){m_tempr = trans(m_arnoldi.Q()) * m_vkry;}
                 x.set_buffer(m_tempr);
             }
             catch (const std::exception &ex)
@@ -522,11 +462,58 @@ namespace utils
                     expfactor += term;
                 }
             }
-            else
-            {
-                expfactor = (exp(x) - value_type(1.0)) / (x);
-            }
+            else{expfactor = (exp(x) - value_type(1.0)) / (x);}
             return expfactor;
+        }
+
+        size_type refine_order_downward(real_type dt, value_type coeff, real_type scale_factor, size_type accepted, size_type istride, real_type &err_res)
+        {
+            size_type k = accepted;
+            if constexpr (method != propagator_method::pade)
+            {
+                m_vals_cache = m_vals;
+                m_rvecs_cache = m_rvecs;
+                m_lvecs_cache = m_lvecs;
+            }
+            while (k > 2)
+            {
+                size_type kt = k > istride + 2 ? k - istride : 2;
+                m_arnoldi.finalise_krylov_rep(kt);
+                real_type ek;
+                if constexpr (method == propagator_method::pade)
+                {
+                    using std::abs;
+                    real_type hk1k = abs(m_arnoldi.hk1k());
+                    real_type hscale = m_arnoldi.hscale() > real_type(1) ? m_arnoldi.hscale() : real_type(1);
+                    ek = hk1k * std::abs(dt);
+                    if (!(hk1k < m_delta * m_eps * hscale)){break;}
+                }
+                else
+                {
+                    auto Hk = m_arnoldi.H();
+                    CALL_AND_HANDLE(m_eigensolver(Hk, m_vals, m_rvecs, m_lvecs, true), "Failed to diagonalise upper hessenberg matrix.");
+                    CALL_AND_HANDLE(ek = local_error_estimate(std::abs(dt), coeff / scale_factor), "Failed to compute local error estimate.");
+                    if (!(ek / std::abs(dt) < m_delta * m_eps)){break;}
+                    m_vals_cache = m_vals;
+                    m_rvecs_cache = m_rvecs;
+                    m_lvecs_cache = m_lvecs;
+                }
+                k = kt;
+                err_res = ek;
+            }
+            if (k != m_arnoldi.current_krylov_dim())
+            {
+                m_arnoldi.finalise_krylov_rep(k);
+                if constexpr (method != propagator_method::pade)
+                {
+                    m_vals = m_vals_cache;
+                    m_rvecs = m_rvecs_cache;
+                    m_lvecs = m_lvecs_cache;
+                    CALL_AND_HANDLE(err_res = local_error_estimate(std::abs(dt), coeff / scale_factor), "Failed to compute local error estimate.");
+                }
+                else{err_res = std::abs(m_arnoldi.hk1k()) * std::abs(dt);}
+            }
+            return k;
         }
 
         real_type local_error_estimate(real_type dt, value_type coeff)
@@ -545,18 +532,9 @@ namespace utils
                 err = m_arnoldi.beta() * abs(accum) * abs(g * m_arnoldi.hk1k());
 
                 real_type ret = 0.0;
-                if (m_arnoldi.hk1k() != 0)
-                {
-                    ret = err;
-                }
-                if (ret / dt < 1e-30)
-                {
-                    ret = 1e-30 * dt;
-                }
-                if (std::isnan(ret))
-                {
-                    RAISE_NUMERIC("Nan encountered in calcaulation of local error estimate.");
-                }
+                if (m_arnoldi.hk1k() != 0){ret = err;}
+                if (ret / dt < 1e-30){ret = 1e-30 * dt;}
+                if (std::isnan(ret)){RAISE_NUMERIC("Nan encountered in calcaulation of local error estimate.");}
                 return ret;
             }
             catch (const common::invalid_value &ex)
@@ -635,10 +613,7 @@ namespace utils
         static real_type round_step(real_type t)
         {
             using std::abs;
-            if (!(abs(t) > real_type(0)) || !std::isfinite(t))
-            {
-                return t;
-            }
+            if (!(abs(t) > real_type(0)) || !std::isfinite(t)){return t;}
             const real_type p = std::pow(real_type(10), std::floor(std::log10(abs(t))) - real_type(1));
             return std::copysign(std::ceil(abs(t) / p) * p, t);
         }
@@ -651,10 +626,7 @@ namespace utils
         }
 
         template <typename vec_type>
-        void restore_state(vec_type &x)
-        {
-            CALL_AND_HANDLE(linalg::backend_algebra<backend_type>::copy(m_xsave.buffer(), m_xsave.size(), x.buffer()), "Failed to restore the pre-step state.");
-        }
+        void restore_state(vec_type &x){CALL_AND_HANDLE(linalg::backend_algebra<backend_type>::copy(m_xsave.buffer(), m_xsave.size(), x.buffer()), "Failed to restore the pre-step state.");}
 
         template <typename vec_type>
         bool output_finite(vec_type &x)
@@ -668,8 +640,10 @@ namespace utils
 
         template <typename vec_type, typename... Args>
         typename std::enable_if<linalg::is_same_backend<vec_type, linalg::vector<value_type, backend_type>>::value, size_type>::type
-        operator()(vec_type &x, real_type dt, value_type coeff, Args &&...args)
+        operator()(vec_type &x, real_type dt, value_type coeff, size_type order_guess, size_type &order_used, size_type &dtsteps_used, Args &&...args)
         {
+            order_used = 0;
+            dtsteps_used = 0;
             try
             {
                 size_type size = x.size();
@@ -679,10 +653,7 @@ namespace utils
                 CALL_AND_HANDLE(base_type::m_tempr.resize(x.size()), "Failed to resize the working buffer.");
                 CALL_AND_HANDLE(base_type::m_arnoldi.resize(krylov_dim, size), "Failed to resize krylov subspace.");
 
-                if (dt == real_type(0))
-                {
-                    return 0.0;
-                }
+                if (dt == real_type(0)){return 0.0;}
 
                 real_type dt_completed = 0;
                 real_type dt_trial_next = 0;
@@ -694,29 +665,26 @@ namespace utils
 
                 size_type stab_retries = 0;
                 real_type stab_scale = real_type(1);
+                size_type this_guess = order_guess;
                 while (dt_completed / dt < 1)
                 {
                     real_type scale_factor = dt_trial * stab_scale;
                     bool nan_encountered;
                     real_type err_res;
-                    CALL_AND_HANDLE(base_type::determine_order(x, dt_trial, coeff, scale_factor, nan_encountered, err_res, std::forward<Args>(args)...), "Failed to determine order");
+                    CALL_AND_HANDLE(base_type::determine_order(x, dt_trial, coeff, scale_factor, nan_encountered, err_res, this_guess, std::forward<Args>(args)...), "Failed to determine order");
                     nevals += base_type::m_cur_order;
+                    if (count == 0){order_used = base_type::m_cur_order;}
+                    this_guess = 2;
 
                     if (nan_encountered || base_type::m_cur_order < 1)
                     {
                         if (base_type::m_arnoldi.overflowed())
                         {
 
-                            if (++stab_retries > 2)
-                            {
-                                RAISE_NUMERIC("Krylov formation failed to stabilise after representation rescaling.");
-                            }
+                            if (++stab_retries > 2){RAISE_NUMERIC("Krylov iteration unstable after rescaling.");}
                             const real_type hmax = base_type::m_arnoldi.overflow_scale();
                             real_type factor = (hmax > real_type(1)) ? (real_type(1) / hmax) : real_type(1e-6);
-                            if (factor > real_type(0.1))
-                            {
-                                factor = real_type(0.1);
-                            }
+                            if (factor > real_type(0.1)){factor = real_type(0.1);}
                             stab_scale *= factor;
                             ++count;
                             continue;
@@ -725,10 +693,7 @@ namespace utils
                         base_type::m_cur_order = base_type::m_arnoldi.current_krylov_dim();
                         if (base_type::m_cur_order < 1)
                         {
-                            if (++stab_retries > 2)
-                            {
-                                RAISE_NUMERIC("Krylov sub-step failed: no usable subspace could be formed.");
-                            }
+                            if (++stab_retries > 2){RAISE_NUMERIC("Krylov sub-step failed: invalid subspace.");}
                             stab_scale *= real_type(1e-3);
                             ++count;
                             continue;
@@ -738,19 +703,13 @@ namespace utils
                         if (!output_finite(x))
                         {
                             restore_state(x);
-                            if (++stab_retries > 2)
-                            {
-                                RAISE_NUMERIC("Krylov sub-step produced a non-finite state that could not be stabilised.");
-                            }
+                            if (++stab_retries > 2){RAISE_NUMERIC("Krylov sub-step lead to infinity that could not be stabilised.");}
                             stab_scale *= real_type(1e-3);
                             ++count;
                             continue;
                         }
                         dt_completed += dt_trial;
-                        if (std::abs(dt_trial + dt_completed) > std::abs(dt))
-                        {
-                            dt_trial = dt - dt_completed;
-                        }
+                        if (std::abs(dt_trial + dt_completed) > std::abs(dt)){dt_trial = dt - dt_completed;}
                         ++count;
                         continue;
                     }
@@ -771,14 +730,8 @@ namespace utils
                             break;
                         }
                         dt_trial_next = base_type::m_gamma * std::pow(base_type::m_eps / err, real_type(1.0) / real_type(base_type::m_cur_order)) * (dt_trial);
-                        if (!std::isfinite(dt_trial_next) || std::abs(dt_trial_next) < 0.1 * std::abs(dt_trial))
-                        {
-                            dt_trial_next = 0.1 * dt_trial;
-                        }
-                        if (std::abs(dt_trial_next) > 10 * std::abs(dt_trial))
-                        {
-                            dt_trial_next = 10 * dt_trial;
-                        }
+                        if (!std::isfinite(dt_trial_next) || std::abs(dt_trial_next) < 0.1 * std::abs(dt_trial)){dt_trial_next = 0.1 * dt_trial;}
+                        if (std::abs(dt_trial_next) > 10 * std::abs(dt_trial)){dt_trial_next = 10 * dt_trial;}
                         dt_trial = round_step(dt_trial_next);
 
                         CALL_AND_HANDLE(err_res = base_type::local_error_estimate(std::abs(dt_trial), coeff / scale_factor), "Failed to compute local error estimate.");
@@ -797,10 +750,7 @@ namespace utils
                                 break;
                             }
                         }
-                        else
-                        {
-                            non_improving = 0;
-                        }
+                        else{non_improving = 0;}
                         err_prev = err;
                     }
 
@@ -810,17 +760,11 @@ namespace utils
                         dt_trial = dt_entry;
                         CALL_AND_HANDLE(base_type::integrate_step_pade(x, dt_trial, coeff / scale_factor), "Failed to perform the Pade fallback integration step.");
                     }
-                    else
-                    {
-                        CALL_AND_HANDLE(base_type::integrate_step(x, dt_trial, coeff / scale_factor), "Failed to perform the integration step.");
-                    }
+                    else{CALL_AND_HANDLE(base_type::integrate_step(x, dt_trial, coeff / scale_factor), "Failed to perform the integration step.");}
                     if (!output_finite(x))
                     {
                         restore_state(x);
-                        if (++stab_retries > 2)
-                        {
-                            RAISE_NUMERIC("Krylov sub-step produced a non-finite state that could not be stabilised.");
-                        }
+                        if (++stab_retries > 2){RAISE_NUMERIC("Krylov sub-step lead to infinity that could not be stabilised.");}
                         stab_scale *= real_type(1e-3);
                         ++count;
                         continue;
@@ -829,21 +773,13 @@ namespace utils
 
                     // next trial step from the accepted step's error rate
                     dt_trial_next = base_type::m_gamma * std::pow(base_type::m_eps / (err > real_type(0) ? err : base_type::m_eps), real_type(1.0) / real_type(base_type::m_cur_order)) * (dt_trial);
-                    if (!std::isfinite(dt_trial_next) || std::abs(dt_trial_next) < 0.1 * std::abs(dt_trial))
-                    {
-                        dt_trial_next = 0.1 * dt_trial;
-                    }
-                    if (std::abs(dt_trial_next) > 10 * std::abs(dt_trial))
-                    {
-                        dt_trial_next = 10 * dt_trial;
-                    }
+                    if (!std::isfinite(dt_trial_next) || std::abs(dt_trial_next) < 0.1 * std::abs(dt_trial)){dt_trial_next = 0.1 * dt_trial;}
+                    if (std::abs(dt_trial_next) > 10 * std::abs(dt_trial)){dt_trial_next = 10 * dt_trial;}
                     dt_trial = round_step(dt_trial_next);
-                    if (std::abs(dt_trial + dt_completed) > std::abs(dt))
-                    {
-                        dt_trial = dt - dt_completed;
-                    }
+                    if (std::abs(dt_trial + dt_completed) > std::abs(dt)){dt_trial = dt - dt_completed;}
                     ++count;
                 }
+                dtsteps_used = count;
                 return nevals;
             }
             catch (const common::invalid_value &ex)
@@ -856,6 +792,14 @@ namespace utils
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to perform krylov subspace integration.");
             }
+        }
+
+        template <typename vec_type, typename... Args>
+        typename std::enable_if<linalg::is_same_backend<vec_type, linalg::vector<value_type, backend_type>>::value, size_type>::type
+        operator()(vec_type &x, real_type dt, value_type coeff, Args &&...args)
+        {
+            size_type order_used, dtsteps_used;
+            CALL_AND_RETHROW(return this->operator()(x, dt, coeff, size_type(2), order_used, dtsteps_used, std::forward<Args>(args)...));
         }
 #ifdef CEREAL_LIBRARY_FOUND
     public:
@@ -923,7 +867,7 @@ namespace utils
                     real_type scale_factor = dt_trial;
                     bool nan_encountered;
                     real_type err_res;
-                    CALL_AND_HANDLE(base_type::determine_order(x, dt_trial, coeff, scale_factor, nan_encountered, err_res, std::forward<Args>(args)...), "Failed to determine order");
+                    CALL_AND_HANDLE(base_type::determine_order(x, dt_trial, coeff, scale_factor, nan_encountered, err_res, size_type(2), std::forward<Args>(args)...), "Failed to determine order");
 
                     ASSERT(!nan_encountered, "Cannot recover from nan.");
 

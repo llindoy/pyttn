@@ -18,6 +18,7 @@
 #include <common/omp.hpp>
 
 #include <utils/iterative_linear_algebra/arnoldi.hpp>
+#include <utils/iterative_linear_algebra/node_order_estimate.hpp>
 #include "../../core/capacity_basis.hpp"
 #include "simple_update_parameter_list.hpp"
 #include "update_buffer.hpp"
@@ -55,6 +56,7 @@ namespace ttns
     protected:
         // the krylov subspace engine
         eigensolver_type m_eigensolver;
+        utils::node_order_estimate m_order_est;
 
         T m_curr_E;
 
@@ -86,16 +88,16 @@ namespace ttns
                 CALL_AND_HANDLE(clear(), "Failed to clear the projector_splitting_intgrator.");
 
                 size_type maxcapacity = 0;
+                size_type maxid = 0;
                 for (const auto &a : A)
                 {
                     size_type capacity = capacity_basis::buffer_capacity(a, m_sizing_full);
-                    if (capacity > maxcapacity)
-                    {
-                        maxcapacity = capacity;
-                    }
+                    if (capacity > maxcapacity){maxcapacity = capacity;}
+                    if (a.id() >= maxid){maxid = a.id() + 1;}
                 }
                 CALL_AND_HANDLE(m_eigensolver.resize(krylov_dim, maxcapacity), "Failed to initialise the krylov subspace engine object.");
                 m_reserved_capacity = maxcapacity;
+                m_order_est.resize(maxid);
 
                 m_eigensolver.mode() = utils::eigenvalue_target::smallest_real;
             }
@@ -112,10 +114,7 @@ namespace ttns
         // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
         void grow_to_fit(const capacity_summary &s)
         {
-            if (s.buffer_maxcapacity <= m_reserved_capacity)
-            {
-                return;
-            }
+            if (s.buffer_maxcapacity <= m_reserved_capacity){return;}
             m_reserved_capacity = s.buffer_maxcapacity;
             CALL_AND_HANDLE(m_eigensolver.resize(m_eigensolver.krylov_dim(), m_reserved_capacity), "Failed to grow the krylov subspace engine object.");
         }
@@ -162,21 +161,20 @@ namespace ttns
             logging::trace("performing gso site tensor update.");
 #endif
             size_type ret = 0;
+            size_type order_used, niters_used;
+            size_type guess = m_order_est.guess(h.id(), size_type(2));
             // update the node tensor.  To do this we solve the effective eigenproblem
             if (!A.is_leaf())
             {
                 env.ceb.set_pointer(&(A()));
-                CALL_AND_HANDLE(
-                    ret = m_eigensolver(A().as_matrix(), m_curr_E, env.ceb, h, op, env.buffer()),
-                    "Failed to evolve the branch coefficient matrix.");
+                CALL_AND_HANDLE(ret = m_eigensolver(A().as_matrix(), m_curr_E, guess, order_used, niters_used, env.ceb, h, op, env.buffer()), "Failed to evolve the branch coefficient matrix.");
                 env.ceb.unset_pointer();
             }
             else
             {
-                CALL_AND_HANDLE(
-                    ret = m_eigensolver(A().as_matrix(), m_curr_E, env.cel, h, op, env.buffer()),
-                    "Failed to evolve the leaf coefficient matrix.");
+                CALL_AND_HANDLE(ret = m_eigensolver(A().as_matrix(), m_curr_E, guess, order_used, niters_used, env.cel, h, op, env.buffer()), "Failed to evolve the leaf coefficient matrix.");
             }
+            m_order_est.observe(h.id(), order_used);
             return ret;
         }
 
@@ -239,6 +237,7 @@ namespace ttns
     protected:
         // the krylov subspace engine
         eigensolver_type m_eigensolver;
+        utils::node_order_estimate m_order_est;
 
         T m_curr_E;
         multiset_update_buffer<T, backend> mbuf;
@@ -271,16 +270,16 @@ namespace ttns
                 CALL_AND_HANDLE(clear(), "Failed to clear the projector_splitting_intgrator.");
 
                 size_type maxcapacity = 0;
+                size_type maxid = 0;
                 for (const auto &a : A)
                 {
                     size_type capacity = capacity_basis::buffer_capacity(a, m_sizing_full);
-                    if (capacity > maxcapacity)
-                    {
-                        maxcapacity = capacity;
-                    }
+                    if (capacity > maxcapacity){maxcapacity = capacity;}
+                    if (a.id() >= maxid){maxid = a.id() + 1;}
                 }
                 CALL_AND_HANDLE(m_eigensolver.resize(krylov_dim, maxcapacity), "Failed to initialise the krylov subspace engine object.");
                 m_reserved_capacity = maxcapacity;
+                m_order_est.resize(maxid);
 
                 m_eigensolver.mode() = utils::eigenvalue_target::smallest_real;
                 CALL_AND_RETHROW(mbuf.initialise(A, m_sizing_full));
@@ -349,25 +348,24 @@ namespace ttns
             logging::trace("performing gso site tensor update.");
 #endif
             size_type ret = 0;
+            size_type order_used, niters_used;
+            size_type guess = m_order_est.guess(h.id(), size_type(2));
 
             mbuf.setup(A());
             // update the node tensor.  To do this we solve the effective eigenproblem
             if (!A.is_leaf())
             {
                 env.ceb.set_pointer(&(A()));
-                CALL_AND_HANDLE(
-                    ret = m_eigensolver(mbuf.A(), m_curr_E, env.ceb, h, op, env.buffer()),
-                    "Failed to evolve the branch coefficient matrix.");
+                CALL_AND_HANDLE(ret = m_eigensolver(mbuf.A(), m_curr_E, guess, order_used, niters_used, env.ceb, h, op, env.buffer()), "Failed to evolve the branch coefficient matrix.");
                 env.ceb.unset_pointer();
             }
             else
             {
                 env.cel.set_pointer(&(A()));
-                CALL_AND_HANDLE(
-                    ret = m_eigensolver(mbuf.A(), m_curr_E, env.cel, h, op, env.buffer()),
-                    "Failed to evolve the leaf coefficient matrix.");
+                CALL_AND_HANDLE(ret = m_eigensolver(mbuf.A(), m_curr_E, guess, order_used, niters_used, env.cel, h, op, env.buffer()), "Failed to evolve the leaf coefficient matrix.");
                 env.cel.unset_pointer();
             }
+            m_order_est.observe(h.id(), order_used);
             ttn_type::unpack(mbuf.A(), A());
             return ret;
         }

@@ -169,7 +169,7 @@ namespace utils
 
         template <typename vec_type, typename... Args>
         typename std::enable_if<linalg::is_same_backend<vec_type, linalg::vector<value_type, backend_type>>::value, size_t>::type
-        operator()(vec_type &x, complex_type &E, Args &&...args)
+        operator()(vec_type &x, complex_type &E, size_type order_guess, size_type &order_used, size_type &niters_used, Args &&...args)
         {
             try
             {
@@ -214,12 +214,15 @@ namespace utils
 
                 size_type eigenvalue_index = 0;
                 bool do_restart = true;
+
+                size_type iend_start = std::min(std::max(order_guess, size_type(2)), krylov_dim);
+
+                size_type last_order = iend_start;
                 for (iter = 0; iter < m_max_iter && do_restart; ++iter)
                 {
                     size_type istart = 0;
                     size_type iend = krylov_dim;
                     bool keep_running = true;
-                    size_type iend_start = 2 < krylov_dim ? 2 : krylov_dim;
 
                     for (iend = iend_start; iend < krylov_dim + istride && keep_running; iend += istride)
                     {
@@ -237,10 +240,7 @@ namespace utils
 
                             if (iend > 1)
                             {
-                                if (ended_early)
-                                {
-                                    keep_running = false;
-                                }
+                                if (ended_early){keep_running = false;}
                                 auto H = m_arnoldi.H();
 
                                 m_eigensolver(H, m_vals, m_rvecs, m_lvecs, false);
@@ -248,10 +248,8 @@ namespace utils
                                 eigenvalue_index = n;
 
                                 m_residues(0, iter) = m_arnoldi.hk1k() * std::abs(m_rvecs(m_vals.size() - 1, n));
-                                if (m_verbose)
-                                {
-                                    std::cerr << 0 << " " << iter << " " << iend << " " << m_residues(0, iter) << " " << (m_invert_mode ? real_type(1.0) / m_vals(n, n) : m_vals(n, n)) << std::endl;
-                                }
+                                if (m_verbose){std::cerr << 0 << " " << iter << " " << iend << " " << m_residues(0, iter) << " " << (m_invert_mode ? real_type(1.0) / m_vals(n, n) : m_vals(n, n)) << std::endl;}
+                                last_order = iend;
                                 if (m_residues(0, iter) < m_eps || m_residues(0, iter) < m_rel_eps * std::abs((m_invert_mode ? real_type(1.0) / m_vals(n, n) : m_vals(n, n))))
                                 {
                                     do_restart = false;
@@ -261,10 +259,7 @@ namespace utils
                             }
 
                             istart = iend + 1;
-                            if (istart > krylov_dim)
-                            {
-                                keep_running = false;
-                            }
+                            if (istart > krylov_dim){keep_running = false;}
                         }
                         catch (const std::exception &ex)
                         {
@@ -274,16 +269,13 @@ namespace utils
                     }
 
                     get_vecs_and_vals(E, x, eigenvalue_index);
-                    if (max_iters < iter)
-                    {
-                        max_iters = iter;
-                    }
+                    if (max_iters < iter){max_iters = iter;}
+                    if (do_restart && iend_start > 2){iend_start = 2;}
                 }
-                if (!m_converged(0))
-                {
-                    all_converged = false;
-                }
+                if (!m_converged(0)){all_converged = false;}
                 m_niters = max_iters + 1;
+                order_used = m_converged(0) ? last_order : krylov_dim;
+                niters_used = m_niters;
 
                 return all_converged;
             }
@@ -299,6 +291,14 @@ namespace utils
             }
         }
 
+        template <typename vec_type, typename... Args>
+        typename std::enable_if<linalg::is_same_backend<vec_type, linalg::vector<value_type, backend_type>>::value, size_t>::type
+        operator()(vec_type &x, complex_type &E, Args &&...args)
+        {
+            size_type order_used, niters_used;
+            CALL_AND_RETHROW(return this->operator()(x, E, size_type(2), order_used, niters_used, std::forward<Args>(args)...));
+        }
+
         template <typename vals_type, typename vecs_type, typename... Args>
         typename std::enable_if<linalg::is_same_backend<vals_type, linalg::vector<value_type, linalg::blas_backend>>::value && linalg::is_same_backend<vecs_type, linalg::vector<value_type, backend_type>>::value, size_t>::type
         operator()(vecs_type &x, vals_type &E, Args &&...args)
@@ -308,24 +308,15 @@ namespace utils
                 size_type neigs = x.shape(0);
                 size_type size = x.size() / neigs;
 
-                if (m_neigs > 0)
-                {
-                    neigs = std::min(neigs, m_neigs);
-                }
+                if (m_neigs > 0){neigs = std::min(neigs, m_neigs);}
                 m_neigs = neigs;
 
                 size_type krylov_dim = std::min(m_krylov_dim, size);
                 size_type istride = std::min(m_istride, krylov_dim);
 
                 ASSERT(neigs <= m_krylov_dim, "Cannot compute more eigenvalues than the dimension of the krylov subspace.");
-                if (neigs > size)
-                {
-                    neigs = size;
-                }
-                if (E.size(0) != neigs)
-                {
-                    E.resize(neigs);
-                }
+                if (neigs > size){neigs = size;}
+                if (E.size(0) != neigs){E.resize(neigs);}
 
                 // construct the krylov subspace and store the final matrix element required for computing error estimates and matrix exponentials
                 CALL_AND_HANDLE(m_arnoldi.resize(krylov_dim, size), "Failed to resize krylov subspace.");
@@ -370,17 +361,11 @@ namespace utils
                             CALL_AND_HANDLE(ended_early = m_arnoldi.partial_krylov_step(x, 0, scalefactor, istart, iend, false, std::forward<Args>(args)...), "Failed to construct the krylov subspace using a arnoldi iteration");
 
                             // An overflowed krylov subspace exits
-                            if (m_arnoldi.overflowed())
-                            {
-                                return 0;
-                            }
+                            if (m_arnoldi.overflowed()){return 0;}
 
                             if (iend > 1)
                             {
-                                if (ended_early)
-                                {
-                                    keep_running = false;
-                                }
+                                if (ended_early){keep_running = false;}
                                 auto H = m_arnoldi.H();
 
                                 m_eigensolver(H, m_vals, m_rvecs, m_lvecs, false);
@@ -412,15 +397,9 @@ namespace utils
                         size_type eigenvalue_index = eigorder[i];
                         get_vecs_and_vals(E[i], xeig, eigenvalue_index);
                     }
-                    if (max_iters < iter)
-                    {
-                        max_iters = iter;
-                    }
+                    if (max_iters < iter){max_iters = iter;}
                     istart = iend + 1;
-                    if (istart > krylov_dim)
-                    {
-                        keep_running = false;
-                    }
+                    if (istart > krylov_dim){keep_running = false;}
                 }
                 m_niters = max_iters + 1;
                 return eigenvalues_evaluated;
@@ -480,31 +459,22 @@ namespace utils
 
         size_type eigenvalue_ordering(std::vector<std::pair<T, size_type>> &eigs, std::vector<size_type> &inds) const
         {
-            for (size_type i = 0; i < m_vals.size(0); ++i)
-            {
-                eigs[i] = std::make_pair(m_vals(i, i), i);
-            }
+            for (size_type i = 0; i < m_vals.size(0); ++i){eigs[i] = std::make_pair(m_vals(i, i), i);}
 
             if (m_mode == eigenvalue_target::largest_magnitude)
             {
-                std::sort(eigs.begin(), eigs.end(), [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b)
-                          { return std::abs(a.first) > std::abs(b.first); });
+                std::sort(eigs.begin(), eigs.end(), [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b){ return std::abs(a.first) > std::abs(b.first); });
             }
             else if (m_mode == eigenvalue_target::smallest_real)
             {
-                std::sort(eigs.begin(), eigs.end(), [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b)
-                          { return std::real(a.first) < std::real(b.first); });
+                std::sort(eigs.begin(), eigs.end(), [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b){ return std::real(a.first) < std::real(b.first); });
             }
             else if (m_mode == eigenvalue_target::largest_real)
             {
-                std::sort(eigs.begin(), eigs.end(), [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b)
-                          { return std::real(a.first) > std::real(b.first); });
+                std::sort(eigs.begin(), eigs.end(), [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b){ return std::real(a.first) > std::real(b.first); });
             }
 
-            for (size_type i = 0; i < m_vals.size(0); ++i)
-            {
-                inds[i] = eigs[i].second;
-            }
+            for (size_type i = 0; i < m_vals.size(0); ++i){inds[i] = eigs[i].second;}
             return m_vals.size(0);
         }
 

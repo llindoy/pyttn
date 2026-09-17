@@ -12,14 +12,14 @@
  * limitations under the License
  */
 
-#ifndef PYTHON_BINDING_BOND_CAPACITY_PROBE_HPP
-#define PYTHON_BINDING_BOND_CAPACITY_PROBE_HPP
+#ifndef PYTHON_BINDING_KRYLOV_INITIALISE_HPP
+#define PYTHON_BINDING_KRYLOV_INITIALISE_HPP
 
 #include "../../utils.hpp"
 
 #include <ttns_lib/ttn/ttn.hpp>
 #include <ttns_lib/ttn/ms_ttn.hpp>
-#include <ttns_lib/ttn/ttnAlgebra/bond_capacity_probe.hpp>
+#include <ttns_lib/ttn/ttnAlgebra/krylov_initialise.hpp>
 
 #include <pybind11/operators.h>
 #include <pybind11/stl.h>
@@ -31,12 +31,12 @@
 
 namespace py = pybind11;
 
-void initialise_bond_capacity_probe_ttn(py::module &m);
-void initialise_bond_capacity_probe_msttn(py::module &m);
+void initialise_krylov_initialise_ttn(py::module &m);
+void initialise_krylov_initialise_msttn(py::module &m);
 
 #ifdef PYTTN_BUILD_CUDA
-void initialise_bond_capacity_probe_ttn_cuda(py::module &m);
-void initialise_bond_capacity_probe_msttn_cuda(py::module &m);
+void initialise_krylov_initialise_ttn_cuda(py::module &m);
+void initialise_krylov_initialise_msttn_cuda(py::module &m);
 #endif
 
 #endif

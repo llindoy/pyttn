@@ -108,10 +108,10 @@ int main(int argc, char* argv[])
         //now we can construct our initial ttns representation of the wavefunction
 
         
-        ms_ttn<complex_type, backend_type> msA(topology, capacity, 2);
+        ms_ttn<complex_type, backend_type> msA(2, topology, capacity);
         
         ttn<complex_type, backend_type> A(topology, capacity);  
-        A.rng().seed(seed);
+        A.set_seed(seed);
         A.random();
             
           /*  

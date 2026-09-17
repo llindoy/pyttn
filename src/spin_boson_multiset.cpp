@@ -144,7 +144,7 @@ int main(int argc, char* argv[])
             ttn<complex_type, backend_type> A(topology);      
             ttn<complex_type, backend_type> B(topology);      
 
-            ms_ttn<complex_type, backend_type> msA(topology, 2);      
+            ms_ttn<complex_type, backend_type> msA(2, topology);      
             msA.set_state(coeff, msState);
 
             sop_operator<complex_type, backend_type> sop_op(sop, A, sysinf);

@@ -16,6 +16,7 @@ os.environ["OMP_NUM_THREADS"] = "1"
 
 import sys
 
+import copy
 import numpy as np
 import pytest
 
@@ -36,7 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from backend_utils import assert_scalars_agree, identical_states, max_bond, requires_cuda  # noqa: E402
 
 # cpu/gpu parity for the algorithms that were already cuda-instantiated but had no gpu
-# test at all: tdvp, subspace-expansion bond adaptation, and bond_capacity_probe.
+# test at all: tdvp, subspace-expansion bond adaptation, and krylov_initialise.
 # "Already instantiated" only means it compiles - these check it computes.
 #
 # Every comparison starts from byte-identical states (see backend_utils.identical_states):
@@ -156,19 +157,24 @@ def _with_capacity(states, backend, chi0=4, chi=32):
 
 
 @requires_cuda
-def test_bond_capacity_probe_cuda_matches_cpu():
-    """The probe returns integer bond dimensions, so this is an exact comparison."""
+def test_krylov_initialise_cuda_matches_cpu():
+    """Bond dimensions are integers (exact comparison); the state itself must be preserved on both backends."""
+    from pyttn import matrix_element
+    from pyttn.ttnpp import krylov_initialise
+    from pyttn.ttnpp.cuda import krylov_initialise as krylov_initialise_cuda
+
     sysinf, H = _tfim()
-    states = identical_states(ntreeBuilder.mps_tree(DIMS, 16))
-
-    from pyttn.ttnpp import bond_capacity_probe
-    from pyttn.ttnpp.cuda import bond_capacity_probe as bond_capacity_probe_cuda
-
-    capacity = ntreeBuilder.mps_tree(DIMS, 32)
+    states = identical_states(ntreeBuilder.mps_tree(DIMS, 2), capacity=ntreeBuilder.mps_tree(DIMS, 16))
     out = {}
-    for backend, probe in (("blas", bond_capacity_probe), ("cuda", bond_capacity_probe_cuda)):
+    for backend, init in (("blas", krylov_initialise), ("cuda", krylov_initialise_cuda)):
         A = states[backend]
+        psi0 = copy.deepcopy(A)
         h = sop_operator(H, A, sysinf)
-        out[backend] = str(probe(A, h, capacity, max_order=2))
+        init(A, h, 0.05, order=2)
+        mel = matrix_element(A)
+        out[backend] = (str(A.bond_dimensions()), abs(mel(A, psi0)), A.norm())
 
-    assert out["blas"] == out["cuda"], f"probe trees differ:\ncpu {out['blas']}\ngpu {out['cuda']}"
+    assert out["blas"][0] == out["cuda"][0], f"bond dimensions differ:\ncpu {out['blas'][0]}\ngpu {out['cuda'][0]}"
+    for backend in ("blas", "cuda"):
+        assert abs(out[backend][1] - 1.0) < 1e-10
+        assert abs(out[backend][2] - 1.0) < 1e-10

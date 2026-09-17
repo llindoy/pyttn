@@ -49,10 +49,12 @@ def max_bond(A) -> int:
     return m[0]
 
 
-def identical_states(topo, dtype=np.complex128, seed=3, normalise=True):
+def identical_states(topo, dtype=np.complex128, seed=3, normalise=True, capacity=None):
     """Build the same state on every available backend.
 
     :param topo: The tree topology to build.
+    :param capacity: An optional bond-dimension capacity tree passed to every state.  (Default: None)
+    :type capacity: ntree, optional
     :param dtype: The state's dtype.  (Default: np.complex128)
     :param seed: Seed for the reference cpu state.  (Default: 3)
     :type seed: int
@@ -63,7 +65,8 @@ def identical_states(topo, dtype=np.complex128, seed=3, normalise=True):
     """
     from pyttn import ttn
 
-    ref = ttn(topo, dtype=dtype)
+    args = (topo,) if capacity is None else (topo, capacity)
+    ref = ttn(*args, dtype=dtype)
     ref.set_seed(seed)
     ref.random()
     if normalise:
@@ -81,7 +84,7 @@ def identical_states(topo, dtype=np.complex128, seed=3, normalise=True):
 
     out = {}
     for backend in backends():
-        A = ttn(topo, dtype=dtype, backend=backend)
+        A = ttn(*args, dtype=dtype, backend=backend)
         for p in all_paths:
             A.at(p).set_matrix(matrices[tuple(p)])
         out[backend] = A

@@ -82,7 +82,7 @@
 #include "ttns/algorithms/dmrg.hpp"
 #include "ttns/algorithms/tdvp.hpp"
 #include "ttns/algorithms/als.hpp"
-#include "ttns/algorithms/bond_capacity_probe.hpp"
+#include "ttns/algorithms/krylov_initialise.hpp"
 #include "ttns/algorithms/tci.hpp"
 
 #ifdef SPDLOG_LIBRARY_FOUND
@@ -282,8 +282,8 @@ PYBIND11_MODULE(ttnpp, m)
 
     initialise_als_ttn(m);
 
-    initialise_bond_capacity_probe_ttn(m);
-    initialise_bond_capacity_probe_msttn(m);
+    initialise_krylov_initialise_ttn(m);
+    initialise_krylov_initialise_msttn(m);
 
     initialise_tci_ttn(m);
 
@@ -304,8 +304,8 @@ PYBIND11_MODULE(ttnpp, m)
 
     initialise_als_ttn_cuda(m_cuda);
 
-    initialise_bond_capacity_probe_ttn_cuda(m_cuda);
-    initialise_bond_capacity_probe_msttn_cuda(m_cuda);
+    initialise_krylov_initialise_ttn_cuda(m_cuda);
+    initialise_krylov_initialise_msttn_cuda(m_cuda);
 
     initialise_shift_invert_dmrg_ttn_cuda(m_cuda);
 

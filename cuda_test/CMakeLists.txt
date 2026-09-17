@@ -31,9 +31,9 @@ check_language(CUDA)
 
 #attempt to set up cuda if the user has requested it and cuda is installed
 
-add_executable(holstein_stream_benchmark.x  holstein_stream_benchmark.cu
+# Public CUDA example: the spin-boson model of src/spin_boson.cpp run on the cuda backend.
+add_executable(spin_boson.x spin_boson.cu
     ${CMAKE_SOURCE_DIR}/cuda/cuda_backend.cu ${CMAKE_SOURCE_DIR}/cuda/cuda_environment.cu
-
 )
 
 add_definitions(-DPYTTN_BUILD_CUDA)
@@ -54,21 +54,21 @@ set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(LINALG_LIBS ${LINALG_LIBS} ${LLVM_LIBRARIES} ${CLANG_LIBS} ${CUDA_cusparse_LIBRARY})
 
-# CUDA test executables live in the untracked cuda_test/test/ folder (development only);
+# CUDA tests and benchmarks live in the untracked cuda_test/test/ folder (development only);
 # build them when the folder is present.
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/test/CMakeLists.txt)
     add_subdirectory(test)
 endif()
 
-target_include_directories(holstein_stream_benchmark.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp   ${CEREAL_INCLUDE_DIRS}
+target_include_directories(spin_boson.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp   ${CEREAL_INCLUDE_DIRS}
         $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
-set_target_properties(holstein_stream_benchmark.x PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
-target_include_directories(holstein_stream_benchmark.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
-target_link_libraries(holstein_stream_benchmark.x PUBLIC ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart )
+set_target_properties(spin_boson.x PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
+target_include_directories(spin_boson.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
+target_link_libraries(spin_boson.x PUBLIC ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS} CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::curand CUDA::cutensor CUDA::cudart )
 
 if(ipo)
-set_property(TARGET holstein_stream_benchmark.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
+set_property(TARGET spin_boson.x PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
 endif()
 
-install(TARGETS holstein_stream_benchmark.x
+install(TARGETS spin_boson.x
         DESTINATION ${CMAKE_SOURCE_DIR}/bin)

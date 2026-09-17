@@ -15,12 +15,10 @@
 #ifndef PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_TDVP_ENGINE_HPP_
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_TDVP_ENGINE_HPP_
 
-#ifdef PYTTN_PROFILE_SWEEP
-#include <chrono>
-#endif
 #include <common/omp.hpp>
 #include <string_view>
 #include <utils/iterative_linear_algebra/expmv.hpp>
+#include <utils/iterative_linear_algebra/node_order_estimate.hpp>
 
 #include "../../core/capacity_basis.hpp"
 #include "simple_update_parameter_list.hpp"
@@ -56,6 +54,8 @@ namespace ttns
     protected:
         // the krylov subspace engine
         expmv_type m_expmv;
+        utils::node_order_estimate m_order_est;
+        utils::node_order_estimate m_bond_order_est;
 
         real_type m_dt;
         real_type m_t;
@@ -89,17 +89,18 @@ namespace ttns
                 CALL_AND_HANDLE(clear(), "Failed to clear the projector_splitting_intgrator.");
 
                 size_type maxcapacity = 0;
+                size_type maxid = 0;
                 for (const auto &a : A)
                 {
                     size_type capacity = capacity_basis::buffer_capacity(a, m_sizing_full);
-                    if (capacity > maxcapacity)
-                    {
-                        maxcapacity = capacity;
-                    }
+                    if (capacity > maxcapacity){maxcapacity = capacity;}
+                    if (a.id() >= maxid){maxid = a.id() + 1;}
                 }
                 CALL_AND_HANDLE(m_expmv.resize(krylov_dim, maxcapacity), "Failed to initialise the krylov subspace engine object.");
                 m_reserved_capacity = maxcapacity;
                 m_expmv.nsteps() = ndt;
+                m_order_est.resize(maxid);
+                m_bond_order_est.resize(maxid);
             }
             catch (const std::exception &ex)
             {
@@ -171,18 +172,24 @@ namespace ttns
                 if (!A.is_leaf())
                 {
                     env.ceb.set_pointer(&(A()));
-                    CALL_AND_HANDLE(
-                        return m_expmv(A().as_matrix(), m_dt / real_type(2.0), m_coeff, env.ceb, h, op, env.buffer()),
-                               "Failed to evolve the branch coefficient matrix.");
+                    size_type order_used, dtsteps_used;
+                    size_type guess = m_order_est.guess(h.id(), size_type(2));
+                    size_type result;
+                    CALL_AND_HANDLE(result = m_expmv(A().as_matrix(), m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, env.ceb, h, op, env.buffer()), "Failed to evolve the branch coefficient matrix.");
+                    m_order_est.observe(h.id(), order_used);
                     env.ceb.unset_pointer();
+                    return result;
                 }
                 else
                 {
                     // if we are at a leaf node we update its child operators.  This is simply done by calling the update yunction
                     CALL_AND_HANDLE(op.update(A.leaf_index(), m_t, m_dt / real_type(2.0)), "Failed to update primitive Hamiltonian object.");
-                    CALL_AND_HANDLE(
-                        return m_expmv(A().as_matrix(), m_dt / real_type(2.0), m_coeff, env.cel, h, op, env.buffer()),
-                               "Failed to evolve the leaf coefficient matrix.");
+                    size_type order_used, dtsteps_used;
+                    size_type guess = m_order_est.guess(h.id(), size_type(2));
+                    size_type result;
+                    CALL_AND_HANDLE(result = m_expmv(A().as_matrix(), m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, env.cel, h, op, env.buffer()), "Failed to evolve the leaf coefficient matrix.");
+                    m_order_est.observe(h.id(), order_used);
+                    return result;
                 }
             }
             catch (const common::invalid_value &ex)
@@ -204,7 +211,10 @@ namespace ttns
 #endif
             try
             {
-                CALL_AND_HANDLE(m_expmv(r, -m_dt / real_type(2.0), m_coeff, env.fha, h, op, env.buffer()), "Failed to time evolve the r matrix backwards in time.");
+                size_type order_used, dtsteps_used;
+                size_type guess = m_bond_order_est.guess(h.id(), size_type(2));
+                CALL_AND_HANDLE(m_expmv(r, -m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, env.fha, h, op, env.buffer()), "Failed to time evolve the r matrix backwards in time.");
+                m_bond_order_est.observe(h.id(), order_used);
             }
             catch (const common::invalid_value &ex)
             {
@@ -234,10 +244,7 @@ namespace ttns
                     {
                         const auto &a = std::get<0>(z);
                         auto &hspf = std::get<1>(z);
-                        if (a.id() == centre)
-                        {
-                            continue;
-                        }
+                        if (a.id() == centre){continue;}
                         CALL_AND_HANDLE(env.update_env_up(op, a, hspf, true), "Failed to update the environment tensor.");
                     }
                 }
@@ -302,6 +309,8 @@ namespace ttns
     protected:
         // the krylov subspace engine
         expmv_type m_expmv;
+        utils::node_order_estimate m_order_est;
+        utils::node_order_estimate m_bond_order_est;
 
         real_type m_dt;
         real_type m_t;
@@ -342,17 +351,18 @@ namespace ttns
                 CALL_AND_HANDLE(clear(), "Failed to clear the projector_splitting_intgrator.");
 
                 size_type maxcapacity = 0;
+                size_type maxid = 0;
                 for (const auto &a : A)
                 {
                     size_type capacity = capacity_basis::buffer_capacity(a, m_sizing_full);
-                    if (capacity > maxcapacity)
-                    {
-                        maxcapacity = capacity;
-                    }
+                    if (capacity > maxcapacity){maxcapacity = capacity;}
+                    if (a.id() >= maxid){maxid = a.id() + 1;}
                 }
                 CALL_AND_HANDLE(m_expmv.resize(krylov_dim, maxcapacity), "Failed to initialise the krylov subspace engine object.");
                 m_reserved_capacity = maxcapacity;
                 m_expmv.nsteps() = ndt;
+                m_order_est.resize(maxid);
+                m_bond_order_est.resize(maxid);
                 CALL_AND_RETHROW(mbuf.initialise(A, m_sizing_full));
             }
             catch (const std::exception &ex)
@@ -536,22 +546,17 @@ namespace ttns
             try
             {
                 size_type nevals = 0;
-#ifdef PYTTN_PROFILE_SWEEP
-                auto _t_setup = std::chrono::high_resolution_clock::now();
-#endif
                 mbuf.setup(A());
-#ifdef PYTTN_PROFILE_SWEEP
-                linalg::arnoldi_profile::get().setup_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_setup).count();
-#endif
 
                 const auto *selection = A().empty() ? nullptr : A()[0].active_selection();
                 if (!A.is_leaf())
                 {
                     env.ceb.set_pointer(&(A()));
                     if (selection) env.ceb.bind_selection(*selection);
-                    CALL_AND_HANDLE(
-                        nevals += m_expmv(mbuf.A(), m_dt / real_type(2.0), m_coeff, env.ceb, h, op, env.buffer()),
-                        "Failed to evolve the branch coefficient matrix.");
+                    size_type order_used, dtsteps_used;
+                    size_type guess = m_order_est.guess(h.id(), size_type(2));
+                    CALL_AND_HANDLE(nevals += m_expmv(mbuf.A(), m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, env.ceb, h, op, env.buffer()), "Failed to evolve the branch coefficient matrix.");
+                    m_order_est.observe(h.id(), order_used);
                     env.ceb.unset_pointer();
                 }
                 else
@@ -561,18 +566,14 @@ namespace ttns
 
                     env.cel.set_pointer(&(A()));
                     if (selection) env.cel.bind_selection(*selection);
-                    CALL_AND_HANDLE(nevals += m_expmv(mbuf.A(), m_dt / real_type(2.0), m_coeff, env.cel, h, op, env.buffer()),
-                        "Failed to evolve the leaf coefficient matrix.");
+                    size_type order_used, dtsteps_used;
+                    size_type guess = m_order_est.guess(h.id(), size_type(2));
+                    CALL_AND_HANDLE(nevals += m_expmv(mbuf.A(), m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, env.cel, h, op, env.buffer()), "Failed to evolve the leaf coefficient matrix.");
+                    m_order_est.observe(h.id(), order_used);
                     env.cel.unset_pointer();
                 }
-#ifdef PYTTN_PROFILE_SWEEP
-                auto _t_unpack = std::chrono::high_resolution_clock::now();
-#endif
                 if (selection) mbuf.restore_inactive(*selection);
                 ttn_type::unpack(mbuf.A(), A());
-#ifdef PYTTN_PROFILE_SWEEP
-                linalg::arnoldi_profile::get().unpack_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_unpack).count();
-#endif
                 return nevals;
             }
             catch (const common::invalid_value &ex)
@@ -594,26 +595,17 @@ namespace ttns
 #endif
             try
             {
-#ifdef PYTTN_PROFILE_SWEEP
-                auto _t_setup = std::chrono::high_resolution_clock::now();
-#endif
                 mbuf.setup(r);
-#ifdef PYTTN_PROFILE_SWEEP
-                linalg::arnoldi_profile::get().setup_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_setup).count();
-#endif
 
                 env.fha.set_pointer(&(r));
                 if (selection) env.fha.bind_selection(*selection);
-                CALL_AND_HANDLE(m_expmv(mbuf.A(), -m_dt / real_type(2.0), m_coeff, env.fha, h, op, env.buffer()), "Failed to time evolve the r matrix backwards in time.");
+                size_type order_used, dtsteps_used;
+                size_type guess = m_bond_order_est.guess(h.id(), size_type(2));
+                CALL_AND_HANDLE(m_expmv(mbuf.A(), -m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, env.fha, h, op, env.buffer()), "Failed to time evolve the r matrix backwards in time.");
+                m_bond_order_est.observe(h.id(), order_used);
                 env.fha.unset_pointer();
-#ifdef PYTTN_PROFILE_SWEEP
-                auto _t_unpack = std::chrono::high_resolution_clock::now();
-#endif
                 if (selection) mbuf.restore_inactive(*selection);
                 ttn_type::unpack(mbuf.A(), r);
-#ifdef PYTTN_PROFILE_SWEEP
-                linalg::arnoldi_profile::get().unpack_s += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t_unpack).count();
-#endif
             }
             catch (const common::invalid_value &ex)
             {
@@ -643,10 +635,7 @@ namespace ttns
                     {
                         const auto &a = std::get<0>(z);
                         auto &hspf = std::get<1>(z);
-                        if (a.id() == centre)
-                        {
-                            continue;
-                        }
+                        if (a.id() == centre){continue;}
                         CALL_AND_HANDLE(env.update_env_up(op, a, hspf, true), "Failed to update the environment tensor.");
                     }
                 }

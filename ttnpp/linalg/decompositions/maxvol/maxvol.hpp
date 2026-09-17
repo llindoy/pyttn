@@ -29,6 +29,7 @@ namespace linalg
     // Square maxvol: given a dense matrix A of shape n x r (n >= r), select r rows
     // maximising (approximately) the volume |det(A[rows,:])| of the resulting r x r
     // submatrix, via the classical greedy swap algorithm of Goreinov et al.
+    template <typename T>
     class maxvol
     {
     public:

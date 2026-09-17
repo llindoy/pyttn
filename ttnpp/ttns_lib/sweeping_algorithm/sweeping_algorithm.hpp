@@ -102,32 +102,6 @@ namespace ttns
         bool m_validate_inputs = true;
 
 
-//functionality for profiling
-#ifdef PYTTN_PROFILE_SWEEP
-    public:
-        //Profiling sweeping: compile with -DPYTTN_PROFILE_SWEEP :
-        mutable double m_prof_env_time = 0.0;
-        mutable double m_prof_update_time = 0.0;
-        mutable double m_prof_orthog_time = 0.0;
-        mutable double m_prof_bond_time = 0.0;
-        mutable size_type m_prof_env_calls = 0;
-        mutable size_type m_prof_update_calls = 0;
-        mutable size_type m_prof_orthog_calls = 0;
-        void profile_reset() const
-        {
-            m_prof_env_time = m_prof_update_time = m_prof_orthog_time = m_prof_bond_time = 0.0;
-            m_prof_env_calls = m_prof_update_calls = m_prof_orthog_calls = 0;
-        }
-        double profile_env_time() const { return m_prof_env_time; }
-        double profile_update_time() const { return m_prof_update_time; }
-        double profile_orthog_time() const { return m_prof_orthog_time; }
-        double profile_bond_time() const { return m_prof_bond_time; }
-        size_type profile_env_calls() const { return m_prof_env_calls; }
-        size_type profile_update_calls() const { return m_prof_update_calls; }
-        size_type profile_orthog_calls() const { return m_prof_orthog_calls; }
-
-    protected:
-#endif
 
         // whether or not nodes where chi saturates the local hilbert space dimension should be saturated
         bool m_freeze_saturated_nodes = true;
@@ -496,28 +470,12 @@ namespace ttns
                 bool result;
                 {
                     generation_pause_guard guard(A);
-                    auto node_update = [this](hnode &_A, const environment_type &_env, env_node_type &_h, env_type &_op)
-                    {
-#ifdef PYTTN_PROFILE_SWEEP
-                        auto _t0 = std::chrono::high_resolution_clock::now();
-#endif
-                        CALL_AND_RETHROW(static_cast<update_type *>(this)->update_site_tensor(_A, _env, _h, _op));
-#ifdef PYTTN_PROFILE_SWEEP
-                        m_prof_update_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
-                        ++m_prof_update_calls;
-#endif
-                    };
+                    auto node_update = [this](hnode &_A, const environment_type &_env, env_node_type &_h, env_type &_op){CALL_AND_RETHROW(static_cast<update_type *>(this)->update_site_tensor(_A, _env, _h, _op));};
                     auto bond_update = [this, &A](bond_matrix_type &_r, const environment_type &_env, env_node_type &_h, env_type &_op)
                     {
                         const multiset_action_selection *selection = nullptr;
                         if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value){selection = this->set_bond_selection().bound() ? &this->set_bond_selection() : A.active_selection();}
-#ifdef PYTTN_PROFILE_SWEEP
-                        auto _t0 = std::chrono::high_resolution_clock::now();
-#endif
                         CALL_AND_RETHROW(update_bond_selection(static_cast<update_type *>(this), _r, _env, _h, _op, selection, 0));
-#ifdef PYTTN_PROFILE_SWEEP
-                        m_prof_bond_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
-#endif
                     };
                     auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
                     {
@@ -533,28 +491,8 @@ namespace ttns
                         if (_expanded){CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");}
                         return _expanded;
                     };
-                    auto env_down = [this](env_type &_op, hnode &_a1, env_node_type &_h)
-                    {
-#ifdef PYTTN_PROFILE_SWEEP
-                        auto _t0 = std::chrono::high_resolution_clock::now();
-#endif
-                        CALL_AND_RETHROW(this->m_env.update_env_down(_op, _a1, _h));
-#ifdef PYTTN_PROFILE_SWEEP
-                        m_prof_env_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
-                        ++m_prof_env_calls;
-#endif
-                    };
-                    auto env_up = [this](env_type &_op, hnode &_a1, env_node_type &_h)
-                    {
-#ifdef PYTTN_PROFILE_SWEEP
-                        auto _t0 = std::chrono::high_resolution_clock::now();
-#endif
-                        CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h));
-#ifdef PYTTN_PROFILE_SWEEP
-                        m_prof_env_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
-                        ++m_prof_env_calls;
-#endif
-                    };
+                    auto env_down = [this](env_type &_op, hnode &_a1, env_node_type &_h){CALL_AND_RETHROW(this->m_env.update_env_down(_op, _a1, _h));};
+                    auto env_up = [this](env_type &_op, hnode &_a1, env_node_type &_h){CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h));};
                     CALL_AND_HANDLE(result = update(A, op, node_update, bond_update, subspace_down, subspace_up, env_down, env_up), "Failed to perform sweep step.");
                 }
                 const bool completed_with_frozen_sets = this->m_set_freezing_active;
@@ -592,16 +530,12 @@ namespace ttns
             using common::rzip;
             using common::zip;
 
-            if (!A.is_orthogonalised())
-            {
-                A.orthogonalise();
-            }
+            if (!A.is_orthogonalised()){A.orthogonalise();}
 
             if (A.generation() != m_last_synced_generation)
             {
                 CALL_AND_HANDLE(m_env.initialise(A, op, m_ham, environment_params(m_opsum_nthreads), m_set_var_nthreads), "Failed to reinitialise environment after external modification of the ttn.");
                 CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to reconfigure subspace-expansion parallelism after reinitialising the environment.");
-
                 CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers to fit the state.");
             }
 
@@ -646,44 +580,18 @@ namespace ttns
                     {
                         bool _expanded = false;
                         CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng));
-                        if (_expanded)
-                        {
-                            CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");
-                        }
+                        if (_expanded){CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");}
                         return _expanded;
                     };
                     auto subspace_up = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
                     {
                         bool _expanded = false;
                         CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng));
-                        if (_expanded)
-                        {
-                            CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");
-                        }
+                        if (_expanded){CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");}
                         return _expanded;
                     };
-                    auto env_down = [this](env_type &_op, hnode &_a1, env_node_type &_h)
-                    {
-#ifdef PYTTN_PROFILE_SWEEP
-                        auto _t0 = std::chrono::high_resolution_clock::now();
-#endif
-                        CALL_AND_RETHROW(this->m_env.update_env_down(_op, _a1, _h));
-#ifdef PYTTN_PROFILE_SWEEP
-                        m_prof_env_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
-                        ++m_prof_env_calls;
-#endif
-                    };
-                    auto env_up = [this](env_type &_op, hnode &_a1, env_node_type &_h)
-                    {
-#ifdef PYTTN_PROFILE_SWEEP
-                        auto _t0 = std::chrono::high_resolution_clock::now();
-#endif
-                        CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h));
-#ifdef PYTTN_PROFILE_SWEEP
-                        m_prof_env_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0).count();
-                        ++m_prof_env_calls;
-#endif
-                    };
+                    auto env_down = [this](env_type &_op, hnode &_a1, env_node_type &_h){CALL_AND_RETHROW(this->m_env.update_env_down(_op, _a1, _h));};
+                    auto env_up = [this](env_type &_op, hnode &_a1, env_node_type &_h){CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h));};
 
                     while (attempt_expansion)
                     {
@@ -796,9 +704,7 @@ namespace ttns
             }
 
 
-            CALL_AND_HANDLE(
-                subspace_expanded_f = forward_loop_step(A, op, std::forward<NodeFunc>(nf), std::forward<RFunc>(rf), std::forward<SubspaceFuncDown>(sfd), std::forward<EnvFuncDown>(evd), std::forward<EnvFuncUp>(evu)),
-                "Failed to perform a step of the tdvp_engine object.  Exception raised when performing the forward loop half step.");
+            CALL_AND_HANDLE(subspace_expanded_f = forward_loop_step(A, op, std::forward<NodeFunc>(nf), std::forward<RFunc>(rf), std::forward<SubspaceFuncDown>(sfd), std::forward<EnvFuncDown>(evd), std::forward<EnvFuncUp>(evu)), "Failed to perform a step of the tdvp_engine object.  Exception raised when performing the forward loop half step.");
             CALL_AND_HANDLE(static_cast<update_type *>(this)->advance_half_step(), "Failed to advance the implementation specific objects.");
 
             // if the operator is time dependent then we need to advance it to the current time point and update the single particle function operators
@@ -819,7 +725,6 @@ namespace ttns
             if (this->m_set_step_selection.bound())
             {
                 this->m_set_step_selection.validate_after_step(A.orthogonality_centre(), final_centre);
-
                 if (this->set_freezing_was_active() && final_centre != this->m_set_step_selection.initial_centre()){m_frozen_gauge_stale = true;}
             }
             A.force_set_orthogonality_centre(final_centre);
@@ -874,14 +779,7 @@ namespace ttns
                     // its environment further is pure gauge freedom with zero effect.
                     if (!A.is_leaf() && !is_node_frozen(A) && !is_node_frozen(A[mode]))
                     {
-#ifdef PYTTN_PROFILE_SWEEP
-                        auto _t0_orthog = std::chrono::high_resolution_clock::now();
-#endif
                         CALL_AND_HANDLE(A.decompose_down_and_apply_to_node(orthog, mode), "Failed to shift orthogonality down.");
-#ifdef PYTTN_PROFILE_SWEEP
-                        m_prof_orthog_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0_orthog).count();
-                        ++m_prof_orthog_calls;
-#endif
 
                         bool seloc = false;
                         // as we descend the tree apply the subspace expansion
@@ -911,14 +809,7 @@ namespace ttns
                         if (!A.is_root() && !parent_frozen)
                         {
                             // modify the apply routine to include subspace expansion of the child node
-#ifdef PYTTN_PROFILE_SWEEP
-                            auto _t0_orthog = std::chrono::high_resolution_clock::now();
-#endif
                             CALL_AND_HANDLE(A.decompose_up_and_apply_to_node(orthog), "Failed to shift orthogonality down.");
-#ifdef PYTTN_PROFILE_SWEEP
-                            m_prof_orthog_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0_orthog).count();
-                            ++m_prof_orthog_calls;
-#endif
                         }
 
                         // swap this out for a general update environment function call
@@ -1016,14 +907,7 @@ namespace ttns
                     // frozen we skip this entirely
                     if (!A.is_leaf() && !is_node_frozen(A) && !is_node_frozen(A[mode]))
                     {
-#ifdef PYTTN_PROFILE_SWEEP
-                        auto _t0_orthog = std::chrono::high_resolution_clock::now();
-#endif
                         CALL_AND_HANDLE(A.decompose_down_and_apply_to_node(orthog, mode), "Failed to shift orthogonality down.");
-#ifdef PYTTN_PROFILE_SWEEP
-                        m_prof_orthog_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0_orthog).count();
-                        ++m_prof_orthog_calls;
-#endif
 
                         CALL_AND_HANDLE(evd(op, A, h[mode]), "Failed to update the environment tensor.");
                     }
@@ -1039,14 +923,7 @@ namespace ttns
                         bool parent_frozen = !A.is_root() && is_node_frozen(A.parent());
                         if (!A.is_root() && !parent_frozen)
                         {
-#ifdef PYTTN_PROFILE_SWEEP
-                            auto _t0_orthog = std::chrono::high_resolution_clock::now();
-#endif
                             CALL_AND_HANDLE(A.decompose_up_and_apply_to_node(orthog), "Failed to shift orthogonality down.");
-#ifdef PYTTN_PROFILE_SWEEP
-                            m_prof_orthog_time += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - _t0_orthog).count();
-                            ++m_prof_orthog_calls;
-#endif
 
                             bool seloc = false;
                             CALL_AND_HANDLE(seloc = sf(A, A.parent(), psi.active_bond_matrix(), psi.active_population_matrix(), h, op, m_env, psi.random_engine()), "Subspace expansion failed.");

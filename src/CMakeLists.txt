@@ -75,40 +75,38 @@ else()
 endif()
 message(STATUS ${CMAKE_CXX_FLAGS})
 
-# Native test executables live in the untracked src/test/ folder (development only);
+# Public example programs.  Every .cpp in this folder is a standalone executable built against the
+# header-only ttnpp library with the same include, link and OpenMP settings.
+function(ttnpp_add_executable target source)
+    add_executable(${target} ${source})
+    target_include_directories(${target} PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp ${CEREAL_INCLUDE_DIRS}
+                               $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
+    target_include_directories(${target} SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES}
+                               ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
+    target_link_libraries(${target} PRIVATE ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS})
+    target_compile_options(${target} PRIVATE $<$<BOOL:${USE_OPENMP}>:-fopenmp>)
+    target_compile_definitions(${target} PRIVATE $<$<BOOL:${USE_OPENMP}>:USE_OPENMP>)
+    target_link_options(${target} PRIVATE $<$<BOOL:${USE_OPENMP}>:-fopenmp>)
+    check_ipo_supported(RESULT ipo)
+    if(ipo)
+        set_property(TARGET ${target} PROPERTY VISIBILITY_INLINES_HIDDEN TRUE)
+    endif()
+    install(TARGETS ${target} DESTINATION ${CMAKE_SOURCE_DIR}/bin)
+endfunction()
+
+ttnpp_add_executable(ttns_toolkit.x ttns_toolkit.cpp)
+ttnpp_add_executable(spin_boson.x spin_boson.cpp)
+ttnpp_add_executable(spin_boson_multiset.x spin_boson_multiset.cpp)
+ttnpp_add_executable(spin_boson_pseudomode.x spin_boson_pseudomode.cpp)
+ttnpp_add_executable(pyrazine_operator.x pyrazine_operator.cpp)
+ttnpp_add_executable(operator_gen.x operator_gen.cpp)
+ttnpp_add_executable(operator_optimisation.x operator_optimisation.cpp)
+if(BUILD_SIAM)
+    ttnpp_add_executable(siam.x siam.cpp)
+endif()
+
+# Development-only tests, benchmarks and diagnostics live in the untracked src/test/ folder;
 # build them when the folder is present.
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/test/CMakeLists.txt)
     add_subdirectory(test)
 endif()
-add_executable(multiset_holstein_diagnostic.x
-               multiset_holstein_diagnostic.cpp)
-target_include_directories(multiset_holstein_diagnostic.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp ${CEREAL_INCLUDE_DIRS}
-                            $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
-target_include_directories(multiset_holstein_diagnostic.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES}
-                            ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
-target_link_libraries(multiset_holstein_diagnostic.x PRIVATE ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS})
-target_compile_options(multiset_holstein_diagnostic.x PRIVATE -fno-lto $<$<BOOL:${USE_OPENMP}>:-fopenmp>)
-target_compile_definitions(multiset_holstein_diagnostic.x PRIVATE $<$<BOOL:${USE_OPENMP}>:USE_OPENMP>)
-target_link_options(multiset_holstein_diagnostic.x PRIVATE -fno-lto $<$<BOOL:${USE_OPENMP}>:-fopenmp>)
-
-add_executable(binary_tree_blas_benchmark.x
-               binary_tree_blas_benchmark.cpp)
-target_include_directories(binary_tree_blas_benchmark.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp ${CEREAL_INCLUDE_DIRS}
-                            $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
-target_include_directories(binary_tree_blas_benchmark.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES}
-                            ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
-target_link_libraries(binary_tree_blas_benchmark.x PRIVATE ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS})
-target_compile_options(binary_tree_blas_benchmark.x PRIVATE -fno-lto $<$<BOOL:${USE_OPENMP}>:-fopenmp>)
-target_compile_definitions(binary_tree_blas_benchmark.x PRIVATE PYTTN_PROFILE_SWEEP $<$<BOOL:${USE_OPENMP}>:USE_OPENMP>)
-target_link_options(binary_tree_blas_benchmark.x PRIVATE -fno-lto $<$<BOOL:${USE_OPENMP}>:-fopenmp>)
-
-add_executable(multiset_binary_tree_blas_benchmark.x
-               multiset_binary_tree_blas_benchmark.cpp)
-target_include_directories(multiset_binary_tree_blas_benchmark.x PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp ${CEREAL_INCLUDE_DIRS}
-                            $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
-target_include_directories(multiset_binary_tree_blas_benchmark.x SYSTEM PUBLIC ${TTNS_INCLUDE_DIRECTORIES}
-                            ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
-target_link_libraries(multiset_binary_tree_blas_benchmark.x PRIVATE ${LINALG_LIBS} ${LIBS} ${OpenMP_LIBS})
-target_compile_options(multiset_binary_tree_blas_benchmark.x PRIVATE -fno-lto $<$<BOOL:${USE_OPENMP}>:-fopenmp>)
-target_compile_definitions(multiset_binary_tree_blas_benchmark.x PRIVATE PYTTN_PROFILE_SWEEP $<$<BOOL:${USE_OPENMP}>:USE_OPENMP>)
-target_link_options(multiset_binary_tree_blas_benchmark.x PRIVATE -fno-lto $<$<BOOL:${USE_OPENMP}>:-fopenmp>)
