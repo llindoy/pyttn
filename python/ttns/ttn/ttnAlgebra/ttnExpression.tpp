@@ -120,23 +120,23 @@ void init_ttn_expression(py::module &m, const std::string &label)
     mscls.def(py::init())
         .def(py::init<const _msttnExpression &>())
 
-        .def("__iadd__", [](_msttnExpression &a, const _ms_ttn_scal_op &b)
-             { return a += b; })
-        .def("__iadd__", [](_msttnExpression &a, const _ms_sop_ttn_contraction_term &b)
-             { return a += b; })
-        .def("__iadd__", [](_msttnExpression &a, const _ms_ttn &b)
-             { return a += _ms_ttn_scal_op(b); })
-        .def("__iadd__", [](_msttnExpression &a, const _msttnExpression &b)
-             { return a += b; })
+        .def("__iadd__", [](_msttnExpression &a, const _ms_ttn_scal_op &b) -> _msttnExpression &
+             { return a += b; }, py::return_value_policy::reference)
+        .def("__iadd__", [](_msttnExpression &a, const _ms_sop_ttn_contraction_term &b) -> _msttnExpression &
+             { return a += b; }, py::return_value_policy::reference)
+        .def("__iadd__", [](_msttnExpression &a, const _ms_ttn &b) -> _msttnExpression &
+             { return a += _ms_ttn_scal_op(b); }, py::return_value_policy::reference)
+        .def("__iadd__", [](_msttnExpression &a, const _msttnExpression &b) -> _msttnExpression &
+             { return a += b; }, py::return_value_policy::reference)
 
-        .def("__isub__", [](_msttnExpression &a, const _ms_ttn_scal_op &b)
-             { return a -= b; })
-        .def("__isub__", [](_msttnExpression &a, const _ms_sop_ttn_contraction_term &b)
-             { return a -= b; })
-        .def("__isub__", [](_msttnExpression &a, const _ms_ttn &b)
-             { return a -= _ms_ttn_scal_op(b); })
-        .def("__isub__", [](_msttnExpression &a, const _msttnExpression &b)
-             { return a -= b; })
+        .def("__isub__", [](_msttnExpression &a, const _ms_ttn_scal_op &b) -> _msttnExpression &
+             { return a -= b; }, py::return_value_policy::reference)
+        .def("__isub__", [](_msttnExpression &a, const _ms_sop_ttn_contraction_term &b) -> _msttnExpression &
+             { return a -= b; }, py::return_value_policy::reference)
+        .def("__isub__", [](_msttnExpression &a, const _ms_ttn &b) -> _msttnExpression &
+             { return a -= _ms_ttn_scal_op(b); }, py::return_value_policy::reference)
+        .def("__isub__", [](_msttnExpression &a, const _msttnExpression &b) -> _msttnExpression &
+             { return a -= b; }, py::return_value_policy::reference)
 
         .def("__imul__", [](_msttnExpression &a, const real_type &b)
              { return a *= T(b); })
@@ -200,23 +200,23 @@ void init_ttn_expression(py::module &m, const std::string &label)
     cls.def(py::init())
         .def(py::init<const _ttnExpression &>())
 
-        .def("__iadd__", [](_ttnExpression &a, const _ttn_scal_op &b)
-             { return a += b; })
-        .def("__iadd__", [](_ttnExpression &a, const _sop_ttn_contraction &b)
-             { return a += b; })
-        .def("__iadd__", [](_ttnExpression &a, const _ttn &b)
-             { return a += b; })
-        .def("__iadd__", [](_ttnExpression &a, const _ttnExpression &b)
-             { return a += b; })
+        .def("__iadd__", [](_ttnExpression &a, const _ttn_scal_op &b) -> _ttnExpression &
+             { return a += b; }, py::return_value_policy::reference)
+        .def("__iadd__", [](_ttnExpression &a, const _sop_ttn_contraction &b) -> _ttnExpression &
+             { return a += b; }, py::return_value_policy::reference)
+        .def("__iadd__", [](_ttnExpression &a, const _ttn &b) -> _ttnExpression &
+             { return a += b; }, py::return_value_policy::reference)
+        .def("__iadd__", [](_ttnExpression &a, const _ttnExpression &b) -> _ttnExpression &
+             { return a += b; }, py::return_value_policy::reference)
 
-        .def("__isub__", [](_ttnExpression &a, const _ttn_scal_op &b)
-             { return a -= b; })
-        .def("__isub__", [](_ttnExpression &a, const _sop_ttn_contraction &b)
-             { return a -= b; })
-        .def("__isub__", [](_ttnExpression &a, const _ttn &b)
-             { return a -= b; })
-        .def("__isub__", [](_ttnExpression &a, const _ttnExpression &b)
-             { return a -= b; })
+        .def("__isub__", [](_ttnExpression &a, const _ttn_scal_op &b) -> _ttnExpression &
+             { return a -= b; }, py::return_value_policy::reference)
+        .def("__isub__", [](_ttnExpression &a, const _sop_ttn_contraction &b) -> _ttnExpression &
+             { return a -= b; }, py::return_value_policy::reference)
+        .def("__isub__", [](_ttnExpression &a, const _ttn &b) -> _ttnExpression &
+             { return a -= b; }, py::return_value_policy::reference)
+        .def("__isub__", [](_ttnExpression &a, const _ttnExpression &b) -> _ttnExpression &
+             { return a -= b; }, py::return_value_policy::reference)
 
         .def("__imul__", [](_ttnExpression &a, const real_type &b)
              { return a *= T(b); })

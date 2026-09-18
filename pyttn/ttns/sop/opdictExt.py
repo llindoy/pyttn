@@ -25,9 +25,16 @@ try:
 except ImportError:
     _real_opdict = False
 
+try:
+    from pyttn.ttnpp import cuda as _cuda
+
+    _cuda_import = True
+except ImportError:
+    _cuda_import = False
+
 
 class OperatorDictionary(metaclass=ABCMeta):
-    def __new__(cls,*args,dtype: Union[float, complex, np.float64, np.complex128] = np.complex128,) -> "OperatorDictionary":
+    def __new__(cls,*args,dtype: Union[float, complex, np.float64, np.complex128] = np.complex128, backend: str = "blas") -> "OperatorDictionary":
         """Function for constructing a user defined operator dictionary.
 
         :param *args: Arguments specifying how the dictionary is initialised. Valid options are:
@@ -37,10 +44,24 @@ class OperatorDictionary(metaclass=ABCMeta):
             - opdict (OperatorDictionary): construct as a copy of another operator dictionary
         :param dtype: The dtype to use for the site operator.  (Default: np.complex128)
         :type dtype: {np.float64, np.complex128}, optional
+        :param backend: The computational backend the dictionary's operators use  (Default: "blas")
+        :type backend: {"blas", "cuda"}, optional
 
         :returns: The operator dictionary object
         :rtype: OperatorDictionary
         """
+
+        if backend == "cuda":
+            if not _cuda_import:
+                raise RuntimeError("Invalid backend type for OperatorDictionary")
+            if dtype == np.complex128 or dtype is complex:
+                return _cuda.operator_dictionary_complex(*args)
+            elif (dtype == np.float64 or dtype is float) and hasattr(_cuda, "operator_dictionary_real"):
+                return _cuda.operator_dictionary_real(*args)
+            else:
+                raise RuntimeError("Invalid dtype for OperatorDictionary")
+        elif backend != "blas":
+            raise RuntimeError("Invalid backend type for OperatorDictionary")
 
         if _real_opdict:
             if dtype == np.complex128 or dtype is complex:
@@ -189,6 +210,10 @@ class OperatorDictionary(metaclass=ABCMeta):
 
 
 OperatorDictionary.register(operator_dictionary_complex)
+if _cuda_import:
+    OperatorDictionary.register(_cuda.operator_dictionary_complex)
+    if hasattr(_cuda, "operator_dictionary_real"):
+        OperatorDictionary.register(_cuda.operator_dictionary_real)
 if _real_opdict:
     OperatorDictionary.register(operator_dictionary_real)
 

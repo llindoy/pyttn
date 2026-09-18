@@ -30,7 +30,8 @@ namespace python_bindings
         py::enum_<orthogonality::truncation_mode>(m, "truncation_mode")
             .value("weight_truncation", orthogonality::truncation_mode::weight_truncation, "Compare the raw (squared-singular-value) weight against the threshold.")
             .value("singular_values_truncation", orthogonality::truncation_mode::singular_values_truncation, "Compare the singular value itself (the square root of the weight) against the threshold - the default, and the convention used by the c*sqrt(lambda_s) >= spawning_threshold subspace-expansion criterion.")
-            .value("second_order_truncation", orthogonality::truncation_mode::second_order_truncation, "Second-order variant of the weight-based comparison.");
+            .value("second_order_truncation", orthogonality::truncation_mode::second_order_truncation, "Second-order variant of the weight-based comparison.")
+            .value("discarded_norm_truncation", orthogonality::truncation_mode::discarded_norm_truncation, "Drop the smallest singular values while the norm of everything dropped stays within the threshold (relative to the largest singular value when relative).  Only the ttnExpression truncations accept it.");
     }
 
     namespace docs

@@ -16,6 +16,7 @@
 #define PYTHON_BINDING_TTN_TPP
 
 #include "ttn.hpp"
+#include <ttns_lib/ttn/roll_nodes.hpp>
 #include "../../lazy_context.hpp"
 #include "residency_bindings.hpp"
 #include <ttns_lib/operators/apply_op.hpp>
@@ -162,6 +163,28 @@ void init_ttn(py::module &m, const std::string &label)
                   CALL_AND_HANDLE(conv::copy_to_tensor(mat, tmp), "Failed to set matrix.");
                   i.set_matrix(tmp); })
          // allow for setting of the elements
+         .def("set_tensor", [](_ttn_node_data &i, py::array_t<T, py::array::c_style | py::array::forcecast> arr)
+              {
+                  ASSERT(arr.ndim() >= 2, "Failed to set tensor.  It needs at least one mode axis and the rank axis.");
+                  std::vector<size_t> mode_dims(arr.ndim() - 1);
+                  size_t dimen = 1;
+                  for (size_t k = 0; k + 1 < static_cast<size_t>(arr.ndim()); ++k){mode_dims[k] = arr.shape(k); dimen *= mode_dims[k];}
+                  const size_t hrank = arr.shape(arr.ndim() - 1);
+                  ASSERT(mode_dims.size() == i.nmodes(), "Failed to set tensor.  It must have one axis per mode of the node, plus the rank axis.");
+                  py::array_t<T, py::array::c_style | py::array::forcecast> flat = arr.attr("reshape")(dimen, hrank);
+                  linalg::matrix<T, backend> tmp;
+                  CALL_AND_HANDLE(conv::copy_to_tensor(py::buffer(flat), tmp), "Failed to set tensor.");
+                  CALL_AND_HANDLE(i.resize(hrank, mode_dims), "Failed to set tensor.  Failed to resize the node.");
+                  CALL_AND_HANDLE(i.as_matrix() = tmp, "Failed to set tensor.");
+              }, py::arg("tensor"),
+              R"mydelim(
+            Set the node's tensor from an array whose axes are the node's modes, in order, followed
+            by its rank.  Unlike ``set_matrix`` this also resizes the node's mode dimensions, so the
+            bonds either side must be made to agree again before the tree is used.
+
+            :param tensor: The node's new tensor, with one axis per mode and a final rank axis.
+            :type tensor: numpy.ndarray
+            )mydelim")
          .def(
              "as_matrix", [](py::object self)
              { _ttn_node_data &i = self.cast<_ttn_node_data &>();
@@ -298,6 +321,15 @@ void init_ttn(py::module &m, const std::string &label)
             How the orthogonality sweeps factorise a node tensor (unit G-svd).  ``decomposition_mode.qr_first`` (the default) has the cuda backend Householder-QR a tall site matrix and SVD only the small R, and skips the singular values altogether (a QR alone) on a bond that is already at capacity when no truncation, bond cap, or subspace expansion can read them; ``decomposition_mode.gesvd`` restores the single whole-matrix cuSOLVER gesvd.  The blas backend's LAPACK gesvd already QR-preprocesses, so the setting changes nothing there.
 
             )mydelim")
+            )mydelim")
+         .def_property("truncation_mode", [](const _ttn &o)
+              { return o.orthogonality_engine().truncation_mode(); }, [](_ttn &o, orthogonality::truncation_mode m)
+              { o.orthogonality_engine().truncation_mode() = m; }, R"mydelim(
+            The criterion ``truncate`` and the truncating centre shifts apply to the singular
+            values, with an always relative tolerance: ``singular_values_truncation`` (the default)
+            keeps every value above tol times their norm, ``discarded_norm_truncation`` drops the
+            smallest while the discarded norm stays within tol times the largest.
+
          .def("total_capacity", [](const _ttn &o)
               { return o.total_capacity(); }, R"mydelim(
             :returns: The total number of tensor elements PHYSICALLY allocated across the tree's nodes.  Equal to total_max_capacity() when allocate_full is True; for a lazily allocated tree it starts at the sum of the nodes' occupied sizes and grows towards it.
@@ -522,6 +554,36 @@ void init_ttn(py::module &m, const std::string &label)
          .def("node", [](_ttn &i, size_t ind) -> _ttn_node &
               { return i[ind]; }, py::return_value_policy::reference, py::keep_alive<0, 1>())
          .def("site_tensor", [](py::object self, size_t i)
+         .def("node_id", [](_ttn &i, const std::vector<size_t> &path)
+              { CALL_AND_HANDLE(return i.at(path).id(), "Failed to return the id of the node at the given path."); },
+              py::arg("path"),
+              R"mydelim(
+            The id of the node reached by following the given path of child indices from the root.
+
+            :param path: The child index to take at each level, starting from the root.
+            :type path: list[int]
+            :returns: The node's id, the index :meth:`roll_nodes` and :meth:`node` refer to it by.
+            :rtype: int
+            )mydelim")
+         .def("roll_nodes", [](_ttn &i, const std::vector<std::pair<size_t, size_t>> &moves, bool validate, long centre)
+              { CALL_AND_HANDLE(ttns::roll_nodes(i, moves, validate, centre), "Failed to roll the nodes of the ttn."); },
+              py::arg("moves"), py::arg("validate") = true, py::arg("centre") = -1,
+              R"mydelim(
+            Permute the tensors held by the nodes without copying any of them: each move
+            (source, destination) sends node ``source``'s tensor to node ``destination``, the moves
+            together forming a permutation.  The topology is unchanged and a tensor's axes stay
+            attached to the same positions of its node, so every bond must agree on both sides
+            afterwards.
+
+            :param moves: (source, destination) pairs of node ids, see :meth:`node_id`.
+            :type moves: list[tuple[int, int]]
+            :param validate: Check every bond before moving anything. (Default: True)
+            :type validate: bool, optional
+            :param centre: The node the rolled tree is canonical about, which is recorded instead
+                of clearing the centre; the caller is responsible for it being true. -1 clears it.
+                (Default: -1)
+            :type centre: int, optional
+            )mydelim")
               { _ttn &o = self.cast<_ttn &>();
                 using ret_type = py::object;
                 CALL_AND_HANDLE(return (node_data_to_python<T, backend, _ttn_node_data>(self, o.site_tensor(i))), "Failed to return site tensor.");

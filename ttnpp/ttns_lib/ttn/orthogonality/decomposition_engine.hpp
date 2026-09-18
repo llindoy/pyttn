@@ -21,6 +21,9 @@
 #include <linalg/decompositions/singular_value_decomposition/singular_value_decomposition.hpp>
 
 #include <type_traits>
+#include <algorithm>
+#include <cmath>
+#include <memory>
 #include <utility>
 
 namespace ttns
@@ -32,7 +35,10 @@ namespace ttns
         {
             weight_truncation = 0,
             singular_values_truncation = 1,
-            second_order_truncation = 2
+            second_order_truncation = 2,
+            // drop the smallest singular values while the norm of everything dropped stays within
+            // tol, or within tol times the largest singular value when the truncation is relative
+            discarded_norm_truncation = 3
         };
 
         // How the site decompositions factorise a node tensor
@@ -252,6 +258,24 @@ namespace ttns
 
                 // and overwrite U with m_temp2
                 CALL_AND_HANDLE(U = m_temp2, "Failed to copy U from m_temp2");
+                    else if (trunc_mode == truncation_mode::discarded_norm_truncation)
+                    {
+                        // relative to the largest singular value, not the total norm, which is the
+                        // convention OQuPy/tensornetwork use; the values are sorted in decreasing order
+                        const real_type ref = rel_truncate ? std::abs(m_shost(0, 0)) : real_type(1.0);
+                        real_type discarded = 0;
+                        nb = 0;
+                        for (size_type i = 0; i < sshape; ++i)
+                        {
+                            size_type ind = sshape - (i + 1);
+                            discarded += std::abs(m_shost(ind, ind)) * std::abs(m_shost(ind, ind));
+                            if (std::sqrt(discarded) > tol * ref)
+                            {
+                                nb = ind + 1;
+                                break;
+                            }
+                        }
+                    }
             }
 
             template <typename Stype>
