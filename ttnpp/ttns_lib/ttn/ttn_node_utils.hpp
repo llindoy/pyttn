@@ -55,6 +55,36 @@ namespace ttns
             }
             return cur;
         }
+
+        // The same fold as apply_child_factors without allocating: the factors are contracted into
+        // two grow-only caller-owned buffers in turn, and the result is one of them (or a itself).
+        template <typename T, typename backend>
+        const ttn_node_data<T, backend> &apply_child_factors_into(const ttn_node_data<T, backend> &a, const std::vector<const linalg::matrix<T, backend> *> &factors,
+                                                                 ttn_node_data<T, backend> &buf0, ttn_node_data<T, backend> &buf1, std::vector<typename backend::size_type> &dims)
+        {
+            using size_type = typename backend::size_type;
+            const ttn_node_data<T, backend> *cur = &a;
+            ttn_node_data<T, backend> *bufs[2] = {&buf0, &buf1};
+            size_type which = 0;
+            for (size_type mode = 0; mode < cur->nmodes(); ++mode)
+            {
+                if (mode >= factors.size() || factors[mode] == nullptr){continue;}
+                const auto &R = *factors[mode];
+                ASSERT(R.shape(1) == cur->dim(mode), "Failed to apply child factor.  The carried factor's column count does not match the merged tensor's child axis size.");
+
+                dims.resize(cur->nmodes());
+                for (size_type i = 0; i < cur->nmodes(); ++i){dims[i] = (i == mode) ? R.shape(0) : cur->dim(i);}
+
+                ttn_node_data<T, backend> &next = *bufs[which];
+                next.resize(cur->hrank(), dims);
+                auto pa_3 = cur->as_rank_3(mode);
+                auto pt_3 = next.as_rank_3(mode);
+                CALL_AND_HANDLE(pt_3 = contract_mode(R, pa_3), "Failed to contract carried factor into merged tensor.");
+                cur = &next;
+                which ^= 1;
+            }
+            return *cur;
+        }
     } // namespace ttn_algebra_detail
 } // namespace ttns
 

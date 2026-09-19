@@ -19,6 +19,7 @@
 #include <list>
 #include <vector>
 #include <deque>
+#include <array>
 #include <type_traits>
 #include <algorithm>
 
@@ -94,6 +95,12 @@ namespace ttns
                 linalg::backend_algebra<backend>::set_tensor_block(src, src_dims.data(), dest, dest_dims.data(), skip.data(), D);
             }
         }
+        // whether a result type records an orthogonality centre of its own (a plain ttn does, a
+        // multiset slice does not)
+        template <typename U, typename = void>
+        struct can_declare_centre : std::false_type {};
+        template <typename U>
+        struct can_declare_centre<U, std::void_t<decltype(std::declval<U &>().force_set_orthogonality_centre(std::size_t(0)))>> : std::true_type {};
     } // namespace ttn_algebra_detail
 
     template <typename T, typename backend>
@@ -108,6 +115,22 @@ namespace ttns
 
         virtual void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &temp, linalg::matrix<T, backend> &_HA, linalg::matrix<T, backend> &r) = 0;
         virtual void evaluate_branch_node(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, linalg::reinterpreted_tensor<T, 2, backend> &r) = 0;
+
+        // One nonzero block of a branch node's result: the node tensor, scaled by coeff, at operator
+        // index o[i] on each child axis and o[N] on the parent, where evaluate_branch_node would
+        // scatter it.
+        struct branch_block
+        {
+            std::vector<size_type> o;
+            T coeff;
+        };
+
+        // The blocks of this term's result at a branch node and the node tensor's dimensions (children then
+        // rank).  Returns false when the term cannot list them, and the raw scatter is used instead.
+        virtual bool branch_blocks(size_type /*node_index*/, std::vector<branch_block> & /*blocks*/, std::vector<size_type> & /*Adims*/) const { return false; }
+
+        // The node tensor at a branch node, transposed so that its rank axis comes first.
+        virtual void branch_state_transposed(size_type /*node_index*/, linalg::matrix<T, backend> & /*At*/) const { RAISE_EXCEPTION("This term type does not list its branch blocks."); }
         virtual void result_size(size_type node_index, std::vector<size_type> &size) const = 0;
         virtual size_type size() const = 0;
 
@@ -334,6 +357,122 @@ namespace ttns
             CALL_AND_HANDLE((sop_ttn_contraction_engine<T, backend>::sop_ttn_contraction_branch(cinf, a, r, m_includes_constant, m_operator.Eshift(), this->m_coeff, dest_dims, offset)),"Failed to evaluate sop ttn contraction at branch node.");
         }
 
+        using branch_block = typename ttnExpressionTermBase<T, backend>::branch_block;
+
+        // The blocks sop_ttn_contraction_branch scatters, listed with the same indices and
+        // coefficients, over both sections of the node's operator.
+        bool branch_blocks(size_type node_index, std::vector<branch_block> &blocks, std::vector<size_type> &Adims) const override
+        {
+            const auto &cinf = m_operator.contraction_info()[node_index];
+            const auto &op = cinf();
+            const auto &a = m_ttn_ref[node_index].dataview(0);
+
+            const size_type N = cinf.size();
+            Adims.resize(N + 1);
+            for (size_type i = 0; i < N; ++i){Adims[i] = a.dim(i);}
+            Adims[N] = a.hrank();
+
+            // the identity operator's index along each child bond, or one past the end when the child
+            // has the identity appended as an extra channel
+            std::vector<size_type> idind(N);
+            for (size_type i = 0; i < N; ++i)
+            {
+                idind[i] = cinf[i]().nterms();
+                for (size_type ind = 0; ind < cinf[i]().nterms(); ++ind)
+                {
+                    if (cinf[i]().is_identity_spf_at(ind)){idind[i] = ind; break;}
+                }
+            }
+            const bool is_root = cinf.is_root();
+            const bool identity_added = (m_includes_constant && !is_root) ? node_has_identity(op) : false;
+
+            blocks.clear();
+            auto push = [&](const std::vector<size_type> &opind, T c){blocks.push_back(branch_block{opind, c});};
+            std::vector<size_type> opind(N + 1);
+
+            // The dense section, occupying indices [0, dense_width) of this node's operator bond and
+            // indexed by the child index grid (child 0 slowest), exactly as add_dense_block scatters it.
+            const size_type dw = op.dense_width();
+            if (dw > 0)
+            {
+                const auto &nd = op.dense_tensor();
+                const auto &dims = op.dense_child_dims();
+                if (dims.size() != N){return false;}
+                const size_type nrows = nd.shape(0);
+
+                // the coefficients live on the device for a device backend, and the block list is host side
+                const T *ndbuf = nullptr;
+                linalg::matrix<T, linalg::blas_backend> dhost;
+                if constexpr (std::is_same<backend, linalg::blas_backend>::value){ndbuf = nd.buffer();}
+                else
+                {
+                    dhost = linalg::matrix<T, linalg::blas_backend>(nd);
+                    ndbuf = dhost.buffer();
+                }
+
+                const T drcoeff = is_root ? this->m_coeff : T(1.0);
+                blocks.reserve(nrows * dw);
+                for (size_type flat = 0; flat < nrows; ++flat)
+                {
+                    size_type rem = flat;
+                    for (size_type i = N; i-- > 0;)
+                    {
+                        opind[i] = rem % dims[i];
+                        rem /= dims[i];
+                    }
+                    const T *wrow = ndbuf + flat * dw;
+                    for (size_type o = 0; o < dw; ++o)
+                    {
+                        const T c = drcoeff * wrow[o];
+                        if (c == T(0)){continue;}
+                        opind[N] = o;
+                        push(opind, c);
+                    }
+                }
+            }
+
+            for (size_type ind = dw; ind < op.nterms(); ++ind)
+            {
+                opind[N] = ind;
+                T rcoeff = 1;
+                if (is_root){rcoeff *= this->m_coeff * op[ind].coeff();}
+                if (op[ind].is_identity_spf())
+                {
+                    std::copy_n(idind.begin(), N, opind.begin());
+                    push(opind, rcoeff);
+                }
+                else
+                {
+                    for (size_type ri = 0; ri < op[ind].nspf_terms(); ++ri)
+                    {
+                        std::copy_n(idind.begin(), N, opind.begin());
+                        for (const auto &sp : op[ind].spf_indexing()[ri]){opind[sp[0]] = sp[1];}
+                        push(opind, rcoeff * op[ind].spf_coeff(ri));
+                    }
+                }
+            }
+            if (m_includes_constant && !is_root && !identity_added)
+            {
+                std::copy_n(idind.begin(), N, opind.begin());
+                opind[N] = op.nterms();
+                push(opind, T(1));
+            }
+            if (is_root && m_includes_constant)
+            {
+                std::copy_n(idind.begin(), N, opind.begin());
+                opind[N] = 0;
+                push(opind, this->m_coeff * m_operator.Eshift());
+            }
+            return true;
+        }
+
+        void branch_state_transposed(size_type node_index, linalg::matrix<T, backend> &At) const override
+        {
+            const auto &a = m_ttn_ref[node_index].dataview(0);
+            At.resize(a.as_matrix().shape(1), a.as_matrix().shape(0));
+            CALL_AND_HANDLE(At = linalg::trans(a.as_matrix()), "Failed to transpose the node tensor.");
+        }
+
         void result_size(size_type node_index, std::vector<size_type> &size) const override
         {
             const auto &cinf = m_operator.contraction_info();
@@ -463,6 +602,24 @@ namespace ttns
             T c = m_ttn_ref[node_index].is_root() ? this->m_coeff : T(1.0);
             linalg::matrix<T, backend> scaled = c * a.as_matrix();
             ttn_algebra_detail::set_tensor_block_dispatch<backend>(src_size.size(), scaled.buffer(), src_size, r.buffer(), dest_dims, offset);
+        }
+
+        using branch_block = typename ttnExpressionTermBase<T, backend>::branch_block;
+
+        // the whole node tensor is one block at the start of every axis, scaled only at the root
+        bool branch_blocks(size_type node_index, std::vector<branch_block> &blocks, std::vector<size_type> &Adims) const override
+        {
+            this->result_size(node_index, Adims);
+            T c = m_ttn_ref[node_index].is_root() ? this->m_coeff : T(1.0);
+            blocks.assign(1, branch_block{std::vector<size_type>(Adims.size(), 0), c});
+            return true;
+        }
+
+        void branch_state_transposed(size_type node_index, linalg::matrix<T, backend> &At) const override
+        {
+            const auto &a = m_ttn_ref[node_index].dataview(0);
+            At.resize(a.as_matrix().shape(1), a.as_matrix().shape(0));
+            CALL_AND_HANDLE(At = linalg::trans(a.as_matrix()), "Failed to transpose the node tensor.");
         }
 
         void result_size(size_type node_index, std::vector<size_type> &size) const override
@@ -600,20 +757,43 @@ namespace ttns
             linalg::matrix<T, backend> t3;
 
             // the decomposition engine used in the passes 
-            orthogonality::decomposition_engine<T, backend, false> decomp;
+            orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value> decomp;
 
             // CBC pass-B node-local factors 
             linalg::matrix<T, backend> b_U;
             linalg::matrix<T, backend> b_tm;
             linalg::matrix<T, backend> b_folded;
+            // CBC pass-B: the leave-one-out tensor matricised along the target child, and the projected factor
+            linalg::matrix<T, backend> b_C;
+            linalg::matrix<T, backend> b_X;
 
             // CBC pass-C node-local factors
             linalg::matrix<T, backend> c_Smat;
             linalg::matrix<T, backend> c_Q;
             linalg::matrix<T, backend> c_V;
 
+            // zipup node-local tensors, kept between nodes and between evaluations so that the sweep
+            // does not allocate once they have grown to the largest node
+            ttn_node_data<T, backend> z_merged;
+            ttn_node_data<T, backend> z_fold_a;
+            ttn_node_data<T, backend> z_fold_b;
+            linalg::matrix<T, backend> z_U;
+            linalg::matrix<T, backend> z_V;
+            std::vector<size_type> z_dims;
+
+            // fused branch contraction: the transposed node tensor, one carried-factor block, the partial
+            // contractions after each child axis, and the result with its parent axis first
+            linalg::matrix<T, backend> f_At;
+            linalg::matrix<T, backend> f_blk;
+            std::vector<linalg::matrix<T, backend>> f_L;
+            linalg::matrix<T, backend> f_Y;
+            // how many branch merges this worker took the fused route for, and how many fell back
+            // to the raw merged tensor
+            size_type f_fused = 0;
+            size_type f_raw = 0;
+
             // singular-value scratch
-            typename orthogonality::decomposition_engine<T, backend, false>::dmat_type S;
+            typename orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>::dmat_type S;
 
             // Tag the worker's buffers as scratch so that we don't have host device transefrs
             void mark_buffers_scratch() const
@@ -626,10 +806,16 @@ namespace ttns
                 mark_scratch<backend>(b_U);
                 mark_scratch<backend>(b_tm);
                 mark_scratch<backend>(b_folded);
+                mark_scratch<backend>(b_C);
+                mark_scratch<backend>(b_X);
                 mark_scratch<backend>(c_Smat);
                 mark_scratch<backend>(c_Q);
                 mark_scratch<backend>(c_V);
                 mark_scratch<backend>(S);
+                mark_scratch<backend>(f_At);
+                mark_scratch<backend>(f_blk);
+                mark_scratch<backend>(f_Y);
+                for (const auto &l : f_L){mark_scratch<backend>(l);}
             }
         };
 
@@ -641,6 +827,9 @@ namespace ttns
 
         // zipup-only working state: whether the R factor has been moved to the parent
         std::vector<linalg::matrix<T, backend>> m_carried;
+        // which entries of m_carried hold a factor from the current sweep; the matrices themselves
+        // are kept between sweeps so that their storage is reused
+        std::vector<char> m_has_carried;
 
         // cbc-only working state:
         std::vector<linalg::matrix<T, backend>> m_downward;
@@ -659,11 +848,32 @@ namespace ttns
         size_type m_nthreads;
         size_type m_nworkers;
 
+        // the criterion the zipup and cbc truncations apply to their singular values
+        orthogonality::truncation_mode m_trunc_mode = orthogonality::truncation_mode::singular_values_truncation;
+        bool m_rel_truncate = false;
+        // follow a zipup with a canonical truncation sweep of the result
+        bool m_truncation_sweep = false;
+        // how the zipup's truncating decompositions are computed, and the randomised strategy's settings
+        orthogonality::decomposition_mode m_dmode = orthogonality::decomposition_mode::qr_first;
+        size_type m_rsvd_min_dim = 64;
+        // backend dependent default, see decomposition_engine::default_randomised_max_fraction
+        real_type m_rsvd_max_fraction = std::is_same<backend, linalg::blas_backend>::value ? real_type(0.35) : real_type(0.65);
+        size_type m_rsvd_p = 8;
+        size_type m_rsvd_q = 1;
+        // contract each child's carried factor into the node tensor block by block, rather than scattering
+        // into the full raw tensor first, wherever that is cheaper (zipup and cbc pass C)
+        bool m_fused_branch = true;
+        // take the fused route at every eligible node, whatever the cost estimate (testing and benchmarking)
+        bool m_fused_branch_force = false;
+        // set by a zipup or cbc sweep that contracted every node, whose result is then canonical
+        // about the root: every other node holds an isometry
+        bool m_canonical_root = false;
+
     public:
         ttnExpression() : m_size(0), m_eval(eval_mode::exact), m_nsweeps(1), m_tol(0), m_nbond(0), m_als_guess(eval_mode::none), m_full_contraction(false), m_nthreads(1), m_nworkers(1) {}
 
         ttnExpression(const ttnExpression &other)
-            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads), m_nworkers(other.m_nworkers)
+            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads), m_nworkers(other.m_nworkers), m_trunc_mode(other.m_trunc_mode), m_rel_truncate(other.m_rel_truncate), m_truncation_sweep(other.m_truncation_sweep), m_dmode(other.m_dmode), m_rsvd_min_dim(other.m_rsvd_min_dim), m_rsvd_max_fraction(other.m_rsvd_max_fraction), m_rsvd_p(other.m_rsvd_p), m_rsvd_q(other.m_rsvd_q), m_fused_branch(other.m_fused_branch), m_fused_branch_force(other.m_fused_branch_force)
         {
             for (auto &&term : other.m_terms){m_terms.push_back(term->clone());}
         }
@@ -684,6 +894,16 @@ namespace ttns
                 m_full_contraction = other.m_full_contraction;
                 m_nthreads = other.m_nthreads;
                 m_nworkers = other.m_nworkers;
+                m_trunc_mode = other.m_trunc_mode;
+                m_rel_truncate = other.m_rel_truncate;
+                m_truncation_sweep = other.m_truncation_sweep;
+                m_dmode = other.m_dmode;
+                m_fused_branch = other.m_fused_branch;
+                m_fused_branch_force = other.m_fused_branch_force;
+                m_rsvd_min_dim = other.m_rsvd_min_dim;
+                m_rsvd_max_fraction = other.m_rsvd_max_fraction;
+                m_rsvd_p = other.m_rsvd_p;
+                m_rsvd_q = other.m_rsvd_q;
                 for (auto &&term : other.m_terms){m_terms.push_back(term->clone());}
             }
             return *this;
@@ -807,6 +1027,58 @@ namespace ttns
 
         const real_type &tol() const { return m_tol; }
         real_type &tol() { return m_tol; }
+        const orthogonality::truncation_mode &truncation_mode() const { return m_trunc_mode; }
+        orthogonality::truncation_mode &truncation_mode() { return m_trunc_mode; }
+        const bool &relative_truncation() const { return m_rel_truncate; }
+        bool &relative_truncation() { return m_rel_truncate; }
+        const bool &truncation_sweep() const { return m_truncation_sweep; }
+        bool &truncation_sweep() { return m_truncation_sweep; }
+        const orthogonality::decomposition_mode &decomposition_mode() const { return m_dmode; }
+        orthogonality::decomposition_mode &decomposition_mode() { return m_dmode; }
+        const bool &fused_branch_contraction() const { return m_fused_branch; }
+        bool &fused_branch_contraction() { return m_fused_branch; }
+        const bool &fused_branch_force() const { return m_fused_branch_force; }
+        bool &fused_branch_force() { return m_fused_branch_force; }
+        const size_type &randomised_min_dimension() const { return m_rsvd_min_dim; }
+        size_type &randomised_min_dimension() { return m_rsvd_min_dim; }
+        const real_type &randomised_max_fraction() const { return m_rsvd_max_fraction; }
+        real_type &randomised_max_fraction() { return m_rsvd_max_fraction; }
+        const size_type &randomised_oversampling() const { return m_rsvd_p; }
+        size_type &randomised_oversampling() { return m_rsvd_p; }
+        const size_type &randomised_power_iterations() const { return m_rsvd_q; }
+        size_type &randomised_power_iterations() { return m_rsvd_q; }
+
+        // Remove every term, keeping the settings and the workers' scratch storage, so that an
+        // expression evaluated repeatedly with a changing term reuses both.
+        void clear_terms()
+        {
+            m_terms.clear();
+            m_size = 0;
+        }
+
+        // The randomised decomposition counts, summed over every worker: accepted, declined back to
+        // the exact SVD, rank doublings, and requests that were not eligible.
+        std::array<size_type, 4> randomised_statistics() const
+        {
+            std::array<size_type, 4> r{{0, 0, 0, 0}};
+            for (const auto &ws : m_workers)
+            {
+                const auto &st = ws.decomp.randomised_stats();
+                r[0] += st.accepted; r[1] += st.declined; r[2] += st.retries; r[3] += st.skipped;
+            }
+            return r;
+        }
+        void reset_randomised_statistics(){for (auto &ws : m_workers){ws.decomp.reset_randomised_stats();}}
+
+        // The branch-merge route counts over this expression's own workers: merges taken by the
+        // fused contraction, and merges that fell back to the raw merged tensor.
+        std::array<size_type, 2> fused_branch_statistics() const
+        {
+            std::array<size_type, 2> r{{0, 0}};
+            for (const auto &ws : m_workers){r[0] += ws.f_fused; r[1] += ws.f_raw;}
+            return r;
+        }
+        void reset_fused_branch_statistics(){for (auto &ws : m_workers){ws.f_fused = 0; ws.f_raw = 0;}}
 
         const size_type &nbond() const { return m_nbond; }
         size_type &nbond() { return m_nbond; }
@@ -1049,31 +1321,229 @@ namespace ttns
             }
         }
 
-        void finalize_zipup_node(ttn_node_data<T, backend> &rv, ttn_node_data<T, backend> &merged, bool is_root, size_type ni, size_type w = 0)
+        void finalize_zipup_node(ttn_node_data<T, backend> &rv, const ttn_node_data<T, backend> &merged, bool is_root, size_type ni, size_type w = 0)
         {
-            std::vector<size_type> resdimen(merged.dims());
+            const std::vector<size_type> &resdimen = merged.dims();
             if (is_root)
             {
-                rv.reallocate(merged.hrank(), resdimen);
                 rv.resize(merged.hrank(), resdimen);
                 rv.as_matrix() = merged.as_matrix();
             }
             else
             {
                 const auto &A = merged.as_matrix();
-                linalg::matrix<T, backend> U, V;
-                const size_type minmn = (A.shape(0) < A.shape(1) ? A.shape(0) : A.shape(1));
-                U.resize(A.shape(0), minmn);
-                V.resize(minmn, A.shape(1));
                 worker_scratch &ws = worker(w);
-                size_type chi = ws.decomp(A, U, V, ws.S, m_tol, m_nbond, false, orthogonality::truncation_mode::singular_values_truncation, false, true);
+                const size_type minmn = (A.shape(0) < A.shape(1) ? A.shape(0) : A.shape(1));
+                ws.z_U.resize(A.shape(0), minmn);
+                ws.z_V.resize(minmn, A.shape(1));
+                size_type chi = ws.decomp(A, ws.z_U, ws.z_V, ws.S, m_tol, m_nbond, m_rel_truncate, m_trunc_mode, false, true, m_dmode);
                 ws.mark_buffers_scratch();
 
-                rv.reallocate(chi, resdimen);
+                // storage only grows, so a result tree reused between evaluations stops allocating
                 rv.resize(chi, resdimen);
-                rv.as_matrix() = U;
-                m_carried[ni] = V;
+                rv.as_matrix() = ws.z_U;
+                // hand the factor over rather than copy it; the scratch takes the old buffer back
+                std::swap(m_carried[ni], ws.z_V);
+                m_has_carried[ni] = 1;
             }
+        }
+
+        // A branch node's merged tensor with every child's carried factor already contracted in,
+        // built without ever forming the raw tensor: each block the terms would scatter is contracted
+        // with the matching column block of each child's factor first, blocks being sorted by their
+        // child indices so a shared partial contraction is formed once.  A child without a factor
+        // keeps its raw axis and its blocks are placed at their offsets along it instead, which CBC's
+        // second pass relies on.  Returns false, leaving out untouched, when a term cannot list its
+        // blocks, no child has a factor, or the raw scatter is estimated to be cheaper.
+        bool fused_branch_merge(size_type ni, bool is_root, const std::vector<const linalg::matrix<T, backend> *> &factors, ttn_node_data<T, backend> &out, size_type w = 0)
+        {
+            bool ok = false;
+            CALL_AND_RETHROW(ok = fused_branch_merge_impl(ni, is_root, factors, out, w));
+            if (w < m_workers.size())
+            {
+                if (ok){++m_workers[w].f_fused;}
+                else{++m_workers[w].f_raw;}
+            }
+            return ok;
+        }
+
+        bool fused_branch_merge_impl(size_type ni, bool is_root, const std::vector<const linalg::matrix<T, backend> *> &factors, ttn_node_data<T, backend> &out, size_type w)
+        {
+            using branch_block = typename ttnExpressionTermBase<T, backend>::branch_block;
+            using device_value_type = typename linalg::device_type<T, backend>::type;
+            using ops = linalg::backend_algebra<backend>;
+
+            if (!m_fused_branch){return false;}
+            const size_type N = factors.size();
+            if (N == 0){return false;}
+            {
+                bool any = false;
+                for (size_type c = 0; c < N; ++c){any = any || (factors[c] != nullptr);}
+                if (!any){return false;}
+            }
+
+            struct term_plan
+            {
+                std::vector<branch_block> blocks;
+                std::vector<size_type> Adims;
+                std::vector<size_type> off;
+                std::vector<size_type> order;
+            };
+            std::vector<term_plan> plans(m_terms.size());
+
+            // the offsets of each term's axes in the merged tensor, as in evaluate_expression_exact_branch
+            std::vector<size_type> termSize;
+            std::vector<size_type> offset(N + 1, 0);
+            size_type ti = 0;
+            size_type P = 0;
+            for (auto &&term : m_terms)
+            {
+                term_plan &p = plans[ti++];
+                if (!term->branch_blocks(ni, p.blocks, p.Adims)){return false;}
+                if (p.Adims.size() != N + 1){return false;}
+                term->result_size(ni, termSize);
+                p.off = offset;
+                for (size_type d = 0; d < N; ++d){offset[d] += termSize[d];}
+                if (!is_root){offset[N] += termSize[N];}
+                else{P = termSize[N];}
+            }
+            if (!is_root){P = offset[N];}
+
+            std::vector<size_type> r(N);
+            size_type rows = 1;
+            for (size_type c = 0; c < N; ++c)
+            {
+                if (factors[c] != nullptr)
+                {
+                    ASSERT(factors[c]->shape(1) == offset[c], "Failed to fuse the branch contraction.  A carried factor does not match the merged tensor's child axis.");
+                    r[c] = factors[c]->shape(0);
+                }
+                else{r[c] = offset[c];}
+                rows *= r[c];
+            }
+
+            // estimated multiply-adds of the two routes; the raw route scatters every block and then folds
+            // each factor into the full tensor, the fused route contracts once per distinct index prefix
+            double raw_cost = 0.0, fused_cost = 0.0;
+            // the raw route's largest tensor (the merged tensor before any factor is folded in) and the
+            // fused route's own (its result with the parent axis first), for the tie-break below
+            double raw_peak = 0.0;
+            const double fused_peak = double(P) * double(rows);
+            {
+                double full = double(P);
+                for (size_type c = 0; c < N; ++c){full *= double(offset[c]);}
+                raw_peak = full;
+                for (const auto &p : plans)
+                {
+                    double asz = 1.0;
+                    for (auto x : p.Adims){asz *= double(x);}
+                    raw_cost += double(p.blocks.size()) * asz;
+                }
+                for (size_type c = 0; c < N; ++c)
+                {
+                    if (factors[c] == nullptr){continue;}
+                    raw_cost += double(r[c]) * full;
+                    full = full / double(offset[c]) * double(r[c]);
+                }
+            }
+            for (auto &p : plans)
+            {
+                p.order.resize(p.blocks.size());
+                for (size_type i = 0; i < p.order.size(); ++i){p.order[i] = i;}
+                std::sort(p.order.begin(), p.order.end(), [&](size_type a, size_type b)
+                          { return std::lexicographical_compare(p.blocks[a].o.begin(), p.blocks[a].o.begin() + N, p.blocks[b].o.begin(), p.blocks[b].o.begin() + N); });
+                const size_type AN = p.Adims[N];
+                for (size_type k = 0; k < N; ++k)
+                {
+                    size_type distinct = 0;
+                    for (size_type i = 0; i < p.order.size(); ++i)
+                    {
+                        if (i == 0 || !std::equal(p.blocks[p.order[i]].o.begin(), p.blocks[p.order[i]].o.begin() + k + 1, p.blocks[p.order[i - 1]].o.begin())){++distinct;}
+                    }
+                    // a raw axis is a placement, costing its output size, not a contraction
+                    double sz = double(AN) * double(r[k]) * (factors[k] != nullptr ? double(p.Adims[k]) : 1.0);
+                    for (size_type j = 0; j < k; ++j){sz *= double(r[j]);}
+                    for (size_type j = k + 1; j < N; ++j){sz *= double(p.Adims[j]);}
+                    fused_cost += double(distinct) * sz;
+                }
+                fused_cost += double(p.blocks.size()) * double(AN) * double(rows);
+            }
+            if (fused_cost > raw_cost && !m_fused_branch_force){return false;}
+            // A tie in flops is not a tie in wall time - the fused route pays three full passes over
+            // its result that no flop count sees - so a tie goes to the raw route, but only where its
+            // merged tensor is no larger than the result the fused route would build anyway.
+            if (fused_cost == raw_cost && raw_peak <= fused_peak && !m_fused_branch_force){return false;}
+
+            worker_scratch &ws = worker(w);
+            if (ws.f_L.size() < N + 1){ws.f_L.resize(N + 1);}
+            // the result with its parent axis first, so every block's contribution is one contiguous run
+            ws.f_Y.resize(P, rows);
+            ws.f_Y.fill_zeros();
+            ws.mark_buffers_scratch();
+
+            ti = 0;
+            for (auto &&term : m_terms)
+            {
+                const term_plan &p = plans[ti++];
+                if (p.blocks.empty()){continue;}
+                const size_type AN = p.Adims[N];
+
+                // the node tensor with its rank axis first: (AN, A_0, ..., A_{N-1})
+                CALL_AND_HANDLE(term->branch_state_transposed(ni, ws.f_At), "Failed to transpose the node tensor for the fused branch contraction.");
+                ws.mark_buffers_scratch();
+
+                const branch_block *prev = nullptr;
+                for (size_type bi : p.order)
+                {
+                    const branch_block &b = p.blocks[bi];
+                    size_type start = 0;
+                    if (prev != nullptr)
+                    {
+                        while (start < N && prev->o[start] == b.o[start]){++start;}
+                    }
+                    // contract the child axes from the first one whose index changed
+                    for (size_type k = start; k < N; ++k)
+                    {
+                        const linalg::matrix<T, backend> &src = (k == 0) ? ws.f_At : ws.f_L[k];
+                        size_type pre = AN, post = 1;
+                        for (size_type j = 0; j < k; ++j){pre *= r[j];}
+                        for (size_type j = k + 1; j < N; ++j){post *= p.Adims[j];}
+                        const size_type Ak = p.Adims[k];
+
+                        const size_type c0 = p.off[k] + b.o[k] * Ak;
+                        ASSERT(c0 + Ak <= offset[k], "Failed to fuse the branch contraction.  A block lies outside the child axis.");
+                        linalg::matrix<T, backend> &dst = ws.f_L[k + 1];
+                        dst.resize(1, pre * r[k] * post);
+                        ws.mark_buffers_scratch();
+                        if (factors[k] == nullptr)
+                        {
+                            // a raw axis: the block's rows go to their offset along it, the rest is zero
+                            dst.fill_zeros();
+                            ops::copy_matrix_subblock(pre, Ak * post, src.buffer(), Ak * post, dst.buffer() + c0 * post, r[k] * post);
+                        }
+                        else
+                        {
+                            const auto &R = *factors[k];
+                            ws.f_blk.resize(r[k], Ak);
+                            ops::copy_matrix_subblock(r[k], Ak, R.buffer() + c0, R.shape(1), ws.f_blk.buffer(), Ak);
+                            ws.mark_buffers_scratch();
+                            auto s3 = src.reinterpret_shape(pre, Ak, post);
+                            auto d3 = dst.reinterpret_shape(pre, r[k], post);
+                            CALL_AND_HANDLE(d3 = linalg::contract_mode(ws.f_blk, s3), "Failed to contract a carried factor block into the node tensor.");
+                        }
+                    }
+
+                    const size_type col0 = (is_root ? 0 : p.off[N]) + b.o[N] * AN;
+                    ASSERT(col0 + AN <= P, "Failed to fuse the branch contraction.  A block lies outside the parent axis.");
+                    CALL_AND_HANDLE(ops::axpy(static_cast<typename ops::int_type>(AN * rows), device_value_type(b.coeff), ws.f_L[N].buffer(), 1, ws.f_Y.buffer() + col0 * rows, 1),
+                                    "Failed to accumulate a block of the fused branch contraction.");
+                    prev = &b;
+                }
+            }
+
+            out.resize(P, r);
+            CALL_AND_HANDLE(out.as_matrix() = linalg::trans(ws.f_Y), "Failed to store the fused branch contraction.");
+            return true;
         }
 
         // Pairwise combination of terms in the expression, reducing the number of terms by a factor of 2 each time.
@@ -1100,6 +1570,11 @@ namespace ttns
                     pair_exprs[i].m_eval = reduce_mode;
                     pair_exprs[i].m_nbond = m_nbond;
                     pair_exprs[i].m_tol = m_tol;
+                    pair_exprs[i].m_trunc_mode = m_trunc_mode;
+                    pair_exprs[i].m_rel_truncate = m_rel_truncate;
+                    pair_exprs[i].m_dmode = m_dmode;
+                    pair_exprs[i].m_fused_branch = m_fused_branch;
+                    pair_exprs[i].m_fused_branch_force = m_fused_branch_force;
                     pair_exprs[i].m_full_contraction = true; 
                     pair_exprs[i].m_terms.push_back(std::move(current[2 * i]));
                     pair_exprs[i].m_terms.push_back(std::move(current[2 * i + 1]));
@@ -1120,6 +1595,11 @@ namespace ttns
             final_expr.m_eval = reduce_mode;
             final_expr.m_nbond = m_nbond;
             final_expr.m_tol = m_tol;
+            final_expr.m_trunc_mode = m_trunc_mode;
+            final_expr.m_rel_truncate = m_rel_truncate;
+            final_expr.m_dmode = m_dmode;
+            final_expr.m_fused_branch = m_fused_branch;
+            final_expr.m_fused_branch_force = m_fused_branch_force;
             final_expr.m_full_contraction = true;
             for (auto &&term : current)
             {
@@ -1138,31 +1618,31 @@ namespace ttns
 
             side_scope _side(node_pref(r, ni, merged_element_count(ni, is_leaf, is_root)));
 
-            ttn_node_data<T, backend> merged;
-            CALL_AND_HANDLE(build_raw_merge_node(ni, is_leaf, is_root, merged, w), "Failed to build the raw merged tensor for zipup.");
-
-            if (is_leaf){finalize_zipup_node(rv, merged, is_root, ni, w);}
+            worker_scratch &ws = worker(w);
+            ttn_node_data<T, backend> &merged = ws.z_merged;
+            if (is_leaf)
+            {
+                CALL_AND_HANDLE(build_raw_merge_node(ni, is_leaf, is_root, merged, w), "Failed to build the raw merged tensor for zipup.");
+                finalize_zipup_node(rv, merged, is_root, ni, w);
+            }
             else
             {
-                size_type nmodes_ni = merged.nmodes();
+                size_type nmodes_ni = r[ni].size();
                 std::vector<const linalg::matrix<T, backend> *> child_factors(nmodes_ni, nullptr);
-                bool any_factor = false;
                 for (size_type c = 0; c < nmodes_ni; ++c)
                 {
                     size_type child_id = r[ni][c].id();
-                    if (m_carried[child_id].size() > 0)
-                    {
-                        child_factors[c] = &m_carried[child_id];
-                        any_factor = true;
-                    }
+                    if (m_has_carried[child_id]){child_factors[c] = &m_carried[child_id];}
                 }
-
-                if (any_factor)
+                bool fused = false;
+                CALL_AND_HANDLE(fused = fused_branch_merge(ni, is_root, child_factors, ws.z_fold_a, w), "Failed to evaluate the fused branch contraction for zipup.");
+                if (fused){finalize_zipup_node(rv, ws.z_fold_a, is_root, ni, w);}
+                else
                 {
-                    ttn_node_data<T, backend> contracted = ttn_algebra_detail::apply_child_factors(merged, child_factors);
+                    CALL_AND_HANDLE(build_raw_merge_node(ni, is_leaf, is_root, merged, w), "Failed to build the raw merged tensor for zipup.");
+                    const ttn_node_data<T, backend> &contracted = ttn_algebra_detail::apply_child_factors_into(merged, child_factors, ws.z_fold_a, ws.z_fold_b, ws.z_dims);
                     finalize_zipup_node(rv, contracted, is_root, ni, w);
                 }
-                else{finalize_zipup_node(rv, merged, is_root, ni, w);}
             }
             r.stamp_node(ni);
         }
@@ -1187,13 +1667,21 @@ namespace ttns
         {
             ensure_active_closure(r);
             resize_working();
-            m_carried.clear();
-            m_carried.resize(m_size);
+            if (m_carried.size() != m_size){m_carried.resize(m_size);}
+            m_has_carried.assign(m_size, 0);
+            for (auto &ws : m_workers)
+            {
+                ws.decomp.randomised_min_dimension() = m_rsvd_min_dim;
+                ws.decomp.randomised_max_fraction() = m_rsvd_max_fraction;
+                ws.decomp.randomised_oversampling() = m_rsvd_p;
+                ws.decomp.randomised_power_iterations() = m_rsvd_q;
+            }
 
+            m_canonical_root = true;
             for (size_t ii = m_size; ii-- > 0;)
             {
                 size_type ni = static_cast<size_type>(ii);
-                if (!node_active(ni)){copy_inactive_node(r, ni); continue;}
+                if (!node_active(ni)){copy_inactive_node(r, ni); m_canonical_root = false; continue;}
                 zipup_node(r, ni, 0);
             }
         }
@@ -1250,7 +1738,6 @@ namespace ttns
                 worker(w).temp1.resize(res_hrank, resdimen[0]);
                 worker(w).mark_buffers_scratch();
 
-                merged.reallocate(res_hrank, resdimen);
                 merged.resize(res_hrank, resdimen);
                 CALL_AND_HANDLE(evaluate_expression_exact_leaf(ni, merged.as_matrix(), w), "Failed to build the raw merged leaf tensor.");
             }
@@ -1259,7 +1746,6 @@ namespace ttns
                 std::vector<size_type> resshape;
                 size_type res_hrank = get_branch_dimens(ni, is_root, resdimen, resshape);
 
-                merged.reallocate(res_hrank, resdimen);
                 merged.resize(res_hrank, resdimen);
                 // see evaluate_exact_branch: the destination is the node's own rank 2 view.
                 CALL_AND_HANDLE(evaluate_expression_exact_branch(merged.as_matrix(), resshape, ni, is_root), "Failed to build the raw merged branch tensor.");
@@ -1275,10 +1761,11 @@ namespace ttns
 
             side_scope _side(node_pref(r, ni, merged_element_count(ni, false, is_root)));
 
+            // the raw merged tensor is only built if the fused contraction declines a leave-one-out tensor
             ttn_node_data<T, backend> merged;
-            CALL_AND_HANDLE(build_raw_merge_node(ni, false, is_root, merged, w), "Failed to build the raw merged tensor for CBC pass B.");
+            bool have_merged = false;
 
-            size_type nmodes_ni = merged.nmodes();
+            size_type nmodes_ni = r[ni].size();
             for (size_type k = 0; k < nmodes_ni; ++k)
             {
                 // An inactive child's whole subtree is untouched
@@ -1290,11 +1777,22 @@ namespace ttns
                 {
                     if (c == k){continue;}
                     size_type child_id = r[ni][c].id();
-                    if (m_carried[child_id].size() > 0){child_factors[c] = &m_carried[child_id];}
+                    if (m_has_carried[child_id]){child_factors[c] = &m_carried[child_id];}
                 }
 
+                // axis k stays raw, the others are contracted with their factors block by block
                 ttn_node_data<T, backend> cur;
-                CALL_AND_HANDLE(cur = ttn_algebra_detail::apply_child_factors(merged, child_factors), "Failed to fold sibling factors into the merged tensor in CBC pass B.");
+                bool fused = false;
+                CALL_AND_HANDLE(fused = fused_branch_merge(ni, is_root, child_factors, cur, w), "Failed to evaluate the fused leave-one-out contraction in CBC pass B.");
+                if (!fused)
+                {
+                    if (!have_merged)
+                    {
+                        CALL_AND_HANDLE(build_raw_merge_node(ni, false, is_root, merged, w), "Failed to build the raw merged tensor for CBC pass B.");
+                        have_merged = true;
+                    }
+                    CALL_AND_HANDLE(cur = ttn_algebra_detail::apply_child_factors(merged, child_factors), "Failed to fold sibling factors into the merged tensor in CBC pass B.");
+                }
 
                 if (!is_root)
                 {
@@ -1314,9 +1812,47 @@ namespace ttns
                 }
 
                 size_type child_id = r[ni][k].id();
-                CALL_AND_HANDLE(
-                    (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(ws.decomp, cur, ws.b_U, m_downward[child_id], ws.S, ws.b_tm, k, m_tol, m_nbond, false, orthogonality::truncation_mode::singular_values_truncation, false, true)),
-                    "Failed to decompose the merged tensor toward a child node in CBC pass B.");
+                if (!m_has_carried[child_id])
+                {
+                    CALL_AND_HANDLE(
+                        (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(ws.decomp, cur, ws.b_U, m_downward[child_id], ws.S, ws.b_tm, k, m_tol, m_nbond, m_rel_truncate, m_trunc_mode, false, true, m_dmode)),
+                        "Failed to decompose the merged tensor toward a child node in CBC pass B.");
+                }
+                else
+                {
+                    // Axis k of cur is still the raw basis of child k's subtree, whose Gram matrix is
+                    // L^H L with L that child's carried factor, so the Schmidt values across the bond are
+                    // those of cur with L folded into axis k and the downward factor is (U^H C)^T with
+                    // C = cur matricised along k.
+                    std::vector<const linalg::matrix<T, backend> *> own(nmodes_ni, nullptr);
+                    own[k] = &m_carried[child_id];
+                    ttn_node_data<T, backend> curw;
+                    CALL_AND_HANDLE(curw = ttn_algebra_detail::apply_child_factors(cur, own), "Failed to fold the child's own factor into the merged tensor in CBC pass B.");
+                    CALL_AND_HANDLE(
+                        (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(ws.decomp, curw, ws.b_U, ws.b_X, ws.S, ws.b_tm, k, m_tol, m_nbond, m_rel_truncate, m_trunc_mode, false, true, m_dmode)),
+                        "Failed to decompose the whitened merged tensor toward a child node in CBC pass B.");
+
+                    // C = cur matricised along k, in the row order root_to_leaf_decomposition_engine uses: axis k
+                    // moved to the end by viewing the tensor as (axes 0..k) x (the rest) and transposing
+                    size_type id1 = 1;
+                    for (size_type i = 0; i <= k; ++i){id1 *= cur.dim(i);}
+                    const size_type id2 = (cur.hrank() * cur.dimen()) / id1;
+                    const size_type D = cur.dim(k);
+                    const size_type d1 = (cur.hrank() * cur.dimen()) / D;
+                    ws.b_C.resize(id2, id1);
+                    ws.mark_buffers_scratch();
+                    {
+                        auto atens = cur.as_matrix().reinterpret_shape(id1, id2);
+                        CALL_AND_HANDLE(ws.b_C = linalg::trans(atens), "Failed to matricise the merged tensor in CBC pass B.");
+                    }
+                    auto Cmat = ws.b_C.reinterpret_shape(d1, D);
+                    ASSERT(ws.b_tm.shape(0) == d1, "Failed to evaluate CBC pass B.  The kept vectors do not match the matricised tensor.");
+                    ws.b_X.resize(ws.b_tm.shape(1), D);
+                    ws.mark_buffers_scratch();
+                    CALL_AND_HANDLE(ws.b_X = linalg::adjoint(ws.b_tm) * Cmat, "Failed to project the merged tensor onto the kept vectors in CBC pass B.");
+                    m_downward[child_id].resize(D, ws.b_X.shape(0));
+                    CALL_AND_HANDLE(m_downward[child_id] = linalg::trans(ws.b_X), "Failed to store the downward factor in CBC pass B.");
+                }
                 ws.mark_buffers_scratch();
             }
         }
@@ -1352,15 +1888,15 @@ namespace ttns
             side_scope _side(node_pref(r, ni, merged_element_count(ni, is_leaf, is_root)));
 
             ttn_node_data<T, backend> merged;
-            CALL_AND_HANDLE(build_raw_merge_node(ni, is_leaf, is_root, merged, w), "Failed to build the raw merged tensor for CBC pass C.");
-
             ttn_node_data<T, backend> contracted;
             const ttn_node_data<T, backend> *Wp = &merged;
+            bool fused = false;
+            std::vector<const linalg::matrix<T, backend> *> child_factors;
+            bool any_factor = false;
             if (!is_leaf)
             {
-                size_type nmodes_ni = merged.nmodes();
-                std::vector<const linalg::matrix<T, backend> *> child_factors(nmodes_ni, nullptr);
-                bool any_factor = false;
+                size_type nmodes_ni = r[ni].size();
+                child_factors.assign(nmodes_ni, nullptr);
                 for (size_type c = 0; c < nmodes_ni; ++c)
                 {
                     size_type child_id = r[ni][c].id();
@@ -1370,6 +1906,15 @@ namespace ttns
                         any_factor = true;
                     }
                 }
+                if (any_factor)
+                {
+                    CALL_AND_HANDLE(fused = fused_branch_merge(ni, is_root, child_factors, contracted, w), "Failed to evaluate the fused branch contraction in CBC pass C.");
+                    if (fused){Wp = &contracted;}
+                }
+            }
+            if (!fused)
+            {
+                CALL_AND_HANDLE(build_raw_merge_node(ni, is_leaf, is_root, merged, w), "Failed to build the raw merged tensor for CBC pass C.");
                 if (any_factor)
                 {
                     CALL_AND_HANDLE(contracted = ttn_algebra_detail::apply_child_factors(merged, child_factors), "Failed to fold child factors into the merged tensor in CBC pass C.");
@@ -1418,10 +1963,11 @@ namespace ttns
             m_cbc_remainder.clear();
             m_cbc_remainder.resize(m_size);
 
+            m_canonical_root = true;
             for (size_t ii = m_size; ii-- > 0;)
             {
                 size_type ni = static_cast<size_type>(ii);
-                if (!node_active(ni)){copy_inactive_node(r, ni); continue;}
+                if (!node_active(ni)){copy_inactive_node(r, ni); m_canonical_root = false; continue;}
                 cbc_pass_c_node(r, ni, 0);
             }
         }
@@ -1473,16 +2019,48 @@ namespace ttns
                 evaluate_expression_exact(r);
                 break;
             case eval_mode::zipup:
+                m_canonical_root = false;
                 evaluate_expression_zipup(r);
+                declare_canonical_root(r);
+                apply_truncation_sweep(r);
                 break;
             case eval_mode::als:
                 evaluate_expression_als(r);
                 break;
             case eval_mode::cbc:
+                m_canonical_root = false;
                 evaluate_expression_cbc(r);
+                declare_canonical_root(r);
                 break;
             default:
                 RAISE_EXCEPTION("Invalid evaluation type for ttnExpression.");
+            }
+        }
+
+        // The zipup's own cut is only as good as the input's gauge, so a sweep over the result, which
+        // is canonical about the root, truncates every bond against its true singular values instead.
+        template <typename ttn_type>
+        void apply_truncation_sweep(ttn_type &r)
+        {
+            if constexpr (ttn_algebra_detail::can_declare_centre<ttn_type>::value)
+            {
+                if (!m_truncation_sweep || !(m_tol > 0 || m_nbond > 0)){return;}
+                auto &engine = r.orthogonality_engine();
+                const auto previous = engine.truncation_mode();
+                engine.truncation_mode() = m_trunc_mode;
+                CALL_AND_HANDLE(r.truncate(m_tol, m_nbond), "Failed to apply the truncation sweep after the zipup.");
+                engine.truncation_mode() = previous;
+            }
+        }
+
+        // A zipup or cbc sweep leaves an isometry at every node but the root, so recording that the
+        // result is canonical about the root saves the next operation a re-orthogonalisation.
+        template <typename ttn_type>
+        void declare_canonical_root(ttn_type &r)
+        {
+            if constexpr (ttn_algebra_detail::can_declare_centre<ttn_type>::value)
+            {
+                if (m_canonical_root){r.force_set_orthogonality_centre(0);}
             }
         }
 
@@ -1524,9 +2102,14 @@ namespace ttns
                         }
                     }
                 }
-                size_type dimen = 1;
-                for (size_type i = 0; i < resSize.size(); ++i){dimen *= resSize[i];}
-                if (dimen > max_dimen){max_dimen = dimen;}
+                // temp1 only stages leaf results, a branch node's going straight into its own tensor,
+                // so sizing it for the largest branch would allocate memory nothing uses
+                if (!m_terms.empty() && m_terms.front()->is_leaf_node(ni))
+                {
+                    size_type dimen = 1;
+                    for (size_type i = 0; i < resSize.size(); ++i){dimen *= resSize[i];}
+                    if (dimen > max_dimen){max_dimen = dimen;}
+                }
             }
 
             // set up staging buffers for the required number of workers

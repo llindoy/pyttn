@@ -1334,7 +1334,7 @@ namespace ttns
         using node_type = typename tree_type::node_type;
         using orthogonality_type = typename node_type::orthogonality_type;
 
-        using engine_type = orthogonality::decomposition_engine<T, backend, false>;
+        using engine_type = orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>;
         using r2l_core = orthogonality::root_to_leaf_decomposition_engine<T, backend>;
         using l2r_core = orthogonality::leaf_to_root_decomposition_engine<T, backend>;
 
@@ -1635,7 +1635,7 @@ namespace ttns
         using bond_matrix_type = matrix_type;
         using population_matrix_type = linalg::diagonal_matrix<real_type, backend>;
 
-        using engine_type = orthogonality::decomposition_engine<T, backend, false>;
+        using engine_type = orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>;
         using hrank_type = size_type;
 
         friend class tree<value_type>;

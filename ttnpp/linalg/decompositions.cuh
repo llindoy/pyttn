@@ -35,6 +35,9 @@
 //#include "decompositions/qr/qr.hpp"
 #include "decompositions/singular_value_decomposition/singular_value_decomposition.hpp"
 #include "decompositions/singular_value_decomposition/singular_value_decomposition_cuda.cuh"
+// the optional construction time fit of the host/device svd cost model on this device
+#include "decompositions/singular_value_decomposition/host_svd_calibration.cuh"
+#include "decompositions/randomised_singular_value_decomposition/randomised_singular_value_decomposition.cuh"
 #include "decompositions/sparse/arnoldi_iteration.hpp"
 //#include "decompositions/tridiagonalisation/tridiagonalisation.hpp"
 

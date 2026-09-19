@@ -114,6 +114,14 @@ namespace linalg
         template <typename T>
         static inline typename std::enable_if<is_valid_value_type<T>::value, T>::type dot(bool _conj, int_type N, const T *X, int_type INCX, const T *Y, int_type INCY)
         {
+            // A unit stride X is an N x 1 column-major matrix, so X^H Y is one gemv, which uses the
+            // library's vectorised kernel and avoids the Fortran complex dot return convention.
+            if (INCX == 1 && N >= 64)
+            {
+                T ret(0);
+                gemv(_conj ? blas_backend::op_h : blas_backend::op_t, N, int_type(1), T(1), X, N, Y, INCY, T(0), &ret, int_type(1));
+                return ret;
+            }
             if (!_conj)
             {
                 return eblas_kernels::dot(N, X, INCX, Y, INCY);
@@ -181,10 +189,16 @@ namespace linalg
                              size_t strideC, size_t batchCount)
         {
 #ifdef USE_MKL
-            // here we perform the batched_gemm using the MKL implementation of it.  Due to the fact that we are attempting to keep all of the operations consistent with a column major
-            // representation we need to specify that the matrices are in column major order
-            mkl_extensions::batched_strided_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount);
-#else
+            // MKL's strided batched gemm misses the small-matrix fast path a direct gemm call takes,
+            // costing ~4x more per product on tiny matrices, so only large enough products go to it.
+            if (static_cast<size_t>(M) * static_cast<size_t>(N) * static_cast<size_t>(K) >= mkl_batched_gemm_min_work())
+            {
+                // here we perform the batched_gemm using the MKL implementation of it.  Due to the fact that we are attempting to keep all of the operations consistent with a column major
+                // representation we need to specify that the matrices are in column major order
+                mkl_extensions::batched_strided_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount);
+                return;
+            }
+#endif
 #ifdef PARALLELISE_EXTENDED_BLAS
             if (static_cast<int_type>(batchCount) >= K)
             {
@@ -204,10 +218,17 @@ namespace linalg
                     gemm(TRANSA, TRANSB, M, N, K, ALPHA, A + i * strideA, LDA, B + i * strideB, LDB, BETA, C + i * strideC, LDC);
                 }
             }
-#endif
         }
 
     public:
+        // The smallest product (M*N*K) handed to MKL's strided batched gemm; smaller batches loop
+        // over plain gemm.
+        static size_t &mkl_batched_gemm_min_work()
+        {
+            static size_t work = 32768;
+            return work;
+        }
+
         // batched matrix matrix product
         template <typename T>
         static inline typename std::enable_if<is_valid_value_type<T>::value, void>::type

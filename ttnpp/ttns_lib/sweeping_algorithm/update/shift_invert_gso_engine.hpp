@@ -136,7 +136,10 @@ namespace ttns
             real_type xnrm = std::sqrt(std::real(linalg::dot_product(linalg::conj(m_x), m_x)));
             if (!std::isfinite(xnrm))
             {
-                logging::warn("A shift-invert linear solve returned a non-finite iterate and was discarded; loosen linear_solver_tol, increase linear_solver_max_iter, or increase the shift.");
+                // Falling back to x = b would report the meaningless energy 1 - shift, so the update
+                // is flagged and does not record it (see update_site_tensor).
+                logging::error("A shift-invert linear solve returned a non-finite iterate and was discarded; the energy of this update is not recorded.  Loosen linear_solver_tol, increase linear_solver_max_iter, or increase the shift.");
+                m_discarded_solve = true;
                 CALL_AND_HANDLE(m_x = m_b, "Failed to restore the linear solver guess after a non-finite solve.");
             }
 
@@ -156,6 +159,8 @@ namespace ttns
         T m_curr_E;
         T m_shift;
         bool m_require_converged_solves;
+        // set when a linear solve in the current update produced a non-finite iterate
+        bool m_discarded_solve = false;
 
         // See tdvp_engine's single-set specialisation for both of these.
         bool m_sizing_full = true;
@@ -286,6 +291,7 @@ namespace ttns
 #endif
             size_type ret = 0;
             T Einv(0);
+            m_discarded_solve = false;
             if (!A.is_leaf())
             {
                 env.ceb.set_pointer(&(A()));
@@ -306,8 +312,9 @@ namespace ttns
                     ret = m_eigensolver(A().as_matrix(), Einv, iact, h, op, env.buffer()),
                     "Failed to update the leaf coefficient matrix.");
             }
-            // invert mode reports the eigenvalue of (H_eff + shift); undo the shift
-            m_curr_E = Einv - m_shift;
+            // invert mode reports the eigenvalue of (H_eff + shift); undo the shift.  A discarded solve
+            // made the inverse the identity, so its eigenvalue says nothing - keep the last good energy.
+            if (!m_discarded_solve){m_curr_E = Einv - m_shift;}
             return ret;
         }
 
@@ -442,7 +449,11 @@ namespace ttns
             real_type xnrm = std::sqrt(std::real(linalg::dot_product(linalg::conj(m_x), m_x)));
             if (!std::isfinite(xnrm))
             {
-                logging::warn("A shift-invert linear solve returned a non-finite iterate and was discarded; loosen linear_solver_tol, increase linear_solver_max_iter, or increase the shift.");
+                // Falling back to x = b turns the inverse into the identity, whose eigenvalue 1 would be
+                // reported as the energy 1 - shift.  The state is left as it was, but that energy is
+                // meaningless, so the update is flagged and does not record it (see update_site_tensor).
+                logging::error("A shift-invert linear solve returned a non-finite iterate and was discarded; the energy of this update is not recorded.  Loosen linear_solver_tol, increase linear_solver_max_iter, or increase the shift.");
+                m_discarded_solve = true;
                 CALL_AND_HANDLE(m_x = m_b, "Failed to restore the linear solver guess after a non-finite solve.");
             }
 
@@ -462,6 +473,8 @@ namespace ttns
         T m_curr_E;
         T m_shift;
         bool m_require_converged_solves;
+        // set when a linear solve in the current update produced a non-finite iterate
+        bool m_discarded_solve = false;
         multiset_update_buffer<T, backend> mbuf;
 
         // See the single-set specialisation above for both of these.
@@ -581,6 +594,7 @@ namespace ttns
         {
             size_type ret = 0;
             T Einv(0);
+            m_discarded_solve = false;
 
             mbuf.setup(A());
             if (!A.is_leaf())
@@ -606,7 +620,8 @@ namespace ttns
                 env.cel.unset_pointer();
             }
             ttn_type::unpack(mbuf.A(), A());
-            m_curr_E = Einv - m_shift;
+            // see the single-set engine: a discarded solve's eigenvalue is not an energy
+            if (!m_discarded_solve){m_curr_E = Einv - m_shift;}
             return ret;
         }
 

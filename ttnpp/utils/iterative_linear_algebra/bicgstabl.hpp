@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <type_traits>
 
 #include <common/exception_handling.hpp>
@@ -64,8 +65,22 @@ namespace utils
 
         linalg::vector<real_type> m_residues;
 
+        // the best iterate seen, returned when the solve does not converge, and the iterate at the start of
+        // the outer iteration, for the stall test
+        linalg::vector<T, backend> _xbest;
+        linalg::vector<T, backend> _xprev;
+        bool _rtilde_set = false;
+        std::uint64_t _shadow_seed = 0x5eedULL;
+
+        // relative residual tolerance: converged when ||b - A x|| <= tol ||b||
         real_type _tol = std::numeric_limits<real_type>::epsilon() * 1e3;
         size_t _max_iter = 20;
+        // stop after this many consecutive outer iterations with
+        // ||x_new - x|| <= stagnation_factor * eps * ||x||, the residual itself being no guide
+        size_t _stagnation_iters = 3;
+        real_type _stagnation_factor = 100;
+        // how many times a solve may restart from a fresh shadow residual after a BiCG breakdown
+        size_t _max_restarts = 5;
 
     public:
         bicgstabl() {}
@@ -98,6 +113,15 @@ namespace utils
 
         const size_t &niter() const { return m_residues.size(); }
 
+        const size_t &stagnation_iters() const { return _stagnation_iters; }
+        size_t &stagnation_iters() { return _stagnation_iters; }
+        const real_type &stagnation_factor() const { return _stagnation_factor; }
+        real_type &stagnation_factor() { return _stagnation_factor; }
+        // reseeding changes the shadow residual on the next solve
+        void shadow_seed(std::uint64_t seed) { _shadow_seed = seed; _rtilde_set = false; }
+        const size_t &max_restarts() const { return _max_restarts; }
+        size_t &max_restarts() { return _max_restarts; }
+
         const linalg::vector<real_type> &residues() const { return m_residues; }
         const real_type &residue(size_t i) const
         {
@@ -114,6 +138,7 @@ namespace utils
                 _u.resize(L + 1, N);
                 _r.resize(L + 1, N);
                 _rtilde.resize(N);
+                _rtilde_set = false;
 
                 _gamma.resize(L + 1);
                 _gammap.resize(L + 1);
@@ -136,6 +161,9 @@ namespace utils
             _u.clear();
             _r.clear();
             _rtilde.clear();
+            _rtilde_set = false;
+            _xbest.clear();
+            _xprev.clear();
             _pc.clear();
 
             _gamma.clear();
@@ -146,6 +174,13 @@ namespace utils
         }
 
     public:
+        // Solve A x = b to a RELATIVE residual ||b - A x|| <= tol ||b||, returning whether it
+        // converged and otherwise leaving the best finite iterate in x.
+        //
+        // Beyond the textbook BiCGSTAB(l) (Sleijpen and Fokkema) this tests convergence after every
+        // BiCG step, confirms it against the true residual b - A x, stops on a stagnated residual
+        // rather than running to max_iter, uses a fixed seeded random shadow residual rather than
+        // r_0, and scales every breakdown test to the norms of the vectors involved.
         template <typename vec_type, typename... Args>
         bool operator()(vec_type &x, const vec_type &b, Args &&...args)
         {
@@ -154,178 +189,198 @@ namespace utils
                 ASSERT(b.size() == x.size(), "Failed to allocate vector.");
                 if (_rtilde.size() != b.size())
                 {
-                    CALL_AND_HANDLE(this->resize(this->_L, x.size()),
-                                    "Failed to resize bicgstabl object.");
+                    CALL_AND_HANDLE(this->resize(this->_L, x.size()), "Failed to resize bicgstabl object.");
                 }
+                if (m_residues.size() != _max_iter){m_residues.resize(_max_iter);}
+                if (_xbest.size() != x.size()){CALL_AND_HANDLE(_xbest.resize(x.size()), "Failed to resize the best iterate buffer.");}
+                if (_xprev.size() != x.size()){CALL_AND_HANDLE(_xprev.resize(x.size()), "Failed to resize the previous iterate buffer.");}
 
-                if (m_residues.size() != _max_iter)
+                const real_type eps = std::numeric_limits<real_type>::epsilon();
+                const size_t L = _L;
+                auto norm_of = [](const auto &v) -> real_type { return std::sqrt(std::abs(std::real(linalg::dot_product(linalg::conj(v), v)))); };
+
+                real_type bnrm = norm_of(b);
+                if (bnrm == 0){bnrm = 1.0;}
+                const real_type thresh = _tol * bnrm;
+                // a coefficient this small relative to the vectors it came from is round-off, not signal
+                const real_type bd = real_type(100) * eps;
+
+                // the preconditioned true residual of the current x, into _r[0]
+                auto true_residual = [&]()
                 {
-                    m_residues.resize(_max_iter);
-                }
+                    auto a2p = _r[0].reinterpret_shape(x.shape());
+                    CALL_AND_HANDLE(compute_action(x, a2p, std::forward<Args>(args)...), "Failed to evaluate the action on the iterate.");
+                    CALL_AND_HANDLE(a2p = b - a2p, "Failed to compute the residual.");
+                    CALL_AND_HANDLE(_pc.apply(a2p), "Failed to apply preconditioner.");
+                };
+                true_residual();
 
-                auto a2p = _r[0].reinterpret_shape(x.shape());
-                auto rrtilde = _rtilde.reinterpret_shape(x.shape());
-                CALL_AND_HANDLE(compute_action(x, a2p, std::forward<Args>(args)...),
-                                "Failed to compute the partial krylov subspace.  Failed "
-                                "to evaluate action on vector.");
-                // r[0] = a2;
-
-                CALL_AND_HANDLE(rrtilde = b - a2p, "Failed to compute rtilde");
-                CALL_AND_HANDLE(_pc.apply(_rtilde), "Failed to apply preconditioner.");
-                _r[0] = _rtilde;
-
-                real_type bnrm =
-                    std::sqrt(std::real(linalg::dot_product(linalg::conj(b), b)));
-                if (bnrm == 0)
-                    bnrm = 1.0;
-
-                // normalise rtilde.  An x that already solves the system leaves a zero
-                // residual here, so guard the reciprocal - otherwise _rtilde fills with
-                // inf/nan and poisons every subsequent dot product.
-                real_type rtnrm = std::sqrt(std::real(linalg::dot_product(
-                                              linalg::conj(_rtilde), _rtilde)));
-                if (rtnrm > real_type(0))
+                // the shadow residual: a fixed random direction, the same for every call of a given size
+                if (!_rtilde_set)
                 {
-                    _rtilde *= (real_type(1.0) / rtnrm);
+                    std::uint64_t seed = _shadow_seed;
+                    linalg::random_engine<backend> rng(seed);
+                    CALL_AND_HANDLE(rng.fill_normal(_rtilde), "Failed to draw the shadow residual.");
+                    const real_type rtnrm = norm_of(_rtilde);
+                    if (rtnrm > real_type(0)){_rtilde *= (real_type(1.0) / rtnrm);}
+                    _rtilde_set = true;
                 }
 
-                // setup the initial values required before we start the iteration
                 _u.fill_zeros();
                 T rho = 1.0, alpha = 0.0, omega = 1.0;
 
-                const double bd_err_tol = 1e-30;
-                size_t L = _L;
-
                 size_t iter = 0;
+                size_t nres = 0;
                 bool broken_down = false;
-                bool residual_collapsed = false;
+                bool converged = false;
+                real_type rnorm = norm_of(_r[0]);
+                real_type best = rnorm;
+                CALL_AND_HANDLE(_xbest = x, "Failed to record the best iterate.");
+                size_t stalled = 0;
 
-                // we keep iterating until the solution is converged, we have run into an
-                // error or we have reached the maximum number of iterations
-                while (std::sqrt(std::real(
-                           linalg::dot_product(linalg::conj(_r[0]), _r[0]))) > _tol &&
-                       iter < _max_iter && !broken_down)
+                auto record_best = [&]()
                 {
-                    m_residues[iter] = std::sqrt(
-                        std::real(linalg::dot_product(linalg::conj(_r[0]), _r[0])));
-                    rho = -omega * rho; // update the value of rho used to compute the BiCG
-                                        // coefficients
+                    if (std::isfinite(rnorm) && rnorm < best)
+                    {
+                        best = rnorm;
+                        CALL_AND_HANDLE(_xbest = x, "Failed to record the best iterate.");
+                    }
+                };
+                // a tentative convergence holds only if the true residual agrees; otherwise the iteration
+                // continues from the true residual
+                auto confirm = [&]() -> bool
+                {
+                    true_residual();
+                    rnorm = norm_of(_r[0]);
+                    record_best();
+                    return rnorm <= thresh;
+                };
+                // BiCG breakdown is a property of the shadow residual, not of the system, so restart
+                // with a fresh random one; returns false once the restart budget is spent.
+                size_t restarts = 0;
+                auto restart = [&]() -> bool
+                {
+                    if (restarts >= _max_restarts || !std::isfinite(norm_of(x))){return false;}
+                    ++restarts;
+                    true_residual();
+                    std::uint64_t seed = _shadow_seed + 7919ULL * restarts;
+                    linalg::random_engine<backend> rng(seed);
+                    CALL_AND_HANDLE(rng.fill_normal(_rtilde), "Failed to draw the shadow residual.");
+                    const real_type rtnrm = norm_of(_rtilde);
+                    if (rtnrm > real_type(0)){_rtilde *= (real_type(1.0) / rtnrm);}
+                    _rtilde_set = false;   // the next solve draws its own shadow again
+                    _u.fill_zeros();
+                    rho = T(1.0); alpha = T(0.0); omega = T(1.0);
+                    rnorm = norm_of(_r[0]);
+                    record_best();
+                    return true;
+                };
+                auto finish = [&](bool ok) -> bool
+                {
+                    m_residues.resize(nres);
+                    if (!ok || !std::isfinite(rnorm)){CALL_AND_HANDLE(x = _xbest, "Failed to restore the best iterate.");}
+                    return ok;
+                };
 
-                    // Perform the BiCG part of the iteration
+                if (rnorm <= thresh){return finish(true);}
+
+                while (iter < _max_iter && !broken_down && !converged)
+                {
+                    if (!std::isfinite(rnorm)){break;}
+                    m_residues[nres++] = rnorm;
+                    CALL_AND_HANDLE(_xprev = x, "Failed to record the iterate.");
+                    rho = -omega * rho;
+
+                    // the BiCG part of the iteration
+                    bool restarted = false;
                     for (size_t j = 0; j < L; ++j)
                     {
-
-                        // update the BiCG coefficients
                         T rho1 = linalg::dot_product(linalg::conj(_rtilde), _r[j]);
+                        // beta divides by the previous rho: its vanishing (r orthogonal to rtilde) is the
+                        // BiCG breakdown, and dividing by an exact zero would make x nan
+                        if (std::abs(rho) <= bd * norm_of(_r[j]))
+                        {
+                            if (restart()){restarted = true; break;}
+                            logging::warn("bicgstab(l): the BiCG coefficient rho vanished and the restart budget is spent; stopping with the best iterate.");
+                            broken_down = true;
+                            break;
+                        }
                         T beta = alpha * rho1 / rho;
                         rho = rho1;
 
-                        // update the u search directions
-                        for (size_t i = 0; i <= j; ++i)
-                        {
-                            _u[i] = _r[i] - beta * _u[i];
-                        }
+                        for (size_t i = 0; i <= j; ++i){_u[i] = _r[i] - beta * _u[i];}
 
                         auto ruj = _u[j].reinterpret_shape(x.shape());
                         auto rujp = _u[j + 1].reinterpret_shape(x.shape());
-
-                        CALL_AND_HANDLE(
-                            compute_action(ruj, rujp, std::forward<Args>(args)...),
-                            "Failed to compute the partial krylov subspace.  Failed to "
-                            "evaluate action on vector.");
+                        CALL_AND_HANDLE(compute_action(ruj, rujp, std::forward<Args>(args)...), "Failed to evaluate the action on the search direction.");
                         CALL_AND_HANDLE(_pc.apply(rujp), "Failed to apply preconditioner.");
 
                         T temp = linalg::dot_product(linalg::conj(_rtilde), _u[j + 1]);
-
-                        // if the system has broken down then we terminate and print a warning
-                        if (std::fabs(temp) <= bd_err_tol)
+                        if (std::abs(temp) <= bd * norm_of(_u[j + 1]))
                         {
+                            if (restart()){restarted = true; break;}
+                            logging::warn("bicgstab(l): the search direction is orthogonal to the shadow residual and the restart budget is spent; stopping with the best iterate.");
                             broken_down = true;
-                            std::cerr << "Warning: bicgstab(l) reached break down condition."
-                                      << std::endl;
-                            return false;
+                            break;
                         }
-
                         alpha = rho / temp;
 
-                        // update the residues
-                        for (size_t i = 0; i <= j; ++i)
-                        {
-                            _r[i] -= alpha * _u[i + 1];
-                        }
+                        for (size_t i = 0; i <= j; ++i){_r[i] -= alpha * _u[i + 1];}
 
                         auto rrj = _r[j].reinterpret_shape(x.shape());
                         auto rrjp = _r[j + 1].reinterpret_shape(x.shape());
-
-                        CALL_AND_HANDLE(
-                            compute_action(rrj, rrjp, std::forward<Args>(args)...),
-                            "Failed to compute the partial krylov subspace.  Failed to "
-                            "evaluate action on vector.");
+                        CALL_AND_HANDLE(compute_action(rrj, rrjp, std::forward<Args>(args)...), "Failed to evaluate the action on the residual.");
                         CALL_AND_HANDLE(_pc.apply(rrjp), "Failed to apply preconditioner.");
 
                         x += alpha * _u[0];
-                    }
 
-                    // Perform the MR part of the iteration.
-                    for (size_t j = 1; j <= L && !residual_collapsed; ++j)
+                        // x and r_0 are consistent here, so convergence can be declared mid-cycle
+                        rnorm = norm_of(_r[0]);
+                        record_best();
+                        if (rnorm <= thresh && confirm()){converged = true; break;}
+                    }
+                    if (broken_down || converged){break;}
+                    if (restarted){++iter; continue;}
+
+                    // the minimal residual part of the iteration
+                    bool residual_collapsed = false;
+                    for (size_t j = 1; j <= L; ++j)
                     {
                         for (size_t i = 1; i < j; ++i)
                         {
-                            if (std::abs(_sigma[i]) <= bd_err_tol)
-                            {
-                                residual_collapsed = true;
-                                break;
-                            }
                             T tv = linalg::dot_product(linalg::conj(_r[i]), _r[j]) / _sigma[i];
-                            _tau(j - 1, i - 1) = tv; // form the transpose of the tau operator
+                            _tau(j - 1, i - 1) = tv;
                             _r[j] -= tv * _r[i];
                         }
-                        if (residual_collapsed)
-                        {
-                            break;
-                        }
                         _sigma[j] = linalg::dot_product(linalg::conj(_r[j]), _r[j]);
-                        if (std::abs(_sigma[j]) <= bd_err_tol)
-                        {
-                            residual_collapsed = true;
-                            break;
-                        }
-                        _gammap[j] =
-                            linalg::dot_product(linalg::conj(_r[j]), _r[0]) / _sigma[j];
+                        // a residual this small relative to the right hand side is zero: A r_{j-1} vanished
+                        if (std::abs(_sigma[j]) <= (bd * bnrm) * (bd * bnrm)){residual_collapsed = true; break;}
+                        _gammap[j] = linalg::dot_product(linalg::conj(_r[j]), _r[0]) / _sigma[j];
                     }
-
                     if (residual_collapsed)
                     {
+                        // the polynomial part cannot be formed; the true residual decides
+                        converged = confirm();
+                        if (!converged){broken_down = true;}
                         break;
                     }
 
-                    // compute _gamma = T^{-1}_gammap
                     _gamma[L] = _gammap[L];
                     omega = _gamma[L];
                     for (size_t j = L - 1; j >= 1; --j)
                     {
                         _gamma[j] = _gammap[j];
-                        for (size_t i = j + 1; i <= L; ++i)
-                        {
-                            _gamma[j] -= _tau(i - 1, j - 1) * _gamma[i];
-                        }
+                        for (size_t i = j + 1; i <= L; ++i){_gamma[j] -= _tau(i - 1, j - 1) * _gamma[i];}
                     }
-
-                    // compute _gammapp = TS_gamma
                     for (size_t j = 1; j < L; ++j)
                     {
                         _gammapp[j] = _gamma[j + 1];
-                        for (size_t i = j + 1; i < L; ++i)
-                        {
-                            _gammapp[j] += _tau(i - 1, j - 1) * _gamma[i + 1];
-                        }
+                        for (size_t i = j + 1; i < L; ++i){_gammapp[j] += _tau(i - 1, j - 1) * _gamma[i + 1];}
                     }
 
-                    // update everything
                     x += _gamma[1] * _r[0];
                     _r[0] -= _gammap[L] * _r[L];
                     _u[0] -= _gamma[L] * _u[L];
-
                     for (size_t j = 1; j < L; ++j)
                     {
                         _u[0] -= _gamma[j] * _u[j];
@@ -333,18 +388,27 @@ namespace utils
                         _r[0] -= _gammap[j] * _r[j];
                     }
                     ++iter;
-                }
 
-                m_residues.resize(iter);
-                // return whether or not this converged or reached the maximum iteration
-                // number.  A collapsed residual counts as converged - see the MR part.
-                return (iter < _max_iter && !broken_down);
+                    rnorm = norm_of(_r[0]);
+                    record_best();
+                    if (rnorm <= thresh){converged = confirm(); if (converged){break;}}
+                    // the stall test: the whole outer iteration moved x by less than round-off
+                    CALL_AND_HANDLE(_xprev -= x, "Failed to form the iterate update.");
+                    const real_type dx = norm_of(_xprev), xn = norm_of(x);
+                    if (dx <= _stagnation_factor * eps * xn){++stalled;} else {stalled = 0;}
+                    if (stalled >= _stagnation_iters)
+                    {
+                        // one last look at the true residual, which may be better than the recursion says
+                        if (confirm()){converged = true;}
+                        break;
+                    }
+                }
+                return finish(converged);
             }
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to solve linear system of equations using "
-                                "bicgstab(l) algorithm.");
+                RAISE_EXCEPTION("Failed to solve linear system of equations using bicgstab(l) algorithm.");
             }
         }
 

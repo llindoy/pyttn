@@ -89,6 +89,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(ttnpp SHARED ${BINDING_SRC})
 set_target_properties(ttnpp PROPERTIES PREFIX "")
 
+# A pybind11 module only needs to export its own init symbol, so hidden visibility keeps the
+# template instantiations out of the dynamic symbol table, shrinking the module and the link.
+set_target_properties(ttnpp PROPERTIES CXX_VISIBILITY_PRESET hidden
+                                       CUDA_VISIBILITY_PRESET hidden
+                                       VISIBILITY_INLINES_HIDDEN ON)
+
 target_include_directories(ttnpp PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp  ${PYBIND11_INCLUDE_DIRS} ${CEREAL_INCLUDE_DIRS})
 
 if(USE_SPDLOG)

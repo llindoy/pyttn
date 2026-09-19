@@ -211,6 +211,27 @@ namespace linalg
             return child;
         }
 
+        // out[i] = derive(first + i) for i < count, with the host side children derived together
+        void derive_range(unsigned long long first, std::size_t count, random_engine *out) const
+        {
+            if (count == 0){return;}
+            std::vector<linalg::random_engine<blas_backend>> hosts(count);
+            m_host.derive_range(first, count, hosts.data());
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const unsigned long long index = first + i;
+                unsigned long long z = m_seed + 0x9E3779B97F4A7C15ull * (index + 1ull);
+                z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+                z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+                z = z ^ (z >> 31);
+                random_engine child;
+                child.m_seed = z;
+                child.m_ngenerated = 0;
+                child.m_host = std::move(hosts[i]);
+                out[i] = std::move(child);
+            }
+        }
+
         // When the surrounding node update is host placed the random vector is drawn
         // from the host mt19937 engine straight into the host mirror: the placed run
         // then consumes exactly the stream a blas_backend run would, and no curand

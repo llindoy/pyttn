@@ -44,6 +44,9 @@ namespace linalg
         size_type m_cur_krylov_dim;
         matrix<value_type, backend_type> m_Q; // the krylov subspace vectors.  Here the rows of the matrix Q form the orthonormal basis
         vector<value_type, backend_type> m_w;
+        // the overlaps of w with the basis in the classical Gram-Schmidt passes, and their host copy
+        vector<value_type, backend_type> m_hov;
+        vector<value_type, blas_backend> m_hov_host;
         matrix<value_type> m_H;  // the upper hessenberg matrix representing the operator in the krylov subspace.  Here this is stored in column major order
                                  // this matrix is only the size of the active krylov subspace
         matrix<value_type> m_Hv; // a buffer for storing the upper hessenberg matrix representation in the krylov subspac.  This buffer allows for the maximum
@@ -240,6 +243,7 @@ namespace linalg
 
                 CALL_AND_HANDLE(m_Q.resize(krylov_dim + 1, dim), "Failed to resize the arnoldi vectors.");
                 CALL_AND_HANDLE(m_w.resize(dim), "Failed to resize the temporary arnoldi vector.");
+                CALL_AND_HANDLE(m_hov.resize(krylov_dim + 1), "Failed to resize the arnoldi overlap vector.");
                 CALL_AND_HANDLE(m_H.resize(krylov_dim, krylov_dim), "Failed to resize the resultant upper hessenberg matrix storing the operator in the krylov subspace.");
                 CALL_AND_HANDLE(m_Hv.resize(krylov_dim, krylov_dim + 1), "Failed to resize the resultant upper hessenberg matrix storing the operator in the krylov subspace.");
             }
@@ -262,6 +266,7 @@ namespace linalg
 
                 CALL_AND_HANDLE(m_Q.reallocate(krylov_dim + 1, dim), "Failed to reallocate the arnoldi vectors.");
                 CALL_AND_HANDLE(m_w.reallocate(dim), "Failed to reallocate the temporary arnoldi vector.");
+                CALL_AND_HANDLE(m_hov.reallocate(krylov_dim + 1), "Failed to reallocate the arnoldi overlap vector.");
                 CALL_AND_HANDLE(m_H.reallocate(krylov_dim, krylov_dim), "Failed to reallocate the resultant upper hessenberg matrix storing the operator in the krylov subspace.");
                 CALL_AND_HANDLE(m_Hv.reallocate(krylov_dim, krylov_dim + 1), "Failed to reallocate the resultant upper hessenberg matrix storing the operator in the krylov subspace.");
             }
@@ -282,6 +287,7 @@ namespace linalg
                 m_max_dim = 0;
                 CALL_AND_HANDLE(m_Q.deallocate(), "Failed to deallocate the arnoldi vectors.");
                 CALL_AND_HANDLE(m_w.deallocate(), "Failed to deallocate the temporary arnoldi vector.");
+                CALL_AND_HANDLE(m_hov.deallocate(), "Failed to deallocate the arnoldi overlap vector.");
                 CALL_AND_HANDLE(m_H.deallocate(), "Failed to deallocate the resultant upper hessenberg matrix storing the operator in the krylov subspace.");
                 CALL_AND_HANDLE(m_Hv.deallocate(), "Failed to deallocate the resultant upper hessenberg matrix storing the operator in the krylov subspace.");
             }
@@ -303,6 +309,7 @@ namespace linalg
             using namespace linalg::residency;
             mark_scratch<backend_type>(m_Q);
             mark_scratch<backend_type>(m_w);
+            mark_scratch<backend_type>(m_hov);
         }
 
         void reset_zeros()
@@ -428,21 +435,57 @@ namespace linalg
                 m_w *= scale;
                 if (deflation){CALL_AND_HANDLE(deflate(), "Deflation step failed.");}
                 // now we orthogonalise this vector against the current krylov subspace
-                for (size_type j = 0; j < i; ++j)
-                {
-                    auto qj = m_Q[j];
-                    CALL_AND_HANDLE(m_Hv(i - 1, j) = dot_product(conj(qj), m_w), "Failed to compute the partial krylov subspace.  Failed to compute overlap necessary for modified Gram-Schmitd.");
-                    CALL_AND_HANDLE(m_w -= m_Hv(i - 1, j) * qj, "Failed to compute partial krylov subspace.  Failed to orthogonalise vector.");
-                    real_type hij = abs(m_Hv(i - 1, j));
-                    if (!std::isfinite(hij) || hij > overflow_threshold()){m_overflowed = true;}
-                    else if (hij > m_hscale_finite) { m_hscale_finite = hij; }
-                    if (hij > m_hscale) { m_hscale = hij; }
-                }
-                norm = sqrt(real(dot_product(conj(m_w), m_w)));
+                CALL_AND_HANDLE(norm = classical_orthogonalise_w(i), "Failed to compute the partial krylov subspace.  Failed to orthogonalise the new vector.");
             }
             return norm;
         }
 
+
+        // Classical Gram-Schmidt against the first i basis vectors (two gemv calls) with the DGKS
+        // test, which repeats the pass only when it cancelled most of w.
+        real_type classical_orthogonalise_w(size_type i)
+        {
+            using std::sqrt;
+            using std::abs;
+            using ops = backend_algebra<backend_type>;
+            using dv = typename linalg::device_type<value_type, backend_type>::type;
+            const size_type n = flat_dim();
+            auto real_part = [](const dv &z) -> real_type
+            {
+                if constexpr (std::is_arithmetic<dv>::value){return real_type(z);}
+                else{return real_type(z.real());}
+            };
+            auto wnorm = [&]() -> real_type { return sqrt(abs(real_part(ops::dot(true, n, m_w.buffer(), 1, m_w.buffer(), 1)))); };
+
+            real_type norm = wnorm();
+            if (i == 0){return norm;}
+            for (size_type j = 0; j < i; ++j){m_Hv(i - 1, j) = value_type(0);}
+            const real_type eta = real_type(1) / sqrt(real_type(2));
+            for (size_type pass = 0; pass < 2; ++pass)
+            {
+                const real_type before = norm;
+                ops::gemv(backend_type::op_h, n, i, dv(1), m_Q.buffer(), n, m_w.buffer(), 1, dv(0), m_hov.buffer(), 1);
+                ops::gemv(backend_type::op_n, n, i, dv(-1), m_Q.buffer(), n, m_hov.buffer(), 1, dv(1), m_w.buffer(), 1);
+                const value_type *h = nullptr;
+                if constexpr (std::is_same<backend_type, blas_backend>::value){h = m_hov.buffer();}
+                else
+                {
+                    CALL_AND_HANDLE(m_hov_host = m_hov, "Failed to copy the arnoldi overlaps to the host.");
+                    h = m_hov_host.buffer();
+                }
+                for (size_type j = 0; j < i; ++j){m_Hv(i - 1, j) += h[j];}
+                norm = wnorm();
+                if (!(norm < eta * before)){break;}
+            }
+            for (size_type j = 0; j < i; ++j)
+            {
+                real_type hij = abs(m_Hv(i - 1, j));
+                if (!std::isfinite(hij) || hij > overflow_threshold()){m_overflowed = true;}
+                else if (hij > m_hscale_finite) { m_hscale_finite = hij; }
+                if (hij > m_hscale) { m_hscale = hij; }
+            }
+            return norm;
+        }
 
         //Continue an Arnoldi iteration in the event we hit breakdown 
         bool restart_from_fresh_direction(size_type i, bool use_chunked)

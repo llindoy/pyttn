@@ -12,20 +12,13 @@
  * limitations under the License
  */
 
-// Opt-in pybind11 module exposing the dense singular value decomposition engine
-// to Python as `pyttn._svd_selftest`, for tests/pyttn/linalg/test_qr_first_svd.py
-// (unit G-svd: the QR-first tall skinny SVD of the cuda backend).
-//
-// A test hook, not public API: only built with PYTTN_BUILD_SELFTEST (see
-// python/CMakeLists.txt), only imported by pytest.  It takes a numpy matrix,
-// runs linalg::singular_value_decomposition on the requested backend in the
-// requested mode, and hands the factors back as numpy arrays together with the
-// wall time of the call (device synchronised) and whether the engine reported
-// its singular values as valid.  Every check on the factors is made in numpy.
-//
-// Like _kron_selftest this has a cuda arm: in a cuda build the translation unit
-// is compiled by nvcc and `backend="cuda"` runs the cuda engine; in a host only
-// build nothing here names cuda_backend and `backend="cuda"` raises.
+// Opt-in pybind11 module exposing the dense singular value decomposition engine to Python
+// as `pyttn._svd_selftest`.  A test hook, not public API: built only with
+// PYTTN_BUILD_SELFTEST and imported only by pytest.  It runs
+// linalg::singular_value_decomposition on the requested backend in the requested mode and
+// hands the factors back as numpy arrays with the wall time of the call.  In a cuda build
+// this translation unit is compiled by nvcc and `backend="cuda"` runs the cuda engine; in
+// a host only build it raises.
 
 #ifdef PYTTN_BUILD_CUDA
 #include <linalg/linalg.cuh>
@@ -33,12 +26,15 @@
 
 #include <linalg/linalg.hpp>
 
+#include "../linalg/host_svd_cost_dict.hpp"
+
 #include <pybind11/complex.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
 #include <chrono>
+#include <cstdint>
 #include <complex>
 #include <cstddef>
 #include <stdexcept>
@@ -271,4 +267,82 @@ PYBIND11_MODULE(_svd_selftest, m)
           "Decompose a real matrix.  Returns {U, S, Vh, s_valid, seconds}; seconds is the minimum over reps of the synchronised wall time of the decomposition alone.");
     m.def("svd_run_complex", &svd_run_complex, py::arg("A"), py::arg("backend"), py::arg("mode") = "qr_first", py::arg("compute_full") = false, py::arg("reps") = 1,
           "Decompose a complex matrix.  Same contract as svd_run_real.");
+    // The process wide settings of the decomposition engines.  This module adopts ttnpp's
+    // instance below rather than keeping its own, so these knobs and pyttn's are the same knobs.
+    m.def("set_host_svd", [](bool enable)
+          { linalg::host_svd_costs().enabled = enable; }, py::arg("enable"),
+          "Enable or disable the host route of the cuda singular value decomposition.");
+    m.def("get_host_svd", []()
+          { return linalg::host_svd_costs().enabled; },
+          "Whether the host route is enabled.");
+    m.def("set_host_svd_costs", [](py::object costs, py::kwargs kw)
+          { pyttn_host_svd_costs::apply_args(costs, kw); }, py::arg("costs") = py::none(),
+          "Set the constants of the host/device singular value decomposition cost model, from a dict, keyword arguments, or both.  Same keys and validation as pyttn.set_host_svd_costs.");
+    m.def("get_host_svd_costs", []()
+          { return pyttn_host_svd_costs::to_dict(); },
+          "The cost model constants in force.");
+    m.def("host_svd_state_address", []()
+          { return reinterpret_cast<std::uintptr_t>(linalg::host_svd_state_address()); },
+          "The address of this module's own instance of those settings.  Not public API.");
+    m.def("adopt_host_svd_state", [](std::uintptr_t address)
+          { linalg::adopt_host_svd_state(reinterpret_cast<void *>(address)); }, py::arg("address"),
+          "Use the settings instance at this address - the one another module built from the same headers published - instead of this module's own.  Not public API.");
+    // and do exactly that with ttnpp's, so that a test can drive either module's knobs and
+    // mean the same state; guarded so the module stays usable if pyttn cannot be imported.
+    m.def("_owns_host_svd_state", []()
+          { return linalg::host_svd_state_in_use() == linalg::host_svd_state_address(); },
+          "Whether this module is still using its own settings instance rather than an adopted one.  Not public API.");
+    try
+    {
+        py::object ttnpp = py::module_::import("pyttn").attr("ttnpp");
+        if (py::hasattr(ttnpp, "_host_svd_state_address"))
+        {
+            linalg::adopt_host_svd_state(reinterpret_cast<void *>(ttnpp.attr("_host_svd_state_address")().cast<std::uintptr_t>()));
+        }
+    }
+    catch (const std::exception &)
+    {
+        PyErr_Clear();
+    }
+
+#ifdef PYTTN_BUILD_CUDA
+    // The calibration backend.initialise(mixed_residency_decompositions=True) runs, against
+    // the constants in force, in a process whose cuda backend is already initialised.
+    m.def("calibrate_host_svd_costs", []()
+          {
+              pyttn_svd_selftest::require_cuda_device();
+              const auto r = linalg::calibrate_host_svd_costs();
+              py::dict d = pyttn_host_svd_costs::to_dict();
+              d["calibration_ok"] = py::bool_(r.ok);
+              d["calibration_seconds"] = py::float_(r.seconds);
+              d["calibration_message"] = py::str(r.message);
+              return d;
+          },
+          "Calibrate this module's host/device cost model on the device, as backend.initialise(mixed_residency_decompositions=True) does, and return the constants now in force plus calibration_ok, calibration_seconds and calibration_message.");
+#endif
+
+    m.def("host_svd_statistics", []()
+          {
+              const auto s = linalg::host_svd_statistics();
+              py::dict d;
+              d["host"] = py::int_(static_cast<long long>(s.host));
+              d["device"] = py::int_(static_cast<long long>(s.device));
+              d["declined"] = py::int_(static_cast<long long>(s.declined));
+              return d;
+          },
+          "How many decompositions each route has served in this module.");
+    m.def("reset_host_svd_statistics", []()
+          { linalg::reset_host_svd_statistics(); },
+          "Reset this module's per route decomposition counters.");
+    m.def("host_svd_predicted", [](std::size_t m, std::size_t n, std::size_t ku, bool tall, bool complex_values)
+          {
+              const std::size_t vb = complex_values ? sizeof(std::complex<double>) : sizeof(double);
+              py::dict d;
+              d["device_ms"] = py::float_(linalg::modelled_device_svd_time(m, n, tall, vb));
+              d["host_ms"] = py::float_(linalg::modelled_host_svd_time(m, n, ku, vb, sizeof(double)));
+              d["host"] = py::bool_(linalg::host_svd_preferred(m, n, ku, tall, vb, sizeof(double)));
+              return d;
+          },
+          py::arg("m"), py::arg("n"), py::arg("ku"), py::arg("tall"), py::arg("complex_values") = true,
+          "The cost model's two times, in ms, and its host/device verdict for a column major m x n decomposition (m >= n).");
 }

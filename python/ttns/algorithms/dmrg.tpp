@@ -164,7 +164,7 @@ void init_shift_invert_dmrg_onesite(py::module &m, const std::string &label)
     BIND_RW_PROPERTY(cls, sidmrg, real_type, eigensolver_tol, "The absolute tolerance of the krylov subspace eigensolver.");
     BIND_RW_PROPERTY(cls, sidmrg, real_type, eigensolver_reltol, "The relative tolerance of the krylov subspace eigensolver.");
     BIND_RW_PROPERTY(cls, sidmrg, T, shift, "The spectral shift: each local solve targets the eigenvalue of the effective operator nearest to -shift.");
-    BIND_RW_PROPERTY(cls, sidmrg, real_type, linear_solver_tol, "The residual tolerance of the BiCGSTAB(l) linear solver used to apply the shifted inverse.");
+    BIND_RW_PROPERTY(cls, sidmrg, real_type, linear_solver_tol, "The relative residual tolerance of the BiCGSTAB(l) linear solver used to apply the shifted inverse: a solve is converged when ||b - A x|| <= tol ||b||.  A solve whose residual stagnates above this returns its best iterate (see require_converged_solves).");
     BIND_RW_PROPERTY(cls, sidmrg, size_t, linear_solver_max_iter, "The maximum number of BiCGSTAB(l) iterations per shifted-inverse application.");
     BIND_RW_PROPERTY(cls, sidmrg, bool, require_converged_solves, "Whether an unconverged linear solve raises an error (True) or its best iterate is used (False).");
 
@@ -197,7 +197,7 @@ void init_shift_invert_dmrg_adaptive(py::module &m, const std::string &label)
     BIND_RW_PROPERTY(cls, sidmrg, real_type, eigensolver_tol, "The absolute tolerance of the krylov subspace eigensolver.");
     BIND_RW_PROPERTY(cls, sidmrg, real_type, eigensolver_reltol, "The relative tolerance of the krylov subspace eigensolver.");
     BIND_RW_PROPERTY(cls, sidmrg, T, shift, "The spectral shift: each local solve targets the eigenvalue of the effective operator nearest to -shift.");
-    BIND_RW_PROPERTY(cls, sidmrg, real_type, linear_solver_tol, "The residual tolerance of the BiCGSTAB(l) linear solver used to apply the shifted inverse.");
+    BIND_RW_PROPERTY(cls, sidmrg, real_type, linear_solver_tol, "The relative residual tolerance of the BiCGSTAB(l) linear solver used to apply the shifted inverse: a solve is converged when ||b - A x|| <= tol ||b||.  A solve whose residual stagnates above this returns its best iterate (see require_converged_solves).");
     BIND_RW_PROPERTY(cls, sidmrg, size_t, linear_solver_max_iter, "The maximum number of BiCGSTAB(l) iterations per shifted-inverse application.");
     BIND_RW_PROPERTY(cls, sidmrg, bool, require_converged_solves, "Whether an unconverged linear solve raises an error (True) or its best iterate is used (False).");
     BIND_RW_PROPERTY(cls, sidmrg, real_type, subspace_eigensolver_tol, "The absolute tolerance of the krylov subspace eigensolver used for subspace expansion.");

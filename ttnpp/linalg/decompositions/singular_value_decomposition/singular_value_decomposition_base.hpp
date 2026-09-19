@@ -17,26 +17,21 @@
 
 #include "../decompositions_common.hpp"
 
+#include <atomic>
+#include <cmath>
+#include <cstddef>
+
 namespace linalg
 {
-    // How a dense singular value decomposition engine is asked to factorise a
-    // tall matrix (unit G-svd).  Only the cuda engine distinguishes the modes;
-    // the blas engine (LAPACK gesvd, which already preprocesses a tall matrix
-    // with a QR) computes the full SVD whatever it is handed and callers must
-    // treat its singular values as valid.
+    // How a dense singular value decomposition engine is asked to factorise a tall matrix;
+    // only the cuda engine distinguishes the modes.
     //
-    //   gesvd    - the bidiagonalisation of the whole matrix (cusolverDn gesvd),
-    //              the pre G-svd behaviour.
-    //   qr_first - Householder QR, SVD of the small R, U = Q U_R.  Same outputs
-    //              as gesvd (U, S, V^H), at round off.
-    //   qr_only  - QR alone: U <- Q, the V^H slot <- R (so that the product the
-    //              callers push downstream, S V^H, is R with S formally the
-    //              identity) and S <- a norm preserving placeholder.  The engine
-    //              REPORTS whether it honoured the request (a matrix below the
-    //              aspect threshold, or one whose left factor would not be an
-    //              isometry, is silently given the qr_first treatment instead),
-    //              and a caller may only use this mode where it can prove that
-    //              nothing downstream reads the singular values.
+    //   gesvd    - bidiagonalisation of the whole matrix (cusolverDn gesvd).
+    //   qr_first - Householder QR, SVD of the small R, U = Q U_R.  Same outputs as
+    //              gesvd, at round off.
+    //   qr_only  - QR alone: U <- Q, the V^H slot <- R and S <- a norm preserving
+    //              placeholder.  The engine REPORTS whether it honoured the request, and
+    //              a caller may only use this mode where nothing downstream reads S.
     enum class svd_mode
     {
         gesvd = 0,
@@ -44,6 +39,132 @@ namespace linalg
         qr_only = 2
     };
 
+    // The constants of the cost model that decides, per decomposition, whether the cuda
+    // engine borrows LAPACK on the host (see pyttn.set_host_svd_costs for the model).
+    struct host_svd_cost_constants
+    {
+        // off by default: the route made a one-site TDVP step 2-8x slower, TEMPO 3-4x faster
+        bool enabled = false;
+
+        // cusolverDn gesvd, fitted over square complex double shapes k = 8..512 on graded
+        // matrices, which is what a truncating sweep produces
+        double a_gesvd = 0.3501;
+        double b_gesvd = 4.193e-2;
+        double p_gesvd = 0.3885;
+        // the QR-first composite: geqrf, ormqr and the block copies, WITHOUT the SVD of
+        // the R factor, which is added separately at its own route's cost
+        double a_qr = 0.0;
+        double b_qr = 2.788e-4;
+        double p_qr = 0.556;
+        // LAPACK, through the blas engine (gesdd, with its gesvd fallback)
+        double a_host = 0.045;
+        double b_host = 1.126e-5;
+        double p_host = 0.846;
+
+        // effective page locked host/device bandwidth over the transfer sizes this route
+        // moves, GB/s, and the cost of one staged copy, ms
+        double pcie_bandwidth = 2.89;
+        double copy_latency = 0.015;
+
+        // everything above is measured for complex double; a real double decomposition of
+        // the same shape is scaled rather than fitted twice
+        double real_scale_device = 0.695;
+        double real_scale_host = 0.436;
+    };
+
+    // How many decompositions each route has served, the two being indistinguishable
+    // from their results.
+    struct host_svd_counters
+    {
+        std::size_t host = 0;      // decompositions LAPACK served
+        std::size_t device = 0;    // decompositions cuSOLVER served
+        std::size_t declined = 0;  // host route wanted by the model but not taken (host scope, qr_only)
+    };
+
+    // Reached through a pointer so that two pybind11 modules built from this header can
+    // share one instance rather than each getting its own.
+    struct host_svd_state
+    {
+        host_svd_cost_constants costs;
+        std::atomic<std::size_t> host{0};
+        std::atomic<std::size_t> device{0};
+        std::atomic<std::size_t> declined{0};
+    };
+
+    namespace detail
+    {
+        inline host_svd_state &host_svd_state_storage()
+        {
+            static host_svd_state s;
+            return s;
+        }
+        inline host_svd_state *&host_svd_state_pointer()
+        {
+            static host_svd_state *p = &host_svd_state_storage();
+            return p;
+        }
+        inline host_svd_state &host_svd_counter_data() { return *host_svd_state_pointer(); }
+    } // namespace detail
+
+    inline host_svd_cost_constants &host_svd_costs() { return detail::host_svd_state_pointer()->costs; }
+
+    // Adopting is only safe between modules built from this header at the same revision.
+    inline void *host_svd_state_address() { return static_cast<void *>(&detail::host_svd_state_storage()); }
+    inline void *host_svd_state_in_use() { return static_cast<void *>(detail::host_svd_state_pointer()); }
+    inline void adopt_host_svd_state(void *p)
+    {
+        if (p != nullptr){detail::host_svd_state_pointer() = static_cast<host_svd_state *>(p);}
+    }
+
+    inline host_svd_counters host_svd_statistics()
+    {
+        auto &s = detail::host_svd_counter_data();
+        host_svd_counters c;
+        c.host = s.host.load(std::memory_order_relaxed);
+        c.device = s.device.load(std::memory_order_relaxed);
+        c.declined = s.declined.load(std::memory_order_relaxed);
+        return c;
+    }
+
+    inline void reset_host_svd_statistics()
+    {
+        auto &s = detail::host_svd_counter_data();
+        s.host.store(0, std::memory_order_relaxed);
+        s.device.store(0, std::memory_order_relaxed);
+        s.declined.store(0, std::memory_order_relaxed);
+    }
+
+    // What the model says a device decomposition of a column major m x n matrix, m >= n,
+    // would cost.  `tall` is the engine's own QR-first eligibility.
+    inline double modelled_device_svd_time(std::size_t m, std::size_t n, bool tall, std::size_t value_bytes)
+    {
+        const host_svd_cost_constants &c = host_svd_costs();
+        const double w = static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(n);
+        const double wr = static_cast<double>(n) * static_cast<double>(n) * static_cast<double>(n);
+        const double scale = (value_bytes >= 2 * sizeof(double)) ? 1.0 : c.real_scale_device;
+        const double small = c.a_gesvd + c.b_gesvd * std::pow(wr, c.p_gesvd);
+        if (tall){return scale * (c.a_qr + c.b_qr * std::pow(w, c.p_qr) + small);}
+        return scale * (c.a_gesvd + c.b_gesvd * std::pow(w, c.p_gesvd));
+    }
+
+    // The same for the host route, with `ku` the number of left singular vectors asked for.
+    inline double modelled_host_svd_time(std::size_t m, std::size_t n, std::size_t ku, std::size_t value_bytes, std::size_t real_bytes)
+    {
+        const host_svd_cost_constants &c = host_svd_costs();
+        const double w = static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(n);
+        const double bytes = static_cast<double>(value_bytes) * (static_cast<double>(m) * static_cast<double>(n) + static_cast<double>(m) * static_cast<double>(ku) + static_cast<double>(n) * static_cast<double>(n)) + static_cast<double>(real_bytes) * static_cast<double>(n);
+        // bandwidth in GB/s, times in ms: bytes / (BW * 1e6) ms
+        const double transfer = (c.pcie_bandwidth > 0.0) ? bytes / (c.pcie_bandwidth * 1.0e6) : 0.0;
+        const double scale = (value_bytes >= 2 * sizeof(double)) ? 1.0 : c.real_scale_host;
+        return scale * (c.a_host + c.b_host * std::pow(w, c.p_host) + 4.0 * c.copy_latency) + transfer;
+    }
+
+    inline bool host_svd_preferred(std::size_t m, std::size_t n, std::size_t ku, bool tall, std::size_t value_bytes, std::size_t real_bytes)
+    {
+        if (!host_svd_costs().enabled){return false;}
+        if (m == 0 || n == 0){return false;}
+        return modelled_host_svd_time(m, n, ku, value_bytes, real_bytes) < modelled_device_svd_time(m, n, tall, value_bytes);
+    }
 
     enum svd_result_ordering
     {

@@ -128,11 +128,10 @@ namespace ttns
         std::uint64_t m_stream_counter = 0;
         void refresh_set_streams(const linalg::random_engine<backend> &rng, size_type nset)
         {
+            // set alpha's stream is rng.derive(counter * nset + alpha); deriving the whole run at once shares
+            // the one stretch of rng's sequence the derivations read, rather than regenerating it per set
             m_set_rngs.resize(nset);
-            for (size_type alpha = 0; alpha < nset; ++alpha)
-            {
-                m_set_rngs[alpha] = rng.derive(static_cast<unsigned long long>(m_stream_counter) * nset + alpha);
-            }
+            rng.derive_range(static_cast<unsigned long long>(m_stream_counter) * nset, nset, m_set_rngs.data());
             ++m_stream_counter;
         }
 

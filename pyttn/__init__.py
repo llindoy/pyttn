@@ -178,6 +178,12 @@ from pyttn.ttnpp import (  # noqa: E402
     set_internal_dispatch_num_threads,
     get_internal_dispatch_num_threads,
     get_openmp_num_threads,
+    set_host_svd,
+    get_host_svd,
+    set_host_svd_costs,
+    get_host_svd_costs,
+    host_svd_statistics,
+    reset_host_svd_statistics,
 )
 
 # pyttn.oqs ships with pyttn by default, so bind it eagerly: `from pyttn import
@@ -194,6 +200,12 @@ __all__: list[str] = [
     "set_internal_dispatch_num_threads",
     "get_internal_dispatch_num_threads",
     "get_openmp_num_threads",
+    "set_host_svd",
+    "get_host_svd",
+    "set_host_svd_costs",
+    "get_host_svd_costs",
+    "host_svd_statistics",
+    "reset_host_svd_statistics",
     "set_logging_level",
     "set_logger",
     "get_logger",

@@ -30,6 +30,7 @@
 #include "decompositions/lu_decomposition/lu_decomposition.hpp"
 #include "decompositions/qr/qr.hpp"
 #include "decompositions/singular_value_decomposition/singular_value_decomposition.hpp"
+#include "decompositions/randomised_singular_value_decomposition/randomised_singular_value_decomposition.hpp"
 #include "decompositions/sparse/arnoldi_iteration.hpp"
 #include "decompositions/tridiagonalisation/tridiagonalisation.hpp"
 

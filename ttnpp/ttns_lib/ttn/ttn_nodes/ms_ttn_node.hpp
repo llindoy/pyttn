@@ -71,7 +71,7 @@ namespace ttns
         using population_matrix_type = std::vector<linalg::diagonal_matrix<real_type, backend>>;
         using node_helper = ttn_node_helper<multiset_node_data, T, backend>;
 
-        using engine_type = orthogonality::decomposition_engine<T, backend, false>;
+        using engine_type = orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>;
 
         class orthogonality_type
         {

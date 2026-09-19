@@ -175,6 +175,9 @@ PYBIND11_MODULE(ttnpp, m)
     // (1) down to the linked BLAS at import time.
     initialise_blas_thread_control(m);
 
+    // Process-wide singular value decomposition settings, also on the top level module.
+    initialise_host_svd_controls(m);
+
     // The CPU implementations
     initialise_tensors(m_linalg);
     initialise_sparse_matrices(m_linalg);

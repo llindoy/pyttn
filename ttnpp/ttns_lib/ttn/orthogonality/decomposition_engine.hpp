@@ -19,11 +19,12 @@
 #include <common/zip.hpp>
 #include <common/logging.hpp>
 #include <linalg/decompositions/singular_value_decomposition/singular_value_decomposition.hpp>
+#include <linalg/decompositions/randomised_singular_value_decomposition/randomised_singular_value_decomposition.hpp>
 
-#include <type_traits>
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <type_traits>
 #include <utility>
 
 namespace ttns
@@ -42,12 +43,16 @@ namespace ttns
         };
 
         // How the site decompositions factorise a node tensor
-        //   gesvd    - svd
-        //   qr_first - Householder QR then SVD of R matrix - only useful for cuda
+        //   gesvd      - svd
+        //   qr_first   - Householder QR then SVD of R matrix - only useful for cuda
+        //   randomised - a truncating decomposition tries a randomised SVD first, accepting it only
+        //                when an explicit residual shows the truncation criterion is met, and falls
+        //                back to qr_first otherwise.  Decompositions that do not truncate are exact.
         enum decomposition_mode
         {
             gesvd = 0,
-            qr_first = 1
+            qr_first = 1,
+            randomised = 2
         };
 
         namespace detail
@@ -68,6 +73,25 @@ namespace ttns
             {
                 CALL_AND_RETHROW(eng(a, s, u, v, compute_full));
                 return true;
+            }
+
+            // Whether the engine keeps the singular values of its last decomposition on the
+            // host, as the cuda engine's host route does, so the truncation can read them there.
+            template <typename E, typename = void>
+            struct svd_engine_has_host_values : std::false_type{};
+            template <typename E>
+            struct svd_engine_has_host_values<E, decltype(void(std::declval<const E &>().host_singular_values()), void(std::declval<const E &>().host_singular_value_data()))> : std::true_type{};
+
+            template <typename E>
+            static inline typename std::enable_if<svd_engine_has_host_values<E>::value, const typename E::real_type *>::type svd_host_values(const E &eng, std::size_t n)
+            {
+                if (static_cast<std::size_t>(eng.host_singular_values()) < n){return nullptr;}
+                return eng.host_singular_value_data();
+            }
+            template <typename E>
+            static inline typename std::enable_if<!svd_engine_has_host_values<E>::value, const typename E::real_type *>::type svd_host_values(const E &, std::size_t)
+            {
+                return nullptr;
             }
         } // namespace detail
         template <typename T, typename backend = linalg::blas_backend, bool use_divide_and_conquer = true>
@@ -189,6 +213,22 @@ namespace ttns
             }
 
         protected:
+            // Put the singular values of the decomposition just computed into m_shost, taking
+            // them from the engine directly when it already has them on the host.
+            template <typename Stype>
+            void singular_values_to_host(const Stype &S)
+            {
+                const size_type n = std::min(S.shape(0), S.shape(1));
+                const real_type *hs = (n > 0) ? detail::svd_host_values(m_svd, static_cast<std::size_t>(n)) : nullptr;
+                if (hs == nullptr)
+                {
+                    CALL_AND_HANDLE(m_shost = S, "Failed to copy singular values to host.");
+                    return;
+                }
+                CALL_AND_HANDLE(m_shost.resize(S.shape(0), S.shape(1)), "Failed to resize the host singular values array.");
+                for (size_type i = 0; i < n; ++i){m_shost(i, i) = hs[i];}
+            }
+
             template <typename Stype>
             size_type get_truncated_bond_dimension(Stype &S, size_type ashape, real_type tol = real_type(-1), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation)
             {
@@ -202,7 +242,7 @@ namespace ttns
 
                 if (tol > real_type(0))
                 {
-                    m_shost = S;
+                    CALL_AND_HANDLE(singular_values_to_host(S), "Failed to make the singular values available on the host.");
                     size_type nb = 0;
                     size_type sshape = std::min(S.shape(0), S.shape(1));
                     if (rel_truncate)
@@ -216,6 +256,24 @@ namespace ttns
                         for (size_type i = 0; i < sshape; ++i)
                         {
                             if (std::abs(m_shost(i, i)) > tol * snorm){++nb;}
+                        }
+                    }
+                    else if (trunc_mode == truncation_mode::discarded_norm_truncation)
+                    {
+                        // relative to the largest singular value, not the total norm, which is the
+                        // convention OQuPy/tensornetwork use; the values are sorted in decreasing order
+                        const real_type ref = rel_truncate ? std::abs(m_shost(0, 0)) : real_type(1.0);
+                        real_type discarded = 0;
+                        nb = 0;
+                        for (size_type i = 0; i < sshape; ++i)
+                        {
+                            size_type ind = sshape - (i + 1);
+                            discarded += std::abs(m_shost(ind, ind)) * std::abs(m_shost(ind, ind));
+                            if (std::sqrt(discarded) > tol * ref)
+                            {
+                                nb = ind + 1;
+                                break;
+                            }
                         }
                     }
                     else if (trunc_mode == truncation_mode::weight_truncation)
@@ -258,24 +316,6 @@ namespace ttns
 
                 // and overwrite U with m_temp2
                 CALL_AND_HANDLE(U = m_temp2, "Failed to copy U from m_temp2");
-                    else if (trunc_mode == truncation_mode::discarded_norm_truncation)
-                    {
-                        // relative to the largest singular value, not the total norm, which is the
-                        // convention OQuPy/tensornetwork use; the values are sorted in decreasing order
-                        const real_type ref = rel_truncate ? std::abs(m_shost(0, 0)) : real_type(1.0);
-                        real_type discarded = 0;
-                        nb = 0;
-                        for (size_type i = 0; i < sshape; ++i)
-                        {
-                            size_type ind = sshape - (i + 1);
-                            discarded += std::abs(m_shost(ind, ind)) * std::abs(m_shost(ind, ind));
-                            if (std::sqrt(discarded) > tol * ref)
-                            {
-                                nb = ind + 1;
-                                break;
-                            }
-                        }
-                    }
             }
 
             template <typename Stype>
@@ -322,6 +362,29 @@ namespace ttns
                 try
                 {
                     const size_type minmn = (A.shape(0) < A.shape(1) ? A.shape(0) : A.shape(1));
+                    // whether the exact decomposition below should update the randomised rank guess
+                    bool learn_rank = false;
+                    if (dmode == decomposition_mode::randomised)
+                    {
+                        size_type chi = 0;
+                        bool eligible = false;
+                        if constexpr (randomised_supported && std::is_same<Utype, matrix_type>::value && std::is_same<Vtype, matrix_type>::value)
+                        {
+                            const bool truncating = (tol > real_type(0)) || (nchi > 0);
+                            const bool criterion_supported = (trunc_mode == truncation_mode::singular_values_truncation) || (trunc_mode == truncation_mode::discarded_norm_truncation);
+                            eligible = economy && truncating && criterion_supported && minmn >= m_rsvd_min_dim;
+                            if (eligible)
+                            {
+                                CALL_AND_HANDLE(chi = randomised_truncation(A, U, V, S, tol, nchi, rel_truncate, trunc_mode, save_shost), "Failed to evaluate the randomised truncation.");
+                            }
+                            else{++m_rsvd_stats.skipped;}
+                        }
+                        if (chi > 0){return chi;}
+                        dmode = decomposition_mode::qr_first;
+                        // learn only from decompositions the randomised path could have taken, the small
+                        // ones it skips being often nearly full rank
+                        learn_rank = eligible;
+                    }
                     // the largest bond dimension this decomposition can return
                     const size_type maxchi = (economy ? minmn : A.shape(1));
                     // whether anything in this routine reads S
@@ -355,7 +418,11 @@ namespace ttns
                     CALL_AND_HANDLE(resizeS(S, bond_dimension), "Failed to resize S matrix to make it compatible with expected bond dimension.");
                     CALL_AND_HANDLE(resizeV(m_temp, bond_dimension, A.shape(1)), "Failed to resize V matrix to make it compatible with expected bond dimension.");
 
-                    if (save_shost){CALL_AND_HANDLE(m_shost = S, "Failed to copy singular values to host.");}
+                    if (save_shost){CALL_AND_HANDLE(singular_values_to_host(S), "Failed to copy singular values to host.");}
+
+                    // after a randomised request fell back here, remember the fraction kept, so that the
+                    // next similar matrix starts from the right rank or goes straight to the exact SVD
+                    if (learn_rank && minmn > 0){m_rsvd_fraction = real_type(bond_dimension) / real_type(minmn);}
 
                     if (s_valid){CALL_AND_HANDLE(V = S * m_temp, "Failed to compute V");}
                     else
@@ -502,6 +569,188 @@ namespace ttns
             const dmat_type &S() const{return m_s;}
             const dmat_host_type &Shost() const{return m_shost;}
             svd_engine &svd() { return m_svd; }
+
+            // ---------------------------------------------------------- randomised truncation
+            //
+            // Used by a truncating decomposition in decomposition_mode::randomised: it tries a rank
+            // (first the fraction the previous accepted decomposition kept, then doubling), accepts
+            // the result only when the discarded norm - exactly
+            // sqrt(||A - U S Vh||_F^2 + sum_{chi<=i<k} s_i^2, the three discarded parts being
+            // mutually orthogonal) - provably meets the criterion, and gives up to the exact SVD
+            // once the rank passes randomised_max_fraction of the smaller side.
+            struct randomised_statistics
+            {
+                size_type accepted = 0;  // decompositions the randomised path returned
+                size_type declined = 0;  // attempts that fell back to the exact SVD
+                size_type retries = 0;   // rank doublings inside accepted or declined attempts
+                size_type skipped = 0;   // requests not eligible (too small, not truncating, other criteria)
+            };
+            // every backend with a randomised engine; the operations above are all backend generic
+            static constexpr bool randomised_supported = true;
+            static constexpr real_type default_randomised_max_fraction()
+            {
+                return std::is_same<backend, linalg::blas_backend>::value ? real_type(0.35) : real_type(0.65);
+            }
+
+            size_type &randomised_min_dimension() { return m_rsvd_min_dim; }
+            const size_type &randomised_min_dimension() const { return m_rsvd_min_dim; }
+            real_type &randomised_max_fraction() { return m_rsvd_max_fraction; }
+            const real_type &randomised_max_fraction() const { return m_rsvd_max_fraction; }
+            size_type &randomised_oversampling() { return m_rsvd_p; }
+            const size_type &randomised_oversampling() const { return m_rsvd_p; }
+            size_type &randomised_power_iterations() { return m_rsvd_q; }
+            const size_type &randomised_power_iterations() const { return m_rsvd_q; }
+            const randomised_statistics &randomised_stats() const { return m_rsvd_stats; }
+            void reset_randomised_stats() { m_rsvd_stats = randomised_statistics(); }
+
+        protected:
+            template <typename Atype, typename Utype, typename Vtype, typename Stype>
+            size_type randomised_truncation(const Atype &A, Utype &U, Vtype &V, Stype &S, real_type tol, size_type nchi, bool rel_truncate, truncation_mode trunc_mode, bool save_shost)
+            {
+                using ops = linalg::backend_algebra<backend>;
+                const size_type m = A.shape(0), n = A.shape(1);
+                const size_type minmn = (m < n ? m : n);
+                const size_type mn = m * n;
+
+                size_type k = (m_rsvd_fraction > real_type(0)) ? static_cast<size_type>(std::ceil(real_type(1.1) * m_rsvd_fraction * real_type(minmn))) + 2 : minmn / 4;
+                if (tol <= real_type(0)){k = nchi;}
+                else if (nchi > 0 && k > nchi){k = nchi;}
+                if (k < 2){k = (minmn < 2 ? minmn : 2);}
+
+                // decide before touching A: a guess already past the limit goes straight to the exact SVD
+                if (real_type(k + m_rsvd_p) > m_rsvd_max_fraction * real_type(minmn))
+                {
+                    ++m_rsvd_stats.declined;
+                    return 0;
+                }
+
+                // A is read in place through a view and everything below runs on its own backend;
+                // only the singular values the acceptance rule reads come back to the host.
+                ASSERT(static_cast<size_type>(A.size()) == mn, "The randomised decomposition needs a contiguous input matrix.");
+                // the backend's own scalar type (cuda::std::complex on the cuda backend), and the real part of one
+                using device_value_type = typename linalg::device_type<T, backend>::type;
+                auto real_part = [](const device_value_type &z) -> real_type
+                {
+                    if constexpr (std::is_arithmetic<device_value_type>::value){return real_type(z);}
+                    else{return real_type(z.real());}
+                };
+                const real_type anorm = std::sqrt(std::abs(real_part(ops::dot(true, static_cast<typename ops::int_type>(mn), A.buffer(), 1, A.buffer(), 1))));
+                auto &rsvd = m_rsvd.get();
+
+                while (true)
+                {
+                    if (real_type(k + m_rsvd_p) > m_rsvd_max_fraction * real_type(minmn))
+                    {
+                        ++m_rsvd_stats.declined;
+                        return 0;
+                    }
+                    CALL_AND_HANDLE(rsvd(A, m_rsvd_S, m_rsvd_u, m_rsvd_vh, k, m_rsvd_p, m_rsvd_q), "Failed to evaluate the randomised singular value decomposition.");
+
+                    // the residual of the rank k approximation, formed explicitly: R = U (S Vh) - A
+                    m_rsvd_svh.resize(k, n);
+                    CALL_AND_HANDLE(m_rsvd_svh = m_rsvd_S * m_rsvd_vh, "Failed to scale the randomised right factor.");
+                    m_rsvd_r.resize(m, n);
+                    CALL_AND_HANDLE(m_rsvd_r = m_rsvd_u * m_rsvd_svh, "Failed to form the randomised approximation.");
+                    ops::axpy(static_cast<typename ops::int_type>(mn), device_value_type(T(-1.0)), A.buffer(), 1, m_rsvd_r.buffer(), 1);
+                    const real_type res2 = std::abs(real_part(ops::dot(true, static_cast<typename ops::int_type>(mn), m_rsvd_r.buffer(), 1, m_rsvd_r.buffer(), 1)));
+                    CALL_AND_HANDLE(m_rsvd_shost = m_rsvd_S, "Failed to copy the randomised singular values to the host.");
+
+                    // the same criteria as get_truncated_bond_dimension
+                    real_type ref = real_type(1);
+                    if (rel_truncate){ref = (trunc_mode == truncation_mode::discarded_norm_truncation) ? std::abs(m_rsvd_shost(0, 0)) : anorm;}
+                    const real_type thresh = tol * ref;
+
+                    bool certified = false;
+                    size_type chi = k;
+                    if (tol > real_type(0))
+                    {
+                        if (std::sqrt(res2) <= thresh)
+                        {
+                            certified = true;
+                            if (trunc_mode == truncation_mode::singular_values_truncation)
+                            {
+                                // randomised singular values come out slightly low, so compare against a
+                                // threshold a little below the requested one: a borderline value is kept
+                                chi = 0;
+                                for (size_type i = 0; i < k; ++i){if (std::abs(m_rsvd_shost(i, i)) > real_type(0.98) * thresh){++chi;}}
+                            }
+                            else
+                            {
+                                real_type disc2 = res2;
+                                for (size_type i = k; i-- > 0;)
+                                {
+                                    const real_type si = m_rsvd_shost(i, i);
+                                    const real_type d2 = disc2 + si * si;
+                                    if (std::sqrt(d2) > thresh){break;}
+                                    disc2 = d2;
+                                    chi = i;
+                                }
+                            }
+                        }
+                    }
+                    // a bond cap that binds before the tolerance does
+                    if (!certified && nchi > 0 && k >= nchi){certified = true; chi = nchi;}
+
+                    if (certified)
+                    {
+                        if (nchi > 0 && chi > nchi){chi = nchi;}
+                        if (m > 1 && n > 1 && chi < 2){chi = (k < 2 ? k : 2);}
+                        if (chi < 1){chi = 1;}
+
+                        // leading chi columns of U, leading chi rows of S Vh, leading chi singular values
+                        U.resize(m, chi);
+                        ops::copy_matrix_subblock(m, chi, m_rsvd_u.buffer(), k, U.buffer(), chi);
+                        V.resize(chi, n);
+                        ops::copy_matrix_subblock(chi, n, m_rsvd_svh.buffer(), n, V.buffer(), n);
+                        CALL_AND_HANDLE(S = m_rsvd_S, "Failed to copy the randomised singular values.");
+                        CALL_AND_HANDLE(resizeS(S, chi), "Failed to resize S matrix.");
+                        if (save_shost){CALL_AND_HANDLE(m_shost = S, "Failed to copy singular values to host.");}
+
+                        m_rsvd_fraction = real_type(chi) / real_type(minmn);
+                        ++m_rsvd_stats.accepted;
+                        return chi;
+                    }
+
+                    ++m_rsvd_stats.retries;
+                    // grow by half, which lands closer to the rank needed than doubling and so wastes
+                    // fewer attempts that overshoot the fraction limit
+                    size_type knew = k + std::max<size_type>(k / 2, m_rsvd_p);
+                    if (nchi > 0 && knew > nchi){knew = nchi;}
+                    if (knew <= k)
+                    {
+                        ++m_rsvd_stats.declined;
+                        return 0;
+                    }
+                    k = knew;
+                }
+            }
+
+            // Pure workspace, and not copyable on cuda, so it is created on first use and a copied
+            // decomposition engine starts without one.
+            struct lazy_rsvd
+            {
+                using engine_type = linalg::randomised_singular_value_decomposition<matrix_type>;
+                std::unique_ptr<engine_type> ptr;
+                lazy_rsvd() = default;
+                lazy_rsvd(const lazy_rsvd &) {}
+                lazy_rsvd(lazy_rsvd &&) = default;
+                lazy_rsvd &operator=(const lazy_rsvd &) { ptr.reset(); return *this; }
+                lazy_rsvd &operator=(lazy_rsvd &&) = default;
+                engine_type &get(){if (!ptr){ptr = std::make_unique<engine_type>();} return *ptr;}
+            };
+
+            lazy_rsvd m_rsvd;
+            matrix_type m_rsvd_u, m_rsvd_vh, m_rsvd_svh, m_rsvd_r;
+            dmat_type m_rsvd_S;
+            dmat_host_type m_rsvd_shost;
+            size_type m_rsvd_min_dim = 64;
+            // the kept fraction at which the randomised path gives up and the exact SVD is used,
+            // which is break-even with gesdd on blas and with cuSOLVER on cuda
+            real_type m_rsvd_max_fraction = default_randomised_max_fraction();
+            size_type m_rsvd_p = 8;
+            size_type m_rsvd_q = 1;
+            real_type m_rsvd_fraction = real_type(-1);
+            randomised_statistics m_rsvd_stats;
 
         protected:
             template <typename decomp_type, typename resize_obj>

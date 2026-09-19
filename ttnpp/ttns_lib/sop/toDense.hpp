@@ -32,11 +32,7 @@ template <typename T>
 inline void convert_to_dense(const sOP& op, const system_modes& sysinf, linalg::matrix<T>& ret)
 {
     std::vector<size_t> dims;
-    sysinf.get_mode_dimensions(dims);    
-    for(size_t i = 0; i < dims.size(); ++i)
-    {
-        std::cout << dims[i] << std::endl;
-    }
+    sysinf.get_mode_dimensions(dims);
     site_operator<T> _op(op, sysinf);
     CALL_AND_HANDLE(_op.todense(dims, ret), "Failed to convert sOP operator to dense matrix.");
 }

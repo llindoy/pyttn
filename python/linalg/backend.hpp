@@ -34,6 +34,13 @@ void initialise_blas_backend(py::module &m);
 // point rather than being threaded through per-object constructors.
 void initialise_blas_thread_control(py::module &m);
 
+// The cost model that decides, per decomposition, whether the cuda backend runs a small dense
+// singular value decomposition on the host with LAPACK; process-wide, like the above.
+void initialise_host_svd_controls(py::module &m);
+
+// The dict form of those constants lives in host_svd_cost_dict.hpp, which every module
+// that reads or writes them includes.
+
 #ifdef PYTTN_BUILD_CUDA
 void initialise_cuda_backend(py::module &m);
 #endif

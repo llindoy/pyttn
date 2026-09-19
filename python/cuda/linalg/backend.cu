@@ -14,8 +14,41 @@
 
 #include <linalg/linalg.cuh>
 #include "../../linalg/backend.hpp"
+#include "../../linalg/host_svd_cost_dict.hpp"
+#include <optional>
 #include <sstream>
+#include <stdexcept>
 
+namespace
+{
+    // The mixed_residency_decompositions/decomposition_costs pair of backend.initialise.
+    // `None` deliberately does nothing at all, leaving the process wide route in whatever
+    // state it has; an explicit True opts into the caller's constants or, if none are given,
+    // a calibration of them on this device, and an explicit False forces the route off.
+    void configure_mixed_residency_decompositions(std::optional<bool> mixed, const std::optional<py::dict> &costs)
+    {
+        if (mixed.has_value() && !(*mixed))
+        {
+            if (costs.has_value())
+            {
+                throw std::invalid_argument("decomposition_costs was given together with mixed_residency_decompositions=False, which turns the route the constants belong to off - pass one or the other");
+            }
+            linalg::host_svd_costs().enabled = false;
+            return;
+        }
+        if (costs.has_value())
+        {
+            pyttn_host_svd_costs::apply(*costs);
+            if (mixed.has_value()){linalg::host_svd_costs().enabled = true;}
+            return;
+        }
+        if (mixed.has_value())
+        {
+            linalg::host_svd_costs().enabled = true;
+            linalg::calibrate_host_svd_costs();
+        }
+    }
+} // namespace
 
 void initialise_cuda_backend(py::module &m)
 {
@@ -101,8 +134,11 @@ void initialise_cuda_backend(py::module &m)
         .def_static("environment", &cuda_backend::environment, py::return_value_policy::reference, R"mydelim(
             Access the cuda environment parameters bound to the backend object.
             )mydelim")
-        .def_static("initialise", [](size_type device_id, size_type nstreams, bool non_blocking_streams)
-                    { cuda_backend::initialise(device_id, nstreams, non_blocking_streams); }, py::arg("device_id") = 0, py::arg("nstreams") = 1, py::arg("non_blocking_streams") = false, R"mydelim(
+        .def_static("initialise", [](size_type device_id, size_type nstreams, bool non_blocking_streams, std::optional<bool> mixed_residency_decompositions, std::optional<py::dict> decomposition_costs)
+                    {
+                        cuda_backend::initialise(device_id, nstreams, non_blocking_streams);
+                        configure_mixed_residency_decompositions(mixed_residency_decompositions, decomposition_costs);
+                    }, py::arg("device_id") = 0, py::arg("nstreams") = 1, py::arg("non_blocking_streams") = false, py::arg("mixed_residency_decompositions") = py::none(), py::arg("decomposition_costs") = py::none(), R"mydelim(
             Initialise cuda backend passing a user defined environment object.
 
             :param device_id: The device id used for the cuda backend (Default: 0)
@@ -115,6 +151,25 @@ void initialise_cuda_backend(py::module &m)
                 removes the implicit ordering that the backend's remaining null stream cudaMemcpy
                 calls rely on, so it is opt in. (Default: False)
             :type non_blocking_streams: bool, optional
+            :param mixed_residency_decompositions: Whether a dense singular value decomposition
+                small enough for LAPACK to beat cuSOLVER may be served on the host, the input
+                staged into a page locked buffer and U, S and V^H copied back into the caller's
+                device buffers - the route of :func:`pyttn.set_host_svd`, which moves no node
+                tensor and changes no residency.  ``None``, the default, leaves the route exactly
+                as it is (its own default being disabled); ``False`` forces it off; ``True``
+                enables it and, if ``decomposition_costs`` is not given, spends about a second
+                refitting the machine dependent constants of the cost model on this device, a fit
+                that is logged at info level and can be read back with
+                :meth:`decomposition_costs`. (Default: None)
+            :type mixed_residency_decompositions: bool, optional
+            :param decomposition_costs: The constants of that cost model, as the dict
+                :meth:`decomposition_costs` (equivalently :func:`pyttn.get_host_svd_costs`)
+                returns and :func:`pyttn.set_host_svd_costs` takes - any subset of the thirteen
+                keys, the rest left alone.  Given together with
+                ``mixed_residency_decompositions=True`` these replace the calibration; given on
+                their own they are applied without changing whether the route is enabled.  It is
+                an error to give them with ``mixed_residency_decompositions=False``. (Default: None)
+            :type decomposition_costs: dict, optional
             )mydelim")
         .def_static("destroy", &cuda_backend::destroy, R"mydelim(
             Clear the cuda_backend object.   Free any resources allocated.
@@ -149,6 +204,38 @@ void initialise_cuda_backend(py::module &m)
             )mydelim")
         .def_static("reset_stream_id", &cuda_backend::reset_stream_id, R"mydelim(
             Reset the calling thread's selected stream back to stream 0.
+            )mydelim")
+        .def_static("mixed_residency_decompositions", []()
+                    { return linalg::host_svd_costs().enabled; }, R"mydelim(
+            :returns: Whether a small dense singular value decomposition may be served on the host, the state the ``mixed_residency_decompositions`` argument of initialise sets (and :func:`pyttn.get_host_svd` reads).
+            :rtype: bool
+            )mydelim")
+        .def_static("decomposition_costs", []()
+                    { return pyttn_host_svd_costs::to_dict(); }, R"mydelim(
+            The constants of the cost model that places each dense singular value decomposition
+            on the device or on the host, as they stand.  The same dict as
+            :func:`pyttn.get_host_svd_costs`.
+
+            :returns: The cost model constants, plus the enabled flag
+            :rtype: dict
+            )mydelim")
+        .def_static("calibrate_decomposition_costs", []()
+                    {
+                        const auto r = linalg::calibrate_host_svd_costs();
+                        py::dict d = pyttn_host_svd_costs::to_dict();
+                        d["calibration_ok"] = py::bool_(r.ok);
+                        d["calibration_seconds"] = py::float_(r.seconds);
+                        d["calibration_message"] = py::str(r.message);
+                        return d;
+                    }, R"mydelim(
+            Run the calibration of ``initialise(mixed_residency_decompositions=True)`` now,
+            against the device this process is already on, and install the result.  Only the
+            machine dependent fixed costs, coefficients and bus bandwidth are fitted; a route
+            whose probes come out degenerate keeps its shipped constants and is named in the
+            message.
+
+            :returns: The constants now in force, plus ``calibration_ok``, ``calibration_seconds`` and ``calibration_message``
+            :rtype: dict
             )mydelim");
 }
 

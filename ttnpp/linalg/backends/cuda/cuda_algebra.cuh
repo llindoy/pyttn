@@ -681,6 +681,9 @@ public:
             const std::size_t ab = (bc * static_cast<std::size_t>(strideA) + static_cast<std::size_t>(lda) * static_cast<std::size_t>(trans_a ? m : k)) * sizeof(T);
             const std::size_t bb = (bc * static_cast<std::size_t>(strideB) + static_cast<std::size_t>(ldb) * static_cast<std::size_t>(trans_b ? k : n)) * sizeof(T);
             const std::size_t cb = (bc * static_cast<std::size_t>(strideC) + static_cast<std::size_t>(ldc) * static_cast<std::size_t>(n)) * sizeof(T);
+            // With beta zero and contiguous unpadded batches every byte of [C, C+cb) is
+            // written, so the span is a write and nothing has to be paged in first.
+            const bool c_covered = (batchCount > 1 && beta == T(0) && ldc == m && static_cast<long long int>(strideC) == static_cast<long long int>(ldc) * static_cast<long long int>(n));
             if constexpr (heterogeneous::is_host_value<T>::value)
             {
                 if (heterogeneous::choose(C, A, B) == heterogeneous::side::host)
@@ -688,14 +691,15 @@ public:
                     // reads resolved before the write; see host_dispatch.cuh
                     const auto *hA = heterogeneous::host_read(A, ab);
                     const auto *hB = heterogeneous::host_read(B, bb);
-                    auto *hC = heterogeneous::host_read_write(C, cb);
+                    auto *hC = (c_covered ? heterogeneous::host_write(C, cb) : heterogeneous::host_read_write(C, cb));
                     CALL_AND_HANDLE(backend_algebra<blas_backend>::batched_gemm(heterogeneous::hop(opA), heterogeneous::hop(opB), m, n, k, heterogeneous::hval(alpha), hA, lda, static_cast<std::size_t>(strideA), hB, ldb, static_cast<std::size_t>(strideB), heterogeneous::hval(beta), hC, ldc, static_cast<std::size_t>(strideC), static_cast<std::size_t>(batchCount)), "Host batched_gemm call failed.");
                     return;
                 }
             }
             heterogeneous::device_read(A, ab);
             heterogeneous::device_read(B, bb);
-            heterogeneous::device_read_write(C, cb);
+            if (c_covered){heterogeneous::device_write(C, cb);}
+            else{heterogeneous::device_read_write(C, cb);}
 
             if (batchCount > 1 && k > 0 && m > 0 && n > 0)
             {
@@ -1432,16 +1436,20 @@ public:
 
             const std::size_t sb = static_cast<std::size_t>(m1) * static_cast<std::size_t>(lda) * sizeof(T);
             const std::size_t db_ = static_cast<std::size_t>(m1) * static_cast<std::size_t>(ldb) * sizeof(T);
+            // n1 == ldb: the copy covers every byte of [dest, dest+db_), so the destination
+            // is written rather than read-modify-written.
+            const bool dest_covered = (n1 == ldb);
             if (heterogeneous::choose(dest, src) == heterogeneous::side::host)
             {
                 // reads resolved before the write; see host_dispatch.cuh
                 const auto *hsrc = heterogeneous::host_read(src, sb);
-                auto *hdest = heterogeneous::host_read_write(dest, db_);
+                auto *hdest = (dest_covered ? heterogeneous::host_write(dest, db_) : heterogeneous::host_read_write(dest, db_));
                 CALL_AND_HANDLE(backend_algebra<blas_backend>::copy_matrix_subblock(m1, n1, hsrc, lda, hdest, ldb), "Host copy_matrix_subblock call failed.");
                 return;
             }
             heterogeneous::device_read(src, sb);
-            heterogeneous::device_read_write(dest, db_);
+            if (dest_covered){heterogeneous::device_write(dest, db_);}
+            else{heterogeneous::device_read_write(dest, db_);}
             CALL_AND_HANDLE(cuda_safe_call((cudaMemcpy2DAsync(dest, ldb * sizeof(T), src, lda * sizeof(T), n1 * sizeof(T), m1, cudaMemcpyDeviceToDevice, hCuda()))), "Failed to copy memory buffer from one buffer to another.  cudaMemcpy2DAsync call failed.");
         }
 
@@ -2049,8 +2057,10 @@ public:
             const int_type kv = (econ != 0 ? kmn : n);
             const std::size_t ab = static_cast<std::size_t>(lda) * static_cast<std::size_t>(n) * sizeof(T);
             const std::size_t sb = static_cast<std::size_t>(kmn) * sizeof(typename get_real_type<T>::type);
-            const std::size_t ub = static_cast<std::size_t>(ldu) * static_cast<std::size_t>(m) * sizeof(T);
-            const std::size_t vb = static_cast<std::size_t>(ldvt) * static_cast<std::size_t>(n) * sizeof(T);
+            // gesvdj's left factor is m x m only in the full job, m x min(m, n) in an economy
+            // one, so the extent declared to the residency machinery has to follow econ
+            const std::size_t ub = static_cast<std::size_t>(ldu) * static_cast<std::size_t>(econ != 0 ? kmn : m) * sizeof(T);
+            const std::size_t vb = static_cast<std::size_t>(ldvt) * static_cast<std::size_t>(econ != 0 ? kmn : n) * sizeof(T);
             if constexpr (heterogeneous::is_host_value<T>::value)
             {
                 const bool want_vectors = (jobz == eig_mode::vectors);

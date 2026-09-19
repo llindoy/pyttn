@@ -48,6 +48,9 @@ namespace linalg
 
         random_engine derive(unsigned long long index) const;
 
+        // out[i] = derive(first + i) for i < count, without the per-call cost of deriving each separately
+        void derive_range(unsigned long long first, std::size_t count, random_engine *out) const;
+
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, backend>::value, void>::type>
         void fill_normal(ArrType &array);
 
@@ -126,6 +129,31 @@ namespace linalg
             random_engine child;
             child.m_rng.seed(sq);
             return child;
+        }
+
+        // out[i] = derive(first + i) for i < count, bit for bit, generating the one stretch of this
+        // engine's sequence that the whole run needs instead of re-discarding per index.
+        void derive_range(unsigned long long first, std::size_t count, random_engine *out) const
+        {
+            if (count == 0){return;}
+            std::size_t need = 0;
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const std::size_t pos = static_cast<std::size_t>((first + i) % 1024u) + 1u;
+                if (pos + 2 > need){need = pos + 2;}
+            }
+            std::vector<std::uint32_t> seq(need);
+            std::mt19937 probe = m_rng;
+            for (std::size_t k = 0; k < need; ++k){seq[k] = static_cast<std::uint32_t>(probe());}
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const unsigned long long index = first + i;
+                const std::size_t pos = static_cast<std::size_t>(index % 1024u) + 1u;
+                std::seed_seq sq{seq[pos], seq[pos + 1],
+                                 static_cast<std::uint32_t>(index & 0xFFFFFFFFull),
+                                 static_cast<std::uint32_t>(index >> 32)};
+                out[i].m_rng.seed(sq);
+            }
         }
 
         template <typename T>

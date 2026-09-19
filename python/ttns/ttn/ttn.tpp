@@ -45,7 +45,8 @@ inline void initialise_decomposition_mode_enum(py::module &m)
 {
     py::enum_<ttns::orthogonality::decomposition_mode>(m, "decomposition_mode")
         .value("gesvd", ttns::orthogonality::decomposition_mode::gesvd, "One whole-matrix singular value decomposition per site decomposition (the pre G-svd behaviour).")
-        .value("qr_first", ttns::orthogonality::decomposition_mode::qr_first, "Householder QR first, SVD of the small R only, and a QR alone on a bond at capacity whose singular values nothing can read (the default; a no-op on the blas backend).");
+        .value("qr_first", ttns::orthogonality::decomposition_mode::qr_first, "Householder QR first, SVD of the small R only, and a QR alone on a bond at capacity whose singular values nothing can read (the default; a no-op on the blas backend).")
+        .value("randomised", ttns::orthogonality::decomposition_mode::randomised, "A truncating decomposition tries a randomised SVD first, accepting it only when an explicit residual shows the truncation criterion is met, and otherwise falls back to qr_first.  Decompositions that do not truncate are exact.  blas backend only; elsewhere it behaves as qr_first.");
 }
 
 template <typename T, typename backend, typename node_data_type>
@@ -162,7 +163,6 @@ void init_ttn(py::module &m, const std::string &label)
                   linalg::matrix<T, backend> tmp;
                   CALL_AND_HANDLE(conv::copy_to_tensor(mat, tmp), "Failed to set matrix.");
                   i.set_matrix(tmp); })
-         // allow for setting of the elements
          .def("set_tensor", [](_ttn_node_data &i, py::array_t<T, py::array::c_style | py::array::forcecast> arr)
               {
                   ASSERT(arr.ndim() >= 2, "Failed to set tensor.  It needs at least one mode axis and the rank axis.");
@@ -185,6 +185,7 @@ void init_ttn(py::module &m, const std::string &label)
             :param tensor: The node's new tensor, with one axis per mode and a final rank axis.
             :type tensor: numpy.ndarray
             )mydelim")
+         // allow for setting of the elements
          .def(
              "as_matrix", [](py::object self)
              { _ttn_node_data &i = self.cast<_ttn_node_data &>();
@@ -321,7 +322,6 @@ void init_ttn(py::module &m, const std::string &label)
             How the orthogonality sweeps factorise a node tensor (unit G-svd).  ``decomposition_mode.qr_first`` (the default) has the cuda backend Householder-QR a tall site matrix and SVD only the small R, and skips the singular values altogether (a QR alone) on a bond that is already at capacity when no truncation, bond cap, or subspace expansion can read them; ``decomposition_mode.gesvd`` restores the single whole-matrix cuSOLVER gesvd.  The blas backend's LAPACK gesvd already QR-preprocesses, so the setting changes nothing there.
 
             )mydelim")
-            )mydelim")
          .def_property("truncation_mode", [](const _ttn &o)
               { return o.orthogonality_engine().truncation_mode(); }, [](_ttn &o, orthogonality::truncation_mode m)
               { o.orthogonality_engine().truncation_mode() = m; }, R"mydelim(
@@ -330,6 +330,7 @@ void init_ttn(py::module &m, const std::string &label)
             keeps every value above tol times their norm, ``discarded_norm_truncation`` drops the
             smallest while the discarded norm stays within tol times the largest.
 
+            )mydelim")
          .def("total_capacity", [](const _ttn &o)
               { return o.total_capacity(); }, R"mydelim(
             :returns: The total number of tensor elements PHYSICALLY allocated across the tree's nodes.  Equal to total_max_capacity() when allocate_full is True; for a lazily allocated tree it starts at the sum of the nodes' occupied sizes and grows towards it.
@@ -553,7 +554,6 @@ void init_ttn(py::module &m, const std::string &label)
               { return i.at(ind)(); }, py::return_value_policy::reference, py::keep_alive<0, 1>(), "For details see :meth:`pyttn.ttn_dtype.resize`")
          .def("node", [](_ttn &i, size_t ind) -> _ttn_node &
               { return i[ind]; }, py::return_value_policy::reference, py::keep_alive<0, 1>())
-         .def("site_tensor", [](py::object self, size_t i)
          .def("node_id", [](_ttn &i, const std::vector<size_t> &path)
               { CALL_AND_HANDLE(return i.at(path).id(), "Failed to return the id of the node at the given path."); },
               py::arg("path"),
@@ -584,6 +584,7 @@ void init_ttn(py::module &m, const std::string &label)
                 (Default: -1)
             :type centre: int, optional
             )mydelim")
+         .def("site_tensor", [](py::object self, size_t i)
               { _ttn &o = self.cast<_ttn &>();
                 using ret_type = py::object;
                 CALL_AND_HANDLE(return (node_data_to_python<T, backend, _ttn_node_data>(self, o.site_tensor(i))), "Failed to return site tensor.");
