@@ -252,7 +252,7 @@ namespace ttns
         {
             const auto &a = m_ttn_ref[node_index].dataview(0);
             auto &rv = r[node_index].dataview(0);
-            rv.reallocate(a.hrank(), a.dims());
+            // resize, never reallocate: a result tree that arrived with spare bond capacity keeps it
             rv.resize(a.hrank(), a.dims());
             rv.as_matrix() = a.as_matrix();
         }
@@ -260,7 +260,7 @@ namespace ttns
         {
             const auto &a = m_ttn_ref[node_index].dataview(0);
             auto &rv = r[node_index].dataview(0);
-            rv.reallocate(a.hrank(), a.dims());
+            // resize, never reallocate: a result tree that arrived with spare bond capacity keeps it
             rv.resize(a.hrank(), a.dims());
             rv.as_matrix() = a.as_matrix();
         }
@@ -850,6 +850,7 @@ namespace ttns
 
         // the criterion the zipup and cbc truncations apply to their singular values
         orthogonality::truncation_mode m_trunc_mode = orthogonality::truncation_mode::singular_values_truncation;
+        size_type m_min_bond = 2;
         bool m_rel_truncate = false;
         // follow a zipup with a canonical truncation sweep of the result
         bool m_truncation_sweep = false;
@@ -1029,6 +1030,9 @@ namespace ttns
         real_type &tol() { return m_tol; }
         const orthogonality::truncation_mode &truncation_mode() const { return m_trunc_mode; }
         orthogonality::truncation_mode &truncation_mode() { return m_trunc_mode; }
+        //! The narrowest bond this evaluation's truncations may leave
+        const size_type &minimum_truncated_bond() const { return m_min_bond; }
+        size_type &minimum_truncated_bond() { return m_min_bond; }
         const bool &relative_truncation() const { return m_rel_truncate; }
         bool &relative_truncation() { return m_rel_truncate; }
         const bool &truncation_sweep() const { return m_truncation_sweep; }
@@ -1236,7 +1240,6 @@ namespace ttns
             auto &rv = r[ni].dataview(0);
 
             side_scope _side(node_pref(r, ni, element_count(res_hrank, resdimen)));
-            rv.reallocate(res_hrank, resdimen);
             rv.resize(res_hrank, resdimen);
             worker(0).temp1.resize(res_hrank, rv.dimen());
             worker(0).mark_buffers_scratch();
@@ -1276,7 +1279,6 @@ namespace ttns
             size_type res_hrank = get_branch_dimens(ni, is_root, resdimen, resshape);
 
             side_scope _side(node_pref(r, ni, element_count(res_hrank, resdimen)));
-            rv.reallocate(res_hrank, resdimen);
             rv.resize(res_hrank, resdimen);
 
             evaluate_expression_exact_branch(rv.as_matrix(), resshape, ni, is_root);
@@ -1926,7 +1928,6 @@ namespace ttns
 
             if (is_root)
             {
-                rv.reallocate(W.hrank(), resdimen);
                 rv.resize(W.hrank(), resdimen);
                 CALL_AND_HANDLE(rv.as_matrix() = W.as_matrix(), "Failed to store the root tensor in CBC pass C.");
                 r.stamp_node(ni);
@@ -1947,7 +1948,6 @@ namespace ttns
             CALL_AND_HANDLE(chi = ws.decomp(ws.c_Smat, ws.c_Q, ws.c_V, ws.S, real_type(0), size_type(0), false, orthogonality::truncation_mode::singular_values_truncation, false, true, orthogonality::decomposition_mode::qr_first, true), "Failed to isometrise the node tensor in CBC pass C.");
             ws.mark_buffers_scratch();
 
-            rv.reallocate(chi, resdimen);
             rv.resize(chi, resdimen);
             CALL_AND_HANDLE(rv.as_matrix() = ws.c_Q, "Failed to store the isometric node tensor in CBC pass C.");
 
@@ -2047,9 +2047,12 @@ namespace ttns
                 if (!m_truncation_sweep || !(m_tol > 0 || m_nbond > 0)){return;}
                 auto &engine = r.orthogonality_engine();
                 const auto previous = engine.truncation_mode();
+                const size_type previous_min_bond = engine.minimum_truncated_bond();
                 engine.truncation_mode() = m_trunc_mode;
+                engine.set_minimum_truncated_bond(m_min_bond);
                 CALL_AND_HANDLE(r.truncate(m_tol, m_nbond), "Failed to apply the truncation sweep after the zipup.");
                 engine.truncation_mode() = previous;
+                engine.set_minimum_truncated_bond(previous_min_bond);
             }
         }
 
@@ -2120,6 +2123,7 @@ namespace ttns
                 CALL_AND_HANDLE(ws.t1.resize(1, max_leaf_term_dimen), "Failed to resize working array.");
                 CALL_AND_HANDLE(ws.t2.resize(1, max_leaf_term_dimen), "Failed to resize working array.");
                 CALL_AND_HANDLE(ws.t3.resize(1, max_leaf_term_dimen), "Failed to resize working array.");
+                ws.decomp.minimum_truncated_bond() = m_min_bond;
                 ws.mark_buffers_scratch();
             }
         }

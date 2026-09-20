@@ -11,7 +11,7 @@
 # limitations under the License
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Union
+from typing import Callable, Dict, List, Optional, Union
 
 from ..ttns.sop.labelled_SOP import lCSOP
 from ..ttns.sop.labelled_sSOP import lSOP
@@ -50,6 +50,16 @@ class BuildResult:
     :type promote_sysinfo: SystemInfo, optional
     :param hilbert_sysinfo: The pre-Liouville system+bath SystemInfo, for Liouville-family multiset builds only
     :type hilbert_sysinfo: SystemInfo, optional
+    :param system_state_labels: The system mode labels an initial state may name, in leaf order
+    :type system_state_labels: list[str], optional
+    :param system_state_dims: Each nameable system mode's local Hilbert space dimension
+    :type system_state_dims: dict[str, int], optional
+    :param initial_state: The initial state this build was given, used by Simulation.from_build unless it is passed one of its own
+    :type initial_state: InitialState or MixedState, optional
+    :param method_leaf_state: The method-determined initial vector of every leaf that is not a system mode, keyed by leaf label
+    :type method_leaf_state: dict[str, np.ndarray], optional
+    :param local_state: Hook (label, entry) -> [(coefficient, {leaf label: vector})] vectorising one system mode's local state in this method's own convention
+    :type local_state: Callable, optional
     """
 
     generator: object
@@ -67,6 +77,11 @@ class BuildResult:
     set_mode_info: Optional[tuple] = None
     promote_sysinfo: Optional[SystemInfo] = None
     hilbert_sysinfo: Optional[SystemInfo] = None
+    system_state_labels: Optional[List[str]] = None
+    system_state_dims: Optional[Dict[str, int]] = None
+    initial_state: object = None
+    method_leaf_state: Dict[str, object] = field(default_factory=dict)
+    local_state: Optional[Callable] = None
 
     def jordan_wigner(self, op: Union[lSOP, lCSOP]) -> Union[lSOP, lCSOP]:
         """Jordan-Wigner transform a labelled operator (lSOP/lCSOP) using this build's ordering."""

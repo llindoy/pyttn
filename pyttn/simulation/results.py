@@ -22,14 +22,17 @@ class ResultsBuffer:
 
     :param labels: Observable labels.
     :type labels: list[str]
-    :param nrecords: Maximum number of records.
+    :param nrecords: Number of records to preallocate.
     :type nrecords: int
     :param dtype: Observable data type.
     :type dtype: type, optional
+    :param grow: Whether a record past the preallocated size grows the buffer rather than raising. (Default: False)
+    :type grow: bool, optional
     """
 
-    def __init__(self, labels: List[str], nrecords: int, dtype=np.complex128):
+    def __init__(self, labels: List[str], nrecords: int, dtype=np.complex128, grow: bool = False):
         self.nrecords = nrecords
+        self.grow = grow
         self.dtype = dtype
         self.count = 0
         self.t = np.zeros(nrecords)
@@ -52,7 +55,9 @@ class ResultsBuffer:
         :type runtime: float, optional              
         """
         if index >= self.nrecords:
-            raise IndexError(f"Record index {index} out of range for buffer of size {self.nrecords}.")
+            if not self.grow:
+                raise IndexError(f"Record index {index} out of range for buffer of size {self.nrecords}.")
+            self._grow_to(index + 1)
 
         self.t[index] = t
         if maxchi is not None:
@@ -64,6 +69,16 @@ class ResultsBuffer:
                 raise KeyError(f"Unknown observable label '{label}'; expected one of {list(self.data.keys())}.")
             self.data[label][index] = value
         self.count = max(self.count, index + 1)
+
+    def _grow_to(self, nrecords: int) -> None:
+        """Grow every column geometrically so that it holds at least ``nrecords`` records."""
+        capacity = max(nrecords, 2 * self.nrecords, 1)
+        pad = capacity - self.nrecords
+        self.t = np.concatenate((self.t, np.zeros(pad)))
+        self.maxchi = np.concatenate((self.maxchi, np.zeros(pad)))
+        self.runtime = np.concatenate((self.runtime, np.zeros(pad)))
+        self.data = {label: np.concatenate((arr, np.zeros(pad, dtype=self.dtype))) for label, arr in self.data.items()}
+        self.nrecords = capacity
 
     def as_dict(self) -> Dict[str, np.ndarray]:
         """Return all recorded data as a dictionary of numpy arrays.

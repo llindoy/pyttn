@@ -131,6 +131,11 @@ namespace ttns
         const orthogonality_type &orthogonality_engine() const { return m_orthog; }
         orthogonality_type &orthogonality_engine() { return m_orthog; }
 
+        //! The narrowest bond a truncation of this state may leave, where the matricisation it
+        //! decomposes has the rows to pad the extra columns orthonormally.
+        size_type minimum_truncated_bond() const { return m_orthog.minimum_truncated_bond(); }
+        void set_minimum_truncated_bond(size_type n) { m_orthog.set_minimum_truncated_bond(n); }
+
     public:
         using base_type::size;
 
@@ -1306,8 +1311,10 @@ namespace ttns
                     // never decompose a frozen node 
                     if (!a.is_root() && !a.is_frozen() && !a.parent().is_frozen()){CALL_AND_HANDLE(a.shift_orthogonality_up(m_orthog), "Failed to shift orthogonality up.");}
                 }
-                // the true centre after this leaf-to-root pass is wherever the highest unfrozen node is, so we set the orthogonality centre to that node
-                this->force_set_orthogonality_centre(this->highest_unfrozen_node_id());
+                // the pass leaves the gauge centre at the root, so it is recorded there and then shifted down to the frozen boundary, which is a no-op whenever the root is itself unfrozen
+                this->force_set_orthogonality_centre(0);
+                size_type target = this->highest_unfrozen_node_id();
+                if (target != 0){CALL_AND_HANDLE(this->_set_orthogonality_centre(target), "Failed to shift the orthogonality centre to the frozen boundary.");}
                 mark_modified();
             }
             catch (const common::invalid_value &ex)

@@ -31,7 +31,8 @@ namespace ttns
     {
         using real_type = typename linalg::get_real_type<T>::type;
 
-        eval_mode mode = eval_mode::exact;
+        // zipup by default: it honours tol/nbond, which eval_mode::exact ignores entirely
+        eval_mode mode = eval_mode::zipup;
         std::size_t nbond = 0;
         real_type tol = real_type(0);
         std::size_t nsweeps = 1;
@@ -115,9 +116,14 @@ namespace ttns
             expr.als_guess() = o.als_guess;
             expr.full_contraction() = o.full_contraction;
             expr.nthreads() = o.nthreads;
+            // the state's own truncation settings carry into the evaluation, as its residency policy does
+            expr.truncation_mode() = A.orthogonality_engine().truncation_mode();
+            expr.minimum_truncated_bond() = A.minimum_truncated_bond();
 
             ttn<T, backend> B;
             CALL_AND_HANDLE(expr.evaluate(B), "Failed to evaluate the operator application.");
+            B.set_minimum_truncated_bond(A.minimum_truncated_bond());
+            B.orthogonality_engine().truncation_mode() = A.orthogonality_engine().truncation_mode();
 
             if (o.mode == eval_mode::zipup || o.mode == eval_mode::cbc)
             {

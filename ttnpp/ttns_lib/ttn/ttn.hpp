@@ -707,6 +707,13 @@ namespace ttns
                 if(zipup)
                 {
                     CALL_AND_HANDLE(this->set_orthogonality_centre(i1), "Failed to reorthogonalise tensor");
+                    if(tol > real_type(0) || nchi > 0)
+                    {
+                        //the bond the final node enlarged is the one bond the sweep has not truncated,
+                        //and only with i1 itself the centre does it carry its true singular values
+                        CALL_AND_HANDLE(this->shift_orthogonality_centre(0, tol, nchi), "Failed to truncate the bond enlarged at the final node");
+                        CALL_AND_HANDLE(this->set_orthogonality_centre(i1), "Failed to reorthogonalise tensor");
+                    }
                 }
 
                 if(!zipup)

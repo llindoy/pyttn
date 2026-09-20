@@ -13,6 +13,7 @@
 from . import opsExt as ops
 from .labelled_Op import lOp
 from .opLayerExt import op_layer, OpLayer, op_application, OpApplication
+from .trotter import TrotterSequence
 from .mssopOperatorExt import (
     ms_sop_operator,
     multiset_sop_operator,
@@ -45,6 +46,7 @@ __all__: list[str] = [
     "OpLayer",
     "op_application",
     "OpApplication",
+    "TrotterSequence",
     "ops",
     "SiteOperator",
     "site_operator",

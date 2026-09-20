@@ -146,7 +146,17 @@ namespace ttns
         // Make sure the storage buffer can hold sufficiently many (need) elements
         void ensure_capacity(size_type need)
         {
-            if (m_policy.allocate_full || need <= m_tensor.capacity()) {return;}
+            // an allocate_full node is read through capacity views spanning max_dimen*max_hrank elements, so its buffer must hold that many however its shape has changed
+            if (m_policy.allocate_full)
+            {
+                const size_type full = logical_capacity();
+                const size_type target = (full > need ? full : need);
+                if (target <= m_tensor.capacity()) {return;}
+                CALL_AND_HANDLE(m_tensor.reserve(target), "Failed to grow the storage of a ttn_node_data object.");
+                refresh_views();
+                return;
+            }
+            if (need <= m_tensor.capacity()) {return;}
 
             const size_type target = static_cast<size_type>(capacity_policy::grow_target(
                 static_cast<std::size_t>(m_tensor.capacity()),
@@ -1713,6 +1723,7 @@ namespace ttns
                     logging::error(ex.what());
                     RAISE_EXCEPTION("Failed to resize the decomposition engine object.");
                 }
+                m_ortho_engine.minimum_truncated_bond() = m_min_bond;
                 m_initialised = true;
             }
 
@@ -1765,6 +1776,14 @@ namespace ttns
             // unit G-svd: how the sweep's site decompositions are factorised
             orthogonality::decomposition_mode &decomposition_mode() { return m_decomposition_mode; }
             const orthogonality::decomposition_mode &decomposition_mode() const { return m_decomposition_mode; }
+
+            // The narrowest bond a truncation may leave, kept here because init() rebuilds the engines
+            size_type minimum_truncated_bond() const { return m_min_bond; }
+            void set_minimum_truncated_bond(size_type n)
+            {
+                m_min_bond = (n < 1 ? 1 : n);
+                m_ortho_engine.minimum_truncated_bond() = m_min_bond;
+            }
 
             size_type most_recent_node() const { return m_most_recent_node; }
             size_type &most_recent_node() { return m_most_recent_node; }
@@ -1825,6 +1844,7 @@ namespace ttns
 
             orthogonality::truncation_mode m_truncation_mode = orthogonality::truncation_mode::singular_values_truncation;
             orthogonality::decomposition_mode m_decomposition_mode = orthogonality::decomposition_mode::qr_first;
+            size_type m_min_bond = 2;
         };
 
     protected:

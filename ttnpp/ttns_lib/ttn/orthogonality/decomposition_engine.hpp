@@ -230,7 +230,7 @@ namespace ttns
             }
 
             template <typename Stype>
-            size_type get_truncated_bond_dimension(Stype &S, size_type ashape, real_type tol = real_type(-1), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation)
+            size_type get_truncated_bond_dimension(Stype &S, size_type ashape, size_type nrows, real_type tol = real_type(-1), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation)
             {
 #ifdef TRACE_LOG
                 logging::trace("determining truncated bond dimension of tensor.");
@@ -291,15 +291,17 @@ namespace ttns
                             }
                         }
                     }
-                    //now truncate the bond dimension down, noting that we never let it be less than 2
+                    //now truncate the bond dimension down, never below the minimum bond dimension, which
+                    //cannot be imposed beyond the number of rows the padded columns have to be
+                    //orthonormal in
                     bond_dimension = std::min(nb, bond_dimension);
-                    bond_dimension = std::max(size_type(2), bond_dimension);
+                    bond_dimension = std::max(std::min(m_min_bond, nrows), bond_dimension);
                 }
                 return bond_dimension;
             }
 
             template <typename Utype>
-            void resizeU(Utype &U, size_t m, size_t n)
+            void resizeU(Utype &U, size_t m, size_t n, bool isometric = false)
             {
                 ASSERT(U.shape(0) == m, "Something went horribly wrong if U.shape(0) != m");
                 // if U.shape(1) == n then U is the linalg::backend_algebra<backend>:: size and we can simply return
@@ -311,6 +313,7 @@ namespace ttns
                 {
                     m_temp2.fill_zeros();
                     linalg::backend_algebra<backend>::copy_matrix_subblock(U.shape(0), U.shape(1), U.buffer(), U.shape(1), m_temp2.buffer(), n);
+                    if (isometric){CALL_AND_HANDLE(complete_isometry(m_temp2, m, n, U.shape(1)), "Failed to complete the padded columns of the U matrix to an orthonormal set.");}
                 }
                 else{linalg::backend_algebra<backend>::copy_matrix_subblock(U.shape(0), n, U.buffer(), U.shape(1), m_temp2.buffer(), n);}
 
@@ -407,14 +410,21 @@ namespace ttns
                     }
                     ASSERT(s_valid || !s_read_here, "The decomposition engine declined to compute singular values that are needed here.");
 
-                    size_type bond_dimension = get_truncated_bond_dimension(S, maxchi, tol, nchi, rel_truncate, trunc_mode);
-                    if (A.shape(1) > 1 && A.shape(0) > 1)
+                    const bool truncating = (tol > real_type(0)) || (nchi > 0);
+                    size_type bond_dimension = get_truncated_bond_dimension(S, maxchi, A.shape(0), tol, nchi, rel_truncate, trunc_mode);
+                    // only a truncation may move a bond: without one it has to come back at its full
+                    // width, which is what the caller's buffers are shaped for
+                    if (truncating && bond_dimension < m_min_bond)
                     {
-                        if (bond_dimension < 2){bond_dimension = 2;}
+                        bond_dimension = std::min(m_min_bond, static_cast<size_type>(A.shape(0)));
                     }
+                    // a truncating decomposition returns an isometry, so the columns the floor adds
+                    // beyond the decomposition's own are completed to an orthonormal set, which needs the
+                    // matricisation to have the rows for them
+                    if (truncating && bond_dimension > static_cast<size_type>(A.shape(0))){bond_dimension = A.shape(0);}
 
                     // now we need to ensure that the U matrix and R = S*V matrix are all the correct sizes
-                    CALL_AND_HANDLE(resizeU(U, A.shape(0), bond_dimension), "Failed to resize U matrix to make it compatible with expected bond dimension.");
+                    CALL_AND_HANDLE(resizeU(U, A.shape(0), bond_dimension, truncating), "Failed to resize U matrix to make it compatible with expected bond dimension.");
                     CALL_AND_HANDLE(resizeS(S, bond_dimension), "Failed to resize S matrix to make it compatible with expected bond dimension.");
                     CALL_AND_HANDLE(resizeV(m_temp, bond_dimension, A.shape(1)), "Failed to resize V matrix to make it compatible with expected bond dimension.");
 
@@ -475,6 +485,50 @@ namespace ttns
             }
 
         protected:
+            // Fill columns k..n-1 of the m x n matrix M with unit vectors orthogonal to one another and
+            // to its first k columns, which needs n <= m.  Each candidate is a column of the identity
+            // with its projection onto the columns already there removed.
+            template <typename Mtype>
+            void complete_isometry(Mtype &M, size_type m, size_type n, size_type k)
+            {
+                if (n <= k){return;}
+                ASSERT(n <= m, "Failed to complete the columns of a matrix to an orthonormal set.  It has fewer rows than columns.");
+                using ops = linalg::backend_algebra<backend>;
+                using device_value_type = typename linalg::device_type<T, backend>::type;
+                using memtransfer = linalg::memory::transfer<linalg::blas_backend, backend>;
+                std::vector<T> candidate(m, T(0.0));
+                for (size_type c = k; c < n; ++c)
+                {
+                    bool placed = false;
+                    for (size_type j = 0; j < m && !placed; ++j)
+                    {
+                        CALL_AND_HANDLE(m_pad_v.resize(m, 1), "Failed to resize the padding vector.");
+                        std::fill(candidate.begin(), candidate.end(), T(0.0));
+                        candidate[j] = T(1.0);
+                        CALL_AND_HANDLE(memtransfer::copy(candidate.data(), m, m_pad_v.buffer()), "Failed to stage a candidate padding column.");
+
+                        if (c > 0)
+                        {
+                            CALL_AND_HANDLE(m_pad_Q.resize(m, c), "Failed to resize the padding projector.");
+                            ops::copy_matrix_subblock(m, c, M.buffer(), n, m_pad_Q.buffer(), c);
+                            CALL_AND_HANDLE(m_pad_w = linalg::adjoint(m_pad_Q) * m_pad_v, "Failed to project a candidate padding column.");
+                            CALL_AND_HANDLE(m_pad_p = m_pad_Q * m_pad_w, "Failed to project a candidate padding column.");
+                            ops::axpy(static_cast<typename ops::int_type>(m), device_value_type(T(-1.0)), m_pad_p.buffer(), 1, m_pad_v.buffer(), 1);
+                        }
+
+                        auto flat = m_pad_v.reinterpret_shape(m);
+                        const real_type nrm2 = std::abs(std::real(linalg::dot_product(linalg::conj(flat), flat)));
+                        if (nrm2 > real_type(0.25))
+                        {
+                            ops::scal(static_cast<typename ops::int_type>(m), device_value_type(T(real_type(1.0) / std::sqrt(nrm2))), m_pad_v.buffer(), 1);
+                            ops::copy_matrix_subblock(m, 1, m_pad_v.buffer(), 1, M.buffer() + c, n);
+                            placed = true;
+                        }
+                    }
+                    ASSERT(placed, "Failed to complete the columns of a matrix to an orthonormal set.");
+                }
+            }
+
             template <typename Atype, typename Utype, typename Stype>
             void pad_buffer(const Atype &A, Utype &U, Stype &S, size_type bond_dimension)
             {
@@ -600,6 +654,9 @@ namespace ttns
             const size_type &randomised_oversampling() const { return m_rsvd_p; }
             size_type &randomised_power_iterations() { return m_rsvd_q; }
             const size_type &randomised_power_iterations() const { return m_rsvd_q; }
+            // The narrowest bond a truncation may leave, where the matricisation has the rows for it
+            size_type &minimum_truncated_bond() { return m_min_bond; }
+            const size_type &minimum_truncated_bond() const { return m_min_bond; }
             const randomised_statistics &randomised_stats() const { return m_rsvd_stats; }
             void reset_randomised_stats() { m_rsvd_stats = randomised_statistics(); }
 
@@ -615,7 +672,7 @@ namespace ttns
                 size_type k = (m_rsvd_fraction > real_type(0)) ? static_cast<size_type>(std::ceil(real_type(1.1) * m_rsvd_fraction * real_type(minmn))) + 2 : minmn / 4;
                 if (tol <= real_type(0)){k = nchi;}
                 else if (nchi > 0 && k > nchi){k = nchi;}
-                if (k < 2){k = (minmn < 2 ? minmn : 2);}
+                if (k < m_min_bond){k = (minmn < m_min_bond ? minmn : m_min_bond);}
 
                 // decide before touching A: a guess already past the limit goes straight to the exact SVD
                 if (real_type(k + m_rsvd_p) > m_rsvd_max_fraction * real_type(minmn))
@@ -694,7 +751,7 @@ namespace ttns
                     if (certified)
                     {
                         if (nchi > 0 && chi > nchi){chi = nchi;}
-                        if (m > 1 && n > 1 && chi < 2){chi = (k < 2 ? k : 2);}
+                        if (chi < m_min_bond){chi = std::min(m_min_bond, std::min(k, m));}
                         if (chi < 1){chi = 1;}
 
                         // leading chi columns of U, leading chi rows of S Vh, leading chi singular values
@@ -794,6 +851,12 @@ namespace ttns
             dmat_type m_s;
             matrix_type m_temp;
             matrix_type m_temp2;
+            // scratch for completing padded columns to an orthonormal set
+            matrix_type m_pad_Q;
+            matrix_type m_pad_v;
+            matrix_type m_pad_w;
+            matrix_type m_pad_p;
+            size_type m_min_bond = 2;
             svd_engine m_svd;
         };
     } // namespace orthogonality

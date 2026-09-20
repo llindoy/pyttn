@@ -264,3 +264,40 @@ def test_ms_ttn_state_preserved_and_bounded():
     tp.krylov_initialise(B, Hop, DT, order=2, max_chi=3)
     assert B.maximum_bond_dimension() <= 3
     assert abs(abs(mel(B, psi0)) - 1.0) < 1e-10
+
+
+def test_saturated_six_spin_tree_stays_normalised_and_propagates():
+    """A tree whose top-down frozen region holds the root must come back normalised and still propagate."""
+    NS = 6
+    sysinf = system_modes(NS)
+    for i in range(NS):
+        sysinf[i] = tls_mode()
+    H = SOP(NS)
+    for i in range(NS):
+        H += -1.0 * sOP("sx", i)
+    for i in range(NS - 1):
+        H += -1.0 * sOP("sz", i) * sOP("sz", i + 1)
+    Sz = SOP(NS)
+    Sz += 1.0 * sOP("sz", 0)
+
+    trajectories = {}
+    for label in ("krylov", "plain"):
+        A = ttn(ntreeBuilder.mps_tree([2] * NS, 4), dtype=np.complex128)
+        A.set_state([0] * NS)
+        h = sop_operator(H, A, sysinf)
+        if label == "krylov":
+            tp.krylov_initialise(A, h, DT, order=2, max_chi=A.maximum_bond_dimension())
+            assert abs(A.norm() - 1.0) < 1e-10
+        sz = sop_operator(Sz, A, sysinf)
+        sweep = tdvp(A, h, krylov_dim=8)
+        sweep.dt = DT
+        sweep.coefficient = -1.0j
+        mel = matrix_element(A)
+        traj = [np.real(mel(sz, A))]
+        for _ in range(20):
+            sweep.step(A, h)
+            traj.append(np.real(mel(sz, A)))
+        trajectories[label] = np.array(traj)
+
+    assert np.ptp(trajectories["plain"]) > 1e-3
+    assert np.max(np.abs(trajectories["krylov"] - trajectories["plain"])) < 1e-8

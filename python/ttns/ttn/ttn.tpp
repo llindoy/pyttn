@@ -322,6 +322,16 @@ void init_ttn(py::module &m, const std::string &label)
             How the orthogonality sweeps factorise a node tensor (unit G-svd).  ``decomposition_mode.qr_first`` (the default) has the cuda backend Householder-QR a tall site matrix and SVD only the small R, and skips the singular values altogether (a QR alone) on a bond that is already at capacity when no truncation, bond cap, or subspace expansion can read them; ``decomposition_mode.gesvd`` restores the single whole-matrix cuSOLVER gesvd.  The blas backend's LAPACK gesvd already QR-preprocesses, so the setting changes nothing there.
 
             )mydelim")
+         .def_property("minimum_truncated_bond", [](const _ttn &o)
+              { return o.minimum_truncated_bond(); }, [](_ttn &o, size_t n)
+              { o.set_minimum_truncated_bond(n); }, R"mydelim(
+            The narrowest bond a truncation of this state may leave, where the matricisation it
+            decomposes has the rows to complete the padded columns to an orthonormal set.  The
+            default of 2 keeps room for a subspace expansion to grow a bond back; an algorithm that
+            wants a bond of one where the state needs only one, such as a tempo memory chain, sets
+            it to 1.
+
+            )mydelim")
          .def_property("truncation_mode", [](const _ttn &o)
               { return o.orthogonality_engine().truncation_mode(); }, [](_ttn &o, orthogonality::truncation_mode m)
               { o.orthogonality_engine().truncation_mode() = m; }, R"mydelim(
@@ -674,7 +684,7 @@ void init_ttn(py::module &m, const std::string &label)
                     a.nthreads = nthreads; a.force_ttno = force_ttno; a.restrict_active = restrict_active;
                     a.op_opts.tol_op = tol_op; a.op_opts.nbond_op = nbond_op; a.op_opts.dense = dense;
                     CALL_AND_RETHROW(return ttns::apply_operator(o, op, a)); },
-              py::arg("op"), py::arg("mode") = ttns::eval_mode::exact, py::arg("nbond") = 0,
+              py::arg("op"), py::arg("mode") = ttns::eval_mode::zipup, py::arg("nbond") = 0,
               py::arg("tol") = 0.0, py::arg("nsweeps") = 1, py::arg("als_guess") = ttns::eval_mode::none,
               py::arg("full_contraction") = false, py::arg("nthreads") = 1, py::arg("force_ttno") = false,
               py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("dense") = true, py::arg("restrict_active") = true,
@@ -700,7 +710,7 @@ void init_ttn(py::module &m, const std::string &label)
                     a.op_opts.tol_op = tol_op; a.op_opts.nbond_op = nbond_op;
                     a.op_opts.max_cluster_dim = max_cluster_dim; a.op_opts.dense = dense;
                     CALL_AND_RETHROW(return ttns::apply_operators(o, ops, a)); },
-              py::arg("ops"), py::arg("mode") = ttns::eval_mode::exact, py::arg("nbond") = 0,
+              py::arg("ops"), py::arg("mode") = ttns::eval_mode::zipup, py::arg("nbond") = 0,
               py::arg("tol") = 0.0, py::arg("nsweeps") = 1, py::arg("als_guess") = ttns::eval_mode::none,
               py::arg("full_contraction") = false, py::arg("nthreads") = 1, py::arg("force_ttno") = false,
               py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("max_cluster_dim") = 4096, py::arg("dense") = true,

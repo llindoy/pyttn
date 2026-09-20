@@ -526,3 +526,12 @@ def test_freeze_saturated_nodes_defaults():
     h_op = sop_operator(H, A, sysinf)
     sweep = dmrg(A, h_op, krylov_dim=8)
     assert sweep.freeze_saturated_nodes is True
+
+
+def test_orthogonalise_leaves_the_gauge_centre_where_it_records_it():
+    """A tree whose top-down frozen region holds the root must still come out of orthogonalise(True) normalised."""
+    A = ttn(ntreeBuilder.mps_tree([2] * 6, 4), dtype=np.complex128)
+    A.set_state([0] * 6)
+    assert A.node(0).is_frozen()
+    A.orthogonalise(True)
+    assert abs(A.norm() - 1.0) < 1e-12

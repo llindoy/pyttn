@@ -126,6 +126,7 @@ namespace ttns
                         logging::error(ex.what());
                         RAISE_EXCEPTION("Failed to resize the decomposition engine object.");
                     }
+                    m_ortho_engine[i].minimum_truncated_bond() = m_min_bond;
                 }
                 m_initialised = true;
             }
@@ -200,6 +201,14 @@ namespace ttns
             orthogonality::decomposition_mode &decomposition_mode() { return m_decomposition_mode; }
             const orthogonality::decomposition_mode &decomposition_mode() const { return m_decomposition_mode; }
 
+            // The narrowest bond a truncation may leave, kept here because init() rebuilds the engines
+            size_type minimum_truncated_bond() const { return m_min_bond; }
+            void set_minimum_truncated_bond(size_type n)
+            {
+                m_min_bond = (n < 1 ? 1 : n);
+                for (auto &eng : m_ortho_engine){eng.minimum_truncated_bond() = m_min_bond;}
+            }
+
             size_type nthreads() const { return m_nthreads; }
             size_type &nthreads()
             {
@@ -266,6 +275,7 @@ namespace ttns
 
             orthogonality::truncation_mode m_truncation_mode = orthogonality::truncation_mode::singular_values_truncation;
             orthogonality::decomposition_mode m_decomposition_mode = orthogonality::decomposition_mode::qr_first;
+            size_type m_min_bond = 2;
         };
 
     protected:

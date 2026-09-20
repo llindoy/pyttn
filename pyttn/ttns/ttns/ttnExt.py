@@ -1284,8 +1284,9 @@ class ttn(metaclass=ABCMeta):
         :param shift_orthogonality: (site/product operators only) Whether to shift the
             orthogonality centre to the leaf node being updated.  (Default: True)
         :type shift_orthogonality: bool, optional
-        :param mode: (Op only) How the contraction is evaluated - one of ``eval_mode.exact``,
-            ``eval_mode.zipup``, ``eval_mode.cbc`` or ``eval_mode.als``.  (Default: exact)
+        :param mode: (Op only) How the contraction is evaluated - one of ``eval_mode.zipup``,
+            ``eval_mode.cbc``, ``eval_mode.exact`` or ``eval_mode.als``.  ``eval_mode.exact``
+            ignores ``tol`` and ``nbond`` entirely.  (Default: zipup)
         :type mode: eval_mode, optional
         :param nbond: (Op only) Maximum bond dimension of the resulting state.  0 leaves it
             uncapped.  (Default: 0)
@@ -1326,7 +1327,8 @@ class ttn(metaclass=ABCMeta):
 
         :param ops: The operators to apply, in the order they act
         :type ops: list[Op]
-        :param mode: How the contraction is evaluated.  (Default: eval_mode.exact)
+        :param mode: How the contraction is evaluated; ``eval_mode.exact`` ignores ``tol`` and
+            ``nbond`` entirely.  (Default: eval_mode.zipup)
         :type mode: eval_mode, optional
         :param nbond: Maximum bond dimension of the resulting state.  0 leaves it uncapped.  (Default: 0)
         :type nbond: int, optional

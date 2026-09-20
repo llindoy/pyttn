@@ -24,6 +24,7 @@ from ..ttns.sop.system_information import SystemInfo
 from ..ttns.topology import generate_spanning_tree, propose_and_apply_bond_dimensions, propose_topology_for_generator
 from ..ttns.ttns.topology_tree import TopoTree
 from .build_result import BuildResult
+from .initial_state import hilbert_leaf_vectors, validate_initial_state
 from .multiset_build import finalise_multiset_build, resolve_and_promote
 
 
@@ -63,7 +64,7 @@ class ModelBuilder(ModelBuilderBase):
         self.system_info = system_info
         self.system_generator = system_generator if isinstance(system_generator, lCSOP) else system_generator.to_lCSOP()
 
-    def build(self, topology: Optional[TopoTree] = None, min_chi: int = 8, max_chi: int = 64, jordan_wigner_ordering: Optional[Union[list, str]] = None, jordan_wigner_tol: float = 1e-15, cluster_max_lhd: Optional[int] = None, tree_generator: Callable = generate_spanning_tree, backend: str = "blas", **tree_kwargs) -> BuildResult:
+    def build(self, topology: Optional[TopoTree] = None, min_chi: int = 8, max_chi: int = 64, jordan_wigner_ordering: Optional[Union[list, str]] = None, jordan_wigner_tol: float = 1e-15, cluster_max_lhd: Optional[int] = None, tree_generator: Callable = generate_spanning_tree, backend: str = "blas", initial_state=None, **tree_kwargs) -> BuildResult:
         """Build the topology and generator for this system.
 
         :param topology: User-supplied topology, proposed automatically if omitted
@@ -80,6 +81,8 @@ class ModelBuilder(ModelBuilderBase):
         :type tree_generator: Callable, optional
         :param backend: Compute backend, recorded on the returned BuildResult. (Default: "blas")
         :type backend: str, optional
+        :param initial_state: The initial state to record on the build, validated here and assembled by Simulation.from_build
+        :type initial_state: InitialState or dict, optional
         :param `**tree_kwargs`: Additional keyword arguments forwarded to tree_generator
         :return: The built BuildResult
         :rtype: BuildResult
@@ -103,7 +106,11 @@ class ModelBuilder(ModelBuilderBase):
             index_to_label = {idx: label for label, idx in site_map.items()}
             H = lCSOP(H, index_to_label).jordan_wigner(resolved_jw_ordering, self.system_info, tol=jordan_wigner_tol).compile(site_map, nmodes)
 
-        return BuildResult(generator=H, system_modes=raw["system_modes"], topology=topo_min, capacity=topo_max, site_map=site_map, baths={}, trace_state=None, jordan_wigner_ordering=resolved_jw_ordering, system_info=self.system_info, backend=backend, bath_leaf_labels={})
+        labels = list(topo_min.leaf_order())
+        dims = self._system_state_dims(labels)
+        if initial_state is not None:
+            initial_state = validate_initial_state(initial_state, labels, dims, liouville=False)
+        return BuildResult(generator=H, system_modes=raw["system_modes"], topology=topo_min, capacity=topo_max, site_map=site_map, baths={}, trace_state=None, jordan_wigner_ordering=resolved_jw_ordering, system_info=self.system_info, backend=backend, bath_leaf_labels={}, system_state_labels=labels, system_state_dims=dims, local_state=self._local_state, initial_state=initial_state)
 
     def build_generator(self, previous: BuildResult, jordan_wigner_ordering: Optional[Union[list, str]] = None, jordan_wigner_tol: float = 1e-15) -> BuildResult:
         """Recompile this builder's system_generator against a previous build's tree/site-map.
@@ -129,7 +136,17 @@ class ModelBuilder(ModelBuilderBase):
             index_to_label = {idx: label for label, idx in site_map.items()}
             H = lCSOP(H, index_to_label).jordan_wigner(resolved_jw_ordering, previous.system_info, tol=jordan_wigner_tol).compile(site_map, nmodes)
 
-        return BuildResult(generator=H, system_modes=raw["system_modes"], topology=previous.topology, capacity=previous.capacity, site_map=site_map, baths={}, trace_state=None, jordan_wigner_ordering=resolved_jw_ordering, system_info=previous.system_info, backend=previous.backend, bath_leaf_labels={})
+        labels = list(previous.topology.leaf_order())
+        return BuildResult(generator=H, system_modes=raw["system_modes"], topology=previous.topology, capacity=previous.capacity, site_map=site_map, baths={}, trace_state=None, jordan_wigner_ordering=resolved_jw_ordering, system_info=previous.system_info, backend=previous.backend, bath_leaf_labels={}, system_state_labels=labels, system_state_dims=self._system_state_dims(labels), local_state=self._local_state, initial_state=previous.initial_state)
+
+    def _local_state(self, label: str, entry):
+        """One mode's local state as a Hilbert-space leaf vector."""
+        return hilbert_leaf_vectors(label, entry, int(self.system_info.local_dim(label)))
+
+    def _system_state_dims(self, labels) -> dict:
+        """The local Hilbert space dimension of every leaf that is a composite mode of this system."""
+        composites = set(self.system_info.composite_labels())
+        return {label: int(self.system_info.local_dim(label)) for label in labels if label in composites}
 
 
 class MultisetModelBuilder(ModelBuilderBase):
@@ -152,7 +169,7 @@ class MultisetModelBuilder(ModelBuilderBase):
         self.system_generator = system_generator
         self.promote_sysinfo = promote_sysinfo
 
-    def build(self, set_mode: Union[str, int, None] = None, chi: int = 32, lhd: Optional[int] = None, opdict=None, jordan_wigner_ordering: Optional[Union[list, str]] = None, jordan_wigner_tol: float = 1e-15, backend: str = "blas", topology: Optional[TopoTree] = None, **tree_kwargs) -> BuildResult:
+    def build(self, set_mode: Union[str, int, None] = None, chi: int = 32, lhd: Optional[int] = None, opdict=None, jordan_wigner_ordering: Optional[Union[list, str]] = None, jordan_wigner_tol: float = 1e-15, backend: str = "blas", topology: Optional[TopoTree] = None, initial_state=None, **tree_kwargs) -> BuildResult:
         """Build a multiset-form BuildResult.
 
         :param set_mode: Mode to become set index
@@ -168,6 +185,8 @@ class MultisetModelBuilder(ModelBuilderBase):
         :type backend: str, optional
         :param topology: User-supplied topology over all (non-set) modes, proposed automatically if omitted
         :type topology: TopoTree, optional
+        :param initial_state: The initial state to record on the build, whose assembly is not yet supported for a multiset build
+        :type initial_state: InitialState or dict, optional
         :param `**tree_kwargs`: Additional keyword arguments forwarded to the remaining-mode topology proposal
         :return: The multiset BuildResult
         :rtype: BuildResult
@@ -191,4 +210,8 @@ class MultisetModelBuilder(ModelBuilderBase):
                 generator = generator.jordan_wigner(resolved, self.system_info, tol=jordan_wigner_tol)
             new_sysinfo, promoted, promote_sysinfo = resolve_and_promote(self.system_info, self.system_info, generator, set_mode, opdict)
 
-        return finalise_multiset_build(self, new_sysinfo, promoted, {}, {}, chi, lhd, backend, hilbert_sysinfo=None, promote_sysinfo=promote_sysinfo, topology=topology, **tree_kwargs)
+        result = finalise_multiset_build(self, new_sysinfo, promoted, {}, {}, chi, lhd, backend, hilbert_sysinfo=None, promote_sysinfo=promote_sysinfo, topology=topology, **tree_kwargs)
+        if initial_state is not None:
+            labels = list(self.system_info.composite_labels())
+            result.initial_state = validate_initial_state(initial_state, labels, {label: int(self.system_info.local_dim(label)) for label in labels}, liouville=False)
+        return result

@@ -165,6 +165,16 @@ void init_msttn(py::module &m, const std::string &label)
             The factor by which a lazily allocated node's capacity is multiplied each time it has to grow (default 2.0, must be at least 1.0).  Setting it stamps every set of every node of the tree.  Ignored entirely while allocate_full is True.
 
             )mydelim")
+        .def_property("minimum_truncated_bond", [](const _msttn &o)
+              { return o.minimum_truncated_bond(); }, [](_msttn &o, size_t n)
+              { o.set_minimum_truncated_bond(n); }, R"mydelim(
+            The narrowest bond a truncation of this state may leave, where the matricisation it
+            decomposes has the rows to complete the padded columns to an orthonormal set.  The
+            default of 2 keeps room for a subspace expansion to grow a bond back; an algorithm that
+            wants a bond of one where the state needs only one, such as a tempo memory chain, sets
+            it to 1.
+
+            )mydelim")
         .def_property("decomposition_mode", [](const _msttn &o)
              { return o.orthogonality_engine().decomposition_mode(); }, [](_msttn &o, orthogonality::decomposition_mode m)
              { o.orthogonality_engine().decomposition_mode() = m; }, R"mydelim(
