@@ -395,6 +395,9 @@ namespace ttns
                     CALL_AND_HANDLE(expr.evaluate(out_slice), "Failed to evaluate msttnExpression into output ms_ttn.");
                 }
             }
+
+            // the ALS branch writes each row by assigning into a slice, which bypasses ttnExpression::evaluate's own refresh, so recompute the result's true dimensions and frozen flags once here.
+            CALL_AND_HANDLE(r.refresh_true_dims_and_frozen_state(), "Failed to refresh the true dimensions and frozen state of the result ms_ttn after evaluating a msttnExpression into it.");
         }
 
         const eval_mode &mode() const { return m_eval; }

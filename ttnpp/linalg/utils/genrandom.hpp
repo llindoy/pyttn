@@ -115,9 +115,6 @@ namespace linalg
         template <typename sseq>
         void set_seed(sseq &seed) { m_rng.seed(seed); }
 
-        // An independent engine determined entirely by this engine's current state and
-        // index.  Used to give each parallel work item its own stream without the stream
-        // depending on how the work happened to be partitioned.  Does not advance *this.
         random_engine derive(unsigned long long index) const
         {
             std::mt19937 probe = m_rng;
@@ -131,8 +128,6 @@ namespace linalg
             return child;
         }
 
-        // out[i] = derive(first + i) for i < count, bit for bit, generating the one stretch of this
-        // engine's sequence that the whole run needs instead of re-discarding per index.
         void derive_range(unsigned long long first, std::size_t count, random_engine *out) const
         {
             if (count == 0){return;}
@@ -165,12 +160,6 @@ namespace linalg
             return random_normal<T>::generate(m_rng, dist);
         }
 
-        // The single point at which normally distributed values are drawn.  Every
-        // other fill_normal overload funnels through here so that a raw host
-        // buffer, a std::vector and a dense tensor of the same length all consume
-        // exactly the same values in exactly the same order.  This is what lets
-        // the cuda engine's host mirrored path (see genrandom.cuh) reproduce a
-        // blas run's stream element for element.
         template <typename T>
         void fill_normal(T *ptr, std::size_t n)
         {
@@ -189,9 +178,6 @@ namespace linalg
             fill_normal(arr.data(), arr.size());
         }
 
-        // dense blas tensors and slices index their buffer flatly (operator()(i)
-        // is m_buffer[i]), so filling through the raw pointer visits exactly the
-        // same elements in the same order as the element loop used to.
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, blas_backend>::value, void>::type>
         void fill_normal(ArrType &arr)
         {

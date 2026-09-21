@@ -16,7 +16,6 @@
 #define PYTTN_LINALG_DECOMPOSITIONS_SINGULAR_VALUE_DECOMPOSITION_CUDA_HPP_
 
 #include "singular_value_decomposition_base.hpp"
-// the host worker of the host route below is the blas engine itself, LAPACK and all
 #include "singular_value_decomposition_blas.hpp"
 
 #include "../../backends/cuda/cuda_backend.cuh"
@@ -26,11 +25,6 @@
 
 #include <algorithm>
 #include <limits>
-
-//TODO: Need to fix the code here.  We want to get this working like the CPU code with both inplace and out of place operations.
-//In general we want to have this working with the decomposition engine object defined in singular_value_decomposition_blas.hpp
-//which we will want to move to singular_value_decomposition.hpp.
-//ToDO: Add support for minimal and inplace decompositions.  Additionally add support for gesvdj.
 namespace linalg
 {
     namespace internal
@@ -124,8 +118,6 @@ namespace linalg
             }
         };
 
-        // A grow-only page locked staging buffer for the host route; copying an engine does
-        // not copy it.
         template <typename P>
         struct svd_pinned_buffer
         {
@@ -217,14 +209,9 @@ namespace linalg
             host_engine_type m_host_svd;
             host_matrix_type m_hin, m_hu, m_hvh;
             diagonal_matrix<real_type, blas_backend> m_hs;
-            // how many singular values of the last decomposition are still sitting in
-            // m_pin_s (0 unless the last decomposition took the host route)
             size_type m_host_s = 0;
 
         public:
-            // Aspect ratio above which a tall skinny matrix takes the QR-first route
-            // (Householder QR followed by an SVD of the small R factor) rather than a
-            // whole-matrix gesvd.
             static constexpr double qr_first_aspect() { return 1.5; }
 
             static bool qr_first_eligible(size_type m, size_type n)
@@ -232,16 +219,11 @@ namespace linalg
                 if (n == 0){return false;}
                 return static_cast<double>(m) >= qr_first_aspect() * static_cast<double>(n);
             }
-
-            // Whether the cost model puts this decomposition on the host; m, n are the
-            // column major dimensions cuSOLVER would see (m >= n).
             static bool host_svd_route(size_type m, size_type n, size_type ku, bool tall)
             {
                 return host_svd_preferred(static_cast<std::size_t>(m), static_cast<std::size_t>(n), static_cast<std::size_t>(ku), tall, sizeof(value_type), sizeof(real_type));
             }
 
-            // The singular values of the last decomposition if it took the host route, so that
-            // a caller needing them there need not copy them back (0/nullptr otherwise).
             size_type host_singular_values() const { return m_host_s; }
             const real_type *host_singular_value_data() const { return m_pin_s.ptr; }
 
@@ -552,17 +534,9 @@ namespace linalg
             }
 
         protected:
-            // LAPACK serves the decomposition: A, Uslot, VTslot and S are the packed column
-            // major buffers cuSOLVER would have been handed and, on return, hold exactly what
-            // it would have written.  No transposition is needed, m_mat's buffer read on the
-            // host as a row major n x m matrix being A^T, so the blas engine's V'^H buffer is
-            // the column major U and its U' buffer the column major V^H.  Returns false,
-            // having touched nothing, when the route cannot be taken.
             template <typename Tp, typename Rp>
             bool host_svd(int_type m, int_type n, Tp *A, int_type lda, Rp *S, Tp *Uslot, int_type ldu, Tp *VTslot, int_type ldvt, bool economy)
             {
-                // Never while the heterogeneous dispatch has the host: there the host mirrors,
-                // not the device buffers, are the authority.
                 {
                     const void *terms[4] = {static_cast<const void *>(A), static_cast<const void *>(S), static_cast<const void *>(Uslot), static_cast<const void *>(VTslot)};
                     if (heterogeneous::choose_list(terms, 4) == heterogeneous::side::host){return false;}

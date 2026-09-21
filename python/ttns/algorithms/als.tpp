@@ -80,7 +80,7 @@ void init_als(py::module &m, const std::string &label)
             { return linalg::traits<backend>::label(); });
 
     BIND_RW_PROPERTY(cls, alg, real_type, damping, "Damping factor for the local tensor update - 1.0 (default) performs a plain assignment; values below 1 blend the new local tensor with the previous one.");
-    BIND_RW_PROPERTY(cls, alg, bool, freeze_saturated_nodes, "Whether nodes whose bond dimension fully saturates the true Hilbert-space dimension of the subtree they root are treated as fixed, gauge-only basis transforms and skipped during sweeps (exact, not an approximation). (Default: True)");
+    BIND_RW_PROPERTY(cls, alg, bool, freeze_saturated_nodes, "Whether nodes whose bond dimension fully saturates the true Hilbert-space dimension of the subtree they root are treated as fixed, gauge-only basis transforms and skipped during sweeps - unlike dmrg/tdvp, a fit optimises a caller-supplied trial whose saturated nodes are arbitrary rather than gauge, so enabling this stalls the fit. (Default: False)");
 
     python_bindings::bind_lazy_allocation_diagnostics(cls);
 

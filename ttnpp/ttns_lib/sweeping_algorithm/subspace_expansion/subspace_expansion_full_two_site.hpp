@@ -19,6 +19,7 @@
 #include "../environment/sum_of_product_operator_env.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
 #include "../../core/capacity_basis.hpp"
+#include <limits>
 
 namespace ttns
 {
@@ -52,7 +53,6 @@ namespace ttns
         mat_type m_trvec;
         mat_type m_trvec2;
 
-        // add in a second set of indices
         linalg::vector<size_type> m_inds;
         linalg::vector<T> m_coeffs;
         triad_type m_2s_1;
@@ -90,12 +90,6 @@ namespace ttns
         bool m_sizing_full = true;
 
     private:
-        // (Re)size the buffers this engine reserves purely from the per-node
-        // capacity - m_twosite_energy/m_twosite_temp are NOT among them: they are
-        // sized from the two-site rank_3_shape(mode, true) product, the tree's
-        // fixed logical maximum, so they are already at their ceiling from the
-        // first initialise() regardless of m_sizing_full and never need to grow.
-        // Grow-only, like subspace_expansion::reserve_buffers.
         void reserve_buffers(size_type maxcapacity)
         {
             for (size_type i = 0; i < m_2s_1.size(); ++i)
@@ -153,13 +147,6 @@ namespace ttns
                     {
                         for (size_type mode = 0; mode < nmodes; ++mode)
                         {
-                            // Only the SHAPES of the parent's rank 3 views are wanted here, so
-                            // these use rank_3_shape rather than forming the views.
-                            // as_rank_3(mode, true) would go through reinterpret_capacity,
-                            // which asserts that the logical maximum shape fits inside the
-                            // physical allocation - true for a fully allocated node, false for
-                            // a lazily allocated one, which would throw here.  rank_3_shape is
-                            // pure arithmetic over the same dimensions and touches no storage.
                             const auto aptens_c = a.parent()().rank_3_shape(mode, true);
                             const auto aptens_s = a.parent()().rank_3_shape(mode);
 
@@ -213,7 +200,6 @@ namespace ttns
             }
         }
 
-        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
         void grow_to_fit(const capacity_summary &s)
         {
             if (s.maxcapacity <= m_maxcapacity)
@@ -289,7 +275,7 @@ namespace ttns
 
                 // get the maximum number of elements that we can add to the tensor
                 size_type max_add = A2().max_dim(mode) - A2().dim(mode);
-                size_type max_add3 = m_max_dim - A1().hrank();
+                size_type max_add3 = (m_max_dim == 0) ? std::numeric_limits<size_type>::max() : (m_max_dim - A1().hrank());  // m_max_dim == 0 means unbounded; the guard above already ensures no underflow otherwise
                 max_add = max_add < max_add3 ? max_add : max_add3;
                 bool subspace_expanded = false;
 
@@ -491,7 +477,7 @@ namespace ttns
 
                 // get the maximum number of elements that we can add to the tensor
                 size_type max_add = A1().max_hrank() - A1().hrank();
-                size_type max_add3 = m_max_dim - A1().hrank();
+                size_type max_add3 = (m_max_dim == 0) ? std::numeric_limits<size_type>::max() : (m_max_dim - A1().hrank());  // m_max_dim == 0 means unbounded; the guard above already ensures no underflow otherwise
                 max_add = max_add < max_add3 ? max_add : max_add3;
                 bool subspace_expanded = false;
 

@@ -56,8 +56,6 @@ namespace ttns
             return cur;
         }
 
-        // The same fold as apply_child_factors without allocating: the factors are contracted into
-        // two grow-only caller-owned buffers in turn, and the result is one of them (or a itself).
         template <typename T, typename backend>
         const ttn_node_data<T, backend> &apply_child_factors_into(const ttn_node_data<T, backend> &a, const std::vector<const linalg::matrix<T, backend> *> &factors,
                                                                  ttn_node_data<T, backend> &buf0, ttn_node_data<T, backend> &buf1, std::vector<typename backend::size_type> &dims)

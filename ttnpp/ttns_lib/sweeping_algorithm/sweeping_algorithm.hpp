@@ -101,14 +101,12 @@ namespace ttns
 
         bool m_validate_inputs = true;
 
-
-
-        // whether or not nodes where chi saturates the local hilbert space dimension should be saturated
+        // whether or not nodes where chi saturates the local hilbert space dimension should be frozen
         bool m_freeze_saturated_nodes = true;
 
         env_container_type m_ham;
 
-        // the last generation of the ttn state this is compatible with
+        // the last generation of the ttn state this is compatible with this object
         size_type m_last_synced_generation = 0;
 
         //memory diagnostics
@@ -534,6 +532,7 @@ namespace ttns
 
             if (A.generation() != m_last_synced_generation)
             {
+                CALL_AND_HANDLE(A.refresh_true_dims_and_frozen_state(), "Failed to refresh true dimensions and frozen state after external modification of the ttn.");
                 CALL_AND_HANDLE(m_env.initialise(A, op, m_ham, environment_params(m_opsum_nthreads), m_set_var_nthreads), "Failed to reinitialise environment after external modification of the ttn.");
                 CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to reconfigure subspace-expansion parallelism after reinitialising the environment.");
                 CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers to fit the state.");

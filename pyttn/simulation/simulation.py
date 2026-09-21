@@ -22,7 +22,7 @@ from pyttn.ttns.sop import lCSOP, lSOP
 from pyttn.ttns.operators.build import build_operator
 
 from .build_result import BuildResult
-from .initial_state import InitialState, MixedState, mixed_state_from_entries, state_from_initial_state, topology_max_bond
+from .initial_state import InitialState, MixedState, mixed_state_from_entries, pad_to_topology, state_from_initial_state, topology_max_bond
 from .observable import Observable
 from .operators import compile_operator
 from .results import ResultsBuffer
@@ -441,7 +441,7 @@ def _state_from_build(build: BuildResult, initial_state=None, dtype=np.complex12
         return state_from_initial_state(build, initial_state, dtype=dtype, **initial_state_kwargs)
 
     A = ttn(build.topology.tree, build.capacity.tree, dtype=dtype, backend=build.backend)
-    A.set_state(list(initial_state) if initial_state is not None else [0 for _ in range(build.system_modes.nmodes())])
+    A.set_state(list(initial_state) if initial_state is not None else [0 for _ in range(build.system_modes.nmodes())], random_internal=False)
     return A
 
 
@@ -520,8 +520,9 @@ class TDVPSimulation(IntegratorSimulation):
     @classmethod
     def _from_build(cls, build: BuildResult, dt: Optional[float] = None, A=None, initial_state=None,
                     observables: Optional[Sequence[Observable]] = None, dtype=np.complex128, opdict=None,
-                    krylov_init_order: Optional[int] = None, normalise: bool = True,
-                    initial_state_options: Optional[dict] = None, **kwargs) -> "TDVPSimulation":
+                    krylov_init_order: Optional[int] = None, krylov_init_tol: float = 1e-14,
+                    krylov_init_max_chi: Optional[int] = None, krylov_init_pad: bool = True,
+                    normalise: bool = True, initial_state_options: Optional[dict] = None, **kwargs) -> "TDVPSimulation":
         """Construct a TDVP simulation driving a build's generator.
 
         :param build: The build to drive
@@ -542,7 +543,9 @@ class TDVPSimulation(IntegratorSimulation):
         :type krylov_init_order: int, optional
         :param krylov_init_max_chi: The maximum bond dimension that initialisation grows a bond to, the build's own proposed initial bond dimensions when omitted and padding is on
         :type krylov_init_max_chi: int, optional
-        :param krylov_init_pad: Whether that initialisation pads the state out to the build's proposed initial bond dimensions, rather than only filling within the assembled state's own. (Default: True)
+        :param krylov_init_tol: The singular value tolerance used by that initialisation. (Default: 1e-14)
+        :type krylov_init_tol: float, optional
+        :param krylov_init_pad: Whether the assembled state is padded out to the build's proposed initial bond dimensions, so that it starts on the same manifold as a single product term. (Default: True)
         :type krylov_init_pad: bool, optional
         :param normalise: Whether the initial state is scaled to unit norm, or to unit trace on a Liouville-family build. (Default: True)
         :type normalise: bool, optional
@@ -554,27 +557,36 @@ class TDVPSimulation(IntegratorSimulation):
 
         :raises ValueError: If no timestep is given
         """
+        if build.nset is not None:
+            from .multiset_simulation import MultisetTDVPSimulation
+            return MultisetTDVPSimulation._from_build(build, dt=dt, A=A, initial_state=initial_state, observables=observables, dtype=dtype, opdict=opdict, krylov_init_order=krylov_init_order, normalise=normalise, initial_state_options=initial_state_options, **kwargs)
+
         if dt is None:
             raise ValueError("Simulation.from_build needs a timestep for an integrator based method: pass dt=... (only a build that fixes its own timestep, such as a TEMPO build, may omit it).")
         supplied = A is not None
         if not supplied:
-            A = _state_from_build(build, initial_state=initial_state, dtype=dtype, normalise=normalise, options=initial_state_options)
+            A = _state_from_build(build, initial_state=initial_state, dtype=dtype, normalise=normalise, options=initial_state_options, pad=krylov_init_pad)
         elif initial_state is not None:
             raise ValueError("from_build was given both a ready made A= and an initial_state=; pass one or the other.")
 
         if krylov_init_order is None:
             krylov_init_order = 0 if supplied else 2
-        if not supplied and krylov_init_order and kwargs.get("krylov_init_max_chi") is None and kwargs.get("krylov_init_pad", True):
-            kwargs["krylov_init_max_chi"] = topology_max_bond(build.topology.tree, dtype=dtype)
 
         H = sop_operator(build.generator, A, build.system_modes)
+        if not supplied and krylov_init_order:
+            # the fill compresses A to its exact rank first, so the padding is restored after it
+            krylov_initialise(A, H, dt, krylov_init_order, krylov_init_tol,
+                              krylov_init_max_chi if krylov_init_max_chi is not None else (topology_max_bond(build.topology.tree, dtype=dtype) if krylov_init_pad else A.maximum_bond_dimension()))
+            if krylov_init_pad:
+                pad_to_topology(A, build)
+
         compiled = [Observable(obs.label, op=compile_operator(obs.op, build, A=A, opdict=opdict), mode=obs.mode) for obs in (observables or [])]
 
         trace_state = build.trace_state
         mel = matrix_element(A, trace_state) if trace_state is not None else matrix_element(A)
         return cls(A, H, dt=dt, mel=mel, observables=compiled, reference_states=(trace_state,) if trace_state is not None else None,
                    system_modes=build.system_modes, site_map=build.site_map, dtype=dtype, backend=build.backend,
-                   krylov_init_order=krylov_init_order, **kwargs)
+                   krylov_init_order=0, **kwargs)
 
     def _advance(self) -> float:
         if self._steps_taken == 0 and self.initial_ramp_steps:
@@ -653,7 +665,7 @@ class DMRGSimulation(IntegratorSimulation):
     @classmethod
     def _from_build(cls, build: BuildResult, nsweep: Optional[int] = None, A=None, initial_state=None,
                     observables: Optional[Sequence[Observable]] = None, dtype=np.complex128, opdict=None,
-                    normalise: bool = True, initial_state_options: Optional[dict] = None,
+                    normalise: bool = True, initial_state_options: Optional[dict] = None, pad: bool = True,
                     **kwargs) -> "DMRGSimulation":
         """Construct a DMRG ground state search over a build's generator.
 
@@ -675,18 +687,24 @@ class DMRGSimulation(IntegratorSimulation):
         :type normalise: bool, optional
         :param initial_state_options: Attributes to set on the ttnExpression that sums the initial state's terms, each overriding the default evaluation option for it
         :type initial_state_options: dict, optional
+        :param pad: Whether an assembled sum is padded out to the build's proposed initial bond dimensions. (Default: True)
+        :type pad: bool, optional
         :param `**kwargs`: Additional keyword arguments forwarded to :class:`DMRGSimulation`
         :return: The constructed simulation
         :rtype: DMRGSimulation
 
         :raises ValueError: If no sweep count is given, or if both ``A`` and ``initial_state`` are given
         """
+        if build.nset is not None:
+            from .multiset_simulation import MultisetDMRGSimulation
+            return MultisetDMRGSimulation._from_build(build, nsweep=nsweep, A=A, initial_state=initial_state, observables=observables, dtype=dtype, opdict=opdict, normalise=normalise, initial_state_options=initial_state_options, **kwargs)
+
         if nsweep is None:
             raise ValueError("DMRGSimulation.from_build needs a sweep count: pass nsweep=... .")
         if A is not None and initial_state is not None:
             raise ValueError("from_build was given both a ready made A= and an initial_state=; pass one or the other.")
         if A is None:
-            A = _state_from_build(build, initial_state=initial_state, dtype=dtype, normalise=normalise, options=initial_state_options)
+            A = _state_from_build(build, initial_state=initial_state, dtype=dtype, normalise=normalise, options=initial_state_options, pad=pad)
 
         H = sop_operator(build.generator, A, build.system_modes)
         compiled = [Observable(obs.label, op=compile_operator(obs.op, build, A=A, opdict=opdict), mode=obs.mode) for obs in (observables or [])]

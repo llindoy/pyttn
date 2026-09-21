@@ -24,14 +24,7 @@
 
 namespace ttns
 {
-    /*
-     * Permute the tensors held by the nodes of a tree without copying any of them: each move
-     * (source, destination) sends node `source`'s tensor to node `destination`, and the moves must
-     * form a permutation, whose cycles are followed with move assignments.  The topology never
-     * changes and a tensor's axes stay attached to the same positions of its node, so with
-     * validate set every bond is checked to still agree before anything is moved.  The
-     * orthogonality centre is cleared unless the caller passes the node id it keeps.
-     */
+    //permute the tensors held by nodes of a tree without copying
     template <typename ttn_type>
     void roll_nodes(ttn_type &A, const std::vector<std::pair<std::size_t, std::size_t>> &moves, bool validate = true, long centre = -1)
     {

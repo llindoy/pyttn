@@ -136,8 +136,6 @@ namespace ttns
             real_type xnrm = std::sqrt(std::real(linalg::dot_product(linalg::conj(m_x), m_x)));
             if (!std::isfinite(xnrm))
             {
-                // Falling back to x = b would report the meaningless energy 1 - shift, so the update
-                // is flagged and does not record it (see update_site_tensor).
                 logging::error("A shift-invert linear solve returned a non-finite iterate and was discarded; the energy of this update is not recorded.  Loosen linear_solver_tol, increase linear_solver_max_iter, or increase the shift.");
                 m_discarded_solve = true;
                 CALL_AND_HANDLE(m_x = m_b, "Failed to restore the linear solver guess after a non-finite solve.");
@@ -162,7 +160,6 @@ namespace ttns
         // set when a linear solve in the current update produced a non-finite iterate
         bool m_discarded_solve = false;
 
-        // See tdvp_engine's single-set specialisation for both of these.
         bool m_sizing_full = true;
         size_type m_reserved_capacity = 0;
 
@@ -219,9 +216,6 @@ namespace ttns
         void initialise(const ttn_type &A, const parameter_list &o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
         void initialise(const ttn_type &A, parameter_list &&o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
 
-        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
-        // m_eigensolver and m_linsolver are both sized from the same per-node
-        // capacity, so one comparison against m_reserved_capacity guards both.
         void grow_to_fit(const capacity_summary &s)
         {
             if (s.buffer_maxcapacity <= m_reserved_capacity)
@@ -312,8 +306,6 @@ namespace ttns
                     ret = m_eigensolver(A().as_matrix(), Einv, iact, h, op, env.buffer()),
                     "Failed to update the leaf coefficient matrix.");
             }
-            // invert mode reports the eigenvalue of (H_eff + shift); undo the shift.  A discarded solve
-            // made the inverse the identity, so its eigenvalue says nothing - keep the last good energy.
             if (!m_discarded_solve){m_curr_E = Einv - m_shift;}
             return ret;
         }

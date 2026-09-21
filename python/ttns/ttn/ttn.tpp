@@ -25,22 +25,6 @@
 
 namespace py = pybind11;
 
-// Hand a ttn node's storage back to python.
-//
-// ttn_node_data::as_matrix() returns a persistent rank 2 *view* over the node's own buffer
-// rather than the linalg::matrix base, so the old "return a reference to the bound matrix
-// type" binding no longer applies (the view type is not registered with pybind, and never
-// should be - it does not own its storage).  On the blas backend the buffer is ordinary host
-// memory, so it is wrapped zero copy in a numpy array whose ``base`` is the owning python
-// object; that keeps the owner alive for exactly as long as the array is, which is what the
-// old ``py::keep_alive<0, 1>`` bought.  On the cuda backend the buffer is device memory that
-// numpy cannot address, so the binding keeps precisely the behaviour it has today and returns
-// a reference to the node's linalg::matrix base - the bound, but numpy-opaque, cuda matrix
-// type.  Extracting a cuda node's tensor as an array therefore remains unsupported, as
-// pyttn.testing documents.
-// unit G-svd: the site decomposition mode enum, registered once per module by
-// initialise_ttn (both the blas only and the cuda definitions call this) and read
-// by the ttn / ms_ttn `decomposition_mode` properties.
 inline void initialise_decomposition_mode_enum(py::module &m)
 {
     py::enum_<ttns::orthogonality::decomposition_mode>(m, "decomposition_mode")
@@ -413,12 +397,6 @@ void init_ttn(py::module &m, const std::string &label)
          .def("__idiv__", [](_ttn &a, const numpy_type &b)
               { return a /= T(b); }, "For details see :meth:`pyttn.ttn_dtype.__idiv__`")
 
-         // __add__/__sub__/__mul__/__matmul__ (and their reflected forms) are eager by default -
-         // they immediately evaluate and return a concrete ttn, matching ordinary numpy-style
-         // semantics - and only build/return the underlying lazy ttnExpression when called inside
-         // a `with pyttn.lazy():` scope (see python/lazy_context.hpp). This mirrors what was
-         // previously done via a Python-side contextvars-gated monkey-patch in pyttn/lazy.py;
-         // that indirection is now unnecessary since the eager/lazy decision is made right here.
          .def("__add__", [](const _ttn &a, const _ttn &b) -> py::object
               {
                    ttnExpression<T, backend> expr = a + b;
@@ -537,10 +515,29 @@ void init_ttn(py::module &m, const std::string &label)
          .def("orthogonalise", &_ttn::orthogonalise, py::arg("force") = false, "For details see :meth:`pyttn.ttn_dtype.orthogonalise`")
          .def("truncate", &_ttn::truncate, py::arg("tol") = 0, py::arg("nchi") = 0, py::arg("include_frozen") = false, "For details see :meth:`pyttn.ttn_dtype.truncate`")
 
+         .def("pad_to", [](_ttn &o, const ntree<size_t> &topology, bool collapse_bond_matrices)
+              { o.pad_to(topology, collapse_bond_matrices); }, py::arg("topology"), py::arg("collapse_bond_matrices") = true)
+         .def("pad_to", [](_ttn &o, const ntree<size_t> &topology, const ntree<size_t> &capacity, bool collapse_bond_matrices)
+              { o.pad_to(topology, capacity, collapse_bond_matrices); }, py::arg("topology"), py::arg("capacity"), py::arg("collapse_bond_matrices") = true,
+              "Grow every bond of this ttn up to the bond dimensions a target tree of bond dimensions gives rise to, adding unoccupied orthonormal functions that leave the state it holds unchanged.\n\n"
+              ":param topology: The tree of target bond dimensions, of the same topology and local dimensions as this ttn\n"
+              ":type topology: ntree\n"
+              ":param capacity: The tree of bond capacities capping the target, the target tree itself when omitted\n"
+              ":type capacity: ntree, optional\n"
+              ":param collapse_bond_matrices: Whether the target tree is sanitised with its bond matrices collapsed, as construction does. (Default: True)\n"
+              ":type collapse_bond_matrices: bool, optional")
+         .def("pad_to", [](_ttn &o, const _ttn &other)
+              { o.pad_to(static_cast<const ttn_base<ttn_node_data, T, backend> &>(other)); }, py::arg("other"),
+              "Grow every bond of this ttn up to the bond dimensions another network of the same structure holds, adding unoccupied orthonormal functions that leave the state it holds unchanged.\n\n"
+              ":param other: The network whose bond dimensions are the target\n"
+              ":type other: ttn_dtype")
+
          .def("generation", [](const _ttn &o)
               { return o.generation(); }, "Monotonic counter bumped whenever this ttn's tensor content/bond dimension changes - used by sweeping algorithms to detect out-of-band modification.")
          .def("mark_modified", [](_ttn &o)
               { o.mark_modified(); }, "Explicitly signal that this ttn's tensor content was changed by code this object cannot observe itself (e.g. direct mutation of a node-data reference obtained via .at()/.node()) - call after such a mutation so sweeping algorithms sharing this state correctly detect it as stale.")
+         .def("refresh_frozen_state", [](_ttn &o)
+              { o.refresh_true_dims_and_frozen_state(); }, "Recompute this ttn's true subtree dimensions and freeze_saturated_nodes frozen flags from scratch, e.g. after a node tensor was resized outside the sweeping algorithm.")
 
          .def("normalise", &_ttn::normalise, "For details see :meth:`pyttn.ttn_dtype.normalise`")
          .def("norm", &_ttn::norm, "For details see :meth:`pyttn.ttn_dtype.norm`")
@@ -688,16 +685,7 @@ void init_ttn(py::module &m, const std::string &label)
               py::arg("tol") = 0.0, py::arg("nsweeps") = 1, py::arg("als_guess") = ttns::eval_mode::none,
               py::arg("full_contraction") = false, py::arg("nthreads") = 1, py::arg("force_ttno") = false,
               py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("dense") = true, py::arg("restrict_active") = true,
-              "Apply a dense operator acting on any number of modes.  One- and two-body operators use "
-              "the specialised in-place paths unless force_ttno is set; larger ones are decomposed into "
-              "a ttno over the subtree spanning the modes they act on.  mode/nbond/tol control the "
-              "approximation of the *result*; tol_op/nbond_op that of the *operator* itself (which for a "
-              "unitary gate also breaks its unitarity, so both default to exact).  dense selects whether "
-              "each branch node of that ttno is emitted as a single dense block or as sparse "
-              "(index, coefficient) terms; ignored when mode is eval_mode.als, which always uses sparse "
-              "cores.  restrict_active restricts the zipup/cbc/exact evaluation to the nodes the ttno "
-              "actually acts on when self is root-canonical, copying every other node verbatim; on by "
-              "default, exposed mainly to compare against the unrestricted path.")
+              "Apply a dense operator acting on any number of modes.")
          .def("apply_operators", [](_ttn &o, const std::vector<Optype> &ops, ttns::eval_mode mode, size_t nbond,
                                     real_type tol, size_t nsweeps, ttns::eval_mode als_guess, bool full_contraction,
                                     size_t nthreads, bool force_ttno, real_type tol_op, size_t nbond_op, size_t max_cluster_dim, bool dense,
@@ -715,14 +703,7 @@ void init_ttn(py::module &m, const std::string &label)
               py::arg("full_contraction") = false, py::arg("nthreads") = 1, py::arg("force_ttno") = false,
               py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("max_cluster_dim") = 4096, py::arg("dense") = true,
               py::arg("restrict_active") = true,
-              "Apply an ordered product of operators as a single ttno, in one sweep.  ops[0] acts first.  "
-              "Operators acting on disjoint modes commute and cost nothing extra to combine, even when "
-              "their paths through the tree overlap; operators sharing a mode are fused densely over the "
-              "union of their supports, where the order matters.  When every operator is one body and "
-              "targets a distinct mode, no ttno is built at all - force_ttno bypasses that short circuit.  "
-              "restrict_active restricts the zipup/cbc/exact evaluation to the nodes the ttno actually "
-              "acts on when self is root-canonical, copying every other node verbatim; on by default, "
-              "exposed mainly to compare against the unrestricted path.")
+              "Apply an ordered product of operators as a single ttno, in one sweep.")
          .def("apply_operator", [](_ttn &o, siteop &op, bool shift_orthogonality)
               { CALL_AND_RETHROW(return o.apply_operator(op, shift_orthogonality)); }, py::arg(), py::arg("shift_orthogonality") = true)
          .def("apply_operator", [](_ttn &o, prodop &op, bool shift_orthogonality)
@@ -747,10 +728,6 @@ void init_ttn(py::module &m, const std::string &label)
                     CALL_AND_RETHROW(return i.apply_one_body_operator(op)); })
          .def("__rmatmul__", [](const _ttn &o, Optype &op) -> py::object
               {
-                    // Inside a lazy scope, op @ psi accumulates into a deferred application
-                    // rather than contracting straight away, so a whole layer of gates can go
-                    // on in one sweep.  Outside one it applies immediately, matching the
-                    // eager-by-default behaviour of every other operator here.
                     if (python_bindings::is_lazy_active())
                     {
                          return py::cast(ttns::op_application<T, backend>(o, op));

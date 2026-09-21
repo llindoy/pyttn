@@ -260,7 +260,6 @@ inline void convert_to_dense(const multiset_sSOP<T>& op, const system_modes& sys
         }
     }
 
-    // set-identity component: identical contribution to every diagonal block
     if (op.has_set_identity())
     {
         CALL_AND_HANDLE(convert_to_dense(op.set_identity_component(), sysinf, dict, block), "Failed to convert multiset_sSOP set-identity component to dense matrix.");
@@ -304,7 +303,6 @@ inline void convert_to_dense(const multiset_SOP<T>& op, const system_modes& sysi
         }
     }
 
-    // set-identity component: identical contribution to every diagonal block
     if (op.has_set_identity())
     {
         CALL_AND_HANDLE(convert_to_dense(op.set_identity_component(), sysinf, block), "Failed to convert multiset_SOP set-identity component to dense matrix.");
@@ -348,7 +346,6 @@ inline void convert_to_dense(const multiset_SOP<T>& op, const system_modes& sysi
         }
     }
 
-    // set-identity component: identical contribution to every diagonal block
     if (op.has_set_identity())
     {
         CALL_AND_HANDLE(convert_to_dense(op.set_identity_component(), sysinf, dict, block), "Failed to convert multiset_SOP set-identity component to dense matrix.");

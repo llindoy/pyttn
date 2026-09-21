@@ -65,21 +65,15 @@ namespace utils
 
         linalg::vector<real_type> m_residues;
 
-        // the best iterate seen, returned when the solve does not converge, and the iterate at the start of
-        // the outer iteration, for the stall test
         linalg::vector<T, backend> _xbest;
         linalg::vector<T, backend> _xprev;
         bool _rtilde_set = false;
         std::uint64_t _shadow_seed = 0x5eedULL;
 
-        // relative residual tolerance: converged when ||b - A x|| <= tol ||b||
         real_type _tol = std::numeric_limits<real_type>::epsilon() * 1e3;
         size_t _max_iter = 20;
-        // stop after this many consecutive outer iterations with
-        // ||x_new - x|| <= stagnation_factor * eps * ||x||, the residual itself being no guide
         size_t _stagnation_iters = 3;
         real_type _stagnation_factor = 100;
-        // how many times a solve may restart from a fresh shadow residual after a BiCG breakdown
         size_t _max_restarts = 5;
 
     public:
@@ -176,11 +170,6 @@ namespace utils
     public:
         // Solve A x = b to a RELATIVE residual ||b - A x|| <= tol ||b||, returning whether it
         // converged and otherwise leaving the best finite iterate in x.
-        //
-        // Beyond the textbook BiCGSTAB(l) (Sleijpen and Fokkema) this tests convergence after every
-        // BiCG step, confirms it against the true residual b - A x, stops on a stagnated residual
-        // rather than running to max_iter, uses a fixed seeded random shadow residual rather than
-        // r_0, and scales every breakdown test to the norms of the vectors involved.
         template <typename vec_type, typename... Args>
         bool operator()(vec_type &x, const vec_type &b, Args &&...args)
         {
@@ -215,7 +204,6 @@ namespace utils
                 };
                 true_residual();
 
-                // the shadow residual: a fixed random direction, the same for every call of a given size
                 if (!_rtilde_set)
                 {
                     std::uint64_t seed = _shadow_seed;
@@ -246,8 +234,7 @@ namespace utils
                         CALL_AND_HANDLE(_xbest = x, "Failed to record the best iterate.");
                     }
                 };
-                // a tentative convergence holds only if the true residual agrees; otherwise the iteration
-                // continues from the true residual
+                // check if the true residual agrees we should terminate
                 auto confirm = [&]() -> bool
                 {
                     true_residual();
@@ -255,8 +242,7 @@ namespace utils
                     record_best();
                     return rnorm <= thresh;
                 };
-                // BiCG breakdown is a property of the shadow residual, not of the system, so restart
-                // with a fresh random one; returns false once the restart budget is spent.
+                // restart with a new random guess
                 size_t restarts = 0;
                 auto restart = [&]() -> bool
                 {
@@ -296,8 +282,6 @@ namespace utils
                     for (size_t j = 0; j < L; ++j)
                     {
                         T rho1 = linalg::dot_product(linalg::conj(_rtilde), _r[j]);
-                        // beta divides by the previous rho: its vanishing (r orthogonal to rtilde) is the
-                        // BiCG breakdown, and dividing by an exact zero would make x nan
                         if (std::abs(rho) <= bd * norm_of(_r[j]))
                         {
                             if (restart()){restarted = true; break;}
@@ -392,7 +376,7 @@ namespace utils
                     rnorm = norm_of(_r[0]);
                     record_best();
                     if (rnorm <= thresh){converged = confirm(); if (converged){break;}}
-                    // the stall test: the whole outer iteration moved x by less than round-off
+
                     CALL_AND_HANDLE(_xprev -= x, "Failed to form the iterate update.");
                     const real_type dx = norm_of(_xprev), xn = norm_of(x);
                     if (dx <= _stagnation_factor * eps * xn){++stalled;} else {stalled = 0;}

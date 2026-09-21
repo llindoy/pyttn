@@ -189,12 +189,8 @@ namespace linalg
                              size_t strideC, size_t batchCount)
         {
 #ifdef USE_MKL
-            // MKL's strided batched gemm misses the small-matrix fast path a direct gemm call takes,
-            // costing ~4x more per product on tiny matrices, so only large enough products go to it.
             if (static_cast<size_t>(M) * static_cast<size_t>(N) * static_cast<size_t>(K) >= mkl_batched_gemm_min_work())
             {
-                // here we perform the batched_gemm using the MKL implementation of it.  Due to the fact that we are attempting to keep all of the operations consistent with a column major
-                // representation we need to specify that the matrices are in column major order
                 mkl_extensions::batched_strided_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount);
                 return;
             }
@@ -202,9 +198,6 @@ namespace linalg
 #ifdef PARALLELISE_EXTENDED_BLAS
             if (static_cast<int_type>(batchCount) >= K)
             {
-                // Internal utility dispatch width, deliberately NOT the vendor
-                // BLAS thread count (which this loop's scoped_single_thread
-                // guard collapses to 1 anyway while these threads run).
                 linalg::blas_backend::parallel_for(batchCount, linalg::blas_backend::get_internal_dispatch_num_threads(), size_t(0), [&](size_t i, size_t)
                 {
                     gemm(TRANSA, TRANSB, M, N, K, ALPHA, A + i * strideA, LDA, B + i * strideB, LDB, BETA, C + i * strideC, LDC);
@@ -620,23 +613,6 @@ namespace linalg
             }
         }
 
-        /*
-         * Host analogues of the cuda backend's scatter_accumulate_block /
-         * scatter_accumulate_dense_block.
-         *
-         * The blas path of sop_ttn_contraction.hpp does this work itself, in
-         * add_block / add_dense_block, over tensor objects rather than raw
-         * buffers.  These are the same index algebra expressed against the same
-         * (buffer, dims, strides) signature as the cuda entry points, so that
-         * the cuda backend's host dispatch has a same-named function to call
-         * when the terms are host resident; see cuda_kernels.cuh's
-         * scatter_accumulate_block for the derivation of the index.
-         *
-         * Both ACCUMULATE into Bv: different terms can legitimately target the
-         * same destination element.  On the host that is a plain +=, since the
-         * loop is single threaded (the parallelism in the blas path is over
-         * whole nodes, not over the terms of one node).
-         */
         template <typename T>
         static inline void scatter_accumulate_block(const T &lcoeff, size_type coeff_index, const T *Ai, size_type Ai_rows, size_type Ai_cols, T *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &dest_stride)
         {
@@ -674,8 +650,6 @@ namespace linalg
                 return;
             }
 
-            // ad -> its contribution to the destination index, hoisted out of
-            // the (flat, o) loops exactly as add_dense_block's adoff is
             std::vector<size_type> adoff(Ai_rows, 0);
             for (size_type ad = 0; ad < Ai_rows; ++ad)
             {

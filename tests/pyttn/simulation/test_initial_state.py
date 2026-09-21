@@ -7,7 +7,7 @@ import pytest
 
 import pyttn
 from pyttn.simulation import DMRGSimulation, InitialState, MixedState, ModelBuilder, MultisetModelBuilder, Observable, Simulation, TDVPSimulation, compile_operator, outer
-from pyttn.simulation.initial_state import _resolved_terms, assemble_sum_of_products
+from pyttn.simulation.initial_state import _resolved_terms, assemble_sum_of_products, pad_bond_dimensions
 from pyttn.simulation.simulation import _state_from_build
 from pyttn.ttns.sop import OperatorBuilder, SystemInfo
 
@@ -53,7 +53,7 @@ def test_a_single_index_term_is_the_state_today_builds():
     build, labels = _build()
 
     expected = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
-    expected.set_state([0 for _ in range(build.system_modes.nmodes())])
+    expected.set_state([0 for _ in range(build.system_modes.nmodes())], random_internal=False)
 
     got = _state_from_build(build, initial_state=InitialState.product())
     assert np.array_equal(np.array(got.todense()).reshape(-1), np.array(expected.todense()).reshape(-1))
@@ -66,7 +66,7 @@ def test_a_named_index_term_matches_the_index_list_path():
     indices[build.site_map[labels[0]]] = 1
 
     expected = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
-    expected.set_state(indices)
+    expected.set_state(indices, random_internal=False)
     got = _state_from_build(build, initial_state=InitialState.product({labels[0]: 1}))
     assert np.array_equal(np.array(got.todense()).reshape(-1), np.array(expected.todense()).reshape(-1))
 
@@ -262,6 +262,30 @@ def test_outer_terms_are_held_unexpanded():
     assert mixed_state_trace(rho) == pytest.approx(2.0)
 
 
+def test_liouville_normalisation_gives_the_same_density_matrix_for_every_equivalent_form():
+    """A pure ket, its outer product, a dict of vectors/indices and the equivalent dict of matrices all normalise to the same local density matrices."""
+    from pyttn.simulation.initial_state import _normalised_state, local_density_matrix, mixed_product_terms, mixed_state_from_entries
+
+    plus = np.array([1.0, 1.0]) / np.sqrt(2.0)
+    down = np.array([0.0, 1.0], dtype=complex)
+    dims = {"a": 2, "b": 2}
+    forms = [InitialState.product({"a": plus, "b": 1}),
+             outer(InitialState.product({"a": plus, "b": 1})),
+             mixed_state_from_entries({"a": plus, "b": down}),
+             mixed_state_from_entries({"a": plus, "b": 1}),
+             MixedState.product({"a": np.outer(plus, np.conj(plus)), "b": np.outer(down, down)})]
+
+    reference = None
+    for state in forms:
+        coefficient, entries = mixed_product_terms(_normalised_state(state, liouville=True))[0]
+        matrices = {label: local_density_matrix(entry, dims[label], label) for label, entry in entries.items()}
+        if reference is None:
+            reference = matrices
+            continue
+        for label in dims:
+            assert np.array_equal(matrices[label], reference[label]), label
+
+
 def test_a_malformed_local_entry_raises():
     build, labels = _build()
     with pytest.raises(ValueError, match="outside its local dimension"):
@@ -273,7 +297,7 @@ def test_a_malformed_local_entry_raises():
 def test_both_a_state_and_an_initial_state_raises():
     build, labels = _build()
     A = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
-    A.set_state([0 for _ in range(build.system_modes.nmodes())])
+    A.set_state([0 for _ in range(build.system_modes.nmodes())], random_internal=False)
     with pytest.raises(ValueError, match="one or the other"):
         Simulation.from_build(build, dt=0.05, nstep=1, A=A, initial_state=InitialState.product())
 
@@ -283,7 +307,7 @@ def test_both_a_state_and_an_initial_state_raises():
 def _hand_written(build, dt, nstep, label, krylov_order=0):
     """The hand-written TDVP driver, optionally with the same unoccupied single-particle function filling."""
     A = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
-    A.set_state([0 for _ in range(build.system_modes.nmodes())])
+    A.set_state([0 for _ in range(build.system_modes.nmodes())], random_internal=False)
     H = pyttn.sop_operator(build.generator, A, build.system_modes)
     if krylov_order:
         pyttn.ttnpp.krylov_initialise(A, H, dt, krylov_order, 1e-14, A.maximum_bond_dimension())
@@ -343,7 +367,7 @@ def test_krylov_init_restores_the_builds_initial_bond_dimensions():
 def test_krylov_init_leaves_a_supplied_state_alone():
     build, labels = _build(N=6, min_chi=4, max_chi=8)
     A = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
-    A.set_state([0 for _ in range(build.system_modes.nmodes())])
+    A.set_state([0 for _ in range(build.system_modes.nmodes())], random_internal=False)
     before = np.array(A.todense()).reshape(-1).copy()
 
     Simulation.from_build(build, dt=0.02, nstep=1, A=A, initial_ramp_steps=0)
@@ -353,7 +377,7 @@ def test_krylov_init_leaves_a_supplied_state_alone():
 def test_krylov_init_rejects_a_pre_built_integrator():
     build, labels = _build()
     A = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
-    A.set_state([0 for _ in range(build.system_modes.nmodes())])
+    A.set_state([0 for _ in range(build.system_modes.nmodes())], random_internal=False)
     H = pyttn.sop_operator(build.generator, A, build.system_modes)
     with pytest.raises(ValueError, match="pre-built integrator"):
         TDVPSimulation(A, H, dt=0.01, nstep=1, integrator=pyttn.tdvp(A, H), krylov_init_order=2)
@@ -371,7 +395,7 @@ def test_the_state_can_be_replaced_between_steps():
     sim.step(2)
 
     replacement = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
-    replacement.set_state([1 for _ in range(build.system_modes.nmodes())])
+    replacement.set_state([1 for _ in range(build.system_modes.nmodes())], random_internal=False)
     sim.state = replacement
     assert sim.state is replacement
     continued = sim.step(2)
@@ -386,7 +410,7 @@ def test_replacing_the_state_with_an_incompatible_one_raises():
     other, _ = _build(N=3)
     sim = Simulation.from_build(build, dt=0.02, nstep=1, initial_ramp_steps=0)
     B = pyttn.ttn(other.topology.tree, other.capacity.tree, dtype=np.complex128)
-    B.set_state([0, 0, 0])
+    B.set_state([0, 0, 0], random_internal=False)
     with pytest.raises(ValueError, match="topology"):
         sim.state = B
     with pytest.raises(TypeError):
@@ -441,7 +465,7 @@ def test_a_supplied_state_takes_precedence_over_the_build_initial_state():
     sysinfo, H, labels = _tfim()
     build = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8, initial_state=InitialState.product({labels[0]: 1}))
     A = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
-    A.set_state([0 for _ in range(build.system_modes.nmodes())])
+    A.set_state([0 for _ in range(build.system_modes.nmodes())], random_internal=False)
     sim = Simulation.from_build(build, dt=0.02, nstep=1, A=A, initial_ramp_steps=0)
     assert sim.state is A
 
@@ -458,18 +482,23 @@ def test_a_malformed_entry_fails_at_build_time():
         ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8, initial_state=InitialState.product({labels[0]: np.ones(3)}))
 
 
-def test_a_multiset_build_stores_the_initial_state_and_still_raises():
+def test_a_multiset_build_stores_the_initial_state_and_from_build_now_uses_it():
+    """A multiset build's stored initial_state is picked up by from_build (see test_multiset_simulation.py
+    for full multiset initial-state/from_build coverage) - this only checks that the two-stage
+    'validated and stored at build() time, assembled and routed to slices at from_build() time'
+    hand-off works end to end."""
     sysinfo = SystemInfo()
     sysinfo["spin"] = pyttn.tls_mode()
     sysinfo["b0"] = pyttn.boson_mode(4)
+    sysinfo["b1"] = pyttn.boson_mode(4)
     b = OperatorBuilder()
-    H = b.wrap(0.5 * b.op("sx", "spin") + 0.3 * b.op("sz", "spin") * b.op("n", "b0")).to_lCSOP()
+    H = b.wrap(0.5 * b.op("sx", "spin") + 0.3 * b.op("sz", "spin") * b.op("n", "b0") + 0.2 * b.op("n", "b1")).to_lCSOP()
     state = InitialState.product({"b0": 1})
     build = MultisetModelBuilder(sysinfo, H).build(set_mode="spin", chi=8, initial_state=state)
 
     assert build.initial_state is state
-    with pytest.raises(NotImplementedError):
-        Simulation.from_build(build, dt=0.05, nstep=1)
+    sim = Simulation.from_build(build, dt=0.05, nstep=1, initial_ramp_steps=0, krylov_init_order=0)
+    assert pyttn.is_ms_ttn(sim.A)
 
 
 def test_dmrg_from_build_uses_the_same_initial_state_precedence():
@@ -495,6 +524,65 @@ def _adaptive(build, labels, state, dt, nstep, expansion="subspace", **kwargs):
     start = dict(sim.state.bond_dimensions())
     results = sim.run()
     return results, start, dict(sim.state.bond_dimensions())
+
+
+def test_a_sum_starts_on_the_same_manifold_as_a_single_term():
+    """An assembled sum is padded to the build's proposed bond dimensions, so it starts on the same manifold a single product term would."""
+    build, labels = _build(N=6, min_chi=4, max_chi=8)
+    proposed = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128).bond_dimensions()
+    single = _state_from_build(build, initial_state=InitialState.product({labels[0]: 1}))
+    summed = _state_from_build(build, initial_state=InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1}))
+    exact_rank = _state_from_build(build, initial_state=InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1}), pad=False)
+
+    assert single.bond_dimensions() == proposed
+    assert summed.bond_dimensions() == proposed
+    assert max(exact_rank.bond_dimensions().values()) < max(proposed.values())
+    assert summed.norm() == pytest.approx(1.0, abs=1e-12)
+
+
+def test_padding_leaves_the_state_it_holds_unchanged():
+    """Padding only adds unoccupied functions, so the state and every observable are untouched."""
+    build, labels = _build(N=6, min_chi=4, max_chi=8)
+    state = InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1})
+    padded = _state_from_build(build, initial_state=state)
+    exact_rank = _state_from_build(build, initial_state=state, pad=False)
+
+    assert np.max(np.abs(np.array(padded.todense()).reshape(-1) - np.array(exact_rank.todense()).reshape(-1))) < 1e-12
+    mel = pyttn.matrix_element(padded)
+    op = compile_operator(_sz(labels[0]), build, A=padded)
+    assert mel(op, padded, padded) == pytest.approx(mel(op, exact_rank, exact_rank), abs=1e-12)
+
+
+def test_padding_reaches_the_target_without_any_krylov_fill():
+    """The padding is a guarantee, not a by-product of the Krylov fill, so it holds with the fill switched off."""
+    build, labels = _build(N=6, min_chi=4, max_chi=8)
+    proposed = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128).bond_dimensions()
+    state = InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1})
+    sim = Simulation.from_build(build, dt=0.02, nstep=1, initial_state=state, initial_ramp_steps=0, krylov_init_order=0)
+    assert sim.state.bond_dimensions() == proposed
+    assert sim.state.norm() == pytest.approx(1.0, abs=1e-12)
+
+
+def test_pad_bond_dimensions_grows_a_state_without_changing_it():
+    """The padding primitive grows every bond to the reference's and leaves the state it holds alone."""
+    build, labels = _build(N=6, min_chi=4, max_chi=8)
+    reference = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
+    state = _state_from_build(build, initial_state=InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1}), pad=False)
+    before = np.array(state.todense()).reshape(-1)
+
+    pad_bond_dimensions(state, reference)
+    state.orthogonalise()
+    assert state.bond_dimensions() == reference.bond_dimensions()
+    assert np.max(np.abs(np.array(state.todense()).reshape(-1) - before)) < 1e-12
+    assert state.norm() == pytest.approx(1.0, abs=1e-12)
+
+
+def test_pad_bond_dimensions_rejects_a_mismatched_reference():
+    build, labels = _build(N=6, min_chi=4, max_chi=8)
+    other, _ = _build(N=4, min_chi=4, max_chi=8)
+    state = _state_from_build(build, initial_state=InitialState.product(), pad=False)
+    with pytest.raises(RuntimeError, match="same tree structure"):
+        pad_bond_dimensions(state, pyttn.ttn(other.topology.tree, other.capacity.tree, dtype=np.complex128))
 
 
 def test_krylov_init_padding_fills_out_to_the_builds_bond_dimensions():
@@ -554,7 +642,14 @@ def _dense_tfim_trajectory(build, labels, dt, nstep, J=1.0, h=1.0):
 
 
 def test_krylov_init_padding_matters_on_an_adaptive_run():
-    """A padded start tracks the exact dynamics under subspace expansion, while an unpadded one stays at the state's own rank and drifts."""
+    """With the subspace-expansion spawning criteria at their working defaults (spawning_threshold=1e-6,
+    unoccupied_threshold=1e-5, minimum_unoccupied=1 - previously both disabled, so this adaptive run
+    never actually spawned anything), both a padded and an unpadded start now genuinely grow bonds and
+    track the exact dynamics: padded starts on the build's proposed manifold, already closer to the
+    dense trajectory, while unpadded starts at the sum's own (smaller) exact rank and must expand to
+    catch up, so its error is measured separately with its own, looser gate rather than compared as a
+    multiple of the padded one (before this fix neither run could expand at all, so the padded/unpadded
+    contrast then was capacity headroom alone, not the spawning criteria this test now exercises)."""
     dt, nstep = 0.05, 40
     sysinfo, H, labels = _tfim(6)
     state = InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1})
@@ -566,19 +661,27 @@ def test_krylov_init_padding_matters_on_an_adaptive_run():
 
     padded_error = np.max(np.abs(padded.data["sz"][: padded.count] - exact))
     unpadded_error = np.max(np.abs(unpadded.data["sz"][: unpadded.count] - exact))
+    # measured with the working defaults: unpadded grows e.g. (1,0): 2->4, (2,1): 2->8, (3,2): 2->4
+    # and reaches an error of order 1e-5; padded starts on a larger manifold already and is at least
+    # as good.  Gates below are set with a wide margin over those measurements.
     assert padded_error < 1e-2
-    assert unpadded_error > 50 * padded_error
+    assert unpadded_error < 1e-3
     assert max(padded_start.values()) > max(unpadded_start.values())
-    assert max(padded_end.values()) >= max(unpadded_end.values())
+    assert max(unpadded_end.values()) > max(unpadded_start.values()), "unpadded run should have grown its own bonds under the default spawning criteria"
+    assert max(padded_end.values()) >= max(unpadded_start.values())
 
 
-def test_krylov_init_order_zero_ignores_the_padding_option():
+def test_the_padding_option_holds_the_same_state_with_the_fill_off():
+    """With the Krylov fill off, padding still reaches the proposed bond dimensions and leaves the state alone."""
     build, labels = _build(N=6, min_chi=4, max_chi=8)
+    proposed = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128).bond_dimensions()
     state = InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1})
     padded = Simulation.from_build(build, dt=0.02, nstep=1, initial_state=state, initial_ramp_steps=0, krylov_init_order=0, krylov_init_pad=True)
     unpadded = Simulation.from_build(build, dt=0.02, nstep=1, initial_state=state, initial_ramp_steps=0, krylov_init_order=0, krylov_init_pad=False)
-    assert padded.state.bond_dimensions() == unpadded.state.bond_dimensions()
-    assert np.array_equal(np.array(padded.state.todense()).reshape(-1), np.array(unpadded.state.todense()).reshape(-1))
+
+    assert padded.state.bond_dimensions() == proposed
+    assert max(unpadded.state.bond_dimensions().values()) < max(proposed.values())
+    assert np.max(np.abs(np.array(padded.state.todense()).reshape(-1) - np.array(unpadded.state.todense()).reshape(-1))) < 1e-12
 
 
 # ------------------------------------------------------------------- core only

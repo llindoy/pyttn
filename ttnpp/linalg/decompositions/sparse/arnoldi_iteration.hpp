@@ -44,7 +44,6 @@ namespace linalg
         size_type m_cur_krylov_dim;
         matrix<value_type, backend_type> m_Q; // the krylov subspace vectors.  Here the rows of the matrix Q form the orthonormal basis
         vector<value_type, backend_type> m_w;
-        // the overlaps of w with the basis in the classical Gram-Schmidt passes, and their host copy
         vector<value_type, backend_type> m_hov;
         vector<value_type, blas_backend> m_hov_host;
         matrix<value_type> m_H;  // the upper hessenberg matrix representing the operator in the krylov subspace.  Here this is stored in column major order
@@ -131,7 +130,6 @@ namespace linalg
                 blas_backend::scoped_single_thread blas_guard;
 #pragma omp parallel num_threads(static_cast<int>(nt)) default(shared)
                 {
-                    // chunk the vector over the team 
                     const size_type nteam = static_cast<size_type>(omp_get_num_threads());
                     const size_type chunk = (n + nteam - 1) / nteam;
                     const size_type c = static_cast<size_type>(omp_get_thread_num());
@@ -195,8 +193,6 @@ namespace linalg
         size_type nthreads() const { return m_nthreads; }
         void set_nthreads(size_type n) { m_nthreads = (n < 1 ? 1 : n); }
 
-        // out = Q^T y over the current basis, chunked over the vector index; returns false (out untouched)
-        // when the chunked path is not in use so the caller falls back to the expression evaluation
         template <typename P1, typename P2>
         bool chunked_combine(P1 y, P2 out) const
         {
@@ -441,8 +437,7 @@ namespace linalg
         }
 
 
-        // Classical Gram-Schmidt against the first i basis vectors (two gemv calls) with the DGKS
-        // test, which repeats the pass only when it cancelled most of w.
+        // Classical Gram-Schmidt against the first i basis vectors 
         real_type classical_orthogonalise_w(size_type i)
         {
             using std::sqrt;

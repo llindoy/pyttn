@@ -24,6 +24,7 @@
 #include <memory>
 #include <utils/iterative_linear_algebra/arnoldi.hpp>
 #include <linalg/backends/residency_types.hpp>
+#include <limits>
 
 namespace ttns
 {
@@ -101,10 +102,7 @@ namespace ttns
         size_type m_max_spawn_growth_rounds = 6;
         size_type m_max_spawn_krylov_dim = 64;
         size_type m_set_var_nthreads = 1;
-        // Term (Hamiltonian sum) axis budget - see set_expansion_nthreads().
         size_type m_opsum_nthreads = 1;
-
-        // See subspace_expansion::m_sizing_full.
         bool m_sizing_full = true;
 
         using eigensolver_type = utils::arnoldi<T, backend>;
@@ -128,8 +126,6 @@ namespace ttns
         std::uint64_t m_stream_counter = 0;
         void refresh_set_streams(const linalg::random_engine<backend> &rng, size_type nset)
         {
-            // set alpha's stream is rng.derive(counter * nset + alpha); deriving the whole run at once shares
-            // the one stretch of rng's sequence the derivations read, rather than regenerating it per set
             m_set_rngs.resize(nset);
             rng.derive_range(static_cast<unsigned long long>(m_stream_counter) * nset, nset, m_set_rngs.data());
             ++m_stream_counter;
@@ -510,8 +506,7 @@ namespace ttns
                     {
                         m_twosite_expansions += m_worker_expansions[i]->m_twosite_expansions;
                     }
-                    // Apply phase: kept serial for now, see the matching
-                    // comment in down().
+                    //apply expansions
                     for (size_type active_index = 0; active_index < nactive; ++active_index)
                     {
                         const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
@@ -698,7 +693,7 @@ namespace ttns
             if (m_max_dim != 0 && A1(alpha).hrank() >= m_max_dim){return plan;}
 
             size_type max_add = A2(alpha).max_dim(mode) - A2(alpha).dim(mode);
-            size_type max_add3 = m_max_dim - A1(alpha).hrank();
+            size_type max_add3 = (m_max_dim == 0) ? std::numeric_limits<size_type>::max() : (m_max_dim - A1(alpha).hrank());  // m_max_dim == 0 means unbounded; the guard above already ensures no underflow otherwise
             max_add = max_add < max_add3 ? max_add : max_add3;
 
             auto A2tens = A2(alpha).as_rank_3(mode);
@@ -828,7 +823,7 @@ namespace ttns
             if (m_max_dim != 0 && A1(alpha).hrank() >= m_max_dim){return plan;}
 
             size_type max_add = A1(alpha).max_hrank() - A1(alpha).hrank();
-            size_type max_add3 = m_max_dim - A1(alpha).hrank();
+            size_type max_add3 = (m_max_dim == 0) ? std::numeric_limits<size_type>::max() : (m_max_dim - A1(alpha).hrank());  // m_max_dim == 0 means unbounded; the guard above already ensures no underflow otherwise
             max_add = max_add < max_add3 ? max_add : max_add3;
 
             size_type max_dimension = A1(alpha).shape(0);

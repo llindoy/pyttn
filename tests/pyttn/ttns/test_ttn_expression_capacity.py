@@ -4,7 +4,19 @@ os.environ["OMP_NUM_THREADS"] = "1"
 
 import numpy as np
 
-from pyttn import SOP, ntreeBuilder, sOP, sop_operator, system_modes, tdvp, tls_mode, ttn
+from pyttn import (
+    SOP,
+    ms_ttn,
+    multiset_SOP,
+    multiset_sop_operator,
+    ntreeBuilder,
+    sOP,
+    sop_operator,
+    system_modes,
+    tdvp,
+    tls_mode,
+    ttn,
+)
 from pyttn import ttnpp as tp
 
 # Evaluating an expression into an existing result tree must keep that tree's spare bond capacity:
@@ -114,6 +126,42 @@ def test_fresh_result_tree_is_allocated_to_its_result():
         assert list(d.max_dims()) == list(d.dims())
 
 
+def test_evaluate_into_saturated_tree_refreshes_frozen_state():
+    """A result tree built fully saturated (hrank == capacity == true_dim everywhere, so
+    freeze_saturated_nodes freezes every interior node from construction) must have its
+    frozen flags recomputed, not left stale, when a lower-rank expression shrinks its
+    bonds: after evaluate(), each node's is_frozen() must match a tree freshly built at
+    the resulting (smaller) bond dimension, not the frozen-at-construction state."""
+    A = ttn(ntreeBuilder.mps_tree(DIMS, CAP), dtype=np.complex128)
+    A.set_state([0] * N)
+    assert any(A.node(i).is_frozen() for i in range(A.ntensors()))
+
+    small_chi = 2
+    B, C = _random_small(small_chi, 31), _random_small(small_chi, 32)
+    e = tp.ttnExpression_complex()
+    e.mode = tp.eval_mode.cbc
+    e.tol = 0.0
+    e.nbond = small_chi
+    e.minimum_truncated_bond = 1
+    e += tp.ttn_scal_op_complex(B, 1.0 + 0.0j)
+    e += tp.ttn_scal_op_complex(C, 0.5 + 0.0j)
+    e.evaluate(A)
+
+    ref = ttn(ntreeBuilder.mps_tree(DIMS, small_chi), dtype=np.complex128)
+    ref.set_state([0] * N)
+
+    for i in range(A.ntensors()):
+        assert A.node(i).is_frozen() == ref.node(i).is_frozen(), i
+
+
+def _random_small(chi, seed):
+    A = ttn(ntreeBuilder.mps_tree(DIMS, chi), dtype=np.complex128)
+    A.set_seed(seed)
+    A.random()
+    A.normalise()
+    return A
+
+
 def test_every_eval_mode_keeps_the_result_tree_capacity():
     """Each evaluation mode that writes a result tree keeps its capacity, growing only a bond the result does not fit in."""
     B, C = _random(15), _random(16)
@@ -127,3 +175,42 @@ def test_every_eval_mode_keeps_the_result_tree_capacity():
         after = dict(A.bond_capacities())
         assert after == {k: max(capacities[k], bonds[k]) for k in capacities}, mode
         assert np.max(np.abs(_dense_state(A) - expected)) < 1e-12, mode
+
+
+def test_multiset_als_evaluation_leaves_no_stale_frozen_flags():
+    """msttnExpression's ALS branch writes each row by assigning into a slice, so it has to
+    refresh the result's frozen flags itself: re-running the refresh afterwards must be a
+    no-op, i.e. the flags left behind must already be the ones recomputed from scratch."""
+    sysinf = system_modes(N)
+    for i in range(N):
+        sysinf[i] = tls_mode()
+    Htfim = SOP(N)
+    for i in range(N):
+        Htfim += -1.0 * sOP("sx", i)
+    for i in range(N - 1):
+        Htfim += -1.0 * sOP("sz", i) * sOP("sz", i + 1)
+
+    Hms = multiset_SOP(2, N)
+    Hms[0, 0] += Htfim
+    Hms[1, 1] += Htfim
+
+    # a fully saturated trial: every interior node is frozen from construction
+    A = ms_ttn(2, ntreeBuilder.mps_tree(DIMS, CAP), dtype=np.complex128)
+    A.set_seed(5)
+    A.random()
+    msop = multiset_sop_operator(Hms, A, sysinf)
+    contraction = tp.ms_sop_ttn_contraction_complex(msop, A)
+
+    # als_guess=zipup with a small nbond rebuilds the result at a lower bond dimension, which
+    # is exactly the resize that used to leave the one-way frozen flags stale
+    res = ms_ttn(2, ntreeBuilder.mps_tree(DIMS, CAP), dtype=np.complex128)
+    res.set_seed(6)
+    res.random()
+    assert any(res.node(i).is_frozen() for i in range(res.ntensors()))
+
+    contraction.evaluate(res, tp.eval_mode.als, 2, 0.0, 2, tp.eval_mode.zipup)
+
+    after = [res.node(i).is_frozen() for i in range(res.ntensors())]
+    res.refresh_frozen_state()
+    recomputed = [res.node(i).is_frozen() for i in range(res.ntensors())]
+    assert after == recomputed

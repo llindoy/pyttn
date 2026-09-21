@@ -17,6 +17,7 @@ from .ensemble import Ensemble
 from .initial_state import InitialState, MixedState, outer
 from .liouville import LiouvilleBuild, promote_to_liouville
 from .model_builder import ModelBuilder, ModelBuilderBase, MultisetModelBuilder
+from .multiset_simulation import MultisetDMRGSimulation, MultisetTDVPSimulation, multiset_state_from_initial_state
 from .observable import Observable
 from .operators import compile_operator
 from .pipeline import Pipeline
@@ -33,6 +34,9 @@ __all__: list[str] = [
     "IntegratorSimulation",
     "TDVPSimulation",
     "DMRGSimulation",
+    "MultisetTDVPSimulation",
+    "MultisetDMRGSimulation",
+    "multiset_state_from_initial_state",
     "Pipeline",
     "Ensemble",
     "promote_to_liouville",

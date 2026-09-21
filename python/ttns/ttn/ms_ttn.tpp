@@ -52,6 +52,8 @@ void init_msttn(py::module &m, const std::string &label)
         .def("__call__", static_cast<const _msttn_node_data &(_msttn_node::*)() const>(&_msttn_node::operator()))
         .def("is_root", &_msttn_node::is_root)
         .def("is_leaf", &_msttn_node::is_leaf)
+        // mirrors ttn_node.is_frozen, so the freeze_saturated_nodes state of a multiset tree is inspectable from python too.
+        .def("is_frozen", &_msttn_node::is_frozen, "Whether this node is currently frozen by the freeze_saturated_nodes optimisation, i.e. whether its site update, orthogonality shift, subspace expansion and environment updates are all being skipped.")
         .def("complex_dtype", [](const _msttn_node &)
              { return !std::is_same<T, real_type>::value; })
         .def_property_readonly("dtype", [](const  _msttn_node &){
@@ -395,8 +397,27 @@ void init_msttn(py::module &m, const std::string &label)
         .def("orthogonalise", &_msttn::orthogonalise, py::arg("force") = false)
         .def("truncate", &_msttn::truncate, py::arg("tol") = 0, py::arg("nchi") = 0, py::arg("include_frozen") = false)
 
+        .def("pad_to", [](_msttn &o, const ntree<size_t> &topology, bool collapse_bond_matrices)
+             { o.pad_to(topology, collapse_bond_matrices); }, py::arg("topology"), py::arg("collapse_bond_matrices") = true)
+        .def("pad_to", [](_msttn &o, const ntree<size_t> &topology, const ntree<size_t> &capacity, bool collapse_bond_matrices)
+             { o.pad_to(topology, capacity, collapse_bond_matrices); }, py::arg("topology"), py::arg("capacity"), py::arg("collapse_bond_matrices") = true,
+             "Grow every bond of this ms_ttn up to the bond dimensions a target tree of bond dimensions gives rise to, adding unoccupied orthonormal functions that leave the state it holds unchanged.\n\n"
+             ":param topology: The tree of target bond dimensions, of the same topology and local dimensions as this ms_ttn\n"
+             ":type topology: ntree\n"
+             ":param capacity: The tree of bond capacities capping the target, the target tree itself when omitted\n"
+             ":type capacity: ntree, optional\n"
+             ":param collapse_bond_matrices: Whether the target tree is sanitised with its bond matrices collapsed, as construction does. (Default: True)\n"
+             ":type collapse_bond_matrices: bool, optional")
+        .def("pad_to", [](_msttn &o, const _msttn &other)
+             { o.pad_to(static_cast<const ttn_base<multiset_node_data, T, backend> &>(other)); }, py::arg("other"),
+             "Grow every bond of every set of this ms_ttn up to the bond dimensions another network of the same structure holds, adding unoccupied orthonormal functions that leave the state it holds unchanged.\n\n"
+             ":param other: The network whose bond dimensions are the target\n"
+             ":type other: ms_ttn_dtype")
+
         .def("generation", &_msttn::generation, "Monotonic counter bumped whenever this ms_ttn's tensor content/bond dimension changes - used by sweeping algorithms to detect out-of-band modification.")
         .def("mark_modified", &_msttn::mark_modified, "Explicitly signal that this ms_ttn's tensor content was changed by code this object cannot observe itself (e.g. direct mutation of a node-data reference obtained via .at()/.node()) - call after such a mutation so sweeping algorithms sharing this state correctly detect it as stale.")
+        .def("refresh_frozen_state", [](_msttn &o)
+             { o.refresh_true_dims_and_frozen_state(); }, "Recompute this ms_ttn's true subtree dimensions and freeze_saturated_nodes frozen flags from scratch, e.g. after a node tensor was resized outside the sweeping algorithm.")
 
         .def("normalise", &_msttn::normalise)
         .def("norm", &_msttn::norm)

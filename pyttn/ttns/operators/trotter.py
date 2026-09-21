@@ -29,15 +29,12 @@ from .opLayerExt import OpLayer
 __all__ = ["TrotterSequence"]
 
 
-# exp(tau * B) is reused whenever the same block is asked for at the same tau - within one
-# sequence (a symmetric sequence repeats every tau) and across sequences built from the same
-# generator, dt and order.
+# exp(tau * B) is reused whenever the same block is asked for at the same tau
 _EXPM_CACHE: dict = {}
 _EXPM_HITS = 0
 _EXPM_MISSES = 0
 
-# eval_mode.exact applies a layer without any truncation at all - it honours neither tol nor
-# nbond - so a sequence of layers would multiply the state's bond dimensions up without bound.
+# default eval mode
 _DEFAULT_APPLY_OPTIONS = {"mode": eval_mode.zipup, "tol": 1e-13}
 
 
@@ -124,8 +121,6 @@ def _terms_from_labelled(generator: Union[lSOP, lCSOP], system_info: SystemInfo)
         if not grouped:
             raise ValueError("TrotterSequence cannot handle a constant (identity) term in the generator.")
 
-        # the term's coefficient is folded into the first factor so that the product of the
-        # per-label matrices reproduces the whole term.
         matrices = {}
         for i, (composite, ops) in enumerate(sorted(grouped.items())):
             matrices[composite] = _local_matrix(
@@ -172,7 +167,7 @@ def _merge_blocks(terms: list, position: dict) -> list:
             blocks[support] = blocks[support] + block
         else:
             blocks[support] = block
-    return [(support, blocks[support]) for support in sorted(blocks, key=lambda s: [position[l] for l in s])]
+    return [(support, blocks[support]) for support in sorted(blocks, key=lambda s: [position[label] for label in s])]
 
 
 def _colour(supports: list) -> list:
@@ -267,40 +262,29 @@ def _interleave(S, dims):
 class TrotterSequence:
     """A symmetric product of few-body gate layers approximating exp(dt*coefficient*G) for a sum-of-products generator G.
 
-    Terms of identical support are summed into one dense block first, which is exact.  The blocks
-    are then partitioned into colour classes by greedy colouring of the support-overlap graph, so
-    that the blocks within a class act on disjoint leaves and their exponentials multiply exactly;
-    only the ordering of the classes carries Trotter error.
-
-    :param generator: The generator, either as a labelled operator or as a list of
-        ``(coefficient, {label: local matrix})`` terms
+    :param generator: The generator as a labelled operator or list of terms
     :type generator: lSOP or lCSOP or list
     :param system_info: The system information for the space the gates act on
     :type system_info: SystemInfo
     :param dt: The time step the sequence represents
     :type dt: float
-    :param order: The order of the sequence - 1 or 2 (Strang).  (Default: 2)
+    :param order: The order of the sequence - 1 or 2 (symmetric Trotter).  (Default: 2)
     :type order: int, optional
     :param ordering: The composite labels in tree leaf order.  (Default: the SystemInfo's own order)
     :type ordering: list[str], optional
-    :param coefficient: The factor multiplying the generator, ``-1j`` for a Hamiltonian.  (Default: -1j)
+    :param coefficient: The factor multiplying the generator.  (Default: -1j)
     :type coefficient: complex, optional
-    :param liouville: Whether to promote a Hilbert-space generator to paired-Liouville
-        superoperators on leaves of dimension d^2.  (Default: False)
+    :param liouville: Whether to promote a Hilbert-space generator to paired-Liouville superoperators.  (Default: False)
     :type liouville: bool, optional
-    :param dissipators: Lindblad jump operators as ``(rate, {label: local matrix})`` pairs, added
-        to the superoperator blocks.  Requires ``liouville=True``.
+    :param dissipators: Lindblad jump operators as ``(rate, {label: local matrix})`` pairs. Requires ``liouville=True``.
     :type dissipators: list, optional
-    :param dtype: The dtype of the emitted layers.  (Default: numpy.complex128)
+    :param dtype: The dtype of the layers.  (Default: numpy.complex128)
     :type dtype: Union[complex, numpy.complex128], optional
-    :param backend: The backend of the emitted layers.  Either "blas" or "cuda".  (Default: "blas")
+    :param backend: The backend of the layers.  Either "blas" or "cuda".  (Default: "blas")
     :type backend: str, optional
-    :param apply_options: Options forwarded to :meth:`pyttn.ttn.apply_operators` by :meth:`apply`
-        and :meth:`step`.  The default truncates each layer at a tolerance of 1e-13, because
-        ``eval_mode.exact`` never truncates and a sequence of layers would otherwise multiply the
-        state's bond dimensions up without bound.
+    :param apply_options: Options forwarded to :meth:`pyttn.ttn.apply_operators`.
     :type apply_options: dict, optional
-    :param factorise: Whether a Liouville-space Hamiltonian block is emitted as separate ket and bra gate layers, which lowers the operator bond for very large bond dimension models once the layers are compressed. (Default: False)
+    :param factorise: Whether a Liouville-space Hamiltonian block is returned as separate ket and bra gate layers. (Default: False)
     :type factorise: bool, optional
     """
 
@@ -338,7 +322,7 @@ class TrotterSequence:
             raise ValueError(f"The ordering is missing the composite modes {missing}.")
 
         raw_blocks = _merge_blocks(terms, position)
-        # the Hilbert-space block of every support that factorises into a ket and a bra gate
+
         self._hilbert_blocks: dict = {}
         if liouville:
             promoted = []
@@ -375,7 +359,7 @@ class TrotterSequence:
         self._layer_classes: list = []
         for c, fraction in self._sequence:
             tau = fraction * self._dt
-            # a factorised class emits its ket gates and then its bra gates as separate layers, since gates sharing a support cannot share a layer
+
             sides: list = [[], []]
             for i in self._classes[c]:
                 support, block = self._blocks[i]

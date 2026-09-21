@@ -21,6 +21,7 @@
 #include "../../core/capacity_basis.hpp"
 #include "../../core/matrix_element_buffer.hpp"
 #include <linalg/backends/residency_types.hpp>
+#include <limits>
 
 namespace ttns
 {
@@ -58,7 +59,6 @@ namespace ttns
 
         void mark_rvec_scratch() const{linalg::residency::mark_scratch<backend>(m_rvec);}
 
-        // add in a second set of indices
         linalg::vector<size_type> m_inds;
         linalg::vector<T> m_coeffs;
         triad_type m_2s_1;
@@ -169,7 +169,6 @@ namespace ttns
                 neigs_request = grown;
             }
 
-            // The enlargement lasts only for the growth loop 
             if (eigensolver.krylov_dim() != initial_krylov_dim){CALL_AND_HANDLE(eigensolver.resize(initial_krylov_dim, solver_dim), "Failed to restore the subspace eigensolver krylov subspace.");}
             return nadd;
         }
@@ -186,8 +185,6 @@ namespace ttns
         subspace_expansion &operator=(const subspace_expansion &o) = default;
         subspace_expansion &operator=(subspace_expansion &&o) = default;
 
-        // See sop_environment::set_sizing_full: consulted the next time
-        // initialise() builds this engine's scratch, and by grow_to_fit thereafter.
         void set_sizing_full(bool full) { m_sizing_full = full; }
 
         void initialise(const ttn<T, backend> &A, const env_type &sop, size_type neigs)
@@ -316,7 +313,7 @@ namespace ttns
 
                 // get the maximum number of elements that we can add to the tensor
                 size_type max_add = A2().max_dim(mode) - A2().dim(mode);
-                size_type max_add3 = m_max_dim - A1().hrank();
+                size_type max_add3 = (m_max_dim == 0) ? std::numeric_limits<size_type>::max() : (m_max_dim - A1().hrank());  // m_max_dim == 0 means unbounded; the guard above already ensures no underflow otherwise
                 max_add = max_add < max_add3 ? max_add : max_add3;
                 bool subspace_expanded = false;
 
@@ -489,7 +486,7 @@ namespace ttns
 
                 // get the maximum number of elements that we can add to the tensor
                 size_type max_add = A1().max_hrank() - A1().hrank();
-                size_type max_add3 = m_max_dim - A1().hrank();
+                size_type max_add3 = (m_max_dim == 0) ? std::numeric_limits<size_type>::max() : (m_max_dim - A1().hrank());  // m_max_dim == 0 means unbounded; the guard above already ensures no underflow otherwise
                 max_add = max_add < max_add3 ? max_add : max_add3;
                 bool subspace_expanded = false;
 

@@ -94,6 +94,58 @@ namespace ttns
                 return nullptr;
             }
         } // namespace detail
+
+        // Fill columns k..n-1 of the row-major m x n matrix M with unit vectors orthogonal to one
+        // another and to its first k columns, which needs n <= m.  Each candidate is a column of the
+        // identity with its projection onto the columns already there removed.
+        template <typename Mtype, typename T, typename backend>
+        void complete_isometry_columns(Mtype &M,
+                                       typename linalg::traits<backend>::size_type m,
+                                       typename linalg::traits<backend>::size_type n,
+                                       typename linalg::traits<backend>::size_type k,
+                                       linalg::matrix<T, backend> &pad_Q, linalg::matrix<T, backend> &pad_v,
+                                       linalg::matrix<T, backend> &pad_w, linalg::matrix<T, backend> &pad_p)
+        {
+            using size_type = typename linalg::traits<backend>::size_type;
+            using real_type = typename linalg::get_real_type<T>::type;
+            if (n <= k){return;}
+            ASSERT(n <= m, "Failed to complete the columns of a matrix to an orthonormal set.  It has fewer rows than columns.");
+            using ops = linalg::backend_algebra<backend>;
+            using device_value_type = typename linalg::device_type<T, backend>::type;
+            using memtransfer = linalg::memory::transfer<linalg::blas_backend, backend>;
+            std::vector<T> candidate(m, T(0.0));
+            for (size_type c = k; c < n; ++c)
+            {
+                bool placed = false;
+                for (size_type j = 0; j < m && !placed; ++j)
+                {
+                    CALL_AND_HANDLE(pad_v.resize(m, 1), "Failed to resize the padding vector.");
+                    std::fill(candidate.begin(), candidate.end(), T(0.0));
+                    candidate[j] = T(1.0);
+                    CALL_AND_HANDLE(memtransfer::copy(candidate.data(), m, pad_v.buffer()), "Failed to stage a candidate padding column.");
+
+                    if (c > 0)
+                    {
+                        CALL_AND_HANDLE(pad_Q.resize(m, c), "Failed to resize the padding projector.");
+                        ops::copy_matrix_subblock(m, c, M.buffer(), n, pad_Q.buffer(), c);
+                        CALL_AND_HANDLE(pad_w = linalg::adjoint(pad_Q) * pad_v, "Failed to project a candidate padding column.");
+                        CALL_AND_HANDLE(pad_p = pad_Q * pad_w, "Failed to project a candidate padding column.");
+                        ops::axpy(static_cast<typename ops::int_type>(m), device_value_type(T(-1.0)), pad_p.buffer(), 1, pad_v.buffer(), 1);
+                    }
+
+                    auto flat = pad_v.reinterpret_shape(m);
+                    const real_type nrm2 = std::abs(std::real(linalg::dot_product(linalg::conj(flat), flat)));
+                    if (nrm2 > real_type(0.25))
+                    {
+                        ops::scal(static_cast<typename ops::int_type>(m), device_value_type(T(real_type(1.0) / std::sqrt(nrm2))), pad_v.buffer(), 1);
+                        ops::copy_matrix_subblock(m, 1, pad_v.buffer(), 1, M.buffer() + c, n);
+                        placed = true;
+                    }
+                }
+                ASSERT(placed, "Failed to complete the columns of a matrix to an orthonormal set.");
+            }
+        }
+
         template <typename T, typename backend = linalg::blas_backend, bool use_divide_and_conquer = true>
         class decomposition_engine
         {
@@ -486,47 +538,11 @@ namespace ttns
 
         protected:
             // Fill columns k..n-1 of the m x n matrix M with unit vectors orthogonal to one another and
-            // to its first k columns, which needs n <= m.  Each candidate is a column of the identity
-            // with its projection onto the columns already there removed.
+            // to its first k columns, reusing this engine's padding scratch buffers.
             template <typename Mtype>
             void complete_isometry(Mtype &M, size_type m, size_type n, size_type k)
             {
-                if (n <= k){return;}
-                ASSERT(n <= m, "Failed to complete the columns of a matrix to an orthonormal set.  It has fewer rows than columns.");
-                using ops = linalg::backend_algebra<backend>;
-                using device_value_type = typename linalg::device_type<T, backend>::type;
-                using memtransfer = linalg::memory::transfer<linalg::blas_backend, backend>;
-                std::vector<T> candidate(m, T(0.0));
-                for (size_type c = k; c < n; ++c)
-                {
-                    bool placed = false;
-                    for (size_type j = 0; j < m && !placed; ++j)
-                    {
-                        CALL_AND_HANDLE(m_pad_v.resize(m, 1), "Failed to resize the padding vector.");
-                        std::fill(candidate.begin(), candidate.end(), T(0.0));
-                        candidate[j] = T(1.0);
-                        CALL_AND_HANDLE(memtransfer::copy(candidate.data(), m, m_pad_v.buffer()), "Failed to stage a candidate padding column.");
-
-                        if (c > 0)
-                        {
-                            CALL_AND_HANDLE(m_pad_Q.resize(m, c), "Failed to resize the padding projector.");
-                            ops::copy_matrix_subblock(m, c, M.buffer(), n, m_pad_Q.buffer(), c);
-                            CALL_AND_HANDLE(m_pad_w = linalg::adjoint(m_pad_Q) * m_pad_v, "Failed to project a candidate padding column.");
-                            CALL_AND_HANDLE(m_pad_p = m_pad_Q * m_pad_w, "Failed to project a candidate padding column.");
-                            ops::axpy(static_cast<typename ops::int_type>(m), device_value_type(T(-1.0)), m_pad_p.buffer(), 1, m_pad_v.buffer(), 1);
-                        }
-
-                        auto flat = m_pad_v.reinterpret_shape(m);
-                        const real_type nrm2 = std::abs(std::real(linalg::dot_product(linalg::conj(flat), flat)));
-                        if (nrm2 > real_type(0.25))
-                        {
-                            ops::scal(static_cast<typename ops::int_type>(m), device_value_type(T(real_type(1.0) / std::sqrt(nrm2))), m_pad_v.buffer(), 1);
-                            ops::copy_matrix_subblock(m, 1, m_pad_v.buffer(), 1, M.buffer() + c, n);
-                            placed = true;
-                        }
-                    }
-                    ASSERT(placed, "Failed to complete the columns of a matrix to an orthonormal set.");
-                }
+                CALL_AND_RETHROW(complete_isometry_columns(M, m, n, k, m_pad_Q, m_pad_v, m_pad_w, m_pad_p));
             }
 
             template <typename Atype, typename Utype, typename Stype>

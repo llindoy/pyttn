@@ -22,6 +22,11 @@ from pyttn.ttnpp import (
     one_site_dmrg_complex,
     one_site_shift_invert_dmrg_complex,
 )
+from pyttn.ttns.algorithms._subspace_expansion_kwargs import (
+    SUBSPACE_EXPANSION_DEFAULTS,
+    pop_subspace_expansion_kwargs,
+    reject_subspace_expansion_kwargs,
+)
 from pyttn.ttns.algorithms._thread_kwargs import resolve_set_var_num_threads
 from pyttn.ttns.operators.mssopOperatorExt import ms_sop_operator
 from pyttn.ttns.operators.sopOperatorExt import sop_operator
@@ -70,6 +75,7 @@ def _one_site_dmrg_cuda(A, H, **kwargs):
 
 
 def _one_site_dmrg(A, H, **kwargs):
+    reject_subspace_expansion_kwargs(kwargs, "onesite")
     resolve_set_var_num_threads(A, kwargs)
     if A.backend() == "blas" and H.backend() == "blas":
         obj = _one_site_dmrg_blas(A, H, **kwargs)
@@ -81,22 +87,29 @@ def _one_site_dmrg(A, H, **kwargs):
 
 
 def _subspace_dmrg_blas(A, H, **kwargs):
+    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
     if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return adaptive_one_site_dmrg_complex(A, H, **kwargs)
+        obj = adaptive_one_site_dmrg_complex(A, H, **kwargs)
     elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        return multiset_adaptive_one_site_dmrg_complex(A, H, **kwargs)
+        obj = multiset_adaptive_one_site_dmrg_complex(A, H, **kwargs)
     else:
         raise RuntimeError("Invalid inputs for one site dmrg")
+    for name, value in subspace_kwargs.items():
+        setattr(obj, name, value)
+    return obj
 
 
 def _subspace_dmrg_cuda(A, H, **kwargs):
+    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
     if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return adaptive_one_site_dmrg_complex_cuda(A, H, **kwargs)
+        obj = adaptive_one_site_dmrg_complex_cuda(A, H, **kwargs)
     elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        return multiset_adaptive_one_site_dmrg_complex_cuda(A, H, **kwargs)
-
+        obj = multiset_adaptive_one_site_dmrg_complex_cuda(A, H, **kwargs)
     else:
         raise RuntimeError("Invalid inputs for one site dmrg")
+    for name, value in subspace_kwargs.items():
+        setattr(obj, name, value)
+    return obj
 
 
 def _subspace_dmrg(A, H, **kwargs):
@@ -129,6 +142,7 @@ def _shift_invert_dmrg_cuda(A, H, **kwargs):
 
 
 def _shift_invert_dmrg(A, H, **kwargs):
+    reject_subspace_expansion_kwargs(kwargs, "onesite")
     resolve_set_var_num_threads(A, kwargs)
     if A.backend() == "blas" and H.backend() == "blas":
         obj = _shift_invert_dmrg_blas(A, H, **kwargs)
@@ -140,21 +154,29 @@ def _shift_invert_dmrg(A, H, **kwargs):
 
 
 def _subspace_shift_invert_dmrg_blas(A, H, **kwargs):
+    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
     if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return adaptive_one_site_shift_invert_dmrg_complex(A, H, **kwargs)
+        obj = adaptive_one_site_shift_invert_dmrg_complex(A, H, **kwargs)
     else:
         raise RuntimeError(
             "Invalid inputs for subspace expansion shift invert dmrg.  Only single set ttns are supported."
         )
+    for name, value in subspace_kwargs.items():
+        setattr(obj, name, value)
+    return obj
 
 
 def _subspace_shift_invert_dmrg_cuda(A, H, **kwargs):
+    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
     if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return adaptive_one_site_shift_invert_dmrg_complex_cuda(A, H, **kwargs)
+        obj = adaptive_one_site_shift_invert_dmrg_complex_cuda(A, H, **kwargs)
     else:
         raise RuntimeError(
             "Invalid inputs for subspace expansion shift invert dmrg.  Only single set ttns are supported."
         )
+    for name, value in subspace_kwargs.items():
+        setattr(obj, name, value)
+    return obj
 
 
 def _subspace_shift_invert_dmrg(A, H, **kwargs):
@@ -193,6 +215,10 @@ class DMRG(metaclass=ABCMeta):
             - **num_threads** (int, optional): The number of openmp threads to be used by the solver for parallelising over sum of terms. (Default: 1)
             - **subspace_krylov_dim** (int, optional): Only when expansion="subspace". The subspace expansion based krylov subspace dimension. This is only used if expansion="subspace". (Default: 6)
             - **subspace_neigs** (int, optional): Only when expansion="subspace".The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
+            - **spawning_threshold** (float, optional): Only when expansion="subspace". The singular value threshold used to decide whether to spawn a new basis vector from the two-site energy variance criterion; raises ValueError if given with any other expansion. (Default: 1e-6)
+            - **unoccupied_threshold** (float, optional): Only when expansion="subspace". The threshold used to decide whether to spawn a new basis vector based on occupancy of the existing ones; raises ValueError if given with any other expansion. (Default: 1e-5)
+            - **minimum_unoccupied** (int, optional): Only when expansion="subspace". The minimum number of unoccupied basis vectors required at each subspace expansion step; raises ValueError if given with any other expansion. (Default: 1)
+            - **subspace_eigensolver_tol**, **subspace_eigensolver_reltol**, **subspace_weighting_factor**, **only_apply_when_no_unoccupied**, **eval_but_dont_apply**, **maximum_bond_dimension**, **truncation_mode**: Only when expansion="subspace". Further subspace-expansion engine properties, forwarded unchanged and left at the engine's own default when omitted; raises ValueError if given with any other expansion.
             - **set_var_num_threads** (int, optional): The number of openmp threads to be used by the solver for parallelising over the set variable.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
             - **allocate_full** (bool, optional): Which capacity the environment/Krylov/subspace-expansion/orthogonality scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events, so an adaptive run starting well below its cap does not pay full-capacity memory from step 0; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)
             - **term_batch_size** (int, optional): Per worker chunk cap of the environment's batched Kronecker product over a set of terms sharing a contraction pattern. 1 (the default) is the untouched per-term path; values greater than 1 route dense/sparse site, single-particle-operator, mean-field and two-site-variance evaluation through the batched primitives instead. May also be changed after construction via the read/write `term_batch_size` property, which takes effect immediately rather than being deferred to the next `prepare_environment`. (Default: 1)
@@ -411,6 +437,9 @@ class SubspaceExpansionDMRG(DMRG):
         subspace_krylov_dim: int = 4,
         subspace_neigs: int = 2,
         num_threads: int = 1,
+        spawning_threshold: float = SUBSPACE_EXPANSION_DEFAULTS["spawning_threshold"],
+        unoccupied_threshold: float = SUBSPACE_EXPANSION_DEFAULTS["unoccupied_threshold"],
+        minimum_unoccupied: int = SUBSPACE_EXPANSION_DEFAULTS["minimum_unoccupied"],
     ) -> "SubspaceExpansionDMRG":
         """A factory method for constructing an object used for performing single set DMRG calculations
 
@@ -426,6 +455,12 @@ class SubspaceExpansionDMRG(DMRG):
         :type subspace_neigs: int, optional
         :param num_threads: The number of openmp threads to be used by the solver. (Default: 1)
         :type num_threads: int, optional
+        :param spawning_threshold: The singular value threshold used to spawn a new basis vector from the two-site energy variance criterion. (Default: 1e-6)
+        :type spawning_threshold: float, optional
+        :param unoccupied_threshold: The threshold used to spawn a new basis vector based on occupancy of the existing ones. (Default: 1e-5)
+        :type unoccupied_threshold: float, optional
+        :param minimum_unoccupied: The minimum number of unoccupied basis vectors required at each subspace expansion step. (Default: 1)
+        :type minimum_unoccupied: int, optional
 
         :returns: The DMRG evaluation object
         :rtype: SubspaceExpansionDMRG
@@ -442,6 +477,9 @@ class SubspaceExpansionDMRG(DMRG):
             subspace_krylov_dim=subspace_krylov_dim,
             subspace_neigs=subspace_neigs,
             num_threads=num_threads,
+            spawning_threshold=spawning_threshold,
+            unoccupied_threshold=unoccupied_threshold,
+            minimum_unoccupied=minimum_unoccupied,
         )
 
     def initialise(
@@ -605,10 +643,14 @@ class SubspaceExpansionShiftInvertDMRG(DMRG):
         :type num_threads: int, optional
         :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
         :type set_var_num_threads: int, optional
-        :param `**kwargs`: Allocation kwargs, forwarded to the constructed engine - see :class:`DMRG` for the full semantics:
+        :param `**kwargs`: Allocation and subspace-expansion kwargs, forwarded to the constructed engine - see :class:`DMRG` for the full semantics:
 
             - **allocate_full** (bool, optional): Which capacity the environment/Krylov/subspace-expansion/orthogonality scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front; False sizes from A's current physical bond dimension and grows at expansion events; None (the default) follows A's own allocate_full. (Default: None)
             - **term_batch_size** (int, optional): Per worker chunk cap of the environment's batched Kronecker product over a set of terms sharing a contraction pattern. 1 (the default) is the untouched per-term path. May also be changed after construction via the read/write `term_batch_size` property. (Default: 1)
+            - **spawning_threshold** (float, optional): The singular value threshold used to spawn a new basis vector from the two-site energy variance criterion. (Default: 1e-6)
+            - **unoccupied_threshold** (float, optional): The threshold used to spawn a new basis vector based on occupancy of the existing ones. (Default: 1e-5)
+            - **minimum_unoccupied** (int, optional): The minimum number of unoccupied basis vectors required at each subspace expansion step. (Default: 1)
+            - **subspace_eigensolver_tol**, **subspace_eigensolver_reltol**, **subspace_weighting_factor**: Further subspace-expansion engine properties, forwarded unchanged and left at the engine's own default when omitted.
 
         :returns: The adaptive shift-invert DMRG evaluation object
         :rtype: SubspaceExpansionShiftInvertDMRG

@@ -115,6 +115,6 @@ def promote_to_liouville(topology: TopoTree, capacity: TopoTree, generator: lCSO
         trace_topology = TopoTree(collapse_bond_dimensions(promoted_topology.tree), list(promoted_topology.leaf_labels))
         product = [np.identity(system_info.local_dim(label), dtype=np.complex128).flatten() for label in trace_topology.leaf_order()]
         trace_state = ttn(trace_topology.tree, dtype=np.complex128, backend=backend)
-        trace_state.set_product(product)
+        trace_state.set_product(product, random_internal=False)
 
     return LiouvilleBuild(generator=H_final, system_info=lsys, topology=promoted_topology, capacity=promoted_capacity, representation=representation, site_map=site_map, nmodes=nmodes, system_modes=raw["system_modes"], trace_state=trace_state)

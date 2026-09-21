@@ -122,8 +122,6 @@ namespace ttns
 
         bool m_ttndo = false;
 
-        // parameters for heterogeneous algorithm execution.  These are deliberately not
-        // serialised - a state read back from an archive starts out pure device.
         size_type m_gpu_threshold = 0;
         size_type m_gpu_return_threshold = size_type(1) << 14;
 
@@ -131,8 +129,6 @@ namespace ttns
         const orthogonality_type &orthogonality_engine() const { return m_orthog; }
         orthogonality_type &orthogonality_engine() { return m_orthog; }
 
-        //! The narrowest bond a truncation of this state may leave, where the matricisation it
-        //! decomposes has the rows to pad the extra columns orthonormally.
         size_type minimum_truncated_bond() const { return m_orthog.minimum_truncated_bond(); }
         void set_minimum_truncated_bond(size_type n) { m_orthog.set_minimum_truncated_bond(n); }
 
@@ -196,11 +192,6 @@ namespace ttns
         }
 
     protected:
-        // Copy a single node's data on the side the source node lives on, and give the copy the
-        // same placement.  A host resident node is copied mirror to mirror rather than being
-        // paged onto the device to be read, and a device resident node is copied on the device.
-        // With no policy in force every preference is none, no scope is opened and this is the
-        // unscoped copy it was before.
         template <typename U, typename be>
         void copy_node_from(size_type id, const ttn_base<node_class, U, be> &other)
         {
@@ -216,8 +207,6 @@ namespace ttns
         template <typename U, typename be>
         void _assign_ttn(const ttn_base<node_class, U, be> &other)
         {
-            // the placement policy travels with the state so that a copy is placed exactly the
-            // way its source was
             copy_residency_policy(other);
 
             // first we check whether the current ttn object is capable of fitting the other one.  If it is then we don't need to attempt a reallocation at all
@@ -250,8 +239,6 @@ namespace ttns
             else
             {
                 clear();
-                // the structure is built first with empty nodes so that each node's data can then
-                // be copied on the side its source lives on
                 CALL_AND_RETHROW(base_type::construct_topology(other));
                 for (size_type id = 0; id < other.size(); ++id){CALL_AND_RETHROW(copy_node_from(id, other));}
                 m_dim_sizes = other.mode_dimensions();
@@ -297,14 +284,6 @@ namespace ttns
         void resume_generation_tracking() { m_track_generation = true; }
 
     public:
-        /*
-         * Heterogeneous residency placement policy.  The state owns the policy: a node with at
-         * least gpu_threshold() tensor elements is placed on the device, one with fewer than the
-         * return threshold on the host, and every engine opens that node's scope around the work
-         * it does there.  A threshold of zero, the default, stamps preference::none on every node
-         * so that no scope is ever opened and the run is the registry free pure device run it was
-         * before the policy existed.
-         */
         static constexpr bool residency_backend()
         {
 #ifdef PYTTN_BUILD_CUDA
@@ -328,14 +307,10 @@ namespace ttns
             m_gpu_return_threshold = v;
         }
 
-        // Whether the policy is off, in which case a step is bit-for-bit the device only step it
-        // was before the policy existed.
         bool gpu_only() const { return m_gpu_threshold == 0; }
 
-        // The lower edge of the hysteresis band, never above the upper one.
         size_type return_threshold() const { return (m_gpu_return_threshold < m_gpu_threshold ? m_gpu_return_threshold : m_gpu_threshold); }
 
-        // Adopt another state's placement policy.
         template <typename other_type>
         void copy_residency_policy(const other_type &o)
         {
@@ -343,8 +318,7 @@ namespace ttns
             m_gpu_return_threshold = o.gpu_return_threshold();
         }
 
-        // The number of tensor elements of a node.  The work at a multiset node is per set and
-        // launch bound, so it is the largest set tensor that sizes the node, not their sum.
+        // The number of tensor elements of a node.  
         size_type node_element_count(size_type id) const
         {
             const auto &data = m_nodes[id]();
@@ -360,9 +334,6 @@ namespace ttns
             else{return data.size();}
         }
 
-        // The band rule: the side a node of n elements is placed on given its prior placement.
-        // Nodes inside the hysteresis band keep their prior side; one with no prior decision
-        // starts out on the device, which is where everything is before the policy applies.
         linalg::residency::preference placement_for_count(size_type n, linalg::residency::preference prior) const
         {
             if constexpr (residency_backend())
@@ -381,15 +352,12 @@ namespace ttns
             }
         }
 
-        // Place a node from its current size.  Threshold zero stamps preference::none so that no
-        // engine opens a scope.
         void stamp_node(size_type id) const
         {
             if constexpr (residency_backend()){m_nodes[id].set_preference(placement_for_count(node_element_count(id), m_nodes[id].residency_preference()));}
             else{(void)id;}
         }
 
-        // Place every node on the side its size calls for.
         void apply_residency_policy() const
         {
             if constexpr (residency_backend())
@@ -398,9 +366,6 @@ namespace ttns
             }
         }
 
-        // Whether the local update of a node occurs on host or device.  current_side_scope is
-        // neither copyable nor movable, so a caller opens the scope itself:
-        //      linalg::residency::current_side_scope<backend> _side(A.node_placement(id));
         linalg::residency::preference node_placement(size_type id) const
         {
             if constexpr (residency_backend()){return node_placement(m_nodes[id]);}
@@ -428,8 +393,6 @@ namespace ttns
             }
         }
 
-        // The side to run work that touches the same node of two states on: that of the larger of
-        // the two nodes, ties going to this state (the bra).
         template <typename other_type>
         linalg::residency::preference pair_placement(size_type id, const other_type &other) const
         {
@@ -461,8 +424,7 @@ namespace ttns
             else{return 0;}
         }
 
-        // The number of parent/child bonds whose two ends are currently on different sides - the
-        // edges across which an engine has to move data.
+        // The number of parent/child nodes on a different backend
         size_type number_boundary_edges() const
         {
             if constexpr (residency_backend())
@@ -1028,6 +990,115 @@ namespace ttns
             }
         }
 
+        // Grow every bond of this network up to the bond dimensions a tree of target bond dimensions
+        // gives rise to, adding unoccupied orthonormal functions that leave the state it holds unchanged.
+        template <typename INTEGER, typename Alloc>
+        void pad_to(const ntree<INTEGER, Alloc> &topology, bool collapse_bond_matrices = true)
+        {
+            CALL_AND_RETHROW(pad_to(topology, topology, collapse_bond_matrices));
+        }
+
+        template <typename INTEGER, typename Alloc>
+        void pad_to(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, bool collapse_bond_matrices = true)
+        {
+            ttn_base<node_class, T, backend> reference(topology, capacity, m_nset_lhd, collapse_bond_matrices, m_purification, m_ttndo, false);
+            std::vector<size_type> target;
+            CALL_AND_RETHROW(target = _pad_target(reference));
+            CALL_AND_RETHROW(_pad_to(target));
+        }
+
+        // Grow every bond of this network up to the bond dimensions another network of the same
+        // structure holds, adding unoccupied orthonormal functions that leave this state unchanged.
+        template <template <typename, typename> class nc>
+        void pad_to(const ttn_base<nc, T, backend> &other)
+        {
+            std::vector<size_type> target;
+            CALL_AND_RETHROW(target = _pad_target(other));
+            CALL_AND_RETHROW(_pad_to(target));
+        }
+
+    protected:
+        // The per-node target bond dimension read off a reference network of the same structure.
+        template <template <typename, typename> class nc>
+        std::vector<size_type> _pad_target(const ttn_base<nc, T, backend> &reference) const
+        {
+            ASSERT(reference.ntensors() == m_nodes.size() && reference.nmodes() == m_dim_sizes.size(), "A ttn object can only be padded against a reference of the same tree structure.");
+            for (size_type i = 0; i < m_dim_sizes.size(); ++i)
+            {
+                ASSERT(reference.dim(i) == m_dim_sizes[i], "A ttn object can only be padded against a reference with the same tree structure and local dimensions.");
+            }
+            std::vector<size_type> target(m_nodes.size(), 0);
+            for (size_type i = 0; i < m_nodes.size(); ++i)
+            {
+                ASSERT(reference[i].size() == m_nodes[i].size() && reference[i].dataview(0).nmodes() == m_nodes[i].dataview(0).nmodes(), "A ttn object can only be padded against a reference of the same tree structure.");
+                size_type h = 0;
+                for (size_type s = 0; s < reference[i].nset(); ++s)
+                {
+                    if (reference[i].dataview(s).hrank() > h){h = reference[i].dataview(s).hrank();}
+                }
+                target[i] = h;
+            }
+            return target;
+        }
+
+        // Grow each node's bond to its parent to the target, the new functions of a child being an
+        // orthonormal complement of the ones it already holds and the parent's new slices zero.
+        void _pad_to(const std::vector<size_type> &target)
+        {
+            bool grows = false;
+            for (size_type i = 0; i < m_nodes.size() && !grows; ++i)
+            {
+                if (m_nodes[i].is_root()){continue;}
+                for (size_type s = 0; s < m_nodes[i].nset(); ++s)
+                {
+                    if (m_nodes[i].dataview(s).hrank() < target[i]){grows = true;}
+                }
+            }
+            if (!grows){return;}
+
+            // every non-root node must be an isometry towards the root for its orthonormal complement to be one
+            if (!(m_has_orthogonality_centre && m_orthogonality_centre == 0))
+            {
+                for (auto &n : m_nodes)
+                {
+                    for (size_type s = 0; s < n.nset(); ++s){n.dataview(s).set_frozen(false);}
+                }
+                m_highest_active_node = 0;
+                CALL_AND_HANDLE(this->orthogonalise(true), "Failed to move the orthogonality centre to the root before padding.");
+                ASSERT(m_has_orthogonality_centre && m_orthogonality_centre == 0, "Failed to move the orthogonality centre to the root before padding.");
+            }
+
+            matrix_type temp, pad_Q, pad_v, pad_w, pad_p;
+            for (auto &n : reverse(m_nodes))
+            {
+                linalg::residency::current_side_scope<backend> _side(n.residency_preference());
+                for (size_type s = 0; s < n.nset(); ++s)
+                {
+                    auto &d = n.dataview(s);
+                    // the children have already been padded, so their hranks are this node's mode dimensions
+                    for (size_type m = 0; m < n.size(); ++m)
+                    {
+                        size_type tc = n[m].dataview(s).hrank();
+                        if (tc > d.dim(m)){CALL_AND_HANDLE(d.expand_bond(m, tc - d.dim(m), temp), "Failed to zero pad a node along the bond to one of its children.");}
+                    }
+                    if (n.is_root()){continue;}
+                    size_type t = target[n.id()];
+                    if (t > d.dimen()){t = d.dimen();}
+                    size_type h = d.hrank();
+                    if (t <= h){continue;}
+                    CALL_AND_HANDLE(d.expand_bond(d.nmodes(), t - h, temp), "Failed to grow the bond between a node and its parent.");
+                    CALL_AND_HANDLE(orthogonality::complete_isometry_columns(d.as_matrix(), d.dimen(), t, h, pad_Q, pad_v, pad_w, pad_p), "Failed to complete the new bond functions to an orthonormal set.");
+                }
+            }
+
+            // the padded tensors are larger than the orthogonality workspace was sized for
+            reset_orthogonality();
+            refresh_true_dims_and_frozen_state();
+            CALL_AND_HANDLE(this->orthogonalise(), "Failed to place the orthogonality centre after padding.");
+            mark_modified();
+        }
+
+    public:
         real_type normalise()
         {
 #ifdef TRACE_LOG

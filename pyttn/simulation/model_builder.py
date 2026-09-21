@@ -211,7 +211,22 @@ class MultisetModelBuilder(ModelBuilderBase):
             new_sysinfo, promoted, promote_sysinfo = resolve_and_promote(self.system_info, self.system_info, generator, set_mode, opdict)
 
         result = finalise_multiset_build(self, new_sysinfo, promoted, {}, {}, chi, lhd, backend, hilbert_sysinfo=None, promote_sysinfo=promote_sysinfo, topology=topology, **tree_kwargs)
+
+        remaining_labels = list(result.topology.leaf_order())
+        result.system_state_labels = remaining_labels
+        result.system_state_dims = self._system_state_dims(remaining_labels)
+        result.local_state = self._local_state
+
         if initial_state is not None:
             labels = list(self.system_info.composite_labels())
             result.initial_state = validate_initial_state(initial_state, labels, {label: int(self.system_info.local_dim(label)) for label in labels}, liouville=False)
         return result
+
+    def _local_state(self, label: str, entry):
+        """One remaining mode's local state as a Hilbert-space leaf vector."""
+        return hilbert_leaf_vectors(label, entry, int(self.system_info.local_dim(label)))
+
+    def _system_state_dims(self, labels) -> dict:
+        """The local Hilbert space dimension of every leaf that is a composite mode of this system."""
+        composites = set(self.system_info.composite_labels())
+        return {label: int(self.system_info.local_dim(label)) for label in labels if label in composites}

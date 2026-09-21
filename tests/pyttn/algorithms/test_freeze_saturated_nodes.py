@@ -20,6 +20,7 @@ from pyttn import (
     tls_mode,
     ttn,
 )
+from pyttn import ttnpp as tp
 
 # Regression tests for the freeze_saturated_nodes functionality: nodes whose bond dimension
 # fully saturates the true Hilbert-space
@@ -535,3 +536,229 @@ def test_orthogonalise_leaves_the_gauge_centre_where_it_records_it():
     assert A.node(0).is_frozen()
     A.orthogonalise(True)
     assert abs(A.norm() - 1.0) < 1e-12
+
+
+def _tfim_dense(N, J=1.0, h=1.0):
+    """Dense NxN TFIM Hamiltonian matching _tfim_sop, for an exact reference trajectory."""
+    sx = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=complex)
+    sz = np.array([[1.0, 0.0], [0.0, -1.0]], dtype=complex)
+    ident = np.eye(2, dtype=complex)
+
+    def embed(op, site):
+        mats = [ident] * N
+        mats[site] = op
+        out = mats[0]
+        for m in mats[1:]:
+            out = np.kron(out, m)
+        return out
+
+    dim = 2**N
+    H = np.zeros((dim, dim), dtype=complex)
+    for i in range(N):
+        H += -h * embed(sx, i)
+    for i in range(N - 1):
+        H += -J * embed(sz, i) @ embed(sz, i + 1)
+    return H
+
+
+def _dense_sz0(N):
+    sz = np.array([[1.0, 0.0], [0.0, -1.0]], dtype=complex)
+    ident = np.eye(2, dtype=complex)
+    out = sz
+    for _ in range(N - 1):
+        out = np.kron(out, ident)
+    return out
+
+
+def _dense_state_from_ttn(A):
+    """Contract a plain-MPS ttn down to its dense state vector, in leaf order."""
+
+    def subtree(node):
+        d = node.data()
+        H = d.hrank(False)
+        if node.is_leaf():
+            F = d.dim(0, False)
+            return np.array(d.as_matrix(), copy=True).reshape(F, H), F
+        bond = [d.dim(c, False) for c in range(len(node))]
+        R = np.array(d.as_matrix(), copy=True).reshape(int(np.prod(bond)), H)
+        F = 1
+        for c in range(len(node)):
+            child, cF = subtree(node[c])
+            rest = int(np.prod(bond[c + 1:])) if c + 1 < len(bond) else 1
+            R = np.einsum("fbrh,pb->fprh", R.reshape(F, bond[c], rest, H), child).reshape(F * cF * rest, H)
+            F *= cF
+        return R, F
+
+    R, F = subtree(A.node(0))
+    return R.reshape(F, -1).sum(axis=1)
+
+
+def test_tdvp_freeze_matches_unfrozen_after_expression_shrinks_bonds():
+    """Regression test for the stale-frozen-flag bug: a low-rank state assembled by
+    ttnExpression.evaluate() (cbc) into a result tree that is fully saturated (and hence
+    frozen) at its original, larger capacity must give the same one-site TDVP trajectory
+    whether freeze_saturated_nodes is on or off (previously ~0.95 apart with it on),
+    and both must track exact dense diagonalisation within the low bond dimension's own
+    truncation error."""
+    N = 6
+    dims = [2] * N
+    chi_cap = 4
+    chi_small = 2
+    dt = 0.05
+    nsteps = 40
+
+    sysinf = system_modes(N)
+    for i in range(N):
+        sysinf[i] = tls_mode()
+    H = _tfim_sop(N)
+
+    Sz0 = SOP(N)
+    Sz0 += sOP("sz", 0)
+
+    def _assembled_state():
+        A = ttn(ntreeBuilder.mps_tree(dims, chi_cap), dtype=np.complex128)
+        A.set_state([0] * N)
+        assert any(A.node(i).is_frozen() for i in range(A.ntensors()))
+
+        def small(seed):
+            s = ttn(ntreeBuilder.mps_tree(dims, chi_small), dtype=np.complex128)
+            s.set_seed(seed)
+            s.random()
+            s.normalise()
+            return s
+
+        B, C = small(101), small(102)
+        e = tp.ttnExpression_complex()
+        e.mode = tp.eval_mode.cbc
+        e.tol = 0.0
+        e.nbond = chi_small
+        e.minimum_truncated_bond = 1
+        e += tp.ttn_scal_op_complex(B, 1.0 + 0.0j)
+        e += tp.ttn_scal_op_complex(C, 0.5 + 0.0j)
+        e.evaluate(A)
+        A.normalise()
+        return A
+
+    def run(freeze):
+        A = _assembled_state()
+        h_op = sop_operator(H, A, sysinf)
+        sz0_op = sop_operator(Sz0, A, sysinf)
+        sweep = tdvp(A, h_op, krylov_dim=12)
+        sweep.dt = dt
+        sweep.coefficient = -1.0j
+        sweep.freeze_saturated_nodes = freeze
+        mel = matrix_element(A, nbuffers=1)
+        traj = [np.real(mel(sz0_op, A))]
+        for _ in range(nsteps):
+            sweep.step(A, h_op)
+            traj.append(np.real(mel(sz0_op, A)))
+        return np.array(traj)
+
+    traj_frozen = run(True)
+    traj_unfrozen = run(False)
+    assert traj_frozen == pytest.approx(traj_unfrozen, abs=1e-8)
+
+    psi0 = _dense_state_from_ttn(_assembled_state())
+    Hd = _tfim_dense(N)
+    Sz0d = _dense_sz0(N)
+    evals, evecs = np.linalg.eigh(Hd)
+    c0 = evecs.conj().T @ psi0
+    traj_dense = []
+    for step in range(nsteps + 1):
+        t = step * dt
+        psit = evecs @ (np.exp(-1j * evals * t) * c0)
+        traj_dense.append(np.real(np.vdot(psit, Sz0d @ psit)))
+    traj_dense = np.array(traj_dense)
+
+    # bond-truncation error budget for a chi=2 state on a 6-site chain over 40 steps (t=2),
+    # not machine precision - this is a sanity check that the trajectory is physically
+    # reasonable, not an exactness guarantee (that is the freeze/unfreeze comparison above)
+    assert np.max(np.abs(traj_frozen - traj_dense)) < 0.4
+
+
+def test_refresh_frozen_state_binding_unfreezes_hand_shrunk_node():
+    """The new Python refresh_frozen_state() binding must be able to UN-freeze a node,
+    not just freeze one: directly shrinking a saturated, bottom-up-frozen node's tensor
+    via set_matrix() (bypassing ttnExpression.evaluate(), which already refreshes on its
+    own) leaves the old frozen flag stale until refresh_frozen_state() is called."""
+    N = 6
+    dims = [2] * N
+    chi = 4
+    A = ttn(ntreeBuilder.mps_tree(dims, chi), dtype=np.complex128)
+    A.set_state([0] * N)
+
+    def find_bottom_up_only_frozen(node, path):
+        for i in range(len(node)):
+            child = node[i]
+            child_path = path + [i]
+            if child.is_frozen() and not node.is_frozen():
+                return child_path
+            found = find_bottom_up_only_frozen(child, child_path)
+            if found is not None:
+                return found
+        return None
+
+    path = find_bottom_up_only_frozen(A.node(0), [])
+    assert path is not None
+
+    # A.data() on a node object obtained via chained indexing returns a copy, not a live
+    # reference (the same pybind base-class binding gotcha as elsewhere in this repo) - use
+    # .at(path) instead, which does mutate the tree in place.
+    d = A.at(path)
+    mat = np.array(d.as_matrix(), copy=True)
+    d.set_matrix(np.ascontiguousarray(mat[:, :1]))
+
+    node = A.node(0)
+    for idx in path:
+        node = node[idx]
+
+    # stale: is_frozen() is a cached flag, so it still reports frozen right after the
+    # raw shrink even though the node's own hrank no longer saturates its true dimension
+    assert node.is_frozen()
+
+    A.refresh_frozen_state()
+
+    # recomputed from scratch (not OR'd with the stale value): this node's parent was not
+    # frozen, so its own freeze state was purely bottom-up, and the shrunk hrank of 1 can
+    # no longer saturate any true subtree dimension of at least 2
+    assert not node.is_frozen()
+
+
+def test_als_ignores_freeze_saturated_nodes_by_default():
+    """ALS fits a caller-supplied trial, so a saturated node's tensor is an arbitrary,
+    unoptimised basis rather than a gauge choice: freezing it would leave it at its random
+    initial value and stall the fit (fidelity ~0.85 instead of 1).  als therefore defaults
+    freeze_saturated_nodes to False, and a fit onto a fully saturated trial has to be exact."""
+    N = 4
+    dims = [2] * N
+    sysinf = system_modes(N)
+    for i in range(N):
+        sysinf[i] = tls_mode()
+
+    A = ttn(ntreeBuilder.mps_tree(dims, 4), dtype=np.complex128)
+    A.set_seed(1)
+    A.random()
+
+    H = _tfim_sop(N)
+    op = sop_operator(H, A, sysinf)
+
+    target = tp.ttnExpression_complex()
+    target += tp.sop_ttn_contraction_complex(op, A)
+    exact = target.evaluate()
+    psi_exact = _dense_state_from_ttn(exact)
+
+    trial = tp.ttn_complex(exact)
+    trial.set_seed(44)
+    trial.random()
+
+    sweep = tp.als_complex(trial, target)
+    assert sweep.freeze_saturated_nodes is False
+
+    for _ in range(12):
+        sweep(trial, target)
+
+    psi_trial = _dense_state_from_ttn(trial)
+    fid = abs(np.vdot(psi_trial, psi_exact)) / (
+        np.linalg.norm(psi_trial) * np.linalg.norm(psi_exact)
+    )
+    assert fid > 1.0 - 1e-10

@@ -31,8 +31,7 @@ namespace linalg
     namespace internal
     {
 
-        // Run the divide and conquer driver, which is several times faster at these sizes but can
-        // fail to converge, falling back to the QR iteration driver on a copy of the input.
+        // Run the divide and conquer driver
         template <typename V, typename int_type, typename DC, typename QR>
         inline void gesdd_with_fallback(V *A, int_type lda, int_type ncols, std::vector<V> &backup, DC &&dc, QR &&qr)
         {
@@ -597,23 +596,6 @@ namespace linalg
                 }
             }
 
-            // Mode-aware entry point (mirrors the cuda engine's own signature, which is
-            // what decomposition_engine's svd_engine_has_mode SFINAE probes for).
-            // Returns whether S holds valid singular values (false for a genuinely
-            // honoured qr_only request).
-            //
-            // gesvd and qr_first are byte-identical on the blas backend: LAPACK's gesvd
-            // already performs an internal QR pre-reduction of a tall/wide matrix, so
-            // there is no separate "qr_first" optimisation to apply here (see the
-            // svd_mode documentation in singular_value_decomposition_base.hpp) - both
-            // modes, and a qr_only request for a full (non-economy) decomposition
-            // (which qr_only cannot honestly satisfy, exactly as the cuda engine's own
-            // qr_only falls back to gesvd whenever its own economy precondition does
-            // not hold), forward unchanged to the existing route below.
-            // Note: whether to ever pass svd_mode::qr_only down to an engine at all is
-            // decided one layer up, in ttns::orthogonality::decomposition_engine - by
-            // the time a concrete SVD engine sees mode == qr_only, that check has
-            // already run.
             template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
             valid_decomp_func<matrix_type, mat_type, bool, validate_real_vals_vecs_rl_type, vals_type, uvecs_type, vvecs_type> operator()(const mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh, bool compute_full, svd_mode mode)
             {
@@ -837,8 +819,7 @@ namespace linalg
                 }
             }
 
-            // whether a tall row-major matrix (rows x cols) is decomposed through its transpose: only when clearly
-            // rectangular and not tiny, where the faster tall LAPACK path outweighs the extra copies
+            // whether a tall row-major matrix is decomposed by first transposing
             static constexpr bool decompose_transpose(size_type rows, size_type cols){return cols >= 16 && 2 * rows >= 3 * cols;}
 
             template <typename mat_type, typename vals_type, typename rvecs_type>
@@ -850,15 +831,7 @@ namespace linalg
                 CALL_AND_HANDLE(helper::call_inplace(U.shape(0), U.shape(1), U.buffer(), U.shape(1), S.buffer(), Vh.buffer(), Vh.shape(1), m_work.buffer(), m_work.size(), m_additional), "Failed to compute singular value decomposition of matrix.   Failed to evaluate svd.");
             }
 
-            // Economy QR in place of an economy SVD: A (m x n) = U * Vh with U <- Q
-            // (m x minmn, orthonormal columns) and Vh <- R (minmn x n), minmn =
-            // min(m, n).  This is exactly linalg::qr's own (Q, R) convention, so no
-            // reshuffling of either output is needed.  S is filled with a norm
-            // preserving placeholder (mirroring the cuda engine's own qr_only route)
-            // - it is never read by a caller that honestly requested qr_only (that is
-            // the precondition decomposition_engine enforces via s_read_here), but a
-            // deterministic, finite value is left in it regardless of that.  Returns
-            // s_valid = false, as the singular values were not actually computed.
+            // Economy QR in place of an economy SVD
             template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
             bool compute_qr_only(const mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh)
             {
@@ -867,11 +840,6 @@ namespace linalg
                 CALL_AND_HANDLE(svd_result_validation::minimal_right_singular_vectors(mat, Vh), "Failed to size the right singular vectors array for the QR-only decomposition.");
 
                 CALL_AND_HANDLE(m_qr(mat, U, Vh), "Failed to evaluate the QR-only decomposition.");
-
-                // S's buffer holds exactly minmn = min(m, n) entries regardless of
-                // whether vals_type is a diagonal_matrix or a plain vector (both
-                // validated to that length just above), so derive the count from mat
-                // rather than assuming a particular shape() arity on S itself.
                 const size_type n = (mat.shape(0) < mat.shape(1)) ? mat.shape(0) : mat.shape(1);
                 if (n > 0)
                 {

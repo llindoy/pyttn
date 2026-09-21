@@ -26,12 +26,9 @@ namespace linalg
     // How a dense singular value decomposition engine is asked to factorise a tall matrix;
     // only the cuda engine distinguishes the modes.
     //
-    //   gesvd    - bidiagonalisation of the whole matrix (cusolverDn gesvd).
-    //   qr_first - Householder QR, SVD of the small R, U = Q U_R.  Same outputs as
-    //              gesvd, at round off.
-    //   qr_only  - QR alone: U <- Q, the V^H slot <- R and S <- a norm preserving
-    //              placeholder.  The engine REPORTS whether it honoured the request, and
-    //              a caller may only use this mode where nothing downstream reads S.
+    //   gesvd    - gesvd
+    //   qr_first - Householder QR, SVD of the small R, U = Q U_R. 
+    //   qr_only  - QR alone: U <- Q, the V^H slot <- R and S <- norm preserving placeholder
     enum class svd_mode
     {
         gesvd = 0,
@@ -39,20 +36,15 @@ namespace linalg
         qr_only = 2
     };
 
-    // The constants of the cost model that decides, per decomposition, whether the cuda
-    // engine borrows LAPACK on the host (see pyttn.set_host_svd_costs for the model).
     struct host_svd_cost_constants
     {
-        // off by default: the route made a one-site TDVP step 2-8x slower, TEMPO 3-4x faster
+        // off by default
         bool enabled = false;
 
-        // cusolverDn gesvd, fitted over square complex double shapes k = 8..512 on graded
-        // matrices, which is what a truncating sweep produces
+        //fit on an A100 over square shaped matrices
         double a_gesvd = 0.3501;
         double b_gesvd = 4.193e-2;
         double p_gesvd = 0.3885;
-        // the QR-first composite: geqrf, ormqr and the block copies, WITHOUT the SVD of
-        // the R factor, which is added separately at its own route's cost
         double a_qr = 0.0;
         double b_qr = 2.788e-4;
         double p_qr = 0.556;
@@ -61,28 +53,23 @@ namespace linalg
         double b_host = 1.126e-5;
         double p_host = 0.846;
 
-        // effective page locked host/device bandwidth over the transfer sizes this route
-        // moves, GB/s, and the cost of one staged copy, ms
+        // estimates of band width and copy latency
         double pcie_bandwidth = 2.89;
         double copy_latency = 0.015;
 
-        // everything above is measured for complex double; a real double decomposition of
-        // the same shape is scaled rather than fitted twice
+        // scale for real
         double real_scale_device = 0.695;
         double real_scale_host = 0.436;
     };
 
-    // How many decompositions each route has served, the two being indistinguishable
-    // from their results.
+    // How many decompositions each route has performed
     struct host_svd_counters
     {
-        std::size_t host = 0;      // decompositions LAPACK served
-        std::size_t device = 0;    // decompositions cuSOLVER served
-        std::size_t declined = 0;  // host route wanted by the model but not taken (host scope, qr_only)
+        std::size_t host = 0;      // decompositions LAPACK performed
+        std::size_t device = 0;    // decompositions cuSOLVER performed
+        std::size_t declined = 0;  // host route wanted by the model but not take
     };
 
-    // Reached through a pointer so that two pybind11 modules built from this header can
-    // share one instance rather than each getting its own.
     struct host_svd_state
     {
         host_svd_cost_constants costs;
@@ -108,7 +95,6 @@ namespace linalg
 
     inline host_svd_cost_constants &host_svd_costs() { return detail::host_svd_state_pointer()->costs; }
 
-    // Adopting is only safe between modules built from this header at the same revision.
     inline void *host_svd_state_address() { return static_cast<void *>(&detail::host_svd_state_storage()); }
     inline void *host_svd_state_in_use() { return static_cast<void *>(detail::host_svd_state_pointer()); }
     inline void adopt_host_svd_state(void *p)
@@ -134,8 +120,7 @@ namespace linalg
         s.declined.store(0, std::memory_order_relaxed);
     }
 
-    // What the model says a device decomposition of a column major m x n matrix, m >= n,
-    // would cost.  `tall` is the engine's own QR-first eligibility.
+    // estimate of device svd cost based on size.
     inline double modelled_device_svd_time(std::size_t m, std::size_t n, bool tall, std::size_t value_bytes)
     {
         const host_svd_cost_constants &c = host_svd_costs();
@@ -147,7 +132,7 @@ namespace linalg
         return scale * (c.a_gesvd + c.b_gesvd * std::pow(w, c.p_gesvd));
     }
 
-    // The same for the host route, with `ku` the number of left singular vectors asked for.
+    // estimate of host svd cost based on size.
     inline double modelled_host_svd_time(std::size_t m, std::size_t n, std::size_t ku, std::size_t value_bytes, std::size_t real_bytes)
     {
         const host_svd_cost_constants &c = host_svd_costs();

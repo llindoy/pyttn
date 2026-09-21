@@ -74,7 +74,7 @@ def _build_multiset_trace_state(builder, topo: TopoTree, raw_baths: Dict[str, ob
     d = int(round(np.sqrt(nset)))
     identity_flat = np.identity(d, dtype=np.complex128).flatten()
     trace_state = ms_ttn(nset, topo.tree, dtype=np.complex128, backend=backend)
-    trace_state.set_product(identity_flat, [bath_product] * nset)
+    trace_state.set_product(identity_flat, [bath_product] * nset, random_internal=False)
     return trace_state
 
 

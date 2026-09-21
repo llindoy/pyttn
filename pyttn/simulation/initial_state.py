@@ -20,7 +20,7 @@ from pyttn.ttnpp import eval_mode
 
 from ..ttns.topology import collapse_bond_dimensions
 
-__all__ = ["InitialState", "MixedState", "OuterTerm", "ProductTerm", "assemble_sum_of_products", "initial_state_terms", "local_density_matrix", "mixed_product_terms", "mixed_state_from_entries", "mixed_state_trace", "outer", "state_from_initial_state", "topology_max_bond", "validate_initial_state"]
+__all__ = ["InitialState", "MixedState", "OuterTerm", "ProductTerm", "assemble_sum_of_products", "initial_state_terms", "local_density_matrix", "mixed_product_terms", "mixed_state_from_entries", "mixed_state_trace", "outer", "pad_bond_dimensions", "pad_to_topology", "resolve_terms", "state_from_initial_state", "topology_max_bond", "validate_initial_state"]
 
 Entry = Union[int, Sequence[float], np.ndarray]
 # the evaluation options an assembled sum uses unless the caller overrides them, "nbond" being added from the capacity tree
@@ -32,7 +32,7 @@ Term = Tuple[complex, Dict[str, Entry]]
 
 
 class InitialState:
-    """A pure state: a sum of products of local basis indices and state vectors over the system's mode labels, every other leaf of the tree being filled in by the build that owns it.
+    """A pure state. A sum of products of local basis indices and state vectors over the system's mode labels, every other leaf of the tree being filled in by the build that owns it.
 
     :param terms: The (coefficient, {label: entry}) terms of the sum, where an entry is a basis index or a state vector
     :type terms: list[tuple[complex, dict]], optional
@@ -112,7 +112,7 @@ class InitialState:
 
 
 def _as_vector(entry: Entry, dim: int, label: str) -> np.ndarray:
-    """Coerce an index or a state vector entry into a length-``dim`` complex vector."""
+    """Convert an index or a state vector into a complex vector."""
     if isinstance(entry, (int, np.integer)):
         if not 0 <= int(entry) < dim:
             raise ValueError(f"The basis index {int(entry)} given for mode '{label}' is outside its local dimension {dim}.")
@@ -126,7 +126,7 @@ def _as_vector(entry: Entry, dim: int, label: str) -> np.ndarray:
 
 
 def local_density_matrix(entry: Entry, dim: int, label: str) -> np.ndarray:
-    """Coerce an index, a state vector, a (ket, bra) pair or a matrix entry into a ``dim`` x ``dim`` local density operator.
+    """Convert an index, a state vector, a (ket, bra) pair or a matrix into a local density operator.
 
     :param entry: The local state, as a basis index, a state vector, a (ket, bra) pair or a density matrix
     :type entry: int or np.ndarray or tuple
@@ -150,12 +150,12 @@ def local_density_matrix(entry: Entry, dim: int, label: str) -> np.ndarray:
 
 
 def _is_matrix(entry: Entry) -> bool:
-    """Whether a local entry is a density matrix rather than a pure state."""
+    """Whether term is a density matrix rather than a pure state."""
     return not isinstance(entry, (int, np.integer, tuple)) and np.asarray(entry).ndim == 2
 
 
 def _is_mixed(entry: Entry) -> bool:
-    """Whether a local entry is a density operator, either as a matrix or as a (ket, bra) pair."""
+    """Whether a term is a density operator, either as a matrix or as a (ket, bra) pair."""
     return isinstance(entry, tuple) or _is_matrix(entry)
 
 
@@ -209,7 +209,7 @@ def outer(ket, bra=None) -> "MixedState":
 
 
 class MixedState:
-    """A density operator: a sum of outer products of pure states and of products of local density operators over the system's mode labels, every other leaf of the tree being filled in by the build that owns it.
+    """A density operator. A sum of outer products of pure states and of products of local density operators over the system's mode labels, every other leaf of the tree being filled in by the build that owns it.
 
     :param terms: The terms of the sum
     :type terms: list[OuterTerm or ProductTerm], optional
@@ -452,19 +452,26 @@ def paired_liouville_leaf_vectors(label: str, entry: Entry, dim: int) -> List[Tu
     return [(1.0, {label: local_density_matrix(entry, dim, label).reshape(-1)})]
 
 
-def _resolved_terms(build, state: Union[InitialState, "MixedState"]) -> List[Tuple[complex, Dict[str, np.ndarray]]]:
-    """Expand a pure or mixed state into per-leaf vectors, with every system label resolved through the build's local-state hook and every method-owned leaf taken from its own hook."""
-    system_labels = list(build.system_state_labels or [])
-    if build.local_state is None or not system_labels:
-        raise NotImplementedError("This build carries no initial-state hooks (BuildResult.local_state/system_state_labels are unset), so an initial state cannot be resolved against it; pass initial_state=[...] basis indices over every leaf, or a ready made A=, instead.")
-    validate_initial_state(state, system_labels, build.system_state_dims or {}, liouville=build.trace_state is not None)
+def resolve_terms(build, terms: Sequence[Tuple[complex, Dict[str, Entry]]], system_labels: Optional[Sequence[str]] = None) -> List[Tuple[complex, Dict[str, np.ndarray]]]:
+    """Expand raw (coefficient, {label: entry}) terms into per-leaf vectors, via the build's own local_state and method_leaf_state hooks.
+
+    :param build: The build whose local_state/method_leaf_state hooks resolve each term
+    :type build: BuildResult
+    :param terms: The (coefficient, {label: entry}) terms to resolve
+    :type terms: list[tuple[complex, dict]]
+    :param system_labels: The labels resolved through build.local_state, ``build.system_state_labels`` when omitted
+    :type system_labels: list[str], optional
+    :return: The (coefficient, {leaf label: vector}) terms
+    :rtype: list[tuple[complex, dict[str, np.ndarray]]]
+
+    :raises NotImplementedError: If the build carries no initial-state hooks
+    """
+    if system_labels is None:
+        system_labels = list(build.system_state_labels or [])
+    if build.local_state is None:
+        raise NotImplementedError("This build carries no initial-state hooks (BuildResult.local_state is unset), so an initial state cannot be resolved against it; pass initial_state=[...] basis indices over every leaf, or a ready made A=, instead.")
 
     owned = {leaf: np.asarray(vector, dtype=np.complex128) for leaf, vector in (build.method_leaf_state or {}).items()}
-
-    if build.trace_state is not None:
-        terms = mixed_product_terms(state)
-    else:
-        terms = state.terms or [(1.0, {})]
 
     resolved: List[Tuple[complex, Dict[str, np.ndarray]]] = []
     for coefficient, entries in terms:
@@ -480,13 +487,24 @@ def _resolved_terms(build, state: Union[InitialState, "MixedState"]) -> List[Tup
     return resolved
 
 
+def _resolved_terms(build, state: Union[InitialState, "MixedState"]) -> List[Tuple[complex, Dict[str, np.ndarray]]]:
+    """Expand a pure or mixed state into per-leaf vectors, with every system label resolved through the build's local-state hook and every method-owned leaf taken from its own hook."""
+    system_labels = list(build.system_state_labels or [])
+    if build.local_state is None:
+        raise NotImplementedError("This build carries no initial-state hooks (BuildResult.local_state is unset), so an initial state cannot be resolved against it; pass initial_state=[...] basis indices over every leaf, or a ready made A=, instead.")
+    validate_initial_state(state, system_labels, build.system_state_dims or {}, liouville=build.trace_state is not None)
+
+    terms = mixed_product_terms(state) if build.trace_state is not None else (state.terms or [(1.0, {})])
+    return resolve_terms(build, terms, system_labels=system_labels)
+
+
 def _product_state(tree, leaf_order: Sequence[str], vectors: Dict[str, np.ndarray], dtype, backend: str, ttn_kwargs: dict):
     """A rank-one ttn on ``tree`` holding the product of the given per-leaf vectors."""
     missing = [leaf for leaf in leaf_order if leaf not in vectors]
     if missing:
         raise ValueError(f"No initial state was resolved for the leaves {missing}; the builder's method_leaf_state hook must cover every leaf of the topology that is not a system mode.")
     state = ttn(tree, dtype=dtype, backend=backend, **ttn_kwargs)
-    state.set_product([np.ascontiguousarray(vectors[leaf]) for leaf in leaf_order], False)
+    state.set_product([np.ascontiguousarray(vectors[leaf]) for leaf in leaf_order], random_internal=False)
     return state
 
 
@@ -551,14 +569,26 @@ def _is_basis_vector(vector: np.ndarray) -> Optional[int]:
     return index if np.array_equal(vector, unit) else None
 
 
-def _normalised_state(state: Union[InitialState, MixedState]) -> Union[InitialState, MixedState]:
-    """A copy of a pure or mixed state with every local entry scaled to unit norm or unit trace."""
+def _normalised_state(state: Union[InitialState, MixedState], liouville: bool = False) -> Union[InitialState, MixedState]:
+    """A copy of a pure or mixed state with every local entry scaled to unit norm or unit trace, except a Liouville build's rank-one terms, which are left for the state's own global trace correction so every equivalent input form takes the same arithmetic path to its density matrix.
+
+    :param state: The state to normalise
+    :type state: InitialState or MixedState
+    :param liouville: Whether this state feeds a density-operator build. (Default: False)
+    :type liouville: bool, optional
+    :return: The normalised state
+    :rtype: InitialState or MixedState
+    """
     if isinstance(state, InitialState):
+        if liouville:
+            return state
         return InitialState([(coefficient, {label: _normalised_entry(entry, label) for label, entry in entries.items()}) for coefficient, entries in state.terms])
     terms = []
     for term in state.terms:
         if isinstance(term, ProductTerm):
-            terms.append(ProductTerm(term.coefficient, {label: _normalised_entry(entry, label) for label, entry in term.entries.items()}))
+            terms.append(term if liouville else ProductTerm(term.coefficient, {label: _normalised_entry(entry, label) for label, entry in term.entries.items()}))
+        elif liouville and term.ket is term.bra:
+            terms.append(term)
         else:
             terms.append(OuterTerm(term.coefficient, _normalised_state(term.ket), _normalised_state(term.bra)))
     return MixedState(terms)
@@ -580,7 +610,7 @@ def _normalised_entry(entry: Entry, label: str) -> Entry:
     return array / norm
 
 
-def state_from_initial_state(build, state: Union[InitialState, MixedState], dtype=np.complex128, normalise: bool = True, options: Optional[dict] = None):
+def state_from_initial_state(build, state: Union[InitialState, MixedState], dtype=np.complex128, normalise: bool = True, options: Optional[dict] = None, pad: bool = True):
     """Assemble a pure or mixed initial state on a build's topology and capacity, with every method-owned leaf filled in by the build.
 
     :param build: The build whose topology, capacity and initial-state hooks the state is assembled against
@@ -593,22 +623,25 @@ def state_from_initial_state(build, state: Union[InitialState, MixedState], dtyp
     :type normalise: bool, optional
     :param options: Attributes to set on the ttnExpression that sums the state's terms, each overriding the default evaluation option for it
     :type options: dict, optional
+    :param pad: Whether an assembled sum is padded up to the build's proposed bond dimensions, so that it starts on the same manifold as a single product term. (Default: True)
+    :type pad: bool, optional
     :return: The assembled state
     :rtype: ttn
 
     :raises ValueError: If a term names a mode that is not a system mode of this build, or if the sum comes out with less weight than it was given without any truncating option having been asked for
     """
+    liouville = build.trace_state is not None
     if normalise:
-        state = _normalised_state(state)
+        state = _normalised_state(state, liouville=liouville)
     resolved = _resolved_terms(build, state)
     leaf_order = build.topology.leaf_order()
 
     scale = 1.0 + 0.0j
     if normalise:
-        weight = mixed_state_trace(state if build.trace_state is not None else outer(state))
+        weight = mixed_state_trace(state if liouville else outer(state))
         if abs(weight) == 0.0:
             raise ValueError("The initial state has zero trace (or zero norm on a Hilbert-space build), so it cannot be normalised; pass normalise=False, or give a state with non-zero weight.")
-        scale = complex(1.0 / (weight if build.trace_state is not None else np.sqrt(weight)))
+        scale = complex(1.0 / (weight if liouville else np.sqrt(weight)))
 
     if len(resolved) == 1 and abs(scale - 1.0) <= _WEIGHT_TOLERANCE:
         return _single_product_state(build, resolved[0][1], leaf_order, dtype)
@@ -617,7 +650,31 @@ def state_from_initial_state(build, state: Union[InitialState, MixedState], dtyp
     state = assemble_sum_of_products(build.topology.tree, leaf_order, scaled, dtype=dtype, backend=build.backend, capacity=build.capacity.tree, options=options)
     if not any(name in (options or {}) for name in _TRUNCATING_OPTIONS):
         _check_representable(state, abs(scale) * _resolved_norm(resolved))
+    if pad:
+        pad_to_topology(state, build)
     return state
+
+
+def pad_to_topology(state, build) -> None:
+    """Pad a state up to the bond dimensions the build proposed, so that it starts on the same manifold as a single product term.
+
+    :param state: The state to pad, modified in place
+    :type state: ttn or ms_ttn
+    :param build: The build whose topology and capacity hold the target bond dimensions
+    :type build: BuildResult
+    """
+    state.pad_to(build.topology.tree, build.capacity.tree)
+
+
+def pad_bond_dimensions(state, reference) -> None:
+    """Grow every bond of a state up to the reference state's bond dimension, with unoccupied orthonormal functions that leave the state it holds unchanged.
+
+    :param state: The state to pad, modified in place
+    :type state: ttn or ms_ttn
+    :param reference: The state whose bond dimensions are the target, of the same topology
+    :type reference: ttn or ms_ttn
+    """
+    state.pad_to(reference)
 
 
 def _largest_value(tree) -> int:
@@ -650,9 +707,9 @@ def _single_product_state(build, vectors: Dict[str, np.ndarray], leaf_order: Seq
     state = ttn(build.topology.tree, build.capacity.tree, dtype=dtype, backend=build.backend)
     indices = [_is_basis_vector(vectors[leaf]) for leaf in leaf_order]
     if all(index is not None for index in indices):
-        state.set_state(indices)
+        state.set_state(indices, random_internal=False)
     else:
-        state.set_product([np.ascontiguousarray(vectors[leaf]) for leaf in leaf_order])
+        state.set_product([np.ascontiguousarray(vectors[leaf]) for leaf in leaf_order], random_internal=False)
     return state
 
 

@@ -105,8 +105,6 @@ namespace ttns
         }
 
     protected:
-        // Copy one node out of a multiset state on the side that node lives on, so that a host
-        // resident set tensor is copied mirror to mirror rather than paged onto the device.
         template <typename U, typename be, bool CONST>
         void copy_slice_node(size_type id, const multiset_ttn_slice<U, be, CONST> &other)
         {

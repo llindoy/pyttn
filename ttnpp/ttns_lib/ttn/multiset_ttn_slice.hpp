@@ -265,9 +265,6 @@ namespace ttns
         size_type size() const { return obj().size(); }
         size_type nmodes() const { return obj().nmodes(); }
 
-        // a slice is a non-owning view into an already-allocated ms_ttn, so - unlike a plain ttn's
-        // own clear() (which deallocates the whole tree) - the only sensible equivalent here is to
-        // zero this slice's own data in place (used by ttnExpression::evaluate's empty-terms case).
         template <bool enabled = CONST, typename = typename std::enable_if<!enabled>::type>
         void clear()
         {
@@ -276,6 +273,10 @@ namespace ttns
                 (*this)[i].dataview(0).fill_zeros();
             }
         }
+
+        // a slice shares the parent ms_ttn's tree, so recomputing true dimensions/frozen flags is necessarily whole-tree.
+        template <bool enabled = CONST, typename = typename std::enable_if<!enabled>::type>
+        void refresh_true_dims_and_frozen_state() { CALL_AND_RETHROW(base_type::obj().refresh_true_dims_and_frozen_state()); }
 
         size_type &slice_index() { return m_slice_index; }
         const size_type &slice_index() const { return m_slice_index; }

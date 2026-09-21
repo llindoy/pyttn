@@ -31,30 +31,10 @@
 
 namespace linalg
 {
-    // An optional, short, construction time calibration of the host/device singular value
-    // decomposition cost model (host_svd_cost_constants) on the device this process has.
-    // The three exponents are properties of the algorithms rather than of the machine, so
-    // they, the real double scale factors and the copy latency are kept at their shipped
-    // values and only (a, b) per route is fitted, which is a two point solve:
-    //
-    //   a + b w^p = t at two measured shapes  =>  b = (t2 - t1) / (w2^p - w1^p),
-    //                                             a = t1 - b w1^p
-    //
-    // Seven probe shapes, complex double only and all graded over about eight decades,
-    // timed device synchronised with one warm up call and the minimum of three reps:
-    // gesvd 64 x 64 and 128 x 128 square in mode gesvd; qr 128 x 16 and 512 x 64 tall, with
-    // the modelled cost of the SVD of their own R factor subtracted; host 16 x 16 and
-    // 128 x 128 through the blas engine alone; bus 128 x 128 with the host route forced on,
-    // whose excess over the bare LAPACK time gives the bandwidth.  The shapes straddle the
-    // crossover, which is the only place the constants have to be right.
-    //
-    // A probe that throws, or a route whose two point solve is degenerate, leaves that
-    // route's shipped constants in place and is reported in the result's message.  Nothing
-    // here runs unless a caller asks for it (backend.initialise's
-    // mixed_residency_decompositions).
+    //optional calibration step for constructing cost model of host and device svd
     struct host_svd_calibration_result
     {
-        bool ok = false;               // whether every route was fitted
+        bool ok = false;               // whether every option was fitted
         double seconds = 0.0;          // wall time of the whole calibration
         std::string message;           // the fitted constants, and any route left at its default
         host_svd_cost_constants costs; // the constants in force after the calibration
@@ -65,9 +45,7 @@ namespace linalg
         using calib_value_type = std::complex<double>;
         using calib_host_matrix = matrix<calib_value_type, blas_backend>;
 
-        // A graded probe matrix: gaussian entries with the rows scaled log uniformly over
-        // `decades`, so its singular values span about that range, which is the family a
-        // truncating sweep hands the engine.
+        //matrix used for testing
         inline calib_host_matrix calib_graded_matrix(std::size_t m, std::size_t n, std::mt19937_64 &rng, double decades = 8.0)
         {
             std::normal_distribution<double> dist(0.0, 1.0);
@@ -84,8 +62,7 @@ namespace linalg
             return h;
         }
 
-        // The minimum over reps of the synchronised wall time, in ms, of one economy
-        // decomposition of hA by the cuda engine in the given mode.
+        // Cost of the host svd
         inline double calib_time_device(const calib_host_matrix &hA, svd_mode mode, std::size_t reps)
         {
             using mat_type = matrix<calib_value_type, cuda_backend>;
@@ -95,8 +72,6 @@ namespace linalg
             diagonal_matrix<double, cuda_backend> S;
             singular_value_decomposition<mat_type, false> svd(A, false);
 
-            // warm up: the first call allocates the engine's workspaces and, on the host
-            // route, its page locked staging buffers
             svd(A, S, U, Vh, false, mode);
             cuda_safe_call(cudaStreamSynchronize(hCuda()));
 
@@ -113,8 +88,7 @@ namespace linalg
             return 1.0e3 * best;
         }
 
-        // The same for the blas engine, which is the host route's own worker (gesdd, the
-        // divide and conquer engine), with no transfers.
+        // cost of one host svd
         inline double calib_time_host(const calib_host_matrix &hA, std::size_t reps)
         {
             using mat_type = matrix<calib_value_type, blas_backend>;
@@ -136,9 +110,7 @@ namespace linalg
             return 1.0e3 * best;
         }
 
-        // The two point solve of a + b w^p = t with p held fixed.  Returns false if it is
-        // degenerate, and clamps a negative fixed cost to zero, re-anchoring b on the
-        // larger shape (the one nearer the crossover).
+        // Solve of a + b w^p = t with p held fixed.
         inline bool calib_two_point_fit(double w1, double t1, double w2, double t2, double p, double &a, double &b)
         {
             const double x1 = std::pow(w1, p);
@@ -162,10 +134,7 @@ namespace linalg
         }
     } // namespace detail
 
-    // Calibrate the cost model on this device.  On success the fitted constants are
-    // installed in host_svd_costs() with the route enabled; on failure the constants that
-    // were in force on entry are left untouched.  Not thread safe, and not cheap enough to
-    // be called in a loop: it is meant to be called once, from backend initialisation.
+    // Calibrate the cost model on this device. 
     inline host_svd_calibration_result calibrate_host_svd_costs()
     {
         using namespace detail;
@@ -193,23 +162,20 @@ namespace linalg
             const calib_host_matrix t128 = calib_graded_matrix(128, 16, rng);
             const calib_host_matrix t512 = calib_graded_matrix(512, 64, rng);
 
-            // ---- the device routes, with the host route out of the way -----------------
             host_svd_costs().enabled = false;
 
-            // gesvd: mode gesvd goes straight to the whole matrix bidiagonalisation,
-            // whatever the constants say
+            //timings for gsevd
             const double tg1 = calib_time_device(s64, svd_mode::gesvd, reps);
             const double tg2 = calib_time_device(s128, svd_mode::gesvd, reps);
 
-            // the QR-first composite, at the constants the engine will actually run with
+            //timgin for qr then gesvd
             const double tq1 = calib_time_device(t128, svd_mode::qr_first, reps);
             const double tq2 = calib_time_device(t512, svd_mode::qr_first, reps);
 
-            // ---- the host side ---------------------------------------------------------
+            //host calibrations
             const double th1 = calib_time_host(s16, reps);
             const double th2 = calib_time_host(s128, reps);
 
-            // ---- the bus: the host route forced on, against the bare LAPACK time -------
             {
                 host_svd_cost_constants forced = shipped;
                 forced.enabled = true;
@@ -221,7 +187,6 @@ namespace linalg
             }
             const double tb = calib_time_device(s128, svd_mode::qr_first, reps);
 
-            // ---- the fits ---------------------------------------------------------------
             double a = 0.0, b = 0.0;
             if (calib_two_point_fit(calib_w(64, 64), tg1, calib_w(128, 128), tg2, shipped.p_gesvd, a, b))
             {
@@ -230,8 +195,6 @@ namespace linalg
             }
             else{defaulted.push_back("gesvd");}
 
-            // the QR-first probes include the SVD of their own R factor, which the model
-            // adds separately: subtract it at the constants just fitted
             const auto small_r = [&fitted](std::size_t n) -> double
             {
                 const double wr = static_cast<double>(n) * static_cast<double>(n) * static_cast<double>(n);
@@ -253,8 +216,6 @@ namespace linalg
             }
             else{defaulted.push_back("host");}
 
-            // the four staged copies of the 128 x 128 probe: the input, the two vector
-            // blocks and the singular values, in both directions as the route moves them
             {
                 const double vb = static_cast<double>(sizeof(calib_value_type));
                 const double m = 128.0, n = 128.0, ku = 128.0;
@@ -306,8 +267,6 @@ namespace linalg
             out.costs = entry;
             out.message = "host svd cost model calibration failed for an unknown reason, keeping the shipped constants";
         }
-
-        // the probes themselves are decompositions: do not leave them in the counters
         reset_host_svd_statistics();
         out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
         if (out.ok){logging::info(out.message);}
