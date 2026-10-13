@@ -351,22 +351,21 @@ namespace ttns
             size_type order_used, niters_used;
             size_type guess = m_order_est.guess(h.id(), size_type(2));
 
-            mbuf.setup(A());
-            // update the node tensor.  To do this we solve the effective eigenproblem
+            // update the node tensor, in place on the node's buffer.  To do this we solve the effective eigenproblem
+            auto x = A().flat();
             if (!A.is_leaf())
             {
                 env.ceb.set_pointer(&(A()));
-                CALL_AND_HANDLE(ret = m_eigensolver(mbuf.A(), m_curr_E, guess, order_used, niters_used, env.ceb, h, op, env.buffer()), "Failed to evolve the branch coefficient matrix.");
+                CALL_AND_HANDLE(ret = m_eigensolver(x, m_curr_E, guess, order_used, niters_used, env.ceb, h, op, env.buffer()), "Failed to evolve the branch coefficient matrix.");
                 env.ceb.unset_pointer();
             }
             else
             {
                 env.cel.set_pointer(&(A()));
-                CALL_AND_HANDLE(ret = m_eigensolver(mbuf.A(), m_curr_E, guess, order_used, niters_used, env.cel, h, op, env.buffer()), "Failed to evolve the leaf coefficient matrix.");
+                CALL_AND_HANDLE(ret = m_eigensolver(x, m_curr_E, guess, order_used, niters_used, env.cel, h, op, env.buffer()), "Failed to evolve the leaf coefficient matrix.");
                 env.cel.unset_pointer();
             }
             m_order_est.observe(h.id(), order_used);
-            ttn_type::unpack(mbuf.A(), A());
             return ret;
         }
 

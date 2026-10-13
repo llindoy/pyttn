@@ -255,6 +255,12 @@ namespace utils
                         }
                         catch (const std::exception &ex)
                         {
+                            // only a numerical failure of the iteration falls back to the subspace built so far
+                            if (m_arnoldi.action_failed())
+                            {
+                                logging::error(ex.what());
+                                RAISE_EXCEPTION("The operator action failed while constructing the krylov subspace.");
+                            }
                             nan_encountered = true;
                             m_cur_order = 0;
                             return;
@@ -293,6 +299,12 @@ namespace utils
                         }
                         catch (const std::exception &ex)
                         {
+                            // only a numerical failure of the iteration falls back to the subspace built so far
+                            if (m_arnoldi.action_failed())
+                            {
+                                logging::error(ex.what());
+                                RAISE_EXCEPTION("The operator action failed while constructing the krylov subspace.");
+                            }
                             nan_encountered = true;
                             m_cur_order = 0;
                             return;

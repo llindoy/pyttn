@@ -291,7 +291,8 @@ def test_ms_sop_ttn_contraction_diagonal_shape_exact(shape_name):
     Ams.random()
 
     msop = multiset_sop_operator(Hms, Ams, sysinf)
-    contraction = tp.ms_sop_ttn_contraction_complex(msop, Ams)
+    contraction = tp.msttnExpression_complex()
+    contraction += tp.ms_sop_ttn_contraction_term_complex(msop, Ams)
     Cres = ms_ttn(2, topo, dtype=np.complex128)
     contraction.evaluate(Cres)
 
@@ -323,24 +324,28 @@ def test_ms_sop_ttn_contraction_diagonal_shape_zipup_matches_exact(shape_name):
     Ams.random()
 
     msop = multiset_sop_operator(Hms, Ams, sysinf)
-    contraction = tp.ms_sop_ttn_contraction_complex(msop, Ams)
+    contraction = tp.msttnExpression_complex()
+    contraction += tp.ms_sop_ttn_contraction_term_complex(msop, Ams)
 
     Cexact = ms_ttn(2, topo, dtype=np.complex128)
     contraction.evaluate(Cexact)
 
+    contraction.mode = tp.eval_mode.zipup
+    contraction.nbond = 1000
     Czip = ms_ttn(2, topo, dtype=np.complex128)
-    contraction.evaluate(Czip, tp.eval_mode.zipup, 1000)
+    contraction.evaluate(Czip)
 
     assert np.max(np.abs(np.asarray(Czip.todense()) - np.asarray(Cexact.todense()))) < 1e-8
 
 
 def test_ms_sop_ttn_contraction_cbc_respects_nbond_and_reaches_reasonable_fidelity():
-    # eval_mode.cbc on ms_ttn, via the standalone (single-term) ms_sop_ttn_contraction - a
-    # genuinely restrictive nbond, unlike test_ms_sop_ttn_contraction_diagonal_shape_zipup_matches_exact's
-    # own nbond=1000 (lossless) check above, which would not have caught the real bug this
-    # regression test was added for: ms_sop_ttn_contraction::evaluate() previously never forwarded
-    # nbond/tol for eval_mode.cbc at all (only eval_mode.zipup), silently ignoring both regardless
-    # of what the caller asked for - invisible unless truncation is actually restrictive.
+    # eval_mode.cbc on ms_ttn, via a single-term msttnExpression (mirroring the old standalone,
+    # single-term-only ms_sop_ttn_contraction class this test originally exercised) - a genuinely
+    # restrictive nbond, unlike test_ms_sop_ttn_contraction_diagonal_shape_zipup_matches_exact's own
+    # nbond=1000 (lossless) check above, which would not have caught the real bug this regression
+    # test was added for: nbond/tol previously never forwarded for eval_mode.cbc at all (only
+    # eval_mode.zipup), silently ignoring both regardless of what the caller asked for - invisible
+    # unless truncation is actually restrictive.
     sysinf = _sysinfo()
     h = 0.6
     sop = SHAPES["real_no_identity"](N)
@@ -357,15 +362,18 @@ def test_ms_sop_ttn_contraction_cbc_respects_nbond_and_reaches_reasonable_fideli
     Ams.random()
 
     msop = multiset_sop_operator(Hms, Ams, sysinf)
-    contraction = tp.ms_sop_ttn_contraction_complex(msop, Ams)
+    contraction = tp.msttnExpression_complex()
+    contraction += tp.ms_sop_ttn_contraction_term_complex(msop, Ams)
 
     Cexact = ms_ttn(2, topo, dtype=np.complex128)
     contraction.evaluate(Cexact)
     dense_exact = np.asarray(Cexact.todense())
 
     small_chi = 2
+    contraction.mode = tp.eval_mode.cbc
+    contraction.nbond = small_chi
     Ccbc = ms_ttn(2, topo, dtype=np.complex128)
-    contraction.evaluate(Ccbc, tp.eval_mode.cbc, small_chi)
+    contraction.evaluate(Ccbc)
 
     assert Ccbc.maximum_bond_dimension() <= small_chi
 
@@ -399,7 +407,9 @@ def test_msttnExpression_cbc_respects_nbond_and_reaches_reasonable_fidelity():
     msop = multiset_sop_operator(Hms, Ams, sysinf)
 
     Cexact = ms_ttn(2, topo, dtype=np.complex128)
-    tp.ms_sop_ttn_contraction_complex(msop, Ams).evaluate(Cexact)
+    _exact_ref = tp.msttnExpression_complex()
+    _exact_ref += tp.ms_sop_ttn_contraction_term_complex(msop, Ams)
+    _exact_ref.evaluate(Cexact)
     dense_exact = np.asarray(Cexact.todense())
 
     small_chi = 2

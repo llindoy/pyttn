@@ -24,6 +24,7 @@ from .ttnExpressionExt import (
     ms_ttn_scal_op,
     msttnExpression,
     sop_ttn_contraction,
+    ttn_hadamard_op,
     ttn_scal_op,
     ttnExpression,
 )
@@ -59,6 +60,7 @@ __all__: list[str] = [
         "ttnExpression",
         "ttn_scal_op",
         "sop_ttn_contraction",
+        "ttn_hadamard_op",
         "msttnExpression",
         "ms_ttn_scal_op",
         "ms_sop_ttn_contraction_term",

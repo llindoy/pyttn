@@ -77,11 +77,26 @@ def _one_site_tdvp(A, H, **kwargs):
     return obj
 
 
+#: the largest order of the lookahead under ``freeze_estimator_actions="adaptive"``
+ADAPTIVE_FREEZE_ESTIMATOR_MAX_ACTIONS = 8
+
+
+def resolve_adaptive_freeze_estimator(freeze_kwargs):
+    """Replace ``freeze_estimator_actions="adaptive"`` by the two integer settings it stands for."""
+    if freeze_kwargs.get("freeze_estimator_actions") == "adaptive":
+        freeze_kwargs["freeze_estimator_actions"] = 1
+        if not freeze_kwargs.get("freeze_estimator_max_actions"):
+            freeze_kwargs["freeze_estimator_max_actions"] = ADAPTIVE_FREEZE_ESTIMATOR_MAX_ACTIONS
+    elif isinstance(freeze_kwargs.get("freeze_estimator_actions"), str):
+        raise ValueError('freeze_estimator_actions must be an integer or "adaptive".')
+
+
 def _subspace_tdvp_blas(A, H, **kwargs):
     freeze_kwargs = {name: kwargs.pop(name) for name in (
         "freeze_sets", "freeze_weight_relative_tolerance", "freeze_weight_absolute_tolerance",
         "freeze_predicted_relative_tolerance", "freeze_predicted_absolute_tolerance",
-        "freeze_safety_factor", "freeze_estimator_actions", "freeze_buffer_distance") if name in kwargs}
+        "freeze_safety_factor", "freeze_estimator_actions", "freeze_estimator_max_actions", "freeze_buffer_distance") if name in kwargs}
+    resolve_adaptive_freeze_estimator(freeze_kwargs)
     subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
     if isinstance(A, ttn) and isinstance(H, sop_operator):
         obj = adaptive_one_site_tdvp_complex(A, H, **kwargs)
@@ -101,7 +116,8 @@ def _subspace_tdvp_cuda(A, H, **kwargs):
     freeze_kwargs = {name: kwargs.pop(name) for name in (
         "freeze_sets", "freeze_weight_relative_tolerance", "freeze_weight_absolute_tolerance",
         "freeze_predicted_relative_tolerance", "freeze_predicted_absolute_tolerance",
-        "freeze_safety_factor", "freeze_estimator_actions","freeze_buffer_distance") if name in kwargs}
+        "freeze_safety_factor", "freeze_estimator_actions", "freeze_estimator_max_actions", "freeze_buffer_distance") if name in kwargs}
+    resolve_adaptive_freeze_estimator(freeze_kwargs)
     subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
     if isinstance(A, ttn) and isinstance(H, sop_operator):
         obj = adaptive_one_site_tdvp_complex_cuda(A, H, **kwargs)
@@ -388,6 +404,18 @@ class SubspaceExpansionTDVP(TDVP):
     The estimator performs the requested number of extra all-active effective-Hamiltonian
     actions before each complete step; its cost is therefore approximately that many local
     action evaluations.
+
+    A lookahead of fixed order k is a Taylor series of the step with k terms, and term k is
+    the first to reach a set k couplings away from the populated sets.  Any set further away
+    has a predicted change of exactly zero and is frozen whatever the tolerances, although a
+    full step does populate it.  ``freeze_estimator_actions="adaptive"`` (equivalently an
+    integer ``freeze_estimator_actions`` with a larger ``freeze_estimator_max_actions``)
+    removes that limit: terms are added until the newest one puts no more than the
+    predicted-weight tolerance into any set that could be frozen, up to
+    ``freeze_estimator_max_actions`` terms (8 for ``"adaptive"``).  Each extra term costs
+    one more local action at the orthogonality centre.  Two caveats remain: the estimate is
+    still blind beyond the largest order, and the tolerances are weights, so they bound the
+    error of the populations only at the level of their square root.
     """
 
     def __new__(
@@ -405,7 +433,8 @@ class SubspaceExpansionTDVP(TDVP):
         freeze_predicted_relative_tolerance: float = 0.0,
         freeze_predicted_absolute_tolerance: float = 0.0,
         freeze_safety_factor: float = 1.0,
-        freeze_estimator_actions: int = 1,
+        freeze_estimator_actions: Union[int, str] = 1,
+        freeze_estimator_max_actions: int = 0,
         spawning_threshold: float = SUBSPACE_EXPANSION_DEFAULTS["spawning_threshold"],
         unoccupied_threshold: float = SUBSPACE_EXPANSION_DEFAULTS["unoccupied_threshold"],
         minimum_unoccupied: int = SUBSPACE_EXPANSION_DEFAULTS["minimum_unoccupied"],
@@ -426,6 +455,10 @@ class SubspaceExpansionTDVP(TDVP):
         :type num_threads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
+        :param freeze_estimator_actions: The order of the lookahead that decides which sets are frozen, or ``"adaptive"``. (Default: 1)
+        :type freeze_estimator_actions: int | str, optional
+        :param freeze_estimator_max_actions: The largest order of the adaptive lookahead; 0 keeps the order fixed. (Default: 0)
+        :type freeze_estimator_max_actions: int, optional
         :param spawning_threshold: The singular value threshold used to spawn a new basis vector from the two-site energy variance criterion. (Default: 1e-6)
         :type spawning_threshold: float, optional
         :param unoccupied_threshold: The threshold used to spawn a new basis vector based on occupancy of the existing ones. (Default: 1e-5)
@@ -456,6 +489,7 @@ class SubspaceExpansionTDVP(TDVP):
             freeze_predicted_absolute_tolerance=freeze_predicted_absolute_tolerance,
             freeze_safety_factor=freeze_safety_factor,
             freeze_estimator_actions=freeze_estimator_actions,
+            freeze_estimator_max_actions=freeze_estimator_max_actions,
             spawning_threshold=spawning_threshold,
             unoccupied_threshold=unoccupied_threshold,
             minimum_unoccupied=minimum_unoccupied,

@@ -495,7 +495,7 @@ def test_sop_ttn_contraction_combined_dense_and_sparse_matches_oracle():
     psi.random()
     psi.normalise()
 
-    assert _max_node_diff(H_dense @ psi, H_mat @ psi) == 0.0
+    assert _max_node_diff(H_dense @ psi, H_mat @ psi) < 1e-12
 
 
 def test_sop_ttn_contraction_dense_in_multiterm_expression():

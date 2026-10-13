@@ -118,19 +118,53 @@ class OpLayer(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def build(self, A, tol_op: float = 0.0, nbond_op: int = 0, max_cluster_dim: int = 4096):
+    def build(self, A, tol_op: float = 0.0, nbond_op: int = 0, dense: bool = True):
         """Build the tree tensor network operator representing the whole layer.
 
         :param A: The state with the correct topology
         :type A: ttn
-        :param tol_op: Relative tolerance for truncating the operator's  bond dimensions. (Default: 0.0)
+        :param tol_op: Relative tolerance for truncating the operator's  bond dimensions, against the operator's Frobenius norm for overlapping operators. (Default: 0.0)
         :type tol_op: float, optional
         :param nbond_op: Cap on bond dimension. (Default: 0)
         :type nbond_op: int, optional
-        :param max_cluster_dim: Prevents dense fusing operators that overlap (Default: 4096)
-        :type max_cluster_dim: int, optional
+        :param dense: Whether each branch node is emitted as one dense block. (Default: True)
+        :type dense: bool, optional
         :returns: The operator
         :rtype: sop_operator
+        """
+        pass
+
+    @abstractmethod
+    def build_contracted(self, A, tol_op: float = 0.0, nbond_op: int = 0, dense: bool = True):
+        """Build the layer's ttno through the operator ttn whether or not its operators overlap.
+
+        :param A: The state with the correct topology
+        :type A: ttn
+        :param tol_op: Tolerance for truncating the operator's bonds, relative to its Frobenius norm. (Default: 0.0)
+        :type tol_op: float, optional
+        :param nbond_op: Cap on bond dimension. (Default: 0)
+        :type nbond_op: int, optional
+        :param dense: Whether each branch node is emitted as one dense block. (Default: True)
+        :type dense: bool, optional
+        :returns: The operator
+        :rtype: sop_operator
+        """
+        pass
+
+    @abstractmethod
+    def operator_ttn(self, A, tol_op: float = 0.0, nbond_op: int = 0, canonical: bool = True):
+        """Build the layer as a host ttn on A's tree with one d*d leaf per mode, leaf index s*d+s' holding element (s, s').
+
+        :param A: The state with the correct topology
+        :type A: ttn
+        :param tol_op: Tolerance for truncating the operator's bonds, relative to its Frobenius norm. (Default: 0.0)
+        :type tol_op: float, optional
+        :param nbond_op: Cap on bond dimension. (Default: 0)
+        :type nbond_op: int, optional
+        :param canonical: Keep every non-root node an isometry in the Hilbert-Schmidt inner product, rather than rescaling the leaves so untouched ones are the identity. (Default: True)
+        :type canonical: bool, optional
+        :returns: The operator ttn
+        :rtype: ttn
         """
         pass
 

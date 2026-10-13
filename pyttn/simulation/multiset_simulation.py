@@ -34,7 +34,7 @@ from .initial_state import (
 )
 from .multiset_observable import multiset_matrix_element, multiset_observable
 from .observable import Observable
-from .simulation import DMRGSimulation, TDVPSimulation
+from .simulation import _build_opdict, DMRGSimulation, TDVPSimulation
 
 __all__ = ["MultisetDMRGSimulation", "MultisetTDVPSimulation", "multiset_state_from_initial_state"]
 
@@ -236,7 +236,8 @@ class MultisetTDVPSimulation(_MultisetSimulationMixin, TDVPSimulation):
             kwargs["krylov_init_max_chi"] = topology_max_bond(build.topology.tree, dtype=dtype)
         kwargs["krylov_init_pad"] = krylov_init_pad
 
-        H = ms_sop_operator(build.generator, A, build.system_modes)
+        # a build with custom operators carries their dictionary, keyed by its own mode ordering
+        H = ms_sop_operator(build.generator, A, build.system_modes, *_build_opdict(build))
         trace_state = build.trace_state
         mel = matrix_element(A, trace_state) if trace_state is not None else matrix_element(A)
         return cls(A, H, dt=dt, build_result=build, opdict=opdict, mel=mel, observables=observables,
@@ -267,7 +268,8 @@ class MultisetDMRGSimulation(_MultisetSimulationMixin, DMRGSimulation):
         if A is None:
             A = multiset_state_from_initial_state(build, initial_state=initial_state, dtype=dtype, normalise=normalise, options=initial_state_options, pad=pad)
 
-        H = ms_sop_operator(build.generator, A, build.system_modes)
+        # a build with custom operators carries their dictionary, keyed by its own mode ordering
+        H = ms_sop_operator(build.generator, A, build.system_modes, *_build_opdict(build))
         trace_state = build.trace_state
         mel = matrix_element(A, trace_state) if trace_state is not None else matrix_element(A)
         return cls(A, H, nsweep=nsweep, build_result=build, opdict=opdict, mel=mel, observables=observables,

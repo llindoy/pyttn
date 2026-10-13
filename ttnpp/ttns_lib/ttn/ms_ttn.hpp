@@ -81,10 +81,7 @@ namespace ttns
         void rebind_execution_context()
         {
             if (!m_execution_context) m_execution_context = std::make_shared<multiset_execution_context>();
-            for (auto &node : m_nodes)
-            {
-                for (auto &data : node()) data.bind_execution_context(m_execution_context);
-            }
+            for (auto &node : m_nodes){node().bind_execution_context(m_execution_context);}
         }
 
         // provide access to base class operators
@@ -120,6 +117,16 @@ namespace ttns
 
         template <typename U, typename = typename std::enable_if<not std::is_same<T, U>::value, void>::type>
         ms_ttn(const ms_ttn<U, backend> &other)
+        try : base_type(other), m_execution_context(std::make_shared<multiset_execution_context>()) { rebind_execution_context(); }
+        catch (const std::exception &ex)
+        {
+            logging::error(ex.what());
+            RAISE_EXCEPTION("Failed to construct Multiset_TTN object.");
+        }
+
+        // construct from a multiset ttn held on another backend (host <-> device)
+        template <typename U, typename be, typename = typename std::enable_if<not std::is_same<be, backend>::value, void>::type>
+        ms_ttn(const ms_ttn<U, be> &other)
         try : base_type(other), m_execution_context(std::make_shared<multiset_execution_context>()) { rebind_execution_context(); }
         catch (const std::exception &ex)
         {
@@ -277,6 +284,7 @@ namespace ttns
                 // the set tensor is written on the side its node has been placed on
                 linalg::residency::current_side_scope<backend> _side(m_nodes[id].residency_preference());
                 m_nodes[id]()[set] = other[id]();
+                m_nodes[id].compact();
             }
             this->mark_modified();
             return *this;
@@ -303,6 +311,7 @@ namespace ttns
             {
                 linalg::residency::current_side_scope<backend> _side(m_nodes[id].residency_preference());
                 CALL_AND_HANDLE(m_nodes[id]()[sind] = o[id](), "Failed when assigning slice index.");
+                m_nodes[id].compact();
             }
             if (!all_fit)
             {
@@ -339,6 +348,7 @@ namespace ttns
             {
                 linalg::residency::current_side_scope<backend> _side(m_nodes[id].residency_preference());
                 CALL_AND_HANDLE(m_nodes[id]()[sind] = o.obj()[id]()[o.slice_index()], "Failed when assigning slice index.");
+                m_nodes[id].compact();
             }
             if (!all_fit)
             {
@@ -418,13 +428,15 @@ namespace ttns
                 // set each of the states
                 this->initialise_logical_tensors_product_state(set_index, randomise_internal);
 
+                // the leaves are set to the normalised vectors, and the product of their norms is carried on the root
+                real_type scale(1);
                 for (size_type i = 0; i < this->nmodes(); ++i)
                 {
-                    m_nodes[m_leaf_indices[i]].set_leaf_node_vector(set_index, ps[set_index][i], m_rengine);
+                    scale *= m_nodes[m_leaf_indices[i]].set_leaf_node_vector(set_index, ps[set_index][i], m_rengine);
                 }
 
                 // and scale them by the coeff array
-                m_nodes[0]()[set_index] *= coeff[set_index];
+                m_nodes[0]()[set_index] *= coeff[set_index] * scale;
             }
 
             // now enforce that the orthogonality centre is at the root
@@ -629,58 +641,6 @@ namespace ttns
         }
 #endif
 
-    public:
-        template <typename bType>
-        static void flatten(const std::vector<bType> &buf, linalg::vector<T, backend> &res)
-        {
-            size_t size = 0;
-            for (size_t i = 0; i < buf.size(); ++i)
-            {
-                size += buf[i].size();
-            }
-            res.resize(size);
-            size_t iskip = 0;
-            for (size_t i = 0; i < buf.size(); ++i)
-            {
-                linalg::backend_algebra<backend>::copy(buf[i].buffer(), buf[i].size(), res.buffer() + iskip);
-                iskip += buf[i].size();
-            }
-        }
-
-        template <typename bType>
-        static void flatten(const std::vector<bType> &buf, linalg::reinterpreted_tensor<T, 1, backend> &res)
-        {
-            size_t size = 0;
-            for (size_t i = 0; i < buf.size(); ++i)
-            {
-                size += buf[i].size();
-            }
-            ASSERT(res.size() == size, "Cannot flatten array invalid size.");
-            size_t iskip = 0;
-            for (size_t i = 0; i < buf.size(); ++i)
-            {
-                linalg::backend_algebra<backend>::copy(buf[i].buffer(), buf[i].size(), res.buffer() + iskip);
-                iskip += buf[i].size();
-            }
-        }
-
-        template <typename ftype, typename bType>
-        static void unpack(const ftype &res, std::vector<bType> &buf)
-        {
-            size_t size = 0;
-            for (size_t i = 0; i < buf.size(); ++i)
-            {
-                size += buf[i].size();
-            }
-            ASSERT(res.size() == size, "Failed to unpack flattened array into multiset type.  Incompatibles sizes.");
-
-            size_t iskip = 0;
-            for (size_t i = 0; i < buf.size(); ++i)
-            {
-                linalg::backend_algebra<backend>::copy(res.buffer() + iskip, buf[i].size(), buf[i].buffer());
-                iskip += buf[i].size();
-            }
-        }
     };
 
     template <typename T, typename backend>

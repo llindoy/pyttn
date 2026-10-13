@@ -29,14 +29,15 @@ void init_krylov_initialise(py::module &m)
 
     m.def(
         "krylov_initialise",
-        [](_ttn &A, const _op &H, real_type dt, std::size_t order, real_type tol, std::size_t max_chi)
-        { krylov_initialise<T, backend, ttn_class>(A, H, dt, order, tol, max_chi); },
+        [](_ttn &A, const _op &H, real_type dt, std::size_t order, real_type tol, std::size_t max_chi, real_type step_tol)
+        { krylov_initialise<T, backend, ttn_class>(A, H, dt, order, tol, max_chi, step_tol); },
         py::arg("A"), py::arg("H"), py::arg("dt"),
-        py::arg("order") = std::size_t(2), py::arg("tol") = real_type(1e-14), py::arg("max_chi") = std::size_t(0),
+        py::arg("order") = std::size_t(2), py::arg("tol") = real_type(1e-14), py::arg("max_chi") = std::size_t(0), py::arg("step_tol") = real_type(1e-10),
         R"mydelim(
         Fill the unoccupied single-particle functions of a tree tensor network with the directions populated by
         the short-time dynamics under H.  The state is first compressed to its exact rank, the identity-free Taylor
         expansion :math:`\phi = \sum_{k=1}^{\mathrm{order}} \frac{(-i\,dt)^k}{k!} H^k |\psi_0\rangle` is evaluated,
+        each power of H and each partial sum being truncated to the relative tolerance step_tol,
         and the direct sum :math:`|\psi_0\rangle + 0\,|\phi\rangle` is truncated to the bond capacity (and to
         max_chi where given) and orthogonalised back into A.  The state represented by A is unchanged; only its
         bond dimensions and unoccupied directions are modified.
@@ -49,10 +50,12 @@ void init_krylov_initialise(py::module &m)
         :type dt: float
         :param order: The number of applications of H to include. (Default: 2)
         :type order: int, optional
-        :param tol: The singular-value truncation tolerance used when compressing the state and evaluating each application of H. (Default: 1e-14)
+        :param tol: The singular-value truncation tolerance used when compressing the state. (Default: 1e-14)
         :type tol: float, optional
         :param max_chi: The maximum bond dimension to grow any bond to.  When 0 the bond capacity of A is used. (Default: 0)
         :type max_chi: int, optional
+        :param step_tol: The relative singular-value truncation tolerance applied after each application of H and each accumulation into the Taylor expansion. (Default: 1e-10)
+        :type step_tol: float, optional
         )mydelim");
 }
 

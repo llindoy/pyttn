@@ -24,6 +24,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <type_traits>
 #include <vector>
 
 namespace ttns
@@ -40,6 +41,10 @@ namespace ttns
 
         std::map<std::size_t, linalg::matrix<T>> leaf_left;
         std::map<std::size_t, linalg::matrix<T>> leaf_right;
+
+        bool leaf_operators = false;
+
+        std::vector<bool> active;
     };
 
     struct ttn_to_sop_report
@@ -123,10 +128,10 @@ namespace ttns
         }
     }
 
-    template <typename T, typename backend>
-    sop_operator<T, backend> ttn_to_sop(const ttn<T, backend> &A, const ttn_to_sop_options<T> &opt = ttn_to_sop_options<T>(), ttn_to_sop_report *report = nullptr)
+    template <typename T, typename backend, typename obackend = backend>
+    sop_operator<T, obackend> ttn_to_sop(const ttn<T, backend> &A, const ttn_to_sop_options<T> &opt = ttn_to_sop_options<T>(), ttn_to_sop_report *report = nullptr)
     {
-        using op_type = sop_operator<T, backend>;
+        using op_type = sop_operator<T, obackend>;
         using tree_type = typename op_type::tree_type;
         using container_type = typename op_type::container_type;
         using cinf_type = operator_contraction_info<T>;
@@ -154,15 +159,53 @@ namespace ttns
         dfs(0);
 
         size_type total_terms = 0, total_dropped = 0;
+        ASSERT(opt.active.empty() || opt.active.size() == A.size(), "Failed to promote ttn to sop_operator.  ttn_to_sop_options::active must hold one flag per node.");
 
         // Pass A: bottom-up spf construction.
         for (size_type id : postorder)
         {
             auto &node = A.at(id);
             auto &nd = node();
+            // the coefficients are read element by element, so from a host copy of the node (A may live on the device)
+            const linalg::matrix<T> ndm(nd.as_matrix());
             std::vector<cinf_type> terms;
 
-            if (node.is_leaf())
+            if (!opt.active.empty() && !opt.active[id])
+            {
+                ASSERT(nd.hrank() == 1, "Failed to promote ttn to sop_operator.  A node flagged inactive must have bond dimension one.");
+                terms.push_back(cinf_type(spf_index_type(), mf_index_type(), literal::coeff<T>(T(1.0)), typename cinf_type::accum_coeff_int_type(1, literal::coeff<T>(T(1.0))), typename cinf_type::accum_coeff_int_type(), true, true));
+                ++total_terms;
+                cinf.at(id)().set_contraction_info(terms);
+                continue;
+            }
+
+            if (node.is_leaf() && opt.leaf_operators)
+            {
+                size_type lp = node.leaf_index();
+                size_type n = nd.dim(0);
+                size_type d = static_cast<size_type>(std::llround(std::sqrt(static_cast<double>(n))));
+                ASSERT(d * d == n, "Failed to promote ttn to sop_operator.  ttn_to_sop_options::leaf_operators needs every leaf dimension to be a square.");
+                ASSERT(opt.leaf_left.find(lp) == opt.leaf_left.end() && opt.leaf_right.find(lp) == opt.leaf_right.end(), "Failed to promote ttn to sop_operator.  ttn_to_sop_options::leaf_operators does not support leaf transforms.");
+                size_type r = nd.hrank();
+                mode_ops[lp].clear();
+                mode_ops[lp].reserve(r);
+                terms.reserve(r);
+                for (size_type k = 0; k < r; ++k)
+                {
+                    linalg::matrix<T> M(d, d);
+                    for (size_type s = 0; s < d; ++s)
+                    {
+                        for (size_type sp = 0; sp < d; ++sp){M(s, sp) = ndm(s * d + sp, k);}
+                    }
+                    mode_ops[lp].push_back(site_operator<T, obackend>(ops::dense_matrix_operator<T, obackend>(linalg::matrix<T, obackend>(M)), lp));
+
+                    spf_index_type sp(1, std::vector<std::array<size_type, 2>>(1, std::array<size_type, 2>{{lp, k}}));
+                    typename cinf_type::accum_coeff_int_type spf_c(1, literal::coeff<T>(T(1.0)));
+                    terms.push_back(cinf_type(sp, mf_index_type(), literal::coeff<T>(T(1.0)), spf_c, typename cinf_type::accum_coeff_int_type(), false, true));
+                    ++total_terms;
+                }
+            }
+            else if (node.is_leaf())
             {
                 size_type lp = node.leaf_index();
                 size_type n = nd.dim(0);
@@ -185,7 +228,7 @@ namespace ttns
                     std::vector<T> col(n);
                     for (size_type s = 0; s < n; ++s)
                     {
-                        col[s] = nd(s, k);
+                        col[s] = ndm(s, k);
                     }
 
                     if (transformed)
@@ -206,12 +249,20 @@ namespace ttns
                                 }
                             }
                         }
-                        linalg::matrix<T, backend> Mb(M);
-                        mode_ops[lp].push_back(site_operator<T, backend>(ops::dense_matrix_operator<T, backend>(Mb), lp));
+                        linalg::matrix<T, obackend> Mb(M);
+                        mode_ops[lp].push_back(site_operator<T, obackend>(ops::dense_matrix_operator<T, obackend>(Mb), lp));
+                    }
+                    else if constexpr (std::is_same<obackend, linalg::blas_backend>::value)
+                    {
+                        mode_ops[lp].push_back(site_operator<T, obackend>(ops::diagonal_matrix_operator<T, obackend>(col), lp));
                     }
                     else
                     {
-                        mode_ops[lp].push_back(site_operator<T, backend>(ops::diagonal_matrix_operator<T, backend>(col), lp));
+                        // a device diagonal is not built from host values directly, so it goes through a dense host matrix
+                        linalg::matrix<T> M(n, n);
+                        M.fill_zeros();
+                        for (size_type s = 0; s < n; ++s){M(s, s) = col[s];}
+                        mode_ops[lp].push_back(site_operator<T, obackend>(ops::dense_matrix_operator<T, obackend>(linalg::matrix<T, obackend>(M)), lp));
                     }
 
                     spf_index_type sp(1, std::vector<std::array<size_type, 2>>(1, std::array<size_type, 2>{{lp, k}}));
@@ -236,15 +287,15 @@ namespace ttns
                 if (opt.dense)
                 {
                     ASSERT(opt.tol == real_type(0.0), "Failed to promote ttn to sop_operator.  ttn_to_sop_options::dense and ::tol are not yet supported together.");
-                    linalg::matrix<T, backend> dense(nrows, r);
+                    linalg::matrix<T> dense(nrows, r);
                     for (size_type k = 0; k < r; ++k)
                     {
                         for (size_type flat = 0; flat < nrows; ++flat)
                         {
-                            dense(flat, k) = nd(flat, k);
+                            dense(flat, k) = ndm(flat, k);
                         }
                     }
-                    cinf.at(id)().set_dense(dense, child_ranks);
+                    cinf.at(id)().set_dense(linalg::matrix<T, obackend>(dense), child_ranks);
                     total_terms += nrows * r;
                     if (opt.max_total_terms != 0 && total_terms > opt.max_total_terms)
                     {
@@ -262,7 +313,7 @@ namespace ttns
                     {
                         for (size_type flat = 0; flat < nrows; ++flat)
                         {
-                            colnorm += std::norm(nd(flat, k));
+                            colnorm += std::norm(ndm(flat, k));
                         }
                         colnorm = std::sqrt(colnorm);
                     }
@@ -277,7 +328,7 @@ namespace ttns
                             counters[ci] = rem % child_ranks[ci];
                             rem /= child_ranks[ci];
                         }
-                        T val = nd(flat, k);
+                        T val = ndm(flat, k);
                         if (opt.tol > real_type(0.0) && std::abs(val) <= opt.tol * colnorm)
                         {
                             ++total_dropped;
@@ -374,7 +425,6 @@ namespace ttns
             if (dw > 0)
             {
                 const auto &dense = nd.dense_tensor();
-                const auto &dense_raw = nd.dense_raw();
                 const auto &child_dims = nd.dense_child_dims();
                 size_type nmodes = child_dims.size();
                 size_type nrows = dense.shape(0);
@@ -393,7 +443,7 @@ namespace ttns
                             rem /= child_dims[ci];
                         }
 
-                        literal::coeff<T> val = dense_raw.empty() ? literal::coeff<T>(dense(flat, k)) : dense_raw[flat * dw + k];
+                        literal::coeff<T> val = literal::coeff<T>(dense(flat, k));
                         std::vector<std::array<size_type, 2>> term(nmodes);
                         for (size_type ci = 0; ci < nmodes; ++ci)
                         {
@@ -509,6 +559,7 @@ namespace ttns
         using tree_type = typename op_type::tree_type;
         using cinf_type = operator_contraction_info<T>;
         using size_type = std::size_t;
+        using real_type = typename linalg::get_real_type<T>::type;
 
         const auto &src = A.contraction_info();
 
@@ -744,7 +795,21 @@ namespace ttns
                 }
             }
 
-            cinf.at(id)().set_dense(raw, child_dims, r);
+            // Dense sections are purely numeric - fold the (possibly accumulated)
+            // coefficient expressions down to numbers now, rejecting any genuinely
+            // time-dependent term rather than silently evaluating it at t=0.
+            linalg::matrix<T, linalg::blas_backend> dense_coeffs(nrows, r);
+            for (size_type flat = 0; flat < nrows; ++flat)
+            {
+                for (size_type k = 0; k < r; ++k)
+                {
+                    const auto &c = raw[flat * r + k];
+                    ASSERT(!c.is_time_dependent(), "Failed to convert sop_operator to dense form.  Dense TTNO sections only support numeric coefficients; time-dependent term coefficients cannot be folded into a dense core.");
+                    dense_coeffs(flat, k) = c(real_type(0.0));
+                }
+            }
+
+            cinf.at(id)().set_dense(linalg::matrix<T, backend>(dense_coeffs), child_dims);
         }
 
         // Pass 2 (mf)

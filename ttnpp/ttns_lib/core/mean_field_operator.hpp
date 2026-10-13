@@ -20,7 +20,7 @@
 #include <type_traits>
 #include "sop_env_node.hpp"
 #include "kronecker_product_operator_helper.hpp"
-#include "dense_section_engine.hpp"
+#include "dense_core_engine.hpp"
 #include "matrix_element_buffer.hpp"
 #include "../ttn/multiset_helpers/multiset_action_selection.hpp"
 #include <common/work_dispatcher.hpp>
@@ -32,7 +32,7 @@ namespace ttns
     class mean_field_operator_engine
     {
         using kpo = kronecker_product_operator_mel<T, backend>;
-        using dense_engine = dense_section_engine<T, backend>;
+        using dense_engine = dense_core_engine<T, backend>;
         using hnode = ttn_node<T, backend>;
         using hdata = ttn_node_data<T, backend>;
 
@@ -59,9 +59,29 @@ namespace ttns
             return static_cast<size_type>(ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads));
         }
 
+        // Conjugate the n elements at bra into buffer.conj.  Every term of a mean field update contracts with the conjugated bra
+        // tensor, so this is done once per update rather than once per sub-term.
+        template <typename pointer_type>
+        static inline void conjugate_bra(pointer_type bra, size_type n, buffer_type &buffer)
+        {
+            using ops = linalg::backend_algebra<backend>;
+            CALL_AND_HANDLE(buffer.conj.resize(1, n), "Failed to resize the conjugated bra storage.");
+            linalg::residency::mark_scratch<backend>(buffer.conj);
+            // the conjugation of the backends does nothing at all for a real value type
+            if constexpr (linalg::is_complex<T>::value){CALL_AND_HANDLE(ops::complex_conjugate(n, bra, buffer.conj.buffer()), "Failed to compute conjugate of the bra tensor.");}
+            else{CALL_AND_HANDLE(ops::copy(bra, n, buffer.conj.buffer()), "Failed to copy the bra tensor.");}
+        }
+
+        // The conjugate of the bra tensor B, stored offset elements into buffer.conj, with child index mode separated.
+        static inline linalg::reinterpreted_tensor<T, 3, backend> conjugated_rank_3(const hdata &B, size_type mode, buffer_type &buffer, size_type offset)
+        {
+            const auto _B = B.as_rank_3(mode);
+            return linalg::reinterpreted_tensor<T, 3, backend>(_B.size(), true, buffer.conj.buffer() + offset, _B.shape(0), _B.shape(1), _B.shape(2));
+        }
+
     public:
         template <typename opnode>
-        static inline void evaluate(const cinfnode &hinf, const hnode &A, buffer_type& buffer, opnode &h, size_t opsum_nthreads=1, size_t set_var_nthreads=1, size_t max_rows_per_chunk = 0)
+        static inline void evaluate(const cinfnode &hinf, const hnode &A, buffer_type& buffer, opnode &h, size_t opsum_nthreads=1, size_t set_var_nthreads=1)
         {
 #ifdef TRACE_LOG
             logging::trace("evaluating the value of a mean field operator given a site tensor and surrounding environment tensors.");
@@ -71,7 +91,7 @@ namespace ttns
                 size_type mode = h.child_id();
                 const auto &hinf_p = hinf.parent();
                 const size_type nworkers = total_worker_count(buffer, opsum_nthreads, set_var_nthreads);
-                CALL_AND_RETHROW(_evaluate_term(hinf(), hinf_p(), mode, A(), buffer, h, nworkers, max_rows_per_chunk));
+                CALL_AND_RETHROW(_evaluate_term(hinf(), hinf_p(), mode, A(), buffer, h, nworkers));
             }
         }
 
@@ -119,13 +139,18 @@ namespace ttns
                 }
             }
 
+            {
+                const auto all = A().elements();
+                CALL_AND_HANDLE(conjugate_bra(all.buffer(), all.size(), buffer), "Failed to conjugate the sets of a multiset node.");
+            }
+
             dispatch_work_items<backend>(ngroups, nworkers, 0, [&](size_type g, size_type ti)
             {
                 const size_type row = groups[g][0];
                 const size_type ci = groups[g][1];
                 const size_type col = hinf()[row][ci].col();
                 ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                CALL_AND_HANDLE(_evaluate_term_setup(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), A(col), buffer, hslice, ti), "Failed to evaluate the mean field operator setup for a multiset block.");
+                CALL_AND_HANDLE(_evaluate_term_setup(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), A(col), buffer, hslice, ti, A().offset(row)), "Failed to evaluate the mean field operator setup for a multiset block.");
             });
 
             const size_type chunk = items.empty() ? size_type(1) : std::max<size_type>(size_type(1), size_type(items.size()) / ngroups);
@@ -137,7 +162,7 @@ namespace ttns
                 const size_type ci = groups[g][1];
                 const size_type col = hinf()[row][ci].col();
                 ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                CALL_AND_HANDLE(_evaluate_term_item(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), A(col), buffer, hslice, ind, ti), "Failed to evaluate a mean field operator term of a multiset block.");
+                CALL_AND_HANDLE(_evaluate_term_item(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), A(col), buffer, hslice, ind, ti, A().offset(row)), "Failed to evaluate a mean field operator term of a multiset block.");
             });
 
             dispatch_work_items<backend>(ngroups, nworkers, 0, [&](size_type g, size_type ti)
@@ -150,17 +175,8 @@ namespace ttns
                     return;
                 }
                 ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                if (&A(row) == &A(col))
-                {
-                    CALL_AND_HANDLE(dense_engine::mean_field(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), buffer, hslice, ti, 0),
-                                    "Failed to evaluate the dense mean field contribution.");
-                }
-                else
-                {
-                    CALL_AND_HANDLE(dense_engine::mean_field_cross(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), A(col), buffer, hslice, ti, 0,
-                                                                   _bra_ket_reserve(A(row), A(col), mode), _bra_ket_workspace_reserve(A(row), A(col), mode)),
-                                    "Failed to evaluate the dense mean field contribution.");
-                }
+                CALL_AND_HANDLE(dense_engine::mean_field(hinf_p()[row][ci], mode, A(row), A(col), hslice, &A(row) == &A(col), buffer.dense[ti]),
+                                "Failed to evaluate the dense mean field contribution.");
             });
         }
 
@@ -174,7 +190,7 @@ namespace ttns
 
         // A single sparse term of the mean field operator, bra == ket. 
         template <typename opnode>
-        static inline void _evaluate_term_item(const cinftype &hinf, const cinftype &hinf_p, size_type mode, const hdata &A, buffer_type &buffer, opnode &h, size_type ind, size_type ti)
+        static inline void _evaluate_term_item(const cinftype &hinf, const cinftype &hinf_p, size_type mode, const hdata &A, buffer_type &buffer, opnode &h, size_type ind, size_type ti, size_type conj_offset = 0)
         {
             const auto &h_p = h.parent();
             const size_type dmw = hinf.dense_mf_width();
@@ -185,7 +201,8 @@ namespace ttns
             // if the mean field operator is the identity then we don't need to do anything.
             if (!hinf[ind].is_identity_mf())
             {
-                if (ind >= dmw){h().mf(ind).fill_zeros();}
+                // the first sub-term assigns, so the matrix is zero filled only when there is none
+                if (ind >= dmw && hinf[ind].nmf_terms() == 0){h().mf(ind).fill_zeros();}
                 for (size_type it = 0; it < hinf[ind].nmf_terms(); ++it)
                 {
                     size_type pi = hinf[ind].mf_indexing()[it].parent_index();
@@ -200,13 +217,11 @@ namespace ttns
                         CALL_AND_HANDLE(kron_prod(h, hinf, ind, it, A, buffer.temp[ti], buffer.HA[ti]), "Failed to evaluate action of kronecker product operator.");
                     }
 
-                    CALL_AND_HANDLE(buffer.temp[ti] = conj(A.as_matrix()), "Failed to compute conjugate of the A matrix.");
-
                     try
                     {
                         auto _A = A.as_rank_3(mode);
                         auto _HA = buffer.HA[ti].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
-                        auto _temp = buffer.temp[ti].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
+                        auto _temp = conjugated_rank_3(A, mode, buffer, conj_offset);
 
                         auto contract_val = linalg::tensordot(_temp, _HA, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                         {
@@ -217,7 +232,8 @@ namespace ttns
                                 CALL_AND_HANDLE(buffer.temp2[ti].resize(1, wsize), "Failed to resize working buffer.");
                             }
                         }
-                        CALL_AND_HANDLE(h().mf(ind) += hinf[ind].mf_coeff(it) * (contract_val.bind_workspace(buffer.temp2[ti])), "Failed when evaluating the final contraction.");
+                        if (ind >= dmw && it == 0){CALL_AND_HANDLE(h().mf(ind) = hinf[ind].mf_coeff(it) * (contract_val.bind_workspace(buffer.temp2[ti])), "Failed when evaluating the final contraction.");}
+                        else{CALL_AND_HANDLE(h().mf(ind) += hinf[ind].mf_coeff(it) * (contract_val.bind_workspace(buffer.temp2[ti])), "Failed when evaluating the final contraction.");}
                     }
                     catch (const std::exception &ex)
                     {
@@ -229,7 +245,7 @@ namespace ttns
         }
 
         template <typename opnode>
-        static inline void _evaluate_term(const cinftype &hinf, const cinftype &hinf_p, size_type mode, const hdata &A, buffer_type& buffer, opnode &h, size_t nworkers = 1, size_t max_rows_per_chunk = 0)
+        static inline void _evaluate_term(const cinftype &hinf, const cinftype &hinf_p, size_type mode, const hdata &A, buffer_type& buffer, opnode &h, size_t nworkers = 1)
         {
             try
             {
@@ -237,6 +253,7 @@ namespace ttns
                 const auto sparse = hinf.sparse_range();
 
                 CALL_AND_HANDLE(_evaluate_term_setup(hinf, hinf_p, mode, A, buffer, h, 0), "Failed to set up the mean field operator evaluation.");
+                if (sparse[1] > sparse[0]){CALL_AND_HANDLE(conjugate_bra(A.as_matrix().buffer(), A.as_matrix().size(), buffer), "Failed to conjugate the site tensor.");}
 
                 dispatch_work_items<backend>(sparse[1] - sparse[0], nworkers, 0, [&](size_type sind, size_type ti)
                 {
@@ -245,8 +262,7 @@ namespace ttns
 
                 if (dmw > 0)
                 {
-                    CALL_AND_HANDLE(dense_engine::mean_field(hinf, hinf_p, mode, A, buffer, h, 0, max_rows_per_chunk),
-                                    "Failed to evaluate the dense mean field contribution.");
+                    CALL_AND_HANDLE(dense_engine::mean_field(hinf_p, mode, A, A, h, true, buffer.dense[0]), "Failed to evaluate the dense mean field contribution.");
                 }
             }
             catch (const std::exception &ex)
@@ -269,7 +285,7 @@ namespace ttns
         static inline size_type _bra_ket_workspace_reserve(const hdata &B, const hdata &A, size_type mode){return 2 * _bra_ket_reserve(B, A, mode);}
 
         template <typename opnode>
-        static inline void _evaluate_term_setup(const cinftype &hinf, const cinftype &hinf_p, size_type mode, const hdata &B, const hdata &A, buffer_type &buffer, opnode &h, size_type ti)
+        static inline void _evaluate_term_setup(const cinftype &hinf, const cinftype &hinf_p, size_type mode, const hdata &B, const hdata &A, buffer_type &buffer, opnode &h, size_type ti, size_type conj_offset = 0)
         {
             if (&A == &B)
             {
@@ -295,8 +311,6 @@ namespace ttns
                     //resize down to actual size here
                     CALL_AND_HANDLE(kpo::kpo_id(h_p, A, mode, buffer.HA[ti], buffer.temp[ti]), "Failed to apply kronecker product operator.");
                     CALL_AND_HANDLE(buffer.HA[ti] = buffer.temp[ti] * trans(h_p().mf_id()), "Failed to apply action of parent mean field operator.");
-                    CALL_AND_HANDLE(buffer.temp[ti].resize(B.size(0), B.size(1)), "failed to resize working buffers.");
-                    CALL_AND_HANDLE(buffer.temp[ti] = conj(B.as_matrix()), "Failed to compute conjugate of the A matrix.");
                     CALL_AND_HANDLE(buffer.temp2[ti].resize(B.size(0), B.size(1)), "failed to resize working buffers.");
 
                     try
@@ -304,7 +318,7 @@ namespace ttns
                         auto _A = A.as_rank_3(mode);
                         auto _B = B.as_rank_3(mode);
                         auto _HA = buffer.HA[ti].reinterpret_shape(_B.shape(0), _A.shape(1), _B.shape(2));
-                        auto _temp = buffer.temp[ti].reinterpret_shape(_B.shape(0), _B.shape(1), _B.shape(2));
+                        auto _temp = conjugated_rank_3(B, mode, buffer, conj_offset);
 
                         auto contract_val = linalg::tensordot(_temp, _HA, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                         {
@@ -333,11 +347,11 @@ namespace ttns
 
         // A single sparse term of the mean field operator, bra != ket.  
         template <typename opnode>
-        static inline void _evaluate_term_item(const cinftype &hinf, const cinftype &hinf_p, size_type mode, const hdata &B, const hdata &A, buffer_type &buffer, opnode &h, size_type ind, size_type ti)
+        static inline void _evaluate_term_item(const cinftype &hinf, const cinftype &hinf_p, size_type mode, const hdata &B, const hdata &A, buffer_type &buffer, opnode &h, size_type ind, size_type ti, size_type conj_offset = 0)
         {
             if (&A == &B)
             {
-                CALL_AND_RETHROW(return _evaluate_term_item(hinf, hinf_p, mode, A, buffer, h, ind, ti));
+                CALL_AND_RETHROW(return _evaluate_term_item(hinf, hinf_p, mode, A, buffer, h, ind, ti, conj_offset));
             }
             const auto &h_p = h.parent();
             const size_type dmw = hinf.dense_mf_width();
@@ -352,10 +366,8 @@ namespace ttns
                 CALL_AND_HANDLE(buffer.HA[ti].resize(A.size(0), A.size(1)), "failed to resize working buffers.");
                 CALL_AND_HANDLE(buffer.temp[ti].resize(A.size(0), A.size(1)), "failed to resize working buffers.");
 
-                if (ind >= dmw)
-                {
-                    h().mf(ind).fill_zeros();
-                }
+                // the first sub-term assigns, so the matrix is zero filled only when there is none
+                if (ind >= dmw && hinf[ind].nmf_terms() == 0){h().mf(ind).fill_zeros();}
                 for (size_type it = 0; it < hinf[ind].nmf_terms(); ++it)
                 {
                     size_type pi = hinf[ind].mf_indexing()[it].parent_index();
@@ -378,16 +390,13 @@ namespace ttns
                         CALL_AND_HANDLE(buffer.HA[ti] = buffer.temp[ti] * trans(h_p().mf_id()), "Failed to apply action of parent mean field operator.");
                     }
 
-                    CALL_AND_HANDLE(buffer.temp[ti].resize(B.size(0), B.size(1)), "failed to resize working buffers.");
-                    CALL_AND_HANDLE(buffer.temp[ti] = conj(B.as_matrix()), "Failed to compute conjugate of the A matrix.");
-
                     try
                     {
                         auto _A = A.as_rank_3(mode);
                         auto _B = B.as_rank_3(mode);
 
                         auto _HA = buffer.HA[ti].reinterpret_shape(_B.shape(0), _A.shape(1), _B.shape(2));
-                        auto _temp = buffer.temp[ti].reinterpret_shape(_B.shape(0), _B.shape(1), _B.shape(2));
+                        auto _temp = conjugated_rank_3(B, mode, buffer, conj_offset);
 
                         auto contraction_op = linalg::tensordot(_temp, _HA, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                         {
@@ -398,7 +407,8 @@ namespace ttns
                                 CALL_AND_HANDLE(buffer.temp2[ti].resize(1, wsize), "Failed to resize working buffer.");
                             }
                         }
-                        CALL_AND_HANDLE(h().mf(ind) += hinf[ind].mf_coeff(it) * (contraction_op.bind_workspace(buffer.temp2[ti])), "Failed when evaluating the final contraction.");
+                        if (ind >= dmw && it == 0){CALL_AND_HANDLE(h().mf(ind) = hinf[ind].mf_coeff(it) * (contraction_op.bind_workspace(buffer.temp2[ti])), "Failed when evaluating the final contraction.");}
+                        else{CALL_AND_HANDLE(h().mf(ind) += hinf[ind].mf_coeff(it) * (contraction_op.bind_workspace(buffer.temp2[ti])), "Failed when evaluating the final contraction.");}
                     }
                     catch (const std::exception &ex)
                     {
@@ -410,17 +420,18 @@ namespace ttns
         }
 
         template <typename opnode>
-        static inline void _evaluate_term(const cinftype &hinf, const cinftype &hinf_p, size_type mode, const hdata &B, const hdata &A, buffer_type& buffer, opnode &h, size_t nworkers = 1, size_t max_rows_per_chunk = 0)
+        static inline void _evaluate_term(const cinftype &hinf, const cinftype &hinf_p, size_type mode, const hdata &B, const hdata &A, buffer_type& buffer, opnode &h, size_t nworkers = 1)
         {
             if (&A == &B)
             {
-                CALL_AND_RETHROW(return _evaluate_term(hinf, hinf_p, mode, A, buffer, h, nworkers, max_rows_per_chunk));
+                CALL_AND_RETHROW(return _evaluate_term(hinf, hinf_p, mode, A, buffer, h, nworkers));
             }
             try
             {
                 const size_type dmw = hinf.dense_mf_width();
                 const auto sparse = hinf.sparse_range();
 
+                CALL_AND_HANDLE(conjugate_bra(B.as_matrix().buffer(), B.as_matrix().size(), buffer), "Failed to conjugate the bra site tensor.");
                 CALL_AND_HANDLE(_evaluate_term_setup(hinf, hinf_p, mode, B, A, buffer, h, 0), "Failed to set up the mean field operator evaluation.");
 
                 dispatch_work_items<backend>(sparse[1] - sparse[0], nworkers, 0, [&](size_type sind, size_type ti)
@@ -430,9 +441,7 @@ namespace ttns
 
                 if (dmw > 0)
                 {
-                    CALL_AND_HANDLE(dense_engine::mean_field_cross(hinf, hinf_p, mode, B, A, buffer, h, 0, max_rows_per_chunk,
-                                                                   _bra_ket_reserve(B, A, mode), _bra_ket_workspace_reserve(B, A, mode)),
-                                    "Failed to evaluate the dense mean field contribution.");
+                    CALL_AND_HANDLE(dense_engine::mean_field(hinf_p, mode, B, A, h, false, buffer.dense[0]), "Failed to evaluate the dense mean field contribution.");
                 }
             }
             catch (const std::exception &ex)

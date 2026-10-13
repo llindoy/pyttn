@@ -15,14 +15,11 @@
 #ifndef PYTTN_TTNS_LIB_OPERATORS_DENSE_SECTION_HPP_
 #define PYTTN_TTNS_LIB_OPERATORS_DENSE_SECTION_HPP_
 
-#include <array>
 #include <type_traits>
 #include <vector>
 
 #include <common/exception_handling.hpp>
 #include <linalg/linalg.hpp>
-
-#include "../sop/coeff_type.hpp"
 
 #ifdef CEREAL_LIBRARY_FOUND
 #include <cereal/types/vector.hpp>
@@ -31,7 +28,10 @@
 namespace ttns
 {
 
-    //class representing the dense section of a nodes ttno representation
+    //class representing the dense section of a nodes ttno representation.
+    //The coefficients are stored as a purely numeric core W[r_1..r_k, w] flattened
+    //row-major into a (prod child_ranks) x width matrix, where r_1..r_k index the
+    //child operator grid and w indexes the output (mean field) width.
     template <typename T, typename backend = linalg::blas_backend>
     class dense_section
     {
@@ -39,7 +39,6 @@ namespace ttns
         using real_type = typename linalg::get_real_type<T>::type;
         using size_type = typename linalg::traits<backend>::size_type;
         using matrix_type = linalg::matrix<T, backend>;
-        using coefficient_expression = literal::coeff<T>;
 
         dense_section() {}
         dense_section(const dense_section &o) = default;
@@ -52,8 +51,6 @@ namespace ttns
         {
             m_coefficients.clear();
             m_child_ranks.clear();
-            m_raw_coefficients.clear();
-            m_time_dependent = false;
             m_mf_width = 0;
         }
 
@@ -76,11 +73,6 @@ namespace ttns
         const matrix_type &coefficients() const { return m_coefficients; }
         matrix_type &coefficients() { return m_coefficients; }
 
-        /// The unevaluated coefficient expressions behind coefficients(), if any.
-        const std::vector<coefficient_expression> &raw_coefficients() const { return m_raw_coefficients; }
-
-        bool is_time_dependent() const { return m_time_dependent; }
-
         /// Install an already evaluated coefficient block.
         void set(const matrix_type &coefficients, const std::vector<size_t> &child_ranks)
         {
@@ -88,111 +80,6 @@ namespace ttns
             ASSERT(coefficients.shape(0) == expected_rows, "Failed to set dense section.  Row dimension is not the product of child_dense_dims.");
             m_coefficients = coefficients;
             m_child_ranks = child_ranks;
-            m_raw_coefficients.clear();
-            m_time_dependent = false;
-        }
-
-        /// Install a coefficient block held as (possibly time dependent) expressions.
-        void set(const std::vector<coefficient_expression> &raw, const std::vector<size_t> &child_ranks, size_t width)
-        {
-            size_t expected_rows = grid_size(child_ranks);
-            ASSERT(raw.size() == expected_rows * width, "Failed to set dense section.  Raw coefficient array size does not match prod(child_dense_dims) * dense_width.");
-            m_raw_coefficients = raw;
-            m_child_ranks = child_ranks;
-            m_coefficients.resize(expected_rows, width);
-            m_time_dependent = false;
-            for (const auto &c : m_raw_coefficients)
-            {
-                if (c.is_time_dependent())
-                {
-                    m_time_dependent = true;
-                    break;
-                }
-            }
-            update_coefficients(real_type(0.0), true);
-        }
-
-        /// Re-evaluate the coefficient expressions into the coefficient block at time t.
-        void update_coefficients(real_type t, bool force_update)
-        {
-            if (m_raw_coefficients.empty())
-            {
-                return;
-            }
-            size_t nrow = m_coefficients.shape(0);
-            size_t ncol = m_coefficients.shape(1);
-
-            if constexpr (std::is_same<backend, linalg::blas_backend>::value)
-            {
-                for (size_t row = 0; row < nrow; ++row)
-                {
-                    for (size_t col = 0; col < ncol; ++col)
-                    {
-                        size_t idx = row * ncol + col;
-                        if (m_raw_coefficients[idx].is_time_dependent() || force_update)
-                        {
-                            m_coefficients(row, col) = m_raw_coefficients[idx](t);
-                        }
-                    }
-                }
-            }
-            else
-            {
-                // The coefficients are host objects and need to be transferred to the device
-                linalg::matrix<T, linalg::blas_backend> staging(nrow, ncol);
-                for (size_t row = 0; row < nrow; ++row)
-                {
-                    for (size_t col = 0; col < ncol; ++col)
-                    {
-                        staging(row, col) = m_raw_coefficients[row * ncol + col](t);
-                    }
-                }
-                m_coefficients = staging;
-            }
-        }
-
-        //convert a flattened index to the list needed for kronecker product evaluation
-        static inline void row_factors(size_type row, const std::vector<size_t> &child_ranks, std::vector<std::array<size_type, 2>> &spinds)
-        {
-            size_type nmodes = child_ranks.size();
-            spinds.resize(nmodes);
-            size_type rem = row;
-            for (size_type ci = nmodes; ci-- > 0;)
-            {
-                spinds[ci][0] = ci;
-                spinds[ci][1] = rem % child_ranks[ci];
-                rem /= child_ranks[ci];
-            }
-        }
-
-        /// row_factors against this section's own child grid.
-        inline void row_factors(size_type row, std::vector<std::array<size_type, 2>> &spinds) const
-        {
-            CALL_AND_RETHROW(row_factors(row, m_child_ranks, spinds));
-        }
-
-        //convert a flattened index of a parent (skipping the current nodes index) into the sibling indices
-        static inline void sibling_factors(size_type pre, size_type post, size_type mode, const std::vector<size_t> &child_ranks, std::vector<size_type> &digits, std::vector<std::array<size_type, 2>> &sib)
-        {
-            const size_type nmodes = child_ranks.size();
-            sib.clear();
-            digits.resize(nmodes);
-            size_type rem = pre;
-            for (size_type nu = mode; nu-- > 0;)
-            {
-                digits[nu] = rem % child_ranks[nu];
-                rem /= child_ranks[nu];
-            }
-            rem = post;
-            for (size_type nu = nmodes; nu-- > mode + 1;)
-            {
-                digits[nu] = rem % child_ranks[nu];
-                rem /= child_ranks[nu];
-            }
-            for (size_type nu = 0; nu < nmodes; ++nu)
-            {
-                if (nu != mode){sib.push_back({{nu, digits[nu]}});}
-            }
         }
 
         static inline size_t grid_size(const std::vector<size_t> &child_ranks)
@@ -210,8 +97,6 @@ namespace ttns
             CALL_AND_HANDLE(ar(cereal::make_nvp("dense", m_coefficients)), "Failed to serialise operator node payload.  Error when serialising the dense section.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("dense_child_dims", m_child_ranks)), "Failed to serialise operator node payload.  Error when serialising the dense section's child dims.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("dense_mf_width", m_mf_width)), "Failed to serialise operator node payload.  Error when serialising the dense section's mean field width.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("dense_raw", m_raw_coefficients)), "Failed to serialise operator node payload.  Error when serialising the dense section's raw coefficients.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("dense_time_dependent", m_time_dependent)), "Failed to serialise operator node payload.  Error when serialising whether the dense section is time dependent.");
         }
 
         template <typename archive>
@@ -226,9 +111,6 @@ namespace ttns
         matrix_type m_coefficients;
         // Per child mode, the number of single particle operators the grid spans.
         std::vector<size_t> m_child_ranks;
-        // The same block as (possibly time dependent) coefficient expressions.
-        std::vector<coefficient_expression> m_raw_coefficients;
-        bool m_time_dependent = false;
         // Number of dense mean field indices exposed to the parent.
         size_t m_mf_width = 0;
     };

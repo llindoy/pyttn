@@ -39,7 +39,7 @@ from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 # the two variance spectra, not just "did anything spawn".
 #
 # (That scan tolerates a handful of isolated near-threshold disagreements out of
-# the 110 points it compares; see MAX_PROFILE_MISMATCHES for the measured
+# the 95 points it compares; see MAX_PROFILE_MISMATCHES for the measured
 # rounding-noise floor that bound is derived from.)
 #
 # It is deliberately ONE sweep.  Multiset subspace expansion is genuinely
@@ -428,7 +428,7 @@ def _one_expansion_sweep(H, threshold, seed):
     return _bond_profile(A)
 
 
-# Tolerated number of (threshold, seed) points, out of the 110 scanned, at which
+# Tolerated number of (threshold, seed) points, out of the 95 scanned, at which
 # the dense and sparse-oracle bond profiles may disagree.
 #
 # A spawn decision is the count of variance singular values above the threshold,
@@ -440,7 +440,8 @@ def _one_expansion_sweep(H, threshold, seed):
 # random stream - the same amplification the module docstring describes across
 # sweeps, here occurring within one sweep.
 #
-# The rate was measured directly rather than guessed.  Running this scan with
+# The rate was measured directly rather than guessed, on the original
+# 22-threshold (110 point) version of this scan.  Running that scan with
 # the sparse oracle against an ULP-perturbed copy of ITSELF (the same operator
 # round-tripped through to_dense_msttno/_to_sparse, <H> agreeing to
 # 4e-16, so the dense consumer path is not involved at all) mismatches at 3 of
@@ -452,13 +453,15 @@ def _one_expansion_sweep(H, threshold, seed):
 # The bound below is twice the measured noise floor.  It stays far from vacuous:
 # a genuine error in the dense variance (a wrong sign, a missing factor, a
 # dropped cross-set block) rescales or reshapes the whole variance spectrum and
-# so moves survivor counts at most of the 110 scanned points - every one of
+# so moves survivor counts at most of the 95 scanned points - every one of
 # which is verified below to be in the discriminating regime - not at six.
 MAX_PROFILE_MISMATCHES = 6
 
 
 def _threshold_scan(H_dense, H_sparse):
-    thresholds = [1e-3 * 1.35**k for k in range(22)]
+    # 19 thresholds: above 1e-3 * 1.35**18 some seeds spawn nothing at all (in
+    # dense and sparse alike), which is outside the discriminating regime.
+    thresholds = [1e-3 * 1.35**k for k in range(19)]
     partial = 0
     mismatches = []
     for threshold in thresholds:

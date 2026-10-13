@@ -2,9 +2,7 @@
 
 Small TFIM, boson-chain and Holstein-ring Hamiltonians, plus seeded single-set and
 deterministic multiset initial states that are bit-identical across backends (the
-seed is always drawn on the cpu backend and copied to the device).  Test modules
-import from here so that they never depend on the development-only golden-data
-machinery, which lives in ``tests/pyttn/local/heterogeneous_golden.py``.
+seed is always drawn on the cpu backend and copied to the device).
 """
 import os
 
@@ -141,10 +139,9 @@ def _device_only(A):
 
     The residency policy is a property of the STATE and is opt in
     (``gpu_threshold`` defaults to 0), so this is currently what a fresh state
-    already does.  It is pinned anyway: the golden data is the pre-residency
-    cuda result, and ``gpu_threshold = 0`` is the ONE setting whose contract is
-    bit-for-bit identity with it, so the cases say so rather than inheriting it
-    from a default that could move.  Any non-zero threshold places nodes
+    already does.  It is pinned anyway: ``gpu_threshold = 0`` is the ONE setting whose
+    contract is bit-for-bit identity with the pre-residency cuda path, so the cases say
+    so rather than inheriting it from a default that could move.  Any non-zero threshold places nodes
     smaller than the return threshold on the host - for cases as small as these,
     the whole state - which is a deliberate change of WHERE the arithmetic
     happens, and so of its rounding.  A no-op on the blas backend, which has a

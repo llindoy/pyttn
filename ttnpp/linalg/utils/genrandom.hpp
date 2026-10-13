@@ -196,6 +196,10 @@ namespace linalg
     protected:
         std::mt19937 m_rng;
     };
+
+    // Copy the state of a random engine onto an engine of the same backend.  (Overloaded for a pair of different backends in genrandom.cuh.)
+    template <typename backend>
+    inline void copy_random_engine(random_engine<backend> &dst, const random_engine<backend> &src) { dst = src; }
 } // namespace linalg
 
 #endif // PYTTN_LINALG_UTILS_GENRANDOM_HPP_

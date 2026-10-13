@@ -19,6 +19,7 @@ from pyttn import ms_sop_operator
 from ..ttns.operators.build import build_operator
 from ..ttns.operators.mssopOperatorExt import MultisetSOPOperator
 from ..ttns.sop.labelled_SOP import lCSOP
+from ..ttns.sop.labelled_operator_dictionary import LabelledOperatorDictionary, remap_operator_dictionary
 from ..ttns.sop.labelled_sSOP import lSOP
 from .build_result import BuildResult
 from .multiset_observable import multiset_observable
@@ -34,7 +35,7 @@ def compile_operator(op, result: BuildResult, A=None, multiset: bool = False, op
     :type A: ttn or ms_ttn, optional
     :param multiset: Use multiset form
     :type multiset: bool, optional
-    :param opdict: Optional operator dictionary for building operators
+    :param opdict: Optional operator dictionary for building operators; a LabelledOperatorDictionary is keyed like the one given to the build and is re-keyed onto result.site_map, an OperatorDictionary is used as is
     :param backend: Compute backend, defaults to result.backend
     :type backend: {"blas", "cuda"}, optional
     :param dtype: Scalar dtype for operator build.
@@ -56,6 +57,11 @@ def compile_operator(op, result: BuildResult, A=None, multiset: bool = False, op
 
     if isinstance(op, (lSOP, lCSOP)) and result.jordan_wigner_ordering is not None:
         op = result.jordan_wigner(op)
+
+    if isinstance(opdict, LabelledOperatorDictionary):
+        if result.opdict_labels is None:
+            raise ValueError("compile_operator: a LabelledOperatorDictionary can only be re-keyed against a build that records its mode labels (result.opdict_labels) - pass an OperatorDictionary keyed by result.site_map instead.")
+        opdict = remap_operator_dictionary(opdict, result.opdict_labels, result.site_map, len(result.site_map))
 
     resolved_backend = backend if backend is not None else result.backend
     if A is not None and A.backend() != resolved_backend:

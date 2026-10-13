@@ -23,37 +23,55 @@ namespace ttns
 {
     namespace ttn_algebra_detail
     {
-        template <typename T, typename backend>
-        ttn_node_data<T, backend> apply_child_factors(const ttn_node_data<T, backend> &a, const std::vector<const linalg::matrix<T, backend> *> &factors)
+        // out = in with its axes permuted, both dense and row major: output axis j is input axis perm[j].  The host route walks the
+        // output contiguously, carrying the input offset from one index to the next, and copies outright when nothing moves.
+        template <typename backend, typename U>
+        inline void permute_axes(const U *in, const std::vector<typename backend::size_type> &dims, const std::vector<typename backend::size_type> &perm, U *out)
         {
             using size_type = typename backend::size_type;
-            ttn_node_data<T, backend> cur = a;
-            for (size_type mode = 0; mode < cur.nmodes(); ++mode)
+            const size_type R = dims.size();
+            size_type n = 1;
+            for (auto d : dims){n *= d;}
+            if (n == 0){return;}
+            bool identity = true;
+            for (size_type j = 0; j < R; ++j){identity = identity && (perm[j] == j);}
+            if (identity || R < 2)
             {
-                if (mode >= factors.size() || factors[mode] == nullptr)
-                {
-                    continue;
-                }
-                const auto &R = *factors[mode];
-                ASSERT(R.shape(1) == cur.dim(mode), "Failed to apply child factor.  The carried factor's column count does not match the merged tensor's child axis size.");
-
-                auto pa_3 = cur.as_rank_3(mode);
-                std::vector<size_type> dims(cur.nmodes());
-                for (size_type i = 0; i < cur.nmodes(); ++i)
-                {
-                    dims[i] = (i == mode) ? R.shape(0) : cur.dim(i);
-                }
-
-                ttn_node_data<T, backend> next;
-                next.reallocate(cur.hrank(), dims);
-                next.resize(cur.hrank(), dims);
-
-                auto pt_3 = next.as_rank_3(mode);
-                CALL_AND_HANDLE(pt_3 = contract_mode(R, pa_3), "Failed to contract carried factor into merged tensor.");
-
-                cur = std::move(next);
+                linalg::backend_algebra<backend>::copy(in, n, out);
+                return;
             }
-            return cur;
+            std::vector<size_type> istride(R, 1);
+            for (size_type i = R - 1; i-- > 0;){istride[i] = istride[i + 1] * dims[i + 1];}
+            if constexpr (std::is_same<backend, linalg::blas_backend>::value)
+            {
+                std::vector<size_type> od(R), os(R), idx(R, 0);
+                for (size_type j = 0; j < R; ++j){od[j] = dims[perm[j]]; os[j] = istride[perm[j]];}
+                const size_type L = od[R - 1];
+                const size_type sL = os[R - 1];
+                size_type inoff = 0;
+                for (size_type o = 0; o < n; o += L)
+                {
+                    const U *p = in + inoff;
+                    if (sL == 1){std::copy(p, p + L, out + o);}
+                    else{for (size_type l = 0; l < L; ++l){out[o + l] = p[l * sL];}}
+                    // advance the outer output indices, last varying fastest
+                    for (size_type j = R - 1; j-- > 0;)
+                    {
+                        ++idx[j];
+                        inoff += os[j];
+                        if (idx[j] < od[j]){break;}
+                        inoff -= os[j] * od[j];
+                        idx[j] = 0;
+                    }
+                }
+            }
+            else
+            {
+                std::vector<size_type> od(R), ostride(R, 1);
+                for (size_type j = 0; j < R; ++j){od[j] = dims[perm[j]];}
+                for (size_type j = R - 1; j-- > 0;){ostride[j] = ostride[j + 1] * od[j + 1];}
+                CALL_AND_HANDLE(linalg::backend_algebra<backend>::tensor_transpose(in, dims, istride, out, od, ostride, perm), "Failed to permute the axes of a tensor.");
+            }
         }
 
         template <typename T, typename backend>
@@ -82,6 +100,19 @@ namespace ttns
                 which ^= 1;
             }
             return *cur;
+        }
+
+        // The by-value form of apply_child_factors_into, for callers with no scratch buffers of their own to reuse
+        // between calls.
+        template <typename T, typename backend>
+        ttn_node_data<T, backend> apply_child_factors(const ttn_node_data<T, backend> &a, const std::vector<const linalg::matrix<T, backend> *> &factors)
+        {
+            ttn_node_data<T, backend> buf0, buf1;
+            std::vector<typename backend::size_type> dims;
+            const ttn_node_data<T, backend> &result = apply_child_factors_into(a, factors, buf0, buf1, dims);
+            if (&result == &buf0){return std::move(buf0);}
+            if (&result == &buf1){return std::move(buf1);}
+            return a;
         }
     } // namespace ttn_algebra_detail
 } // namespace ttns

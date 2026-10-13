@@ -166,6 +166,13 @@ namespace ttns
             CALL_AND_RETHROW(_assign_ttn(other));
         }
 
+        // construct from a state held on another backend (host <-> device)
+        template <typename U, typename be, typename = typename std::enable_if<not std::is_same<be, backend>::value, void>::type>
+        ttn_base(const ttn_base<node_class, U, be> &other) : ttn_base()
+        {
+            CALL_AND_RETHROW(_assign_ttn(other));
+        }
+
         template <typename INTEGER, typename Alloc>
         ttn_base(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
         {
@@ -220,7 +227,7 @@ namespace ttns
                 if (!all_fit){reset_orthogonality();}
 
                 m_hrengine = other.m_hrengine;
-                m_rengine = other.m_rengine;
+                copy_random_engine(m_rengine, other.m_rengine);
 
                 m_purification = other.is_purification();
                 m_ttndo = other.is_ttndo();
@@ -249,7 +256,7 @@ namespace ttns
 
                 m_orthog.clear();
                 m_hrengine = other.m_hrengine;
-                m_rengine = other.m_rengine;
+                copy_random_engine(m_rengine, other.m_rengine);
 
                 m_purification = other.is_purification();
                 m_ttndo = other.is_ttndo();
@@ -314,6 +321,8 @@ namespace ttns
         template <typename other_type>
         void copy_residency_policy(const other_type &o)
         {
+            // a state on a backend with a single memory space has no placement policy to take
+            if constexpr (!residency_backend()){return;}
             m_gpu_threshold = o.gpu_threshold();
             m_gpu_return_threshold = o.gpu_return_threshold();
         }
@@ -525,8 +534,7 @@ namespace ttns
                     n.set_node_random(m_rengine);
                     if (!n.is_root())
                     {
-                        CALL_AND_HANDLE(n.decompose_up(m_orthog), "Failed to shift orthogonality up.");
-                        CALL_AND_HANDLE(n.apply_to_node(m_orthog), "Failed to shift orthogonality up.");
+                        CALL_AND_HANDLE(n.shift_orthogonality_up(m_orthog), "Failed to shift orthogonality up.");
                     }
                 }
                 m_orthogonality_centre = 0;
@@ -608,7 +616,10 @@ namespace ttns
             this->initialise_logical_tensors_product_state(set_index, randomise_internal);
 
             m_has_orthogonality_centre = false;
-            for (size_type i = 0; i < this->nmodes(); ++i){m_nodes[m_leaf_indices[i]].set_leaf_node_vector(set_index, ps[i], m_rengine);}
+            // the leaves are set to the normalised vectors, and the product of their norms is carried on the root
+            real_type scale(1);
+            for (size_type i = 0; i < this->nmodes(); ++i){scale *= m_nodes[m_leaf_indices[i]].set_leaf_node_vector(set_index, ps[i], m_rengine);}
+            m_nodes[0].scale_set(set_index, scale);
             this->orthogonalise();
         }
 
@@ -1631,6 +1642,17 @@ namespace ttns
             refresh_frozen_state();
 
             m_highest_active_node = compute_highest_unfrozen_node_id();
+        }
+
+        void refresh_true_dims_and_unfreeze()
+        {
+            for (auto &n : reverse(m_nodes)){n.compute_true_dim();}
+            for (auto &n : m_nodes){n.compute_complement_true_dim();}
+            for (auto &n : m_nodes)
+            {
+                for (size_type s = 0; s < n.nset(); ++s){n.dataview(s).set_frozen(false);}
+            }
+            m_highest_active_node = 0;
         }
 
         // set a node to be frozen

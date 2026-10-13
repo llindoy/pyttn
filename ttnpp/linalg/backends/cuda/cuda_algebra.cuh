@@ -1665,62 +1665,6 @@ public:
             cuda_kernels::scatter_accumulate_block<<<dg, db, 0, hCuda()>>>(Ai, Ai_rows, Ai_cols, meta, lcoeff, coeff_index, Bv);
         }
 
-        template <typename T>
-        static inline void scatter_accumulate_dense_block(const T &rcoeff, size_type base0, const T *Ai, size_type Ai_rows, size_type Ai_cols, const T *w, size_type nrows, size_type dw, T *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &dense_dims, const std::vector<size_type> &dest_stride)
-        {
-            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend scatter_accumulate_dense_block operation failed.  The cuda environment has not yet been initialised.");
-            using meta_type = cuda_kernels::scatter_dense_block_meta<>;
-            size_type N = Adims.size() - 1;
-            ASSERT(N <= meta_type::max_rank, "cuda backend scatter_accumulate_dense_block call failed.  N exceeds the maximum rank supported by the kernel.");
-            ASSERT(dense_dims.size() == N, "cuda backend scatter_accumulate_dense_block call failed.  The dense block's child dimensions do not match the node's number of children.");
-
-            size_t nelem = nrows * dw * Ai_rows * Ai_cols;
-            if (nelem == 0){return;}
-
-            {
-                std::size_t last = static_cast<std::size_t>(base0);
-                for (size_type d = 0; d < N; ++d)
-                {
-                    last += (dense_dims[d] > 0 ? dense_dims[d] - 1 : 0) * Adims[d] * dest_stride[d];
-                    last += (Adims[d] > 0 ? Adims[d] - 1 : 0) * dest_stride[d];
-                }
-                last += (dw - 1) * Ai_cols + (Ai_cols - 1);
-                const std::size_t bvb = (last + 1) * sizeof(T);
-                const std::size_t aib = static_cast<std::size_t>(Ai_rows) * static_cast<std::size_t>(Ai_cols) * sizeof(T);
-                const std::size_t wb = static_cast<std::size_t>(nrows) * static_cast<std::size_t>(dw) * sizeof(T);
-                if constexpr (heterogeneous::is_host_value<T>::value)
-                {
-                    if (heterogeneous::choose(Bv, Ai, w) == heterogeneous::side::host)
-                    {
-                        const auto *hAi = heterogeneous::host_read(Ai, aib);
-                        const auto *hw = heterogeneous::host_read(w, wb);
-                        auto *hBv = heterogeneous::host_read_write(Bv, bvb);
-                        CALL_AND_HANDLE(backend_algebra<blas_backend>::scatter_accumulate_dense_block(heterogeneous::hval(rcoeff), base0, hAi, Ai_rows, Ai_cols, hw, nrows, dw, hBv, Adims, dense_dims, dest_stride), "Host scatter_accumulate_dense_block call failed.");
-                        return;
-                    }
-                }
-                heterogeneous::device_read(Ai, aib);
-                heterogeneous::device_read(w, wb);
-                heterogeneous::device_read_write(Bv, bvb);
-            }
-
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((nelem + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-
-            // Adims/dense_dims/dest_stride go to the kernel by value
-            meta_type meta{};
-            meta.N = N;
-            for (size_type k = 0; k < N; ++k)
-            {
-                meta.Adims[k] = Adims[k];
-                meta.dense_dims[k] = dense_dims[k];
-            }
-            for (size_type k = 0; k < N + 1; ++k){meta.dest_stride[k] = dest_stride[k];}
-
-            cuda_kernels::scatter_accumulate_dense_block<<<dg, db, 0, hCuda()>>>(Ai, Ai_rows, Ai_cols, w, nrows, dw, meta, rcoeff, base0, Bv);
-        }
-
         template <typename T, typename U>
         static inline void transfer_coo_tuple_to_csr(const std::vector<std::tuple<index_type, index_type, T>> &coo, U *vals, index_type *colinds)
         {
@@ -2124,6 +2068,17 @@ public:
                                 &ws, tensordot_unary<T>(conjA), tensordot_unary<T>(conjB)),
                             "Failed to size the cutensor contraction workspace.");
             return ws;
+        }
+
+        // whether calls currently run on the host (the residency scope side)
+        static inline bool host_scope(){return heterogeneous::choose(static_cast<const void *>(nullptr)) == heterogeneous::side::host;}
+
+        // whether a call on C, A, B runs on the host (the current residency scope side)
+        template <typename T>
+        static inline bool host_resident(const T *C, const T *A, const T *B)
+        {
+            if constexpr (heterogeneous::is_host_value<T>::value){return heterogeneous::choose(C, A, B) == heterogeneous::side::host;}
+            else{return false;}
         }
 
         // D = alpha op(A) op(B) + beta C, in one cutensorContract.

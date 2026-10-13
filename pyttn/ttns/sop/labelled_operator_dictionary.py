@@ -24,6 +24,10 @@ class LabelledOperatorDictionary:
         """
         self._opdict = opdict
         self._labels: dict[str, set[int]] = {}
+        # index any operators already held by the wrapped dictionary
+        for mode in range(opdict.nmodes()):
+            for label in opdict.site_dictionary(mode).keys():
+                self._labels.setdefault(label, set()).add(mode)
 
     def insert(self, mode: int, label: str, op: 'site_operator'):
         """Insert an operator for a given mode and label.
@@ -178,3 +182,30 @@ class LabelledOperatorDictionary:
         :rtype: str
         """
         return str(self._opdict)    
+
+def remap_operator_dictionary(opdict, index_to_label: dict, site_map: dict, nmodes: int) -> OperatorDictionary:
+    """Re-key an operator dictionary from one mode ordering to another through the primitive mode labels.
+
+    :param opdict: The operator dictionary to re-key
+    :type opdict: LabelledOperatorDictionary or OperatorDictionary
+    :param index_to_label: The primitive mode label of each mode index of opdict
+    :type index_to_label: dict[int, str]
+    :param site_map: The target primitive mode label to mode index map
+    :type site_map: dict[str, int]
+    :param nmodes: The number of modes of the target ordering
+    :type nmodes: int
+    :return: The operator dictionary keyed by the target mode indices
+    :rtype: OperatorDictionary
+    """
+    raw = opdict._opdict if isinstance(opdict, LabelledOperatorDictionary) else opdict
+    out = OperatorDictionary(nmodes, dtype=raw.dtype)
+    for mode in range(raw.nmodes()):
+        entries = raw.site_dictionary(mode)
+        if len(entries) == 0:
+            continue
+        label = index_to_label.get(mode)
+        if label is None or label not in site_map:
+            raise ValueError(f"Operator dictionary mode {mode} ({label}) has no counterpart in the target mode ordering.")
+        for key, op in entries.items():
+            out.insert(site_map[label], key, op)
+    return out

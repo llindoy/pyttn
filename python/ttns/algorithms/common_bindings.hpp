@@ -30,7 +30,6 @@ namespace python_bindings
         py::enum_<orthogonality::truncation_mode>(m, "truncation_mode")
             .value("weight_truncation", orthogonality::truncation_mode::weight_truncation, "Compare the raw (squared-singular-value) weight against the threshold.")
             .value("singular_values_truncation", orthogonality::truncation_mode::singular_values_truncation, "Compare the singular value itself (the square root of the weight) against the threshold - the default, and the convention used by the c*sqrt(lambda_s) >= spawning_threshold subspace-expansion criterion.")
-            .value("second_order_truncation", orthogonality::truncation_mode::second_order_truncation, "Second-order variant of the weight-based comparison.")
             .value("discarded_norm_truncation", orthogonality::truncation_mode::discarded_norm_truncation, "Drop the smallest singular values while the norm of everything dropped stays within the threshold (relative to the largest singular value when relative).  Only the ttnExpression truncations accept it.");
     }
 
@@ -117,25 +116,6 @@ namespace python_bindings
         }
     }
 
-    /*
-     * The lazy-allocation diagnostics and batching knob every sweeping
-     * algorithm class exposes (dmrg/tdvp/shift-invert-dmrg via
-     * bind_sweeping_common, als directly - als.tpp does not call
-     * bind_sweeping_common because it does not want the cuda residency
-     * counters below).  Read only: capacity_growth_events and
-     * synced_capacity report what the grow_to_fit machinery has actually done
-     * (zero growth events / synced_capacity == the construction-time capacity
-     * for the whole of a fully allocated run); sizing_full reports the basis
-     * the environment buffers were last resolved to, i.e. the value the
-     * object's own allocate_full ctor/initialise argument resolved to once
-     * value_or(A.allocate_full()) was applied.  Read/write: term_batch_size
-     * mirrors the object's own trailing term_batch_size ctor/initialise
-     * argument (see docs::add_init_types) and, unlike allocate_full, can also
-     * be changed afterwards - the change takes effect immediately (a
-     * synchronous reallocation of the environment's term-batch buffers when
-     * already initialised), not lazily deferred to the next
-     * prepare_environment() call.
-     */
     template<typename Alg>
     void bind_lazy_allocation_diagnostics(py::class_<Alg>& cls)
     {

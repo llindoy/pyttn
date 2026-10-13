@@ -79,9 +79,10 @@ namespace ttns
             }
         }
 
-        void resize_matrices(size_type n, size_type m)
+        // preserve_spf: the single particle matrices keep their values, zero padded (they stay those of a zero padded tensor)
+        void resize_matrices(size_type n, size_type m, bool preserve_spf = false)
         {
-            CALL_AND_RETHROW(m_spf.resize_matrices(n, m));
+            CALL_AND_RETHROW(m_spf.resize_matrices(n, m, preserve_spf));
             CALL_AND_RETHROW(m_mf.resize_matrices(n, m));
         }
 

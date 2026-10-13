@@ -82,10 +82,10 @@ namespace ttns
             }
         }
 
-        void resize_matrices(size_t row, size_t ci, size_type n, size_type m)
+        void resize_matrices(size_t row, size_t ci, size_type n, size_type m, bool preserve_spf = false)
         {
             ASSERT(row < m_data.size() && ci < m_data[row].size(), "Index out of bounds.");
-            CALL_AND_RETHROW(m_data[row][ci].resize_matrices(n, m));
+            CALL_AND_RETHROW(m_data[row][ci].resize_matrices(n, m, preserve_spf));
         }
 
         sop_env_node_data<T, B> &operator()(size_t i, size_t c)

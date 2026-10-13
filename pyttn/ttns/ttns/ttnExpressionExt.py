@@ -12,6 +12,8 @@
 
 from abc import ABCMeta, abstractmethod
 
+from typing import Optional
+
 import numpy as np
 
 from pyttn.ttnpp import (
@@ -20,6 +22,7 @@ from pyttn.ttnpp import (
     ms_ttn_scal_op_complex,
     msttnExpression_complex,
     sop_ttn_contraction_complex,
+    ttn_hadamard_op_complex,
     ttn_scal_op_complex,
     ttnExpression_complex,
 )
@@ -30,6 +33,7 @@ try:
         ms_ttn_scal_op_real,
         msttnExpression_real,
         sop_ttn_contraction_real,
+        ttn_hadamard_op_real,
         ttn_scal_op_real,
         ttnExpression_real,
     )
@@ -48,6 +52,7 @@ try:
         sop_ttn_contraction_complex as sop_ttn_contraction_complex_cuda,
     )
     from pyttn.ttnpp.cuda import ttn_scal_op_complex as ttn_scal_op_complex_cuda
+    from pyttn.ttnpp.cuda import ttn_hadamard_op_complex as ttn_hadamard_op_complex_cuda
     from pyttn.ttnpp.cuda import ttnExpression_complex as ttnExpression_complex_cuda
 
     _cuda_import = True
@@ -61,6 +66,7 @@ try:
             sop_ttn_contraction_real as sop_ttn_contraction_real_cuda,
         )
         from pyttn.ttnpp.cuda import ttn_scal_op_real as ttn_scal_op_real_cuda
+        from pyttn.ttnpp.cuda import ttn_hadamard_op_real as ttn_hadamard_op_real_cuda
         from pyttn.ttnpp.cuda import ttnExpression_real as ttnExpression_real_cuda
 except ImportError:
     _cuda_import = False
@@ -71,6 +77,7 @@ __all__ = [
     "ttnExpression",
     "ttn_scal_op",
     "sop_ttn_contraction",
+    "ttn_hadamard_op",
     "msttnExpression",
     "ms_ttn_scal_op",
     "ms_sop_ttn_contraction_term",
@@ -83,6 +90,30 @@ def _dispatch(cls_complex, cls_real, *args, dtype=np.complex128, **kwargs):
         return cls_real(*args, **kwargs)
     else:
         raise RuntimeError("Invalid dtype")
+
+
+def _infer(objs, dtype, backend):
+    """The dtype and backend of a term, taken from its ttn arguments where they are not given.
+
+    :param objs: The term's ttn (and operator) arguments.
+    :type objs: Sequence
+    :param dtype: The requested dtype, None to take it from the arguments.
+    :type dtype: {np.float64, np.complex128, None}
+    :param backend: The requested backend, None to take it from the arguments.
+    :type backend: {"blas", "cuda", None}
+    """
+    for x in objs:
+        if backend is None and callable(getattr(x, "backend", None)):
+            try:
+                backend = x.backend()
+            except TypeError:
+                pass
+        if dtype is None and callable(getattr(x, "complex_dtype", None)):
+            try:
+                dtype = np.complex128 if x.complex_dtype() else np.float64
+            except TypeError:
+                pass
+    return (np.complex128 if dtype is None else dtype), ("blas" if backend is None else backend)
 
 
 def _resolve(cls_complex, cls_real, cls_complex_cuda, cls_real_cuda, *args, dtype=np.complex128, backend="blas", **kwargs):
@@ -228,19 +259,20 @@ class ttnExpression(metaclass=ABCMeta):
 class ttn_scal_op(metaclass=ABCMeta):
     """A single scaled-ttn term (``coeff * A``)."""
 
-    def __new__(cls, A, coeff=1.0, dtype=np.complex128, backend: str = "blas") -> "ttn_scal_op":
+    def __new__(cls, A, coeff=1.0, dtype=None, backend: Optional[str] = None) -> "ttn_scal_op":
         """Factory function for constructing a ttn_scal_op term.
 
         :param A: The ttn this term scales.
         :type A: ttn
         :param coeff: The scalar coefficient. (Default: 1.0)
-        :param dtype: The dtype to use.  (Default: np.complex128)
+        :param dtype: The dtype to use, that of A when omitted.  (Default: None)
         :type dtype: {np.float64, np.complex128}, optional
-        :param backend: The  backend to use.  (Default: "blas")
+        :param backend: The backend to use, that of A when omitted.  (Default: None)
         :type backend: {"blas", "cuda"}, optional
         :return: The scaled-ttn term.
         :rtype: ttn_scal_op
         """
+        dtype, backend = _infer((A,), dtype, backend)
         return _resolve(
             ttn_scal_op_complex,
             ttn_scal_op_real if _real_ttn_import else None,
@@ -265,7 +297,7 @@ class ttn_scal_op(metaclass=ABCMeta):
 class sop_ttn_contraction(metaclass=ABCMeta):
     """A single ``coeff * op @ A`` contraction term."""
 
-    def __new__(cls, op, A, coeff=1.0, dtype=np.complex128, backend: str = "blas") -> "sop_ttn_contraction":
+    def __new__(cls, op, A, coeff=1.0, dtype=None, backend: Optional[str] = None) -> "sop_ttn_contraction":
         """Factory function for constructing a sop_ttn_contraction term.
 
         :param op: The operator to apply.
@@ -273,13 +305,14 @@ class sop_ttn_contraction(metaclass=ABCMeta):
         :param A: The ttn the operator is applied to.
         :type A: ttn
         :param coeff: The scalar coefficient. (Default: 1.0)
-        :param dtype: The dtype to use.  (Default: np.complex128)
+        :param dtype: The dtype to use, that of A when omitted.  (Default: None)
         :type dtype: {np.float64, np.complex128}, optional
-        :param backend: The  backend to use.  (Default: "blas")
+        :param backend: The backend to use, that of A when omitted.  (Default: None)
         :type backend: {"blas", "cuda"}, optional
         :return: The operator-contraction term.
         :rtype: sop_ttn_contraction
         """
+        dtype, backend = _infer((A, op), dtype, backend)
         return _resolve(
             sop_ttn_contraction_complex,
             sop_ttn_contraction_real if _real_ttn_import else None,
@@ -302,21 +335,66 @@ class sop_ttn_contraction(metaclass=ABCMeta):
         pass
 
 
+class ttn_hadamard_op(metaclass=ABCMeta):
+    """A single elementwise product term ``coeff * (u o v)`` of two ttns on the same topology."""
+
+    def __new__(cls, u, v, coeff=1.0, dtype=None, backend: Optional[str] = None) -> "ttn_hadamard_op":
+        """Factory function for constructing a ttn_hadamard_op term.
+
+        :param u: One factor of the product.
+        :type u: ttn
+        :param v: The other factor, on the same topology and physical dimensions as u.
+        :type v: ttn
+        :param coeff: The scalar coefficient. (Default: 1.0)
+        :param dtype: The dtype to use, that of the factors when omitted.  (Default: None)
+        :type dtype: {np.float64, np.complex128}, optional
+        :param backend: The backend to use, that of the factors when omitted.  (Default: None)
+        :type backend: {"blas", "cuda"}, optional
+        :return: The elementwise product term.
+        :rtype: ttn_hadamard_op
+        """
+        dtype, backend = _infer((u, v), dtype, backend)
+        return _resolve(
+            ttn_hadamard_op_complex,
+            ttn_hadamard_op_real if _real_ttn_import else None,
+            ttn_hadamard_op_complex_cuda if _cuda_import else None,
+            (ttn_hadamard_op_real_cuda if (_cuda_import and _real_ttn_import) else None),
+            u,
+            v,
+            coeff,
+            dtype=dtype,
+            backend=backend,
+        )
+
+    @abstractmethod
+    def backend(self) -> str:
+        """Returns the backend this term uses.
+
+        :return: The backend label.
+        :rtype: {"blas", "cuda"}
+        """
+        pass
+
+
 ttnExpression.register(ttnExpression_complex)
 ttn_scal_op.register(ttn_scal_op_complex)
 sop_ttn_contraction.register(sop_ttn_contraction_complex)
+ttn_hadamard_op.register(ttn_hadamard_op_complex)
 if _real_ttn_import:
     ttnExpression.register(ttnExpression_real)
     ttn_scal_op.register(ttn_scal_op_real)
     sop_ttn_contraction.register(sop_ttn_contraction_real)
+    ttn_hadamard_op.register(ttn_hadamard_op_real)
 if _cuda_import:
     ttnExpression.register(ttnExpression_complex_cuda)
     ttn_scal_op.register(ttn_scal_op_complex_cuda)
     sop_ttn_contraction.register(sop_ttn_contraction_complex_cuda)
+    ttn_hadamard_op.register(ttn_hadamard_op_complex_cuda)
     if _real_ttn_import:
         ttnExpression.register(ttnExpression_real_cuda)
         ttn_scal_op.register(ttn_scal_op_real_cuda)
         sop_ttn_contraction.register(sop_ttn_contraction_real_cuda)
+        ttn_hadamard_op.register(ttn_hadamard_op_real_cuda)
 
 
 class msttnExpression(metaclass=ABCMeta):

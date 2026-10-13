@@ -73,6 +73,12 @@ namespace ttns
         linalg::vector<T> m_coeffs;
         std::vector<real_type> m_src_amp;
         std::vector<uint8_t> m_src_r_valid;
+        // downward expansion only: the sets whose bond to the child was narrowed by the decomposition (empty when there is none)
+        std::vector<uint8_t> m_src_in_transit;
+        // downward expansion only: set while the call comes from the backward loop (see down)
+        bool m_preserve_child_spf = false;
+        // upward expansion only: when set, the sets with a zero entry are not expanded (they remain sources of cross-set terms)
+        const std::vector<char> *m_up_set_mask = nullptr;
         triad_type m_2s_1;
         std::vector<linalg::tensor<T, 3, backend>> m_2s_2;
 
@@ -99,6 +105,8 @@ namespace ttns
         bool m_eval_but_dont_apply = false;
         bool m_energy_variance_expansion_enabled = true;
         bool m_adaptive_spawn_rank = true;
+        linalg::vector<T, backend> m_bound_norms;
+        linalg::vector<T, linalg::blas_backend> m_bound_norms_host;
         size_type m_max_spawn_growth_rounds = 6;
         size_type m_max_spawn_krylov_dim = 64;
         size_type m_set_var_nthreads = 1;
@@ -120,16 +128,43 @@ namespace ttns
             mat_type candidate;
             bool unoccupied_ready = false;
             size_type unoccupied_add = 0;
+            // the eigensolve was skipped: its start vector is drawn before the unoccupied padding, which reads the same stream
+            bool deferred_start_vector = false;
         };
         std::vector<set_expansion_plan> m_expansion_plans;
         std::vector<linalg::random_engine<backend>> m_set_rngs;
+        std::vector<std::uint8_t> m_set_rng_ready;
+        const linalg::random_engine<backend> *m_stream_parent = nullptr;
+        unsigned long long m_stream_base = 0;
         std::uint64_t m_stream_counter = 0;
+
+        // The random stream of one set for the current expansion call, derived from the parent engine when it is first drawn from:
+        // most sets of a call draw nothing, and seeding a stream costs more than the rest of their bookkeeping.
+        struct set_stream
+        {
+            const linalg::random_engine<backend> *parent;
+            linalg::random_engine<backend> *slot;
+            std::uint8_t *ready;
+            unsigned long long index;
+            linalg::random_engine<backend> &operator()() const
+            {
+                if (!*ready)
+                {
+                    parent->derive_range(index, 1, slot);
+                    *ready = 1;
+                }
+                return *slot;
+            }
+        };
         void refresh_set_streams(const linalg::random_engine<backend> &rng, size_type nset)
         {
             m_set_rngs.resize(nset);
-            rng.derive_range(static_cast<unsigned long long>(m_stream_counter) * nset, nset, m_set_rngs.data());
+            m_set_rng_ready.assign(nset, 0);
+            m_stream_parent = &rng;
+            m_stream_base = static_cast<unsigned long long>(m_stream_counter) * nset;
             ++m_stream_counter;
         }
+        set_stream stream(size_type alpha) { return set_stream{m_stream_parent, &m_set_rngs[alpha], &m_set_rng_ready[alpha], m_stream_base + alpha}; }
 
         void reserve_buffers(size_type maxcapacity)
         {
@@ -259,7 +294,10 @@ namespace ttns
                 m_worker_buffers.clear();
                 m_worker_expansions.clear();
                 m_expanded_sets.clear();
+                m_src_in_transit.clear();
                 m_set_rngs.clear();
+                m_set_rng_ready.clear();
+                m_stream_parent = nullptr;
                 m_stream_counter = 0;
                 m_expansion_plans.clear();
             }
@@ -349,112 +387,36 @@ namespace ttns
             }
         }
 
+        // restricts the upward expansion to the sets with a nonzero entry (nullptr: all sets); the pointer must stay valid while it is set
+        void set_up_expansion_set_mask(const std::vector<char> *mask) { m_up_set_mask = mask; }
+        bool up_set_enabled(size_type alpha) const { return m_up_set_mask == nullptr || alpha >= m_up_set_mask->size() || (*m_up_set_mask)[alpha] != 0; }
+
+        // root_bond: the call is the backward loop's expansion on the move down: also expand a bond of the root (the forward loop leaves
+        // those bonds alone) and keep the child's single particle matrices valid (zero padded)
         template <typename IntegType, typename BufType>
-        bool down(hnode &A1, hnode &A2, bond_matrix_type &r, const ms_dmat_type &pops, env_node_type &h, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale)
+        bool down(hnode &A1, hnode &A2, bond_matrix_type &r, const ms_dmat_type &pops, env_node_type &h, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, bool root_bond = false)
         {
-#ifdef TRACE_LOG
-            logging::trace("performing downward sweeping multiset subspace expansion.");
-#endif
-            try
+            if ((A2.is_root() && !root_bond) || A1.is_root())
             {
-                if (A2.is_root() || A1.is_root())
-                {
-                    return false;
-                }
-                size_type mode = A1.child_id();
-                bool subspace_expanded = false;
-
-                const auto &hinf_node = op.contraction_info()[h.id()];
-
-                const auto *selection = A1.nset() == 0 ? nullptr : A1()[0].active_selection();
-                real_type total_norm = get_total_norm(pops, selection);
-
-                m_src_amp.resize(A1.nset());
-                m_src_r_valid.assign(A1.nset(), 1);
-                for (size_type ws = 0; ws < A1.nset(); ++ws)
-                {
-                    m_src_amp[ws] = std::sqrt(twosite::sum_of_squares(pops[ws]));
-                    if (selection != nullptr && !selection->output_active(ws))
-                    {
-                        m_src_r_valid[ws] = 0;
-                    }
-                }
-                const size_type nactive = selection ? selection->active_output_count() : A1.nset();
-                size_type nworkers = std::min(m_set_var_nthreads, nactive);
-#ifdef PYTTN_BUILD_CUDA
-                if constexpr (std::is_same<backend, linalg::cuda_backend>::value) nworkers = 1;
-#endif
-                refresh_set_streams(rng, A1.nset());
-                if (nworkers > 1)
-                {
-                    ASSERT(m_worker_expansions.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
-                    sync_worker_policy(nworkers);
-                    for (size_type i = 0; i < nworkers; ++i)
-                    {
-                        m_worker_expansions[i]->m_onesite_expansions = 0;
-                        m_worker_expansions[i]->m_twosite_expansions = 0;
-                        m_worker_expansions[i]->m_src_amp = m_src_amp;
-                        m_worker_expansions[i]->m_src_r_valid = m_src_r_valid;
-                    }
-                    ASSERT(m_worker_eigensolvers.size() >= nworkers && m_worker_buffers.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
-                    m_expanded_sets.assign(A1.nset(), 0);
-                    m_expansion_plans.assign(A1.nset(), set_expansion_plan{});
-
-                    // Decide if expanding
-                    dispatch_work_items<backend>(nactive, nworkers, 0, [&](size_type active_index, size_type tid)
-                    {
-                        const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        m_expansion_plans[alpha] = m_worker_expansions[tid]->decide_down_one_set(alpha, A1, A2, mode, pops[alpha], r, h, hinf_node, op, m_set_rngs[alpha], m_worker_eigensolvers[tid], m_worker_buffers[tid], svd_scale, total_norm);
-                    });
-                    for (size_type i = 0; i < nworkers; ++i)
-                    {
-                        m_twosite_expansions += m_worker_expansions[i]->m_twosite_expansions;
-                    }
-                    // Apply phase: mutates A1/A2 for each set and, via resize_env_node_for_set, environment blocks shared between cross-coupled sets - kept  serial
-                    for (size_type active_index = 0; active_index < nactive; ++active_index)
-                    {
-                        const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        bool expanded = false;
-                        CALL_AND_HANDLE(expanded = apply_down_one_set(alpha, A1, A2, mode, r[alpha], h, hinf_node, m_set_rngs[alpha], buf, m_expansion_plans[alpha]),
-                                        "Failed to apply subspace expansion for one set index.");
-                        m_expanded_sets[alpha] = expanded ? 1 : 0;
-                        subspace_expanded = expanded || subspace_expanded;
-                    }
-                }
-                else
-                {
-                    m_expanded_sets.assign(A1.nset(), 0);
-                    m_expansion_plans.assign(A1.nset(), set_expansion_plan{});
-                    for (size_type active_index = 0; active_index < nactive; ++active_index)
-                    {
-                        const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        CALL_AND_HANDLE(m_expansion_plans[alpha] = decide_down_one_set(alpha, A1, A2, mode, pops[alpha], r, h, hinf_node, op, m_set_rngs[alpha], eigensolver, buf, svd_scale, total_norm),
-                                        "Failed to decide subspace expansion for one set index.");
-                    }
-                    for (size_type active_index = 0; active_index < nactive; ++active_index)
-                    {
-                        const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        bool expanded = false;
-                        CALL_AND_HANDLE(expanded = apply_down_one_set(alpha, A1, A2, mode, r[alpha], h, hinf_node, m_set_rngs[alpha], buf, m_expansion_plans[alpha]),
-                                        "Failed to apply subspace expansion for one set index.");
-                        m_expanded_sets[alpha] = expanded ? 1 : 0;
-                        subspace_expanded = expanded || subspace_expanded;
-                    }
-                }
-                return subspace_expanded;
+                return false;
             }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to perform the multiset subspace expansion when traversing down the tree.");
-            }
+            m_preserve_child_spf = root_bond;
+            return expand(true, A1, A2, r, pops, h, op, rng, eigensolver, buf, svd_scale);
         }
 
         template <typename IntegType, typename BufType>
         bool up(hnode &A1, hnode &A2, bond_matrix_type &r, const ms_dmat_type &pops, env_node_type &h, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale)
         {
+            return expand(false, A1, A2, r, pops, h, op, rng, eigensolver, buf, svd_scale);
+        }
+
+    protected:
+        // down: the new functions are appended to the upper tensor A2 (move towards the leaves), otherwise to the lower tensor A1
+        template <typename IntegType, typename BufType>
+        bool expand(bool down, hnode &A1, hnode &A2, bond_matrix_type &r, const ms_dmat_type &pops, env_node_type &h, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale)
+        {
 #ifdef TRACE_LOG
-            logging::trace("performing upward sweeping multiset subspace expansion.");
+            logging::trace("performing multiset subspace expansion.");
 #endif
             try
             {
@@ -462,29 +424,38 @@ namespace ttns
                 bool subspace_expanded = false;
 
                 const auto &hinf_node = op.contraction_info()[h.id()];
+                const auto *selection = A1().active_selection();
 
-                const auto *selection = A1.nset() == 0 ? nullptr : A1()[0].active_selection();
-                real_type total_norm = get_total_norm(pops, selection);
+                real_type total_norm = prepare_sources(pops, A1.nset(), selection);
 
-                m_src_amp.resize(A1.nset());
-                m_src_r_valid.assign(A1.nset(), 1);
-                for (size_type ws = 0; ws < A1.nset(); ++ws)
+                // A root to leaf decomposition narrows the bond of a set whose matricisation is rank deficient (the bond was expanded
+                // past what the upper tensor supports).  Its bond matrix is then rectangular and the child, with the child's environment
+                // blocks, keeps the old dimension until it absorbs the bond matrix: such a set is no source of cross-set terms here.
+                m_src_in_transit.clear();
+                for (size_type ws = 0; down && ws < A1.nset(); ++ws)
                 {
-                    m_src_amp[ws] = std::sqrt(twosite::sum_of_squares(pops[ws]));
-                    if (selection != nullptr && !selection->output_active(ws))
+                    if (A2(ws).dim(mode) != A1(ws).hrank())
                     {
-                        m_src_r_valid[ws] = 0;
+                        if (m_src_in_transit.empty()){m_src_in_transit.assign(A1.nset(), 0);}
+                        m_src_in_transit[ws] = 1;
                     }
                 }
+
                 const size_type nactive = selection ? selection->active_output_count() : A1.nset();
                 size_type nworkers = std::min(m_set_var_nthreads, nactive);
 #ifdef PYTTN_BUILD_CUDA
                 if constexpr (std::is_same<backend, linalg::cuda_backend>::value) nworkers = 1;
 #endif
                 refresh_set_streams(rng, A1.nset());
+                m_expanded_sets.assign(A1.nset(), 0);
+                m_expansion_plans.assign(A1.nset(), set_expansion_plan{});
+                auto set_of = [&](size_type active_index) { return selection ? selection->active_output_rows()[active_index] : active_index; };
+                auto skipped = [&](size_type alpha) { return !down && !up_set_enabled(alpha); };
+
+                // Decide phase: one worker object per thread, or this object
                 if (nworkers > 1)
                 {
-                    ASSERT(m_worker_expansions.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
+                    ASSERT(m_worker_expansions.size() >= nworkers && m_worker_eigensolvers.size() >= nworkers && m_worker_buffers.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
                     sync_worker_policy(nworkers);
                     for (size_type i = 0; i < nworkers; ++i)
                     {
@@ -492,59 +463,49 @@ namespace ttns
                         m_worker_expansions[i]->m_twosite_expansions = 0;
                         m_worker_expansions[i]->m_src_amp = m_src_amp;
                         m_worker_expansions[i]->m_src_r_valid = m_src_r_valid;
+                        m_worker_expansions[i]->m_src_in_transit = m_src_in_transit;
                     }
-                    ASSERT(m_worker_eigensolvers.size() >= nworkers && m_worker_buffers.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
-                    m_expanded_sets.assign(A1.nset(), 0);
-                    m_expansion_plans.assign(A1.nset(), set_expansion_plan{});
-                    // Decide if expanding
                     dispatch_work_items<backend>(nactive, nworkers, 0, [&](size_type active_index, size_type tid)
                     {
-                        const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        m_expansion_plans[alpha] = m_worker_expansions[tid]->decide_up_one_set(alpha, A1, A2, mode, pops[alpha], r, h, hinf_node, op, m_set_rngs[alpha], m_worker_eigensolvers[tid], m_worker_buffers[tid], svd_scale, total_norm);
+                        const size_type alpha = set_of(active_index);
+                        if (skipped(alpha)){return;}
+                        m_expansion_plans[alpha] = m_worker_expansions[tid]->decide_one_set(down, alpha, A1, A2, mode, pops[alpha], r, h, hinf_node, op, stream(alpha), m_worker_eigensolvers[tid], m_worker_buffers[tid], svd_scale, total_norm);
                     });
                     for (size_type i = 0; i < nworkers; ++i)
                     {
                         m_twosite_expansions += m_worker_expansions[i]->m_twosite_expansions;
                     }
-                    //apply expansions
-                    for (size_type active_index = 0; active_index < nactive; ++active_index)
-                    {
-                        const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        bool expanded = false;
-                        CALL_AND_HANDLE(expanded = apply_up_one_set(alpha, A1, A2, mode, r[alpha], h, hinf_node, m_set_rngs[alpha], buf, m_expansion_plans[alpha]),
-                                        "Failed to apply subspace expansion for one set index.");
-                        m_expanded_sets[alpha] = expanded ? 1 : 0;
-                        subspace_expanded = expanded || subspace_expanded;
-                    }
                 }
                 else
                 {
-                    m_expanded_sets.assign(A1.nset(), 0);
-                    m_expansion_plans.assign(A1.nset(), set_expansion_plan{});
                     for (size_type active_index = 0; active_index < nactive; ++active_index)
                     {
-                        const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        CALL_AND_HANDLE(m_expansion_plans[alpha] = decide_up_one_set(alpha, A1, A2, mode, pops[alpha], r, h, hinf_node, op, m_set_rngs[alpha], eigensolver, buf, svd_scale, total_norm),
+                        const size_type alpha = set_of(active_index);
+                        if (skipped(alpha)){continue;}
+                        CALL_AND_HANDLE(m_expansion_plans[alpha] = decide_one_set(down, alpha, A1, A2, mode, pops[alpha], r, h, hinf_node, op, stream(alpha), eigensolver, buf, svd_scale, total_norm),
                                         "Failed to decide subspace expansion for one set index.");
                     }
-                    for (size_type active_index = 0; active_index < nactive; ++active_index)
-                    {
-                        const size_type alpha = selection ? selection->active_output_rows()[active_index] : active_index;
-                        bool expanded = false;
-                        CALL_AND_HANDLE(expanded = apply_up_one_set(alpha, A1, A2, mode, r[alpha], h, hinf_node, m_set_rngs[alpha], buf, m_expansion_plans[alpha]),
-                                        "Failed to apply subspace expansion for one set index.");
-                        m_expanded_sets[alpha] = expanded ? 1 : 0;
-                        subspace_expanded = expanded || subspace_expanded;
-                    }
+                }
+                // Apply phase: mutates A1/A2 for each set and, via resize_env_node_for_set, environment blocks shared between cross-coupled sets - kept  serial
+                for (size_type active_index = 0; active_index < nactive; ++active_index)
+                {
+                    const size_type alpha = set_of(active_index);
+                    bool expanded = false;
+                    CALL_AND_HANDLE(expanded = apply_one_set(down, alpha, A1, A2, mode, r[alpha], h, hinf_node, stream(alpha), buf, m_expansion_plans[alpha]),
+                                    "Failed to apply subspace expansion for one set index.");
+                    m_expanded_sets[alpha] = expanded ? 1 : 0;
+                    subspace_expanded = expanded || subspace_expanded;
                 }
                 return subspace_expanded;
             }
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to perform the multiset subspace expansion when traversing up the tree.");
+                RAISE_EXCEPTION("Failed to perform the multiset subspace expansion.");
             }
         }
+
+    public:
 
         // accessor functions for the subspace expansion object 
         bool &only_apply_when_no_unoccupied() { return m_only_apply_when_no_unoccupied; }
@@ -552,6 +513,7 @@ namespace ttns
 
         bool &eval_but_dont_apply() { return m_eval_but_dont_apply; }
         const bool &eval_but_dont_apply() const { return m_eval_but_dont_apply; }
+
 
         real_type &spawning_threshold() { return m_spawning_threshold; }
         const real_type &spawning_threshold() const { return m_spawning_threshold; }
@@ -614,6 +576,12 @@ namespace ttns
             return grown > max_request ? max_request : grown;
         }
 
+        // true when the norms of the two site terms rule out a spawn, whatever the eigensolver would return
+        bool bound_rules_out_spawn(size_type nterms, real_type local_svd_scale)
+        {
+            return twosite::bound_rules_out_spawn(m_coeffs, m_2s_1, m_2s_2, nterms, m_bound_norms, m_bound_norms_host, m_trunc_mode, local_svd_scale, m_spawning_threshold);
+        }
+
         template <typename IntegType, typename BufType>
         size_type solve_variance_eigenpairs(mat_type &vecs, size_type neigs_request, size_type max_add, bool mconjm, size_type nterms, IntegType &eigensolver, BufType &buf, real_type local_svd_scale)
         {
@@ -666,6 +634,10 @@ namespace ttns
             {
                 CALL_AND_HANDLE(eigensolver.resize(initial_krylov_dim, solver_dim), "Failed to restore the subspace eigensolver krylov subspace.");
             }
+            // The eigensolver applies M^dagger M (mconjm) or conj(M M^dagger), with M the (lower, upper) two-site energy variation, so its
+            // vectors are the complex conjugates of the functions the state would occupy on the upper (down spawn) or lower (up spawn)
+            // tensor.  Both are conjugated here, once, so every caller receives the directions to append.
+            if (nadd != 0){CALL_AND_HANDLE(vecs = linalg::conj(vecs), "Failed to conjugate the variance directions.");}
             return nadd;
         }
 
@@ -681,24 +653,31 @@ namespace ttns
         const size_type &Ntwosite() const { return m_twosite_expansions; }
 
     protected:
+        // The tensor that receives the new functions ("grown": A2 along mode on the move down, A1 along its bond to the parent on
+        // the move up) and the other tensor of the bond, which is zero padded.
         template <typename IntegType, typename BufType>
-        set_expansion_plan decide_down_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, const dmat_type &pops, const bond_matrix_type &rset, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
+        set_expansion_plan decide_one_set(bool down, size_type alpha, hnode &A1, hnode &A2, size_type mode, const dmat_type &pops, const bond_matrix_type &rset, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, set_stream rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
         {
             set_expansion_plan plan;
             bool unoccupied_spawning = m_unoccupied_threshold > 0;
             bool subspace_spawning = m_spawning_threshold > 0 && m_energy_variance_expansion_enabled;
+            auto &a1 = A1(alpha);
+            auto &a2 = A2(alpha);
 
             // first check if the mode we are interested in has the capacity to be expanded
-            if (A2(alpha).dim(mode) >= A2(alpha).max_dim(mode) || A1(alpha).hrank() >= A1(alpha).max_hrank()){return plan;}
-            if (m_max_dim != 0 && A1(alpha).hrank() >= m_max_dim){return plan;}
+            if ((down && a2.dim(mode) >= a2.max_dim(mode)) || a1.hrank() >= a1.max_hrank()){return plan;}
+            if (m_max_dim != 0 && a1.hrank() >= m_max_dim){return plan;}
 
-            size_type max_add = A2(alpha).max_dim(mode) - A2(alpha).dim(mode);
-            size_type max_add3 = (m_max_dim == 0) ? std::numeric_limits<size_type>::max() : (m_max_dim - A1(alpha).hrank());  // m_max_dim == 0 means unbounded; the guard above already ensures no underflow otherwise
+            size_type max_add = down ? a2.max_dim(mode) - a2.dim(mode) : a1.max_hrank() - a1.hrank();
+            size_type max_add3 = (m_max_dim == 0) ? std::numeric_limits<size_type>::max() : (m_max_dim - a1.hrank());  // m_max_dim == 0 means unbounded; the guard above already ensures no underflow otherwise
             max_add = max_add < max_add3 ? max_add : max_add3;
 
-            auto A2tens = A2(alpha).as_rank_3(mode);
-            size_type max_dimension = A2tens.shape(0) * A2tens.shape(2);
-            if (A2tens.shape(1) >= max_dimension){return plan;}
+            // (bond dimension, largest bond dimension the tensor supports) of the grown and of the other tensor
+            auto A2tens = a2.as_rank_3(mode);
+            const size_type dim1 = a1.shape(1), full1 = a1.shape(0), dim2 = A2tens.shape(1), full2 = A2tens.shape(0) * A2tens.shape(2);
+            const size_type grown_dim = down ? dim2 : dim1, grown_full = down ? full2 : full1;
+            const size_type other_dim = down ? dim1 : dim2, other_full = down ? full1 : full2;
+            if (grown_dim >= grown_full){return plan;}
 
             size_type n_unocc;
             CALL_AND_HANDLE(n_unocc = get_nunoccupied(pops, total_norm), "Failed determine the number of unoccupied vectors");
@@ -707,7 +686,7 @@ namespace ttns
             if (m_only_apply_when_no_unoccupied && n_unocc >= m_minimum_unoccupied){return plan;}
             plan.active = true;
 
-            size_type max_add2 = max_dimension - A2tens.shape(1);
+            size_type max_add2 = grown_full - grown_dim;
             max_add = max_add < max_add2 ? max_add : max_add2;
 
             size_type required_terms = 0;
@@ -715,55 +694,56 @@ namespace ttns
             if (required_terms > max_add){required_terms = max_add;}
 
             size_type nadd = 0;
-            if (A1(alpha).shape(1) < A1(alpha).shape(0) && A1(alpha).shape(1) != 1 && subspace_spawning)
+            if (other_dim < other_full && other_dim != 1 && subspace_spawning)
             {
-                const auto *selection = A1(alpha).active_selection();
-                size_type nterms = ms_twosite::get_nterms(hinf_node(), alpha, op, selection);
+                const auto *selection = A1().active_selection();
+                const std::vector<uint8_t> *in_transit = m_src_in_transit.empty() ? nullptr : &m_src_in_transit;
+                size_type nterms = ms_twosite::get_nterms(hinf_node(), alpha, op, selection, in_transit);
                 if (nterms != 0)
                 {
                     ASSERT(m_2s_1.size() >= nterms, "Unable to store temporaries needed for computing the multiset two-site energy.  The buffers are not sufficient.");
-                    CALL_AND_HANDLE(resize_two_site_energy_buffers(nterms, A1(alpha), A2(alpha), mode), "Failed to resize the objects needed to compute the two-site energy.");
+                    CALL_AND_HANDLE(resize_two_site_energy_buffers(nterms, a1, a2, mode), "Failed to resize the objects needed to compute the two-site energy.");
                     CALL_AND_HANDLE(m_inds.resize(nterms), "Failed to resize indices array.");
                     CALL_AND_HANDLE(m_cis.resize(nterms), "Failed to resize block indices array.");
                     CALL_AND_HANDLE(m_coeffs.resize(nterms), "Failed to resize coefficients array.");
 
-                    ms_twosite::set_indices(hinf_node(), alpha, m_inds, m_cis, m_coeffs, op, selection);
+                    ms_twosite::set_indices(hinf_node(), alpha, m_inds, m_cis, m_coeffs, op, selection, in_transit);
 
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, buf.HA, buf.temp, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, selection),
+                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, buf.HA, buf.temp, buf.dense, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, selection),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, m_cis, twosite_workers(buf), true),
+                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.dense, m_inds, m_cis, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
 
-                    mark_rvec_scratch();
-                    CALL_AND_HANDLE(A2(alpha).generate_random_orthogonal(mode, buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
-
-                    bool mconjm = true;
-                    CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_V, request_neigenvalues(alpha), max_add, mconjm, nterms, eigensolver, buf, local_svd_scale), "Failed to compute the two site variance eigenpairs.");
-                    CALL_AND_HANDLE(m_V = linalg::conj(m_V), "Failed to conjugate the right singular vectors.");
-
-                    if (nadd > max_add){nadd = max_add;}
-#ifdef ALLOW_EVAL_BUT_DONT_APPLY
-                    if (nadd != 0 && !m_eval_but_dont_apply)
-#else
-                    if (nadd != 0)
-#endif
+                    auto &grown = down ? a2 : a1;
+                    const size_type grown_mode = down ? mode : A1.nmodes();
+                    mat_type &vecs = down ? m_V : m_U;
+                    CALL_AND_RETHROW(plan.deferred_start_vector = bound_rules_out_spawn(nterms, local_svd_scale));
+                    if (!plan.deferred_start_vector)
                     {
-                        nadd = A2(alpha).prepare_bond_padding(mode, m_V, nadd);
+                        mark_rvec_scratch();
+                        CALL_AND_HANDLE(grown.generate_random_orthogonal(grown_mode, buf.temp[0], rng(), m_rvec), "Failed to generate othrogonal tensor.");
+                        CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(vecs, request_neigenvalues(alpha), max_add, down, nterms, eigensolver, buf, local_svd_scale), "Failed to compute the two site variance eigenpairs.");
+                    }
+
+                    // Applied to the number of directions spawned, not to the eigensolver request, so that a bond that stays within
+                    // the bound is expanded exactly as before.  Past what the other tensor supports its next decomposition narrows
+                    // the bond again and returns a rectangular bond matrix, which the bond update is not written for.
+                    nadd = twosite::limit_spawned_directions(nadd, max_add, other_full, other_dim);
+                    // the move up counts an evaluation only when it found directions to spawn
+                    if (down || (nadd != 0 && !eval_only())){++m_twosite_expansions;}
+                    if (nadd != 0 && !eval_only())
+                    {
+                        nadd = grown.prepare_bond_padding(grown_mode, vecs, nadd);
                         if (nadd != 0)
                         {
                             plan.twosite_ready = true;
                             plan.twosite_nadd = nadd;
-                            plan.candidate = m_V;
+                            plan.candidate = vecs;
                         }
                     }
-                    ++m_twosite_expansions;
                 }
             }
-#ifdef ALLOW_EVAL_BUT_DONT_APPLY
-            if (nadd < required_terms && unoccupied_spawning && !m_eval_but_dont_apply)
-#else
-            if (nadd < required_terms && unoccupied_spawning)
-#endif
+            if (nadd < required_terms && unoccupied_spawning && !eval_only())
             {
                 plan.unoccupied_ready = true;
                 plan.unoccupied_add = required_terms - nadd;
@@ -771,174 +751,52 @@ namespace ttns
             return plan;
         }
 
+        bool eval_only() const
+        {
+#ifdef ALLOW_EVAL_BUT_DONT_APPLY
+            return m_eval_but_dont_apply;
+#else
+            return false;
+#endif
+        }
+
         template <typename BufType>
-        bool apply_down_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, mat_type &r, env_node_type &h, const sop_node_type &hinf_node, linalg::random_engine<backend> &rng, BufType &buf, const set_expansion_plan &plan)
+        bool apply_one_set(bool down, size_type alpha, hnode &A1, hnode &A2, size_type mode, mat_type &r, env_node_type &h, const sop_node_type &hinf_node, set_stream rng, BufType &buf, const set_expansion_plan &plan)
         {
             if (!plan.active)
             {
                 return false;
             }
+            auto &grown = down ? A2(alpha) : A1(alpha);
+            auto &other = down ? A1(alpha) : A2(alpha);
+            const size_type grown_mode = down ? mode : A1.nmodes(), other_mode = down ? A1.nmodes() : mode;
+            const bool preserve_spf = down && m_preserve_child_spf;
             bool subspace_expanded = false;
             if (plan.twosite_ready)
             {
                 mat_type candidate = plan.candidate;
-                CALL_AND_HANDLE(A1(alpha).expand_bond(A1.nmodes(), plan.twosite_nadd, buf.temp[0]), "Failed to expand A1 tensor.");
+                CALL_AND_HANDLE(other.expand_bond(other_mode, plan.twosite_nadd, buf.temp[0]), "Failed to zero pad the other tensor of the bond.");
                 CALL_AND_HANDLE(twosite::expand_matrix(r, buf.temp[0], plan.twosite_nadd), "Failed to expand R matrix.");
-                CALL_AND_HANDLE(A2(alpha).append_bond_padding(mode, plan.twosite_nadd, buf.temp[0], candidate), "Failed to expand A2 tensor.");
-                CALL_AND_HANDLE(resize_env_node_for_set(h, hinf_node, A1, alpha), "Failed to resize Hamiltonian matrices.");
+                CALL_AND_HANDLE(grown.append_bond_padding(grown_mode, plan.twosite_nadd, buf.temp[0], candidate), "Failed to append the new functions.");
+                CALL_AND_HANDLE(resize_env_node_for_set(h, hinf_node, A1, alpha, preserve_spf), "Failed to resize Hamiltonian matrices.");
                 subspace_expanded = true;
             }
             if (plan.unoccupied_ready)
             {
                 size_type add = plan.unoccupied_add;
-                CALL_AND_HANDLE(A1(alpha).expand_bond(A1.nmodes(), add, buf.temp[0]), "Failed to expand A1 tensor.");
-                CALL_AND_HANDLE(twosite::expand_matrix(r, buf.temp[0], add), "Failed to expand R matrix.");
-                CALL_AND_HANDLE(A2(alpha).expand_bond(mode, add, buf.temp[0], rng), "Failed to expand A2 tensor.");
-                CALL_AND_HANDLE(resize_env_node_for_set(h, hinf_node, A1, alpha), "Failed to resize Hamiltonian matrices.");
-                subspace_expanded = true;
-                ++m_onesite_expansions;
-            }
-            CALL_AND_HANDLE(buf.resize(A2(alpha).shape(0), A2(alpha).shape(1)), "Failed to resize working arrays.");
-            return subspace_expanded;
-        }
-
-
-        template <typename IntegType, typename BufType>
-        bool down_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, bond_matrix_type &rset, const dmat_type &pops, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
-        {
-            set_expansion_plan plan;
-            CALL_AND_HANDLE(plan = decide_down_one_set(alpha, A1, A2, mode, pops, rset, h, hinf_node, op, rng, eigensolver, buf, svd_scale, total_norm), "Failed to decide subspace expansion for one set index.");
-            bool subspace_expanded = false;
-            CALL_AND_HANDLE(subspace_expanded = apply_down_one_set(alpha, A1, A2, mode, rset[alpha], h, hinf_node, rng, buf, plan), "Failed to apply subspace expansion for one set index.");
-            return subspace_expanded;
-        }
-        template <typename IntegType, typename BufType>
-        set_expansion_plan decide_up_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, const dmat_type &pops, const bond_matrix_type &rset, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
-        {
-            set_expansion_plan plan;
-            bool unoccupied_spawning = m_unoccupied_threshold > 0;
-            bool subspace_spawning = m_spawning_threshold > 0 && m_energy_variance_expansion_enabled;
-
-            if (A1(alpha).hrank() >= A1(alpha).max_hrank()){return plan;}
-            if (m_max_dim != 0 && A1(alpha).hrank() >= m_max_dim){return plan;}
-
-            size_type max_add = A1(alpha).max_hrank() - A1(alpha).hrank();
-            size_type max_add3 = (m_max_dim == 0) ? std::numeric_limits<size_type>::max() : (m_max_dim - A1(alpha).hrank());  // m_max_dim == 0 means unbounded; the guard above already ensures no underflow otherwise
-            max_add = max_add < max_add3 ? max_add : max_add3;
-
-            size_type max_dimension = A1(alpha).shape(0);
-            auto A2tens = A2(alpha).as_rank_3(mode);
-            if (A1(alpha).shape(1) >= max_dimension){return plan;}
-
-            size_type n_unocc;
-            CALL_AND_HANDLE(n_unocc = get_nunoccupied(pops, total_norm), "Failed determine the number of unoccupied vectors");
-            if (m_only_apply_when_no_unoccupied && n_unocc >= m_minimum_unoccupied){return plan;}
-            plan.active = true;
-
-            real_type local_svd_scale = svd_scale / total_norm;
-
-            size_type max_add2 = max_dimension - A1(alpha).shape(1);
-            max_add = max_add < max_add2 ? max_add : max_add2;
-
-            size_type required_terms = 0;
-            if (n_unocc < m_minimum_unoccupied){required_terms = m_minimum_unoccupied - n_unocc;}
-            if (required_terms > max_add){required_terms = max_add;}
-
-            size_type nadd = 0;
-            if (A2tens.shape(1) < A2tens.shape(0) * A2tens.shape(2) && A2tens.shape(1) != 1 && subspace_spawning)
-            {
-                const auto *selection = A1(alpha).active_selection();
-                size_type nterms = ms_twosite::get_nterms(hinf_node(), alpha, op, selection);
-                if (nterms != 0)
+                if (plan.deferred_start_vector)
                 {
-                    ASSERT(m_2s_1.size() >= nterms, "Unable to store temporaries needed for computing the multiset two-site energy.  The buffers are not sufficient.");
-                    CALL_AND_HANDLE(resize_two_site_energy_buffers(nterms, A1(alpha), A2(alpha), mode), "Failed to resize the objects needed to compute the two-site energy.");
-                    CALL_AND_HANDLE(m_inds.resize(nterms), "Failed to resize indices array.");
-                    CALL_AND_HANDLE(m_cis.resize(nterms), "Failed to resize block indices array.");
-                    CALL_AND_HANDLE(m_coeffs.resize(nterms), "Failed to resize coefficients array.");
-
-                    ms_twosite::set_indices(hinf_node(), alpha, m_inds, m_cis, m_coeffs, op, selection);
-
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, m_cis, twosite_workers(buf), true),
-                                    "Failed to construct the component of the two site energy acting on the upper site.");
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, buf.HA, buf.temp, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, selection),
-                                    "Failed to construct the component of the two site energy acting on the lower site.");
-
                     mark_rvec_scratch();
-                    CALL_AND_HANDLE(A1(alpha).generate_random_orthogonal(A1.nmodes(), buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
-
-                    bool mconjm = false;
-                    CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_U, request_neigenvalues(alpha), max_add, mconjm, nterms, eigensolver, buf, local_svd_scale), "Failed to compute the two site variance eigenpairs.");
-
-                    if (nadd > max_add){nadd = max_add;}
-#ifdef ALLOW_EVAL_BUT_DONT_APPLY
-                    if (nadd != 0 && !m_eval_but_dont_apply)
-#else
-                    if (nadd != 0)
-#endif
-                    {
-                        nadd = A1(alpha).prepare_bond_padding(A1.nmodes(), m_U, nadd);
-
-                        if (nadd != 0)
-                        {
-                            plan.twosite_ready = true;
-                            plan.twosite_nadd = nadd;
-                            plan.candidate = m_U;
-                        }
-                        ++m_twosite_expansions;
-                    }
+                    CALL_AND_HANDLE(grown.generate_random_orthogonal(grown_mode, buf.temp[0], rng(), m_rvec), "Failed to draw the deferred start vector.");
                 }
-            }
-#ifdef ALLOW_EVAL_BUT_DONT_APPLY
-            if (nadd < required_terms && unoccupied_spawning && !m_eval_but_dont_apply)
-#else
-            if (nadd < required_terms && unoccupied_spawning)
-#endif
-            {
-                plan.unoccupied_ready = true;
-                plan.unoccupied_add = required_terms - nadd;
-            }
-            return plan;
-        }
-
-        template <typename BufType>
-        bool apply_up_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, mat_type &r, env_node_type &h, const sop_node_type &hinf_node, linalg::random_engine<backend> &rng, BufType &buf, const set_expansion_plan &plan)
-        {
-            if (!plan.active)
-            {
-                return false;
-            }
-            bool subspace_expanded = false;
-            if (plan.twosite_ready)
-            {
-                mat_type candidate = plan.candidate;
-                CALL_AND_HANDLE(A2(alpha).expand_bond(mode, plan.twosite_nadd, buf.temp[0]), "Failed to expand A2 tensor.");
-                CALL_AND_HANDLE(twosite::expand_matrix(r, buf.temp[0], plan.twosite_nadd), "Failed to expand R matrix.");
-                CALL_AND_HANDLE(A1(alpha).append_bond_padding(A1.nmodes(), plan.twosite_nadd, buf.temp[0], candidate), "Failed to expand A1 tensor.");
-                CALL_AND_HANDLE(resize_env_node_for_set(h, hinf_node, A1, alpha), "Failed to resize Hamiltonian matrices.");
-                subspace_expanded = true;
-            }
-            if (plan.unoccupied_ready)
-            {
-                size_type add = plan.unoccupied_add;
-                CALL_AND_HANDLE(A2(alpha).expand_bond(mode, add, buf.temp[0]), "Failed to expand A2 tensor.");
+                CALL_AND_HANDLE(other.expand_bond(other_mode, add, buf.temp[0]), "Failed to zero pad the other tensor of the bond.");
                 CALL_AND_HANDLE(twosite::expand_matrix(r, buf.temp[0], add), "Failed to expand R matrix.");
-                CALL_AND_HANDLE(A1(alpha).expand_bond(A1.nmodes(), add, buf.temp[0], rng), "Failed to expand A1 tensor.");
-                CALL_AND_HANDLE(resize_env_node_for_set(h, hinf_node, A1, alpha), "Failed to resize Hamiltonian matrices.");
+                CALL_AND_HANDLE(grown.expand_bond(grown_mode, add, buf.temp[0], rng()), "Failed to append random functions.");
+                CALL_AND_HANDLE(resize_env_node_for_set(h, hinf_node, A1, alpha, preserve_spf), "Failed to resize Hamiltonian matrices.");
                 subspace_expanded = true;
                 ++m_onesite_expansions;
             }
-            CALL_AND_HANDLE(buf.resize(A1(alpha).shape(0), A1(alpha).shape(1)), "Failed to resize working arrays.");
-            return subspace_expanded;
-        }
-
-        template <typename IntegType, typename BufType>
-        bool up_one_set(size_type alpha, hnode &A1, hnode &A2, size_type mode, bond_matrix_type &rset, const dmat_type &pops, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
-        {
-            set_expansion_plan plan;
-            CALL_AND_HANDLE(plan = decide_up_one_set(alpha, A1, A2, mode, pops, rset, h, hinf_node, op, rng, eigensolver, buf, svd_scale, total_norm), "Failed to decide subspace expansion for one set index.");
-            bool subspace_expanded = false;
-            CALL_AND_HANDLE(subspace_expanded = apply_up_one_set(alpha, A1, A2, mode, rset[alpha], h, hinf_node, rng, buf, plan), "Failed to apply subspace expansion for one set index.");
+            CALL_AND_HANDLE(buf.resize(grown.shape(0), grown.shape(1)), "Failed to resize working arrays.");
             return subspace_expanded;
         }
 
@@ -952,14 +810,15 @@ namespace ttns
         {
             CALL_AND_RETHROW(twosite::resize_two_site_buffers(m_2s_1, m_2s_2, n, a1, a2, mode));
         }
-        void resize_env_node_for_set(env_node_type &h, const sop_node_type &hinf_node, hnode &A, size_type alpha)
+        // preserve_spf: the blocks' single particle matrices keep their values, zero padded
+        void resize_env_node_for_set(env_node_type &h, const sop_node_type &hinf_node, hnode &A, size_type alpha, bool preserve_spf = false)
         {
             const auto &hinf = hinf_node();
 
             for (size_type ci = 0; ci < hinf[alpha].size(); ++ci)
             {
                 size_type col = hinf[alpha][ci].col();
-                CALL_AND_HANDLE(h().resize_matrices(alpha, ci, A(alpha).hrank(), A(col).hrank()), "Failed to resize Hamiltonian matrices.");
+                CALL_AND_HANDLE(h().resize_matrices(alpha, ci, A(alpha).hrank(), A(col).hrank(), preserve_spf), "Failed to resize Hamiltonian matrices.");
             }
             for (size_type beta = 0; beta < hinf.size(); ++beta)
             {
@@ -971,7 +830,7 @@ namespace ttns
                 {
                     if (hinf[beta][ci].col() == alpha)
                     {
-                        CALL_AND_HANDLE(h().resize_matrices(beta, ci, A(beta).hrank(), A(alpha).hrank()), "Failed to resize Hamiltonian matrices.");
+                        CALL_AND_HANDLE(h().resize_matrices(beta, ci, A(beta).hrank(), A(alpha).hrank(), preserve_spf), "Failed to resize Hamiltonian matrices.");
                     }
                 }
             }
@@ -979,38 +838,22 @@ namespace ttns
 
         size_type get_nunoccupied(const dmat_type &pops, real_type total_norm)
         {
-            return twosite::count_below_threshold(pops, total_norm, m_unoccupied_threshold, m_trunc_mode);
+            return twosite::count_below_threshold(pops, total_norm, m_unoccupied_threshold, m_trunc_mode, false);
         }
 
-        real_type get_set_weight(const dmat_type &pops, real_type total_norm)
+        // The amplitude of every set and whether it is a source of cross-set terms (m_src_amp, m_src_r_valid); returns the norm of the
+        // active sets.  One read back of each set's populations serves these and the unoccupied counts that follow.
+        real_type prepare_sources(const ms_dmat_type &pops, size_type nset, const multiset_action_selection *selection)
         {
-            if (total_norm <= real_type(0))
-            {
-                return real_type(0);
-            }
-            return twosite::sum_of_squares(pops) / (total_norm * total_norm);
-        }
-
-        real_type get_total_norm(const ms_dmat_type &pops)
-        {
+            m_src_amp.resize(nset);
+            m_src_r_valid.assign(nset, 1);
             real_type total_norm_sq = 0.0;
-            for (size_type alpha = 0; alpha < pops.size(); ++alpha)
+            for (size_type ws = 0; ws < nset; ++ws)
             {
-                total_norm_sq += twosite::sum_of_squares(pops[alpha]);
-            }
-            return std::sqrt(total_norm_sq);
-        }
-
-        real_type get_total_norm(const ms_dmat_type &pops, const multiset_action_selection *selection)
-        {
-            if (selection == nullptr)
-            {
-                return get_total_norm(pops);
-            }
-            real_type total_norm_sq = 0.0;
-            for (size_type i = 0; i < selection->active_output_count(); ++i)
-            {
-                total_norm_sq += twosite::sum_of_squares(pops[selection->active_output_rows()[i]]);
+                const real_type sq = twosite::sum_of_squares(pops[ws]);
+                m_src_amp[ws] = std::sqrt(sq);
+                if (selection == nullptr || selection->output_active(ws)){total_norm_sq += sq;}
+                else{m_src_r_valid[ws] = 0;}
             }
             return std::sqrt(total_norm_sq);
         }

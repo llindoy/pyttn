@@ -58,6 +58,10 @@ namespace utils
         linalg::matrix<complex_type, linalg::blas_backend> m_rvecs;
         linalg::matrix<complex_type, backend> m_rvecsd;
         linalg::matrix<complex_type, linalg::blas_backend> m_lvecs;
+        // batched ritz vectors (device backends): their krylov coefficients on the host, their gram matrix on both sides
+        linalg::matrix<complex_type, linalg::blas_backend> m_ritz_coeff;
+        linalg::matrix<complex_type, backend> m_ritz_gramd;
+        linalg::matrix<complex_type, linalg::blas_backend> m_ritz_gram;
 
         linalg::matrix<real_type> m_residues;
         linalg::vector<bool> m_converged;
@@ -143,8 +147,6 @@ namespace utils
         const real_type &tol() const { return m_eps; }
         real_type &tol() { return m_eps; }
 
-        const real_type &breakdown_relative_threshold() const { return m_arnoldi.relative_threshold(); }
-        real_type &breakdown_relative_threshold() { return m_arnoldi.relative_threshold(); }
         const bool &deflated_restart() const { return m_arnoldi.deflated_restart(); }
         bool &deflated_restart() { return m_arnoldi.deflated_restart(); }
 
@@ -383,6 +385,8 @@ namespace utils
                                     keep_running = false;
                                 }
                             }
+                            // the next partial step continues from the vectors built so far
+                            istart = iend + 1;
                         }
                         catch (const std::exception &ex)
                         {
@@ -391,15 +395,23 @@ namespace utils
                         }
                     }
 
-                    for (size_type i = 0; i < std::min(eigenvalues_evaluated, neigs); ++i)
                     {
-                        auto xeig = x[i];
-                        size_type eigenvalue_index = eigorder[i];
-                        get_vecs_and_vals(E[i], xeig, eigenvalue_index);
+                        const size_type nritz = std::min(eigenvalues_evaluated, neigs);
+                        if constexpr (!std::is_same<backend_type, linalg::blas_backend>::value && std::is_same<value_type, complex_type>::value)
+                        {
+                            CALL_AND_HANDLE(get_vecs_and_vals_batched(E, x, eigorder, nritz), "Failed to compute the ritz vectors.");
+                        }
+                        else
+                        {
+                            for (size_type i = 0; i < nritz; ++i)
+                            {
+                                auto xeig = x[i];
+                                size_type eigenvalue_index = eigorder[i];
+                                get_vecs_and_vals(E[i], xeig, eigenvalue_index);
+                            }
+                        }
                     }
                     if (max_iters < iter){max_iters = iter;}
-                    istart = iend + 1;
-                    if (istart > krylov_dim){keep_running = false;}
                 }
                 m_niters = max_iters + 1;
                 return eigenvalues_evaluated;
@@ -502,6 +514,42 @@ namespace utils
             {
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to sort eigenvalues and eigenvectors.");
+            }
+        }
+
+        // The ritz vectors of the first nritz ordered eigenvalues together, for a device: one upload of their krylov coefficients,
+        // one product with the basis and one read back of their norms, where get_vecs_and_vals pays an upload and a read back each.
+        template <typename vals_type, typename vecs_type>
+        void get_vecs_and_vals_batched(vals_type &E, vecs_type &x, const std::vector<size_type> &eigorder, size_type nritz)
+        {
+            if (nritz == 0){return;}
+            using ops = linalg::backend_algebra<backend_type>;
+            using dv = typename linalg::device_type<value_type, backend_type>::type;
+            const auto &Q = m_arnoldi.Q();
+            const size_type kd = Q.shape(0);
+            const size_type n = Q.shape(1);
+            ASSERT(m_rvecs.shape(0) == kd && x.shape(1) == n && nritz <= x.shape(0), "The ritz vectors and the krylov subspace have inconsistent shapes.");
+
+            CALL_AND_HANDLE(m_lvecs = linalg::adjoint(m_rvecs), "Failed to store rvecs in temporary.");
+            CALL_AND_HANDLE(m_ritz_coeff.resize(nritz, kd), "Failed to resize the ritz coefficient array.");
+            for (size_type i = 0; i < nritz; ++i)
+            {
+                const size_type ei = eigorder[i];
+                E[i] = m_invert_mode ? real_type(1.0) / m_vals(ei, ei) : m_vals(ei, ei);
+                for (size_type j = 0; j < kd; ++j){m_ritz_coeff(i, j) = m_lvecs(ei, j);}
+            }
+            CALL_AND_HANDLE(m_rvecsd.resize(nritz, kd), "Failed to resize the device ritz coefficient array.");
+            CALL_AND_HANDLE(m_rvecsd = m_ritz_coeff, "Failed to copy the ritz coefficients to the device.");
+            CALL_AND_HANDLE(m_ritz_gramd.resize(nritz, nritz), "Failed to resize the ritz gram matrix.");
+
+            // x (nritz x n, row major) = coeff (nritz x kd) Q (kd x n), then the squared norms of its rows on the diagonal of x x^dagger
+            ops::gemm(backend_type::op_n, backend_type::op_n, n, nritz, kd, dv(1), Q.buffer(), n, m_rvecsd.buffer(), kd, dv(0), x.buffer(), n);
+            ops::gemm(backend_type::op_h, backend_type::op_n, nritz, nritz, n, dv(1), x.buffer(), n, x.buffer(), n, dv(0), m_ritz_gramd.buffer(), nritz);
+            CALL_AND_HANDLE(m_ritz_gram = m_ritz_gramd, "Failed to copy the norms of the ritz vectors to the host.");
+            for (size_type i = 0; i < nritz; ++i)
+            {
+                auto xi = x[i];
+                xi /= std::sqrt(std::real(m_ritz_gram(i, i)));
             }
         }
 

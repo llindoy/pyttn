@@ -278,6 +278,7 @@ namespace linalg
             {
                 try
                 {
+                    internal::flush_negligible_components(mat.buffer(), mat.size());
                     size_type rank = std::min(mat.shape(0), mat.shape(1));
 
                     value_type worksize;
@@ -617,6 +618,7 @@ namespace linalg
             {
                 try
                 {
+                    internal::flush_negligible_components(mat.buffer(), mat.size());
                     size_type rank = std::min(mat.shape(0), mat.shape(1));
 
                     value_type worksize;
@@ -676,6 +678,7 @@ namespace linalg
             {
                 try
                 {
+                    internal::flush_negligible_components(mat.buffer(), mat.size());
                     size_type rank = std::min(mat.shape(0), mat.shape(1));
 
                     CALL_AND_HANDLE(m_additional.resize(mat.shape(0), mat.shape(1)),

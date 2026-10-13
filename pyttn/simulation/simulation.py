@@ -445,6 +445,13 @@ def _state_from_build(build: BuildResult, initial_state=None, dtype=np.complex12
     return A
 
 
+
+def _build_opdict(build):
+    """The build's operator dictionary as an optional trailing argument of the operator constructors."""
+    opdict = getattr(build, "opdict", None)
+    return () if opdict is None else (opdict,)
+
+
 class TDVPSimulation(IntegratorSimulation):
     """A :class:`Simulation` performing real- or imaginary-time dynamics with TDVP.
 
@@ -572,7 +579,8 @@ class TDVPSimulation(IntegratorSimulation):
         if krylov_init_order is None:
             krylov_init_order = 0 if supplied else 2
 
-        H = sop_operator(build.generator, A, build.system_modes)
+        # a build with custom operators carries their dictionary, keyed by its own mode ordering
+        H = sop_operator(build.generator, A, build.system_modes, *_build_opdict(build))
         if not supplied and krylov_init_order:
             # the fill compresses A to its exact rank first, so the padding is restored after it
             krylov_initialise(A, H, dt, krylov_init_order, krylov_init_tol,
@@ -706,7 +714,8 @@ class DMRGSimulation(IntegratorSimulation):
         if A is None:
             A = _state_from_build(build, initial_state=initial_state, dtype=dtype, normalise=normalise, options=initial_state_options, pad=pad)
 
-        H = sop_operator(build.generator, A, build.system_modes)
+        # a build with custom operators carries their dictionary, keyed by its own mode ordering
+        H = sop_operator(build.generator, A, build.system_modes, *_build_opdict(build))
         compiled = [Observable(obs.label, op=compile_operator(obs.op, build, A=A, opdict=opdict), mode=obs.mode) for obs in (observables or [])]
 
         trace_state = build.trace_state

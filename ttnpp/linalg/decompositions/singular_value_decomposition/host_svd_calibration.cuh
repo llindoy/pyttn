@@ -18,6 +18,7 @@
 #include "singular_value_decomposition.hpp"
 #include "singular_value_decomposition_cuda.cuh"
 #include "../../../common/logging.hpp"
+#include "../eigensolvers/eigensolver.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -110,6 +111,61 @@ namespace linalg
             return 1.0e3 * best;
         }
 
+        // Gram matrix A A^dagger of a graded matrix, the input of the gram route's eigensolver
+        inline calib_host_matrix calib_gram_matrix(std::size_t n, std::mt19937_64 &rng)
+        {
+            const calib_host_matrix A = calib_graded_matrix(n, 2 * n, rng);
+            calib_host_matrix G(n, n);
+            G = A * adjoint(A);
+            return G;
+        }
+
+        // Cost of one device Hermitian eigendecomposition (cuSOLVER heevd), best of reps
+        inline double calib_time_eig_device(const calib_host_matrix &hG, std::size_t reps)
+        {
+            using mat_type = matrix<calib_value_type, cuda_backend>;
+            mat_type G, W, V;
+            G = hG;
+            diagonal_matrix<double, cuda_backend> L;
+            eigensolver<hermitian_matrix<calib_value_type, cuda_backend>> solver;
+            W = G;
+            solver(W, L, V);
+            cuda_safe_call(cudaStreamSynchronize(hCuda()));
+            double best = -1.0;
+            for (std::size_t r = 0; r < (reps == 0 ? 1 : reps); ++r)
+            {
+                W = G;
+                cuda_safe_call(cudaStreamSynchronize(hCuda()));
+                const auto t0 = std::chrono::steady_clock::now();
+                solver(W, L, V);
+                cuda_safe_call(cudaStreamSynchronize(hCuda()));
+                const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                if (best < 0.0 || dt < best){best = dt;}
+            }
+            return 1.0e3 * best;
+        }
+
+        // Cost of one host Hermitian eigendecomposition (LAPACK heevd), best of reps
+        inline double calib_time_eig_host(const calib_host_matrix &hG, std::size_t reps)
+        {
+            using mat_type = matrix<calib_value_type, blas_backend>;
+            mat_type W, V;
+            diagonal_matrix<double, blas_backend> L;
+            eigensolver<hermitian_matrix<calib_value_type, blas_backend>> solver;
+            W = hG;
+            solver(W, L, V);
+            double best = -1.0;
+            for (std::size_t r = 0; r < (reps == 0 ? 1 : reps); ++r)
+            {
+                W = hG;
+                const auto t0 = std::chrono::steady_clock::now();
+                solver(W, L, V);
+                const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                if (best < 0.0 || dt < best){best = dt;}
+            }
+            return 1.0e3 * best;
+        }
+
         // Solve of a + b w^p = t with p held fixed.
         inline bool calib_two_point_fit(double w1, double t1, double w2, double t2, double p, double &a, double &b)
         {
@@ -176,6 +232,14 @@ namespace linalg
             const double th1 = calib_time_host(s16, reps);
             const double th2 = calib_time_host(s128, reps);
 
+            // the gram route's eigensolver on either side, at two sizes
+            const calib_host_matrix g64 = calib_gram_matrix(64, rng);
+            const calib_host_matrix g256 = calib_gram_matrix(256, rng);
+            const double te1 = calib_time_eig_device(g64, reps);
+            const double te2 = calib_time_eig_device(g256, reps);
+            const double tl1 = calib_time_eig_host(g64, reps);
+            const double tl2 = calib_time_eig_host(g256, reps);
+
             {
                 host_svd_cost_constants forced = shipped;
                 forced.enabled = true;
@@ -217,6 +281,14 @@ namespace linalg
             else{defaulted.push_back("host");}
 
             {
+                const double w1 = 64.0 * 64.0 * 64.0, w2 = 256.0 * 256.0 * 256.0;
+                if (calib_two_point_fit(w1, te1, w2, te2, shipped.p_heevd, a, b)){fitted.a_heevd = a; fitted.b_heevd = b;}
+                else{defaulted.push_back("heevd");}
+                if (calib_two_point_fit(w1, tl1, w2, tl2, shipped.p_heevd_host, a, b)){fitted.a_heevd_host = a; fitted.b_heevd_host = b;}
+                else{defaulted.push_back("heevd_host");}
+            }
+
+            {
                 const double vb = static_cast<double>(sizeof(calib_value_type));
                 const double m = 128.0, n = 128.0, ku = 128.0;
                 const double bytes = vb * (m * n + m * ku + n * n) + static_cast<double>(sizeof(double)) * n;
@@ -234,7 +306,7 @@ namespace linalg
                 << " (probe times, ms: gesvd " << tg1 << "/" << tg2
                 << ", qr " << tq1 << "/" << tq2
                 << ", host " << th1 << "/" << th2
-                << ", host route " << tb << ")"
+                << ", host route " << tb << ", heevd " << te1 << "/" << te2 << ", host heevd " << tl1 << "/" << tl2 << ")"
                 << "; fitted (shipped): a_gesvd " << fitted.a_gesvd << " (" << shipped.a_gesvd << ")"
                 << ", b_gesvd " << fitted.b_gesvd << " (" << shipped.b_gesvd << ")"
                 << ", a_qr " << fitted.a_qr << " (" << shipped.a_qr << ")"
@@ -242,6 +314,10 @@ namespace linalg
                 << ", a_host " << fitted.a_host << " (" << shipped.a_host << ")"
                 << ", b_host " << fitted.b_host << " (" << shipped.b_host << ")"
                 << ", pcie_bandwidth " << fitted.pcie_bandwidth << " (" << shipped.pcie_bandwidth << ")"
+                << ", a_heevd " << fitted.a_heevd << " (" << shipped.a_heevd << ")"
+                << ", b_heevd " << fitted.b_heevd << " (" << shipped.b_heevd << ")"
+                << ", a_heevd_host " << fitted.a_heevd_host << " (" << shipped.a_heevd_host << ")"
+                << ", b_heevd_host " << fitted.b_heevd_host << " (" << shipped.b_heevd_host << ")"
                 << "; exponents, copy latency and real double scale factors kept at their shipped values";
             if (!defaulted.empty())
             {

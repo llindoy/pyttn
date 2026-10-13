@@ -22,6 +22,7 @@
 #include "residency.cuh"
 
 #include "../blas/blas_algebra.hpp"
+#include "../../decompositions/decompositions_common.hpp"
 
 #include <complex>
 #include <cstddef>
@@ -206,6 +207,7 @@ namespace linalg
             static inline void gesvd(char jobu, char jobv, int m, int n, T *A, int lda, T *S, T *U, int ldu, T *VT, int ldvt)
             {
                 using blas_alg = backend_algebra<blas_backend>;
+                internal::flush_negligible_components(A, static_cast<std::size_t>(lda) * static_cast<std::size_t>(n));
                 T query(0);
                 CALL_AND_HANDLE(blas_alg::gesvd(jobu, jobv, m, n, A, lda, S, U, ldu, VT, ldvt, &query, -1), "Failed to query the host workspace size for gesvd.");
                 const int lwork = static_cast<int>(query) > 1 ? static_cast<int>(query) : 1;
@@ -217,6 +219,7 @@ namespace linalg
             static inline void gesvd(char jobu, char jobv, int m, int n, std::complex<T> *A, int lda, T *S, std::complex<T> *U, int ldu, std::complex<T> *VT, int ldvt)
             {
                 using blas_alg = backend_algebra<blas_backend>;
+                internal::flush_negligible_components(A, static_cast<std::size_t>(lda) * static_cast<std::size_t>(n));
                 const int mn = (m < n ? m : n);
                 std::vector<T> rwork(static_cast<std::size_t>(5 * mn > 1 ? 5 * mn : 1));
                 std::complex<T> query(0);

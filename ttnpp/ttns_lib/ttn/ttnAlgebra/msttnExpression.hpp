@@ -191,10 +191,16 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
         using real_type = typename linalg::get_real_type<T>::type;
 
-        msttnExpression() : m_size(0), m_eval(eval_mode::exact), m_nsweeps(1), m_tol(0), m_nbond(0), m_als_guess(eval_mode::none), m_full_contraction(false), m_nthreads(1) {}
+        msttnExpression() : m_size(0)
+        {
+            // this expression's backend resolves the "use the backend default" sentinel once, here, exactly as ttnExpression's own default constructor does
+            if (m_opts.rsvd_max_fraction < real_type(0))
+            {
+                m_opts.rsvd_max_fraction = orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>::default_randomised_max_fraction();
+            }
+        }
 
-        msttnExpression(const msttnExpression &other)
-            : m_size(other.m_size), m_eval(other.m_eval), m_nsweeps(other.m_nsweeps), m_tol(other.m_tol), m_nbond(other.m_nbond), m_als_guess(other.m_als_guess), m_full_contraction(other.m_full_contraction), m_nthreads(other.m_nthreads)
+        msttnExpression(const msttnExpression &other) : m_size(other.m_size), m_opts(other.m_opts)
         {
             for (auto &&term : other.m_terms)
             {
@@ -209,13 +215,7 @@ namespace ttns
             {
                 m_terms.clear();
                 m_size = other.m_size;
-                m_eval = other.m_eval;
-                m_nsweeps = other.m_nsweeps;
-                m_tol = other.m_tol;
-                m_nbond = other.m_nbond;
-                m_als_guess = other.m_als_guess;
-                m_full_contraction = other.m_full_contraction;
-                m_nthreads = other.m_nthreads;
+                m_opts = other.m_opts;
                 for (auto &&term : other.m_terms)
                 {
                     m_terms.push_back(term->clone());
@@ -314,7 +314,7 @@ namespace ttns
         {
             ASSERT(m_terms.size() > 0, "Cannot evaluate an empty msttnExpression.");
 
-            bool preserve_caller_value = (m_eval == eval_mode::als && m_als_guess == eval_mode::none);
+            bool preserve_caller_value = (m_opts.eval == eval_mode::als && m_opts.als_guess == eval_mode::none);
             if (preserve_caller_value)
             {
                 for (auto &&term : m_terms)
@@ -356,6 +356,9 @@ namespace ttns
             }
             r.apply_residency_policy();
 
+            // the zipup of every row keeps the centre its operands share, which the result records as its orthogonality centre
+            bool centred = (m_opts.eval == eval_mode::zipup);
+            size_type centre = 0;
             for (size_type row = 0; row < m_size; ++row)
             {
                 ttnExpression<T, backend> expr;
@@ -364,24 +367,14 @@ namespace ttns
                     term->contribute_row(row, expr);
                 }
 
-                expr.mode() = m_eval;
-                expr.full_contraction() = m_full_contraction;
-                expr.nthreads() = m_nthreads;
-                if (m_eval == eval_mode::zipup || m_eval == eval_mode::cbc)
-                {
-                    expr.nbond() = m_nbond;
-                    expr.tol() = m_tol;
-                }
+                // every expression setting (mode, tol/nbond, truncation/decomposition settings, ...)
+                // carries into each row's own ttnExpression unchanged
+                expr.options() = m_opts;
 
-                if (m_eval == eval_mode::als)
+                if (m_opts.eval == eval_mode::als)
                 {
-                    expr.nsweeps() = m_nsweeps;
-                    expr.als_guess() = m_als_guess;
-                    expr.tol() = m_tol;
-                    expr.nbond() = m_nbond;
-
                     ttn<T, backend> trial;
-                    if (m_als_guess == eval_mode::none)
+                    if (m_opts.als_guess == eval_mode::none)
                     {
                         trial = r.slice(row);
                     }
@@ -393,44 +386,74 @@ namespace ttns
                 {
                     auto out_slice = r.slice(row);
                     CALL_AND_HANDLE(expr.evaluate(out_slice), "Failed to evaluate msttnExpression into output ms_ttn.");
+                    size_type row_centre = 0;
+                    if (centred){centred = expr.recorded_centre(row_centre) && (row == 0 || row_centre == centre);}
+                    centre = row_centre;
                 }
             }
+            // rows that do not all leave their centre at one node leave the result without one
+            if (centred){r.force_set_orthogonality_centre(centre);}
+            else if (m_opts.eval == eval_mode::zipup){r.reset_orthogonality_centre();}
 
-            // the ALS branch writes each row by assigning into a slice, which bypasses ttnExpression::evaluate's own refresh, so recompute the result's true dimensions and frozen flags once here.
-            CALL_AND_HANDLE(r.refresh_true_dims_and_frozen_state(), "Failed to refresh the true dimensions and frozen state of the result ms_ttn after evaluating a msttnExpression into it.");
+            // the ALS branch writes each row by assigning into a slice, which bypasses ttnExpression::evaluate's own refresh, so recompute the result's true dimensions and clear its frozen flags once here.
+            CALL_AND_HANDLE(r.refresh_true_dims_and_unfreeze(), "Failed to refresh the true dimensions and unfreeze the nodes of the result ms_ttn after evaluating a msttnExpression into it.");
         }
 
-        const eval_mode &mode() const { return m_eval; }
-        eval_mode &mode() { return m_eval; }
+        const eval_mode &mode() const { return m_opts.eval; }
+        eval_mode &mode() { return m_opts.eval; }
 
-        const size_type &nsweeps() const { return m_nsweeps; }
-        size_type &nsweeps() { return m_nsweeps; }
+        const size_type &nsweeps() const { return m_opts.nsweeps; }
+        size_type &nsweeps() { return m_opts.nsweeps; }
 
-        const real_type &tol() const { return m_tol; }
-        real_type &tol() { return m_tol; }
+        const real_type &tol() const { return m_opts.tol; }
+        real_type &tol() { return m_opts.tol; }
 
-        const size_type &nbond() const { return m_nbond; }
-        size_type &nbond() { return m_nbond; }
+        const size_type &nbond() const { return m_opts.nbond; }
+        size_type &nbond() { return m_opts.nbond; }
 
-        const eval_mode &als_guess() const { return m_als_guess; }
-        eval_mode &als_guess() { return m_als_guess; }
+        const eval_mode &als_guess() const { return m_opts.als_guess; }
+        eval_mode &als_guess() { return m_opts.als_guess; }
 
-        bool &full_contraction() { return m_full_contraction; }
-        const bool &full_contraction() const { return m_full_contraction; }
+        bool &full_contraction() { return m_opts.full_contraction; }
+        const bool &full_contraction() const { return m_opts.full_contraction; }
 
-        size_type &nthreads() { return m_nthreads; }
-        const size_type &nthreads() const { return m_nthreads; }
+        size_type &nthreads() { return m_opts.nthreads; }
+        const size_type &nthreads() const { return m_opts.nthreads; }
+
+        const orthogonality::truncation_mode &truncation_mode() const { return m_opts.trunc_mode; }
+        orthogonality::truncation_mode &truncation_mode() { return m_opts.trunc_mode; }
+        const size_type &minimum_truncated_bond() const { return m_opts.min_bond; }
+        size_type &minimum_truncated_bond() { return m_opts.min_bond; }
+        const bool &relative_truncation() const { return m_opts.rel_truncate; }
+        bool &relative_truncation() { return m_opts.rel_truncate; }
+        const bool &truncation_sweep() const { return m_opts.truncation_sweep; }
+        bool &truncation_sweep() { return m_opts.truncation_sweep; }
+        const bool &operator_weights() const { return m_opts.operator_weights; }
+        bool &operator_weights() { return m_opts.operator_weights; }
+        const bool &tree_zipup() const { return m_opts.use_tree_zipup; }
+        bool &tree_zipup() { return m_opts.use_tree_zipup; }
+        const real_type &intermediate_bond_factor() const { return m_opts.inter_bond_factor; }
+        real_type &intermediate_bond_factor() { return m_opts.inter_bond_factor; }
+        const orthogonality::decomposition_mode &decomposition_mode() const { return m_opts.dmode; }
+        orthogonality::decomposition_mode &decomposition_mode() { return m_opts.dmode; }
+        const size_type &randomised_min_dimension() const { return m_opts.rsvd_min_dim; }
+        size_type &randomised_min_dimension() { return m_opts.rsvd_min_dim; }
+        const real_type &randomised_max_fraction() const { return m_opts.rsvd_max_fraction; }
+        real_type &randomised_max_fraction() { return m_opts.rsvd_max_fraction; }
+        const size_type &randomised_oversampling() const { return m_opts.rsvd_p; }
+        size_type &randomised_oversampling() { return m_opts.rsvd_p; }
+        const size_type &randomised_power_iterations() const { return m_opts.rsvd_q; }
+        size_type &randomised_power_iterations() { return m_opts.rsvd_q; }
+        const real_type &randomised_cap_factor() const { return m_opts.rsvd_cap_factor; }
+        real_type &randomised_cap_factor() { return m_opts.rsvd_cap_factor; }
+
+        expression_options<T> &options() { return m_opts; }
+        const expression_options<T> &options() const { return m_opts; }
 
     protected:
         std::list<term_type> m_terms;
         size_type m_size;
-        eval_mode m_eval;
-        size_type m_nsweeps;
-        real_type m_tol;
-        size_type m_nbond;
-        eval_mode m_als_guess;
-        bool m_full_contraction;
-        size_type m_nthreads;
+        expression_options<T> m_opts;
     };
 
     template <typename T, typename backend>
@@ -445,79 +468,23 @@ namespace ttns
 
 namespace ttns
 {
+    // msttnExpression's own += takes an ms_ttn_scal_op, not an ms_ttn directly (unlike ttnExpression's +=, which has an
+    // ms_ttn-style overload of its own), so the macro's STATE=ms_ttn expansions need a ttn_scal_op-like wrapper first;
+    // these thin operator+=/-= give it that shape without duplicating the macro's own overload set.
+    template <typename T, typename backend>
+    inline msttnExpression<T, backend> &operator+=(msttnExpression<T, backend> &lhs, const ms_ttn<T, backend> &rhs)
+    {
+        return lhs += ms_ttn_scal_op<T, backend>(rhs);
+    }
+    template <typename T, typename backend>
+    inline msttnExpression<T, backend> &operator-=(msttnExpression<T, backend> &lhs, const ms_ttn<T, backend> &rhs)
+    {
+        return lhs -= ms_ttn_scal_op<T, backend>(rhs);
+    }
 
-template <typename T, typename backend>
-ttns::msttnExpression<T, backend> operator+(const ttns::msttnExpression<T, backend> &lhs, const ttns::msttnExpression<T, backend> &rhs)
-{
-    ttns::msttnExpression<T, backend> result;
-    result += lhs;
-    result += rhs;
-    return result;
-}
-
-template <typename T, typename backend>
-ttns::msttnExpression<T, backend> operator+(const ttns::msttnExpression<T, backend> &lhs, const ttns::ms_ttn<T, backend> &rhs)
-{
-    ttns::msttnExpression<T, backend> result;
-    result += lhs;
-    result += ttns::ms_ttn_scal_op<T, backend>(rhs);
-    return result;
-}
-
-template <typename T, typename backend>
-ttns::msttnExpression<T, backend> operator+(const ttns::ms_ttn<T, backend> &lhs, const ttns::msttnExpression<T, backend> &rhs)
-{
-    ttns::msttnExpression<T, backend> result;
-    result += ttns::ms_ttn_scal_op<T, backend>(lhs);
-    result += rhs;
-    return result;
-}
-
-template <typename T, typename backend>
-ttns::msttnExpression<T, backend> operator+(const ttns::ms_ttn<T, backend> &lhs, const ttns::ms_ttn<T, backend> &rhs)
-{
-    ttns::msttnExpression<T, backend> result;
-    result += ttns::ms_ttn_scal_op<T, backend>(lhs);
-    result += ttns::ms_ttn_scal_op<T, backend>(rhs);
-    return result;
-}
-
-template <typename T, typename backend>
-ttns::msttnExpression<T, backend> operator-(const ttns::msttnExpression<T, backend> &lhs, const ttns::msttnExpression<T, backend> &rhs)
-{
-    ttns::msttnExpression<T, backend> result;
-    result += lhs;
-    result -= rhs;
-    return result;
-}
-
-template <typename T, typename backend>
-ttns::msttnExpression<T, backend> operator-(const ttns::msttnExpression<T, backend> &lhs, const ttns::ms_ttn<T, backend> &rhs)
-{
-    ttns::msttnExpression<T, backend> result;
-    result += lhs;
-    result -= ttns::ms_ttn_scal_op<T, backend>(rhs);
-    return result;
-}
-
-template <typename T, typename backend>
-ttns::msttnExpression<T, backend> operator-(const ttns::ms_ttn<T, backend> &lhs, const ttns::msttnExpression<T, backend> &rhs)
-{
-    ttns::msttnExpression<T, backend> result;
-    result += ttns::ms_ttn_scal_op<T, backend>(lhs);
-    result -= rhs;
-    return result;
-}
-
-template <typename T, typename backend>
-ttns::msttnExpression<T, backend> operator-(const ttns::ms_ttn<T, backend> &lhs, const ttns::ms_ttn<T, backend> &rhs)
-{
-    ttns::msttnExpression<T, backend> result;
-    result += ttns::ms_ttn_scal_op<T, backend>(lhs);
-    result -= ttns::ms_ttn_scal_op<T, backend>(rhs);
-    return result;
-}
-
+    PYTTN_LAZY_EXPR_ARITH_OPS(msttnExpression, ms_ttn)
 } // namespace ttns
+
+#undef PYTTN_LAZY_EXPR_ARITH_OPS
 
 #endif // PYTTN_TTNS_LIB_TTN_TTNALGEBRA_MS_TTN_EXPRESSION_HPP_

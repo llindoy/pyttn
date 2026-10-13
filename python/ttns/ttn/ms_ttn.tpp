@@ -36,7 +36,8 @@ void init_msttn(py::module &m, const std::string &label)
 
     using _msttn = ms_ttn<T, backend>;
     using _msttn_node = typename _msttn::node_type;
-    using _msttn_node_data = multiset_node_data<T, backend>;
+    // the sets of a node cross to python as a list of copies of the per set node data
+    using _msttn_node_data = std::vector<ttn_node_data<T, backend>>;
     using _msttn_slice = multiset_ttn_slice<T, backend, false>;
     using _mssop = multiset_sop_operator<T, backend>;
     using _msttnExpression = msttnExpression<T, backend>;
@@ -46,10 +47,8 @@ void init_msttn(py::module &m, const std::string &label)
 
     py::class_<_msttn_node>(m, (std::string("ms_ttn_node_") + label).c_str())
         .def(py::init())
-        .def("data", static_cast<_msttn_node_data &(_msttn_node::*)()>(&_msttn_node::operator()))
-        .def("data", static_cast<const _msttn_node_data &(_msttn_node::*)() const>(&_msttn_node::operator()))
-        .def("__call__", static_cast<_msttn_node_data &(_msttn_node::*)()>(&_msttn_node::operator()))
-        .def("__call__", static_cast<const _msttn_node_data &(_msttn_node::*)() const>(&_msttn_node::operator()))
+        .def("data", [](const _msttn_node &o) -> _msttn_node_data { return o().sets(); })
+        .def("__call__", [](const _msttn_node &o) -> _msttn_node_data { return o().sets(); })
         .def("is_root", &_msttn_node::is_root)
         .def("is_leaf", &_msttn_node::is_leaf)
         // mirrors ttn_node.is_frozen, so the freeze_saturated_nodes state of a multiset tree is inspectable from python too.
@@ -102,7 +101,7 @@ void init_msttn(py::module &m, const std::string &label)
 
     // expose the ttn node class.  This is our core tensor network object.
     auto msttn_cls = py::class_<_msttn>(m, (std::string("ms_ttn_") + label).c_str());
-    //the heterogeneous residency placement policy, which the state owns
+    //the heterogeneous residency placement rules
     bind_residency_policy(msttn_cls);
     msttn_cls
         .def(py::init<const _msttn &>())
@@ -110,10 +109,22 @@ void init_msttn(py::module &m, const std::string &label)
         .def(py::init<const ms_ttn<real_type, backend> &>())
 #endif
 #ifdef PYTTN_BUILD_CUDA
-         //.def(py::init<const ms_ttn<T, otherbackend> &>())
+         .def(py::init<const ms_ttn<T, otherbackend> &>())
 #ifdef BUILD_REAL_TTN
          .def(py::init<const ms_ttn<real_type, otherbackend> &>())
 #endif
+#endif
+         .def("to_host", [](const _msttn &o)
+              { return ms_ttn<T, linalg::blas_backend>(o); }, "Return a new ms_ttn on the host (blas) backend holding a copy of this state: its tensors, bond dimensions and capacities, orthogonality centre and frozen node flags.  For a state that is already on the host this is a plain copy.")
+#ifdef PYTTN_BUILD_CUDA
+         .def("to_device", [](const _msttn &o, py::object gpu_threshold)
+              {
+                  ms_ttn<T, linalg::cuda_backend> r(o);
+                  if (!gpu_threshold.is_none()){r.gpu_threshold(gpu_threshold.cast<size_t>());}
+                  return r; }, py::arg("gpu_threshold") = py::none(), "Return a new ms_ttn on the device (cuda) backend holding a copy of this state: its tensors, bond dimensions and capacities, orthogonality centre and frozen node flags.  gpu_threshold, if given, sets the residency policy of the new state (see :attr:`gpu_threshold`); otherwise a state made from a host one has the default policy (every node on the device) and one made from a device one keeps its policy.")
+#else
+         .def("to_device", [](const _msttn &, py::object) -> _msttn
+              { throw std::runtime_error("to_device requires a pyTTN build with CUDA support (this build has no pyttn.ttnpp.cuda)."); }, py::arg("gpu_threshold") = py::none(), "Return a new ms_ttn on the device (cuda) backend.  Not available in this build, which has no CUDA support.")
 #endif
 
         .def(py::init<size_t, const ntree<size_t> &, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("allocate_full") = true)
@@ -155,43 +166,37 @@ void init_msttn(py::module &m, const std::string &label)
         .def("bond_dimensions", [](const _msttn &o)
              {typename _msttn::hrank_info res;  o.bond_dimensions(res);   return res; })
 
-        .def_property_readonly("allocate_full", [](const _msttn &o)
-             { return o.allocate_full(); }, R"mydelim(
-            :returns: Whether every set of every node of the tree holds its storage at its logical maximum - the shape set by the capacity tree - rather than growing it on demand.  True for a tree constructed with allocate_full=True (the default) and for one unpickled from such a tree; False as soon as any set of any node is lazily allocated.  Read only: the flag is fixed when the tree is built.
+        .def_property_readonly("allocate_full", [](const _msttn &o){ return o.allocate_full(); }, R"mydelim(
+            :returns: Whether every set of every node of the tree holds its storage at the shape set by the capacity tree. 
             :rtype: bool
 
             )mydelim")
         .def_property("growth_factor", [](const _msttn &o)
              { return o.growth_factor(); }, [](_msttn &o, double f)
              { o.set_growth_factor(f); }, R"mydelim(
-            The factor by which a lazily allocated node's capacity is multiplied each time it has to grow (default 2.0, must be at least 1.0).  Setting it stamps every set of every node of the tree.  Ignored entirely while allocate_full is True.
+            Factor for resizing node capacity when it needs to grow (default 2.0, must be at least 1.0). Ignored when allocate_full is True.
 
             )mydelim")
-        .def_property("minimum_truncated_bond", [](const _msttn &o)
-              { return o.minimum_truncated_bond(); }, [](_msttn &o, size_t n)
-              { o.set_minimum_truncated_bond(n); }, R"mydelim(
-            The narrowest bond a truncation of this state may leave, where the matricisation it
-            decomposes has the rows to complete the padded columns to an orthonormal set.  The
-            default of 2 keeps room for a subspace expansion to grow a bond back; an algorithm that
-            wants a bond of one where the state needs only one, such as a tempo memory chain, sets
-            it to 1.
+        .def_property("minimum_truncated_bond", 
+               [](const _msttn &o){ return o.minimum_truncated_bond(); }, 
+               [](_msttn &o, size_t n){ o.set_minimum_truncated_bond(n); }, R"mydelim(
+            A minimum bond dimension following truncation
 
             )mydelim")
         .def_property("decomposition_mode", [](const _msttn &o)
              { return o.orthogonality_engine().decomposition_mode(); }, [](_msttn &o, orthogonality::decomposition_mode m)
              { o.orthogonality_engine().decomposition_mode() = m; }, R"mydelim(
-            How the orthogonality sweeps factorise a node tensor (unit G-svd).  ``decomposition_mode.qr_first`` (the default) has the cuda backend Householder-QR a tall site matrix and SVD only the small R, and skips the singular values altogether (a QR alone) on a bond that is already at capacity when no truncation, bond cap, or subspace expansion can read them; ``decomposition_mode.gesvd`` restores the single whole-matrix cuSOLVER gesvd.  The blas backend's LAPACK gesvd already QR-preprocesses, so the setting changes nothing there.
-
+            How decompositions are performed.
             )mydelim")
         .def("total_capacity", [](const _msttn &o)
              { return o.total_capacity(); }, R"mydelim(
-            :returns: The total number of tensor elements PHYSICALLY allocated across the tree, summed over every set of every node.  Equal to total_max_capacity() when allocate_full is True.
+            :returns: The total number of tensor elements allocated across the tree.
             :rtype: int
 
             )mydelim")
         .def("total_max_capacity", [](const _msttn &o)
              { return o.total_max_capacity(); }, R"mydelim(
-            :returns: The total number of tensor elements the tree would occupy with every set of every node at its logical maximum shape - what a tree built with allocate_full=True costs from construction.
+            :returns: The total number of tensor elements the tree would occupy with every set of every node at its capacity.
             :rtype: int
 
             )mydelim")
@@ -204,7 +209,7 @@ void init_msttn(py::module &m, const std::string &label)
                        res.push_back(static_cast<size_t>(a.total_capacity()));
                    }
                    return res; }, R"mydelim(
-            :returns: The physically allocated capacity of each node - summed over that node's sets - in the tree's node traversal order (the same order as :meth:`node`).
+            :returns: The physically allocated capacity of each node.
             :rtype: list[int]
 
             )mydelim")
@@ -373,11 +378,7 @@ void init_msttn(py::module &m, const std::string &label)
              { return o.maximum_bond_dimension(); }, "For details see :meth:`pyttn.ttn_dtype.maximum_bond_dimension`")
         .def("maximum_bond_dimension_per_set", [](const _msttn &o)
              { return o.maximum_bond_dimension_per_set(); }, R"mydelim(
-            The per-set analogue of maximum_bond_dimension(): the maximum bond
-            dimension reached by each set variable, taken across every node in
-            the tree.  Intended for diagnosing adaptive bond-dimension growth
-            alongside set_weights() - correct behaviour is bond dimension
-            growing largest for the most heavily-populated sets.
+            The maximum bond dimension of the tensor network for each set variable
 
             :returns: The maximum bond dimension of each set, in set order.
             :rtype: list[int]
@@ -388,6 +389,13 @@ void init_msttn(py::module &m, const std::string &label)
              { return o.orthogonality_centre(); })
         .def("is_orthogonalised", [](const _msttn &o)
              { return o.is_orthogonalised(); })
+        .def("zipup_start", [](const _msttn &o, py::object active)
+             {
+                 std::vector<bool> act;
+                 if (!active.is_none()){act = active.cast<std::vector<bool>>();}
+                 CALL_AND_RETHROW(return ttns::zipup_start(o, act)); },
+             py::arg("active") = py::none(),
+             "The node zipup starts from.")
 
         .def("force_set_orthogonality_centre", static_cast<void (_msttn::*)(size_t)>(&_msttn::force_set_orthogonality_centre))
         .def("force_set_orthogonality_centre", static_cast<void (_msttn::*)(const std::list<size_t> &)>(&_msttn::force_set_orthogonality_centre))
@@ -401,23 +409,28 @@ void init_msttn(py::module &m, const std::string &label)
              { o.pad_to(topology, collapse_bond_matrices); }, py::arg("topology"), py::arg("collapse_bond_matrices") = true)
         .def("pad_to", [](_msttn &o, const ntree<size_t> &topology, const ntree<size_t> &capacity, bool collapse_bond_matrices)
              { o.pad_to(topology, capacity, collapse_bond_matrices); }, py::arg("topology"), py::arg("capacity"), py::arg("collapse_bond_matrices") = true,
-             "Grow every bond of this ms_ttn up to the bond dimensions a target tree of bond dimensions gives rise to, adding unoccupied orthonormal functions that leave the state it holds unchanged.\n\n"
-             ":param topology: The tree of target bond dimensions, of the same topology and local dimensions as this ms_ttn\n"
-             ":type topology: ntree\n"
-             ":param capacity: The tree of bond capacities capping the target, the target tree itself when omitted\n"
-             ":type capacity: ntree, optional\n"
-             ":param collapse_bond_matrices: Whether the target tree is sanitised with its bond matrices collapsed, as construction does. (Default: True)\n"
-             ":type collapse_bond_matrices: bool, optional")
+             R"mydelim(
+             Grow every bond of this ms_ttn to the bond dimensions a tree of bond dimensions defines
+
+             :param topology: The tree of target bond dimensions, of the same topology and local dimensions as this ms_ttn
+             :type topology: ntree
+             :param capacity: The tree of bond capacities capping the target, the target tree itself when omitted
+             :type capacity: ntree, optional
+             :param collapse_bond_matrices: Whether the target tree is sanitised with its bond matrices collapsed, as construction does. (Default: True)
+             :type collapse_bond_matrices: bool, optional
+             )mydelim")
         .def("pad_to", [](_msttn &o, const _msttn &other)
              { o.pad_to(static_cast<const ttn_base<multiset_node_data, T, backend> &>(other)); }, py::arg("other"),
-             "Grow every bond of every set of this ms_ttn up to the bond dimensions another network of the same structure holds, adding unoccupied orthonormal functions that leave the state it holds unchanged.\n\n"
-             ":param other: The network whose bond dimensions are the target\n"
-             ":type other: ms_ttn_dtype")
+             R"mydelim(
+             Grow every bond of every set of this ms_ttn up to the bond dimensions another network of the same structure holds, adding unoccupied orthonormal functions that leave the state it holds unchanged.
+             
+             :param other: The network whose bond dimensions are the target
+             :type other: ms_ttn_dtype
+             )mydelim")
 
-        .def("generation", &_msttn::generation, "Monotonic counter bumped whenever this ms_ttn's tensor content/bond dimension changes - used by sweeping algorithms to detect out-of-band modification.")
-        .def("mark_modified", &_msttn::mark_modified, "Explicitly signal that this ms_ttn's tensor content was changed by code this object cannot observe itself (e.g. direct mutation of a node-data reference obtained via .at()/.node()) - call after such a mutation so sweeping algorithms sharing this state correctly detect it as stale.")
-        .def("refresh_frozen_state", [](_msttn &o)
-             { o.refresh_true_dims_and_frozen_state(); }, "Recompute this ms_ttn's true subtree dimensions and freeze_saturated_nodes frozen flags from scratch, e.g. after a node tensor was resized outside the sweeping algorithm.")
+        .def("generation", &_msttn::generation, "Counter tracking when the state has been modified.")
+        .def("mark_modified", &_msttn::mark_modified, "Flag that this state was modified externally and so cannot necessarily be trusted to report a correct orthogonality centre.")
+        .def("refresh_frozen_state", [](_msttn &o){ o.refresh_true_dims_and_frozen_state(); }, "Recompute this ms_ttn's true subtree dimensions and freeze_saturated_nodes frozen flags.")
 
         .def("normalise", &_msttn::normalise)
         .def("norm", &_msttn::norm)
@@ -427,23 +440,17 @@ void init_msttn(py::module &m, const std::string &label)
 
         .def("__setitem__", [](_msttn &i, size_t ind, const _msttn_node_data &o)
              {
-                  // matches ttn's __setitem__ binding - overwriting a whole node's data must
-                  // invalidate any tracked orthogonality centre, not just leave it stale.
-                  i[ind]() = o;
+                  i[ind]().assign(o);
                   i.reset_orthogonality_centre();
              })
-        .def("__getitem__", [](_msttn &i, size_t ind) -> _msttn_node_data &
-             { return i[ind](); }, py::return_value_policy::reference, py::keep_alive<0, 1>())
+        .def("__getitem__", [](_msttn &i, size_t ind) -> _msttn_node_data
+             { return i[ind]().sets(); })
 
-         .def("at", [](_msttn &i, const std::vector<size_t> &ind) -> _msttn_node_data &
-              { return i.at(ind)(); }, py::return_value_policy::reference, py::keep_alive<0, 1>(), "For details see :meth:`pyttn.ttn_dtype.resize`")
+         .def("at", [](_msttn &i, const std::vector<size_t> &ind) -> _msttn_node_data
+              { return i.at(ind)().sets(); }, "For details see :meth:`pyttn.ttn_dtype.resize`")
          .def("node", [](_msttn &i, size_t ind) -> _msttn_node &
               { return i[ind]; }, py::return_value_policy::reference, py::keep_alive<0, 1>())
     
-        // Unlike ttn.site_tensor, this deliberately keeps returning a list of *copies* of the
-        // per-set matrices rather than views over the node's storage: the multiset node holds
-        // one ttn_node_data per set, and the existing observable behaviour (an independent
-        // snapshot the caller may mutate freely) is preserved here unchanged.
         .def("site_tensor", 
             [](_msttn& self, size_t i)
             {   
@@ -466,9 +473,6 @@ void init_msttn(py::module &m, const std::string &label)
                     {
                         for(size_t j = 0; j < mats.size(); ++j)
                         {
-                            // resizing setter - the caller may hand in a differently shaped
-                            // matrix, so this goes through the node's own set_matrix rather
-                            // than through the fixed-shape view as_matrix() now returns.
                             CALL_AND_HANDLE(self.site_tensor(i)[j].set_matrix(mats[j]), "Failed to set site tensor.");
                         }
                     }
@@ -486,8 +490,6 @@ void init_msttn(py::module &m, const std::string &label)
                     {
                         for(size_t j = 0; j < mats.size(); ++j)
                         {
-                            // copy_to_tensor resizes its destination, so it cannot target the
-                            // node's fixed-shape view; stage the buffer in a matrix first.
                             linalg::matrix<T, backend> tmp;
                             CALL_AND_HANDLE(conv::copy_to_tensor(mats[j], tmp), "Failed to set site tensor.");
                             CALL_AND_HANDLE(self.site_tensor(i)[j].set_matrix(tmp), "Failed to set site tensor.");

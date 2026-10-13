@@ -340,3 +340,105 @@ def test_cuda_placed_state_matches_the_default_dynamics():
         e1 = complex(mel1(h1, A1))
         e2 = complex(mel2(h2, A2))
         assert abs(e1 - e2) < 1e-8, f"the placed state diverged from the default: {e1} vs {e2}"
+
+
+@requires_cuda
+def test_cuda_freed_host_state_restores_the_device_fast_path():
+    """Host residency state does not outlive the objects that created it: a block freed inside a host scope is parked in
+    the allocator's recycling cache together with its host mirror, and a parked mirror must not count as host state, or
+    one host placed step would cost every later device only run of the process its registry free path."""
+    import gc
+
+    import pyttn
+    import pyttn.ttnpp as tp
+
+    cuda = tp.cuda
+
+    def run(band):
+        topo = ntreeBuilder.mps_tree([2] * 6, 6)
+        sysinf, H = _tfim(6)
+        A = _seeded_ttn(topo, "cuda", seed=3)
+        if band:
+            A.gpu_threshold = BAND[0]
+            A.gpu_return_threshold = BAND[1]
+        h = sop_operator(H, A, sysinf)
+        sweep = tdvp(A, h, krylov_dim=8)
+        sweep.dt = 0.02
+        sweep.coefficient = -1.0j
+        for _ in range(3):
+            sweep.step(A, h)
+        return cuda.residency_host_state_count()
+
+    gc.collect()
+    assert cuda.residency_host_state_count() == 0, "an earlier test left host residency state behind"
+
+    assert run(band=True) > 0, "the placed run created no host state: the case no longer tests anything"
+    gc.collect()
+    after = cuda.residency_host_state_count()
+    assert after == 0, f"host residency state outlived its owners (host_state_count = {after})"
+
+    # and a device only run that follows takes the registry lock not once
+    node_host_elements = pyttn.get_host_svd_costs()["node_host_elements"]
+    pyttn.set_host_svd_costs(node_host_elements=0)
+    cuda.residency_reset_stats()
+    try:
+        run(band=False)
+    finally:
+        pyttn.set_host_svd_costs(node_host_elements=node_host_elements)
+    slow = cuda.residency_stats()["slow_resolutions"]
+    assert slow == 0, f"a device only run after a host placed one took the registry lock {slow} times"
+
+
+@requires_cuda
+@pytest.mark.parametrize("placement", ["device", "mixed", "host"])
+def test_cuda_tree_contractions_match_blas_for_every_placement(placement):
+    """The rank three contractions of a tree (mean fields, two site terms) take a transpose free batched route when the scope
+    of the node is the host and a single cutensor contraction otherwise.  In the mixed placement the tree has host nodes,
+    device nodes and boundary edges between them, so contractions read operands whose valid copy is on the other side; the
+    scope alone picks the route and the operands follow it.  Every placement must reproduce the blas backend."""
+    from pyttn import matrix_element
+
+    N, chi = 8, 6
+    topo = ntreeBuilder.mlmctdh_tree([2] * N, 2, chi)
+    sysinf, H = _tfim(N)
+
+    def run(backend, configure=None):
+        A = _seeded_ttn(topo, backend, seed=5)
+        if configure is not None:
+            configure(A)
+        h = sop_operator(H, A, sysinf)
+        sweep = tdvp(A, h, krylov_dim=8)
+        sweep.dt = 0.02
+        sweep.coefficient = -1.0j
+        mel = matrix_element(A, nbuffers=1)
+        energies = []
+        for _ in range(3):
+            sweep.step(A, h)
+            energies.append(complex(mel(h, A)))
+        return A, energies
+
+    counts = sorted(set(node_element_counts(_seeded_ttn(topo, "blas", seed=5))))
+    assert len(counts) > 1, "the tree needs nodes of different sizes for a mixed placement"
+
+    def configure(A):
+        if placement == "host":
+            A.gpu_threshold = 2**62
+            A.gpu_return_threshold = 2**62
+        elif placement == "mixed":
+            # nodes of at least the median size on the device, the smaller ones on the host
+            A.gpu_threshold = counts[len(counts) // 2]
+            A.gpu_return_threshold = counts[len(counts) // 2]
+        A.apply_residency_policy()
+
+    _, reference = run("blas")
+    A, energies = run("cuda", configure)
+    n = len(node_element_counts(_seeded_ttn(topo, "blas", seed=5)))
+    if placement == "mixed":
+        assert 0 < A.device_resident_nodes() < n
+        assert A.number_boundary_edges() > 0
+    elif placement == "host":
+        assert A.device_resident_nodes() == 0
+    else:
+        assert A.device_resident_nodes() == n
+    for e, r in zip(energies, reference):
+        assert abs(e - r) < 1e-9, f"{placement} placement diverged from blas: {e} vs {r}"

@@ -144,6 +144,25 @@ namespace ttns
         mask_value_type output_mask(size_type global_set_id) const { return m_output_active[global_set_id]; }
     };
 
+    // The layout of a vector that holds only the sets a selection updates, one after the other in set order.  The other sets stay
+    // in the list as empty blocks.
+    inline multiset_flat_layout active_layout(multiset_flat_layout layout, const multiset_action_selection &selection)
+    {
+        layout.total_size = 0;
+        for (auto &block : layout.blocks)
+        {
+            block.offset = layout.total_size;
+            if (selection.output_active(block.global_set_id)){layout.total_size += block.size;}
+            else
+            {
+                block.size = 0;
+                std::fill(block.shape.begin(), block.shape.end(), 0);
+                block.logical_shape.clear();
+            }
+        }
+        return layout;
+    }
+
     struct multiset_step_selection
     {
         using size_type = multiset_flat_layout::size_type;

@@ -42,8 +42,13 @@ namespace ttns
         real_type safety_factor = real_type(1);
 
         std::size_t estimator_actions = 1;
+        // above estimator_actions the lookahead is adaptive: it adds terms, up to this many, until the newest one puts less than
+        // the predicted tolerance into every set that is a candidate for freezing.  Not archived: a loaded engine has the fixed order
+        std::size_t estimator_max_actions = 0;
         bool require_one_active_set = true;
         std::size_t buffer_distance = 1;
+
+        std::size_t largest_order() const { return std::max(estimator_actions, estimator_max_actions); }
 
         void validate() const
         {
@@ -129,6 +134,8 @@ namespace ttns
         const real_type &freeze_safety_factor() const { return m_set_freezing_policy.safety_factor; }
         size_type &freeze_estimator_actions() { return m_set_freezing_policy.estimator_actions; }
         const size_type &freeze_estimator_actions() const { return m_set_freezing_policy.estimator_actions; }
+        std::size_t &freeze_estimator_max_actions() { return m_set_freezing_policy.estimator_max_actions; }
+        const std::size_t &freeze_estimator_max_actions() const { return m_set_freezing_policy.estimator_max_actions; }
         std::size_t &freeze_buffer_distance() { return m_set_freezing_policy.buffer_distance; }
         const std::size_t &freeze_buffer_distance() const { return m_set_freezing_policy.buffer_distance; }
         void set_freezing_adjacency(std::vector<std::vector<std::size_t>> adjacency) { m_set_adjacency = std::move(adjacency); }
@@ -201,26 +208,6 @@ namespace ttns
         static_assert(std::is_same<ttn_type, ms_ttn<T, backend>>::value, "set_freezing may only be used with ttn_class = ms_ttn.");
 
     private:
-        multiset_flat_layout set_freezing_layout(const ttn_type &A) const
-        {
-            multiset_flat_layout layout;
-            const auto &centre = A[A.orthogonality_centre()]();
-            layout.blocks.resize(centre.size());
-            size_type offset = 0;
-            for (size_type id = 0; id < centre.size(); ++id)
-            {
-                auto &block = layout.blocks[id];
-                block.global_set_id = id;
-                block.offset = offset;
-                block.size = centre[id].size();
-                block.shape = {centre[id].size(0), centre[id].size(1)};
-                offset += block.size;
-            }
-            layout.total_size = offset;
-            layout.validate();
-            return layout;
-        }
-
         std::vector<real_type> centre_set_weights(const ttn_type &A) const
         {
             // this runs outside any node update scope, so the weights of the
@@ -271,7 +258,7 @@ namespace ttns
             ASSERT(A.has_orthogonality_centre(), "Set freezing requires a common orthogonality centre.");
 
             const auto weights = trusted_canonical ? centre_set_weights(A) : A.set_weights();
-            const auto layout = set_freezing_layout(A);
+            const auto layout = A[A.orthogonality_centre()]().layout();
             const bool finite_weights = !weights.empty() && std::all_of(weights.begin(), weights.end(), [](real_type w) { return std::isfinite(w) && w >= real_type(0); });
             const real_type total_weight = std::accumulate(weights.begin(), weights.end(), real_type(0));
             if (!finite_weights || !std::isfinite(total_weight) || total_weight <= real_type(0))
@@ -280,7 +267,7 @@ namespace ttns
                 all_active.bind_all_active(layout);
                 this->m_set_bond_selection.bind_all_active(layout);
                 this->m_set_step_selection.bind(layout, all_active, A.orthogonality_centre(), A.orthogonality_centre(), ++this->m_set_selection_id);
-                this->m_set_step_selection.set_estimator_diagnostics(this->m_set_freezing_policy.estimator_actions, 0, false, this->m_previous_step_had_frozen_sets);
+                this->m_set_step_selection.set_estimator_diagnostics(this->m_set_freezing_policy.largest_order(), 0, false, this->m_previous_step_had_frozen_sets);
                 this->m_set_freezing_diagnostics.weights = weights;
                 this->m_set_freezing_diagnostics.predicted_weights = weights;
                 this->m_set_freezing_diagnostics.fast_path_used = false;
@@ -303,8 +290,12 @@ namespace ttns
             const bool fast_path = !low && !this->m_previous_step_had_frozen_sets;
             if (!fast_path)
             {
-                executed = estimate(this->m_set_freezing_policy.estimator_actions, predicted);
-                estimator_ok = executed == this->m_set_freezing_policy.estimator_actions && predicted.size() == weights.size();
+                // the sets the adaptive lookahead is converged on: those whose weight alone would let them be frozen
+                multiset_action_selection::mask_type candidates(weights.size(), 0);
+                for (size_type id = 0; id < weights.size(); ++id){candidates[id] = weights[id] <= threshold ? 1 : 0;}
+                const real_type term_tolerance = this->m_set_freezing_policy.predicted_absolute_tolerance + this->m_set_freezing_policy.predicted_relative_tolerance * total_weight;
+                executed = estimate(this->m_set_freezing_policy.estimator_actions, predicted, this->m_set_freezing_policy.estimator_max_actions, candidates, term_tolerance);
+                estimator_ok = executed >= this->m_set_freezing_policy.estimator_actions && predicted.size() == weights.size();
             }
 
             if (this->m_accumulated_neglected.size() != weights.size())
@@ -388,13 +379,13 @@ namespace ttns
             this->m_set_bond_selection.bind_active_subset(layout, active_ids);
             this->m_set_step_selection.bind(layout, selected, A.orthogonality_centre(), A.orthogonality_centre(), ++this->m_set_selection_id);
             this->m_set_step_selection.validate_before_step(A.orthogonality_centre());
-            this->m_set_step_selection.set_estimator_diagnostics(this->m_set_freezing_policy.estimator_actions, executed, low, this->m_previous_step_had_frozen_sets);
+            this->m_set_step_selection.set_estimator_diagnostics(this->m_set_freezing_policy.largest_order(), executed, low, this->m_previous_step_had_frozen_sets);
             this->m_set_freezing_diagnostics.weights = weights;
             this->m_set_freezing_diagnostics.predicted_weights = predicted;
             this->m_set_freezing_diagnostics.accumulated_neglected = this->m_accumulated_neglected;
             this->m_set_freezing_diagnostics.frozen_mask.resize(active.size(), 0);
             for (size_type id = 0; id < active.size(); ++id) this->m_set_freezing_diagnostics.frozen_mask[id] = active[id] ? 0 : 1;
-            this->m_set_freezing_diagnostics.requested_estimator_actions = this->m_set_freezing_policy.estimator_actions;
+            this->m_set_freezing_diagnostics.requested_estimator_actions = this->m_set_freezing_policy.largest_order();
             this->m_set_freezing_diagnostics.executed_estimator_actions = executed;
             this->m_set_freezing_diagnostics.fast_path_used = fast_path;
             this->m_set_freezing_diagnostics.selection_id = this->m_set_selection_id;

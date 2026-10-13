@@ -49,7 +49,7 @@ namespace ttns
                 {
                     CALL_AND_HANDLE(U.resize(A.dimen(use_capacity), A.hrank(use_capacity)), "Failed when resizing the U matrix so that it has the correct shape.");
                     CALL_AND_HANDLE(R.resize(A.hrank(use_capacity), A.hrank(use_capacity)), "Failed when resizing the R matrix so that it has the correct shape.");
-                    CALL_AND_HANDLE(return eng.query_work_size(A.as_rank_2(use_capacity), U, R), "Failed to query work size of the decomposition engine.");
+                    CALL_AND_HANDLE(return eng.query_work_size(U, U, R), "Failed to query work size of the decomposition engine.");
                 }
                 catch (const std::exception &ex)
                 {
@@ -61,38 +61,41 @@ namespace ttns
             // function for resizing the node objects for the leaf-to-root decomposition
             static inline void resize_r_matrix(const hdata &a, mat &r, bool use_capacity = false){CALL_AND_RETHROW(r.resize(a.hrank(use_capacity), a.hrank(use_capacity)));}
 
-            // A = U R
+            // A = U R, with economy sized factors
             template <typename engine>
-            static inline size_type evaluate(engine &eng, const hdata &a, mat &U, mat &R, dmat &S, real_type tol = real_type(0), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation, bool save_svd = false, decomposition_mode dmode = decomposition_mode::qr_first, bool allow_qr_only = false)
+            static inline size_type evaluate(engine &eng, const hdata &a, mat &U, mat &R, dmat &S, real_type tol = real_type(0), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation, bool save_svd = false, decomposition_mode dmode = decomposition_mode::qr_first, spectrum needs = spectrum::values, bool economy = false)
             {
 #ifdef TRACE_LOG
                 logging::trace("evaluating leaf to root decomposition.");
 #endif
                 const auto &A = a.as_matrix();
-                CALL_AND_HANDLE(U.resize(A.shape(0), A.shape(1)), "Failed when resizing the U matrix so that it has the correct shape.");
-                CALL_AND_HANDLE(R.resize(A.shape(1), A.shape(1)), "Failed when resizing the R matrix so that it has the correct shape.");
+                const size_type width = std::min(A.shape(0), A.shape(1));
+                CALL_AND_HANDLE(U.resize(A.shape(0), width), "Failed when resizing the U matrix so that it has the correct shape.");
+                CALL_AND_HANDLE(R.resize(width, A.shape(1)), "Failed when resizing the R matrix so that it has the correct shape.");
                 size_type bond_dimension = 0;
-                CALL_AND_HANDLE(bond_dimension = eng(A, U, R, S, tol, nchi, rel_truncate, trunc_mode, save_svd, false, dmode, allow_qr_only), "Failed when using the decomposition engine to evaluate the decomposition.");
+                CALL_AND_HANDLE(bond_dimension = eng(A, U, R, S, tol, nchi, rel_truncate, trunc_mode, save_svd, economy, dmode, needs), "Failed when using the decomposition engine to evaluate the decomposition.");
                 return bond_dimension;
             }
 
-            // applies the result of a nodes leaf-to-root decomposition to it's parent node. 
             static inline void apply_bond_matrix(hdata &a, hdata &pa, size_type mode, const mat &R, mat &pt)
             {
 #ifdef TRACE_LOG
                 logging::trace("contracting bond matrix from leaf to root decomposition of tensor to parent.");
 #endif
-                pt.resize(pa.shape(0), pa.shape(1));
-                CALL_AND_HANDLE(pt.resize(pa.as_matrix().shape()), "Failed to resize the temporary working matrix so that it has the correct shape.");
-
                 ASSERT(mode < pa.nmodes(), "The hierarchical tucker tensor is ill-formed.");
-
                 auto pa_3 = pa.as_rank_3(mode);
-                ASSERT(R.shape(0) == R.shape(1) && R.shape(0) == pa_3.shape(1), "The child's R matrix is not the correct size to contract into the parent at this mode.");
-                auto pt_3 = pt.reinterpret_shape(pa_3.shape());
+                ASSERT(R.shape(1) == pa_3.shape(1) && R.shape(0) <= R.shape(1), "The child's R matrix is not the correct size to contract into the parent at this mode.");
+                CALL_AND_HANDLE(pt.resize((R.shape(0) * pa.shape(0)) / R.shape(1), pa.shape(1)), "Failed to resize the temporary working matrix so that it has the correct shape.");
+                auto pt_3 = pt.reinterpret_shape(pa_3.shape(0), R.shape(0), pa_3.shape(2));
                 CALL_AND_HANDLE(pt_3 = contract_mode(R, pa_3), "Failed to compute the requested contraction between the R matrix and the parent A tensor.");
 
-                CALL_AND_HANDLE(pa.as_matrix() = pt, "Failed to copy temporary working matrix into hierarchical tucker tensor parent node matrix.");
+                if (R.shape(0) == R.shape(1)){CALL_AND_HANDLE(pa.as_matrix() = pt, "Failed to copy temporary working matrix into hierarchical tucker tensor parent node matrix.");}
+                else
+                {
+                    CALL_AND_HANDLE(pa.set_matrix(pt), "Failed to copy temporary working matrix into hierarchical tucker tensor parent node matrix.");
+                    pa.set_dim(mode, R.shape(0));
+                    ASSERT(pa.check_sizes(), "Invalid sizes for parent array.")
+                }
                 pt.resize(a.shape(0), a.shape(1));
             }
 

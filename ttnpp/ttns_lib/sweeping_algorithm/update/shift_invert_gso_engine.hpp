@@ -588,7 +588,8 @@ namespace ttns
             T Einv(0);
             m_discarded_solve = false;
 
-            mbuf.setup(A());
+            // the eigensolver runs in place on the node's buffer
+            auto x = A().flat();
             if (!A.is_leaf())
             {
                 env.ceb.set_pointer(&(A()));
@@ -596,7 +597,7 @@ namespace ttns
                 iact.eng = this;
                 iact.act = &env.ceb;
                 CALL_AND_HANDLE(
-                    ret = m_eigensolver(mbuf.A(), Einv, iact, h, op, env.buffer()),
+                    ret = m_eigensolver(x, Einv, iact, h, op, env.buffer()),
                     "Failed to update the branch coefficient matrix.");
                 env.ceb.unset_pointer();
             }
@@ -607,11 +608,10 @@ namespace ttns
                 iact.eng = this;
                 iact.act = &env.cel;
                 CALL_AND_HANDLE(
-                    ret = m_eigensolver(mbuf.A(), Einv, iact, h, op, env.buffer()),
+                    ret = m_eigensolver(x, Einv, iact, h, op, env.buffer()),
                     "Failed to update the leaf coefficient matrix.");
                 env.cel.unset_pointer();
             }
-            ttn_type::unpack(mbuf.A(), A());
             // see the single-set engine: a discarded solve's eigenvalue is not an energy
             if (!m_discarded_solve){m_curr_E = Einv - m_shift;}
             return ret;

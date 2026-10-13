@@ -30,6 +30,8 @@
 #include <linalg/linalg.hpp>
 #include <linalg/backends/residency_types.hpp>
 
+#include "dense_core_engine.hpp"
+
 namespace ttns
 {
 
@@ -135,16 +137,16 @@ namespace ttns
         mutable triad_type temp;
         mutable triad_type temp2;
         mutable triad_type res;
+        // conj of the bra tensors of the node a mean field update is taken at: written once per update, read by every term
+        mutable mat_type conj;
 
-        // Scratch space for dense subblocks
+        // Scratch space for the batched kronecker products
         mutable triad_type term_results;
         mutable triad_type term_scratch;
         mutable triad_type term_stack;
-        mutable triad_type combined_results;
-        mutable triad_type coefficient_block;
 
-        mutable triad_type block_results;
-        mutable triad_type mean_field_stack;
+        // Scratch space for the dense sections
+        mutable std::vector<dense_core_workspace<T, backend>> dense;
 
         mutable std::vector<std::array<size_t, 2>> flat_groups;
         mutable std::vector<std::array<size_t, 2>> flat_items;
@@ -195,13 +197,10 @@ namespace ttns
             CALL_AND_HANDLE(temp.resize(nbuffers), "Failed to resize the temporary matrix.");
             CALL_AND_HANDLE(temp2.resize(nbuffers), "Failed to resize the temporary matrix.");
             CALL_AND_HANDLE(res.resize(nbuffers), "Failed to resize the temporary matrix.");
-            CALL_AND_HANDLE(term_results.resize(nbuffers), "Failed to resize the dense section scratch.");
+            CALL_AND_HANDLE(term_results.resize(nbuffers), "Failed to resize the term batch result stack.");
             CALL_AND_HANDLE(term_scratch.resize(nbuffers), "Failed to resize the term batch scratch.");
             CALL_AND_HANDLE(term_stack.resize(nbuffers), "Failed to resize the term batch term stack.");
-            CALL_AND_HANDLE(combined_results.resize(nbuffers), "Failed to resize the dense section scratch.");
-            CALL_AND_HANDLE(coefficient_block.resize(nbuffers), "Failed to resize the dense section scratch.");
-            CALL_AND_HANDLE(block_results.resize(nbuffers), "Failed to resize the dense section scratch.");
-            CALL_AND_HANDLE(mean_field_stack.resize(nbuffers), "Failed to resize the dense section scratch.");
+            CALL_AND_HANDLE(dense.resize(nbuffers), "Failed to resize the dense section scratch.");
 
             const size_t maxworkspace = workspace_size(maxcapacity);
             for (size_t i = 0; i < HA.size(); ++i)
@@ -236,10 +235,6 @@ namespace ttns
             mark_scratch_each<backend>(term_results);
             mark_scratch_each<backend>(term_scratch);
             mark_scratch_each<backend>(term_stack);
-            mark_scratch_each<backend>(combined_results);
-            mark_scratch_each<backend>(coefficient_block);
-            mark_scratch_each<backend>(block_results);
-            mark_scratch_each<backend>(mean_field_stack);
         }
 
         void resize(size_t s1, size_t s2)
@@ -305,23 +300,17 @@ namespace ttns
                 CALL_AND_HANDLE(term_results[i].clear(), "Failed to clear a temporary working array tree.");
                 CALL_AND_HANDLE(term_scratch[i].clear(), "Failed to clear a temporary working array tree.");
                 CALL_AND_HANDLE(term_stack[i].clear(), "Failed to clear a temporary working array tree.");
-                CALL_AND_HANDLE(combined_results[i].clear(), "Failed to clear a temporary working array tree.");
-                CALL_AND_HANDLE(coefficient_block[i].clear(), "Failed to clear a temporary working array tree.");
-                CALL_AND_HANDLE(block_results[i].clear(), "Failed to clear a temporary working array tree.");
-                CALL_AND_HANDLE(mean_field_stack[i].clear(), "Failed to clear a temporary working array tree.");
             }
             CALL_AND_HANDLE(term_results.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(term_scratch.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(term_stack.clear(), "Failed to clear a temporary working array tree.");
-            CALL_AND_HANDLE(combined_results.clear(), "Failed to clear a temporary working array tree.");
-            CALL_AND_HANDLE(coefficient_block.clear(), "Failed to clear a temporary working array tree.");
-            CALL_AND_HANDLE(block_results.clear(), "Failed to clear a temporary working array tree.");
-            CALL_AND_HANDLE(mean_field_stack.clear(), "Failed to clear a temporary working array tree.");
+            CALL_AND_HANDLE(dense.clear(), "Failed to clear a temporary working array tree.");
 
             CALL_AND_HANDLE(temp2.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(HA.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(temp.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(res.clear(), "Failed to clear a temporary working array tree.");
+            CALL_AND_HANDLE(conj.clear(), "Failed to clear a temporary working array tree.");
             flat_groups.clear();
             flat_groups.shrink_to_fit();
             flat_items.clear();

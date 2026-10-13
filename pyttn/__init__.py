@@ -164,6 +164,7 @@ from .ttns import (  # noqa: I001,E402
     ttnExpression,
     ttn_scal_op,
     sop_ttn_contraction,
+    ttn_hadamard_op,
     msttnExpression,
     ms_ttn_scal_op,
     ms_sop_ttn_contraction_term,
@@ -185,6 +186,13 @@ from pyttn.ttnpp import (  # noqa: E402
     get_host_svd_costs,
     host_svd_statistics,
     reset_host_svd_statistics,
+    small_gemm_available,
+    set_small_gemm,
+    get_small_gemm,
+    set_small_gemm_max_work,
+    get_small_gemm_max_work,
+    set_dense_core_block_bytes,
+    get_dense_core_block_bytes,
 )
 
 # pyttn.oqs ships with pyttn by default, so bind it eagerly: `from pyttn import
@@ -196,6 +204,8 @@ if _addons.available("oqs"):
     from . import oqs  # noqa: F401,E402  (through the add-on alias finder)
 
 __all__: list[str] = [
+    "set_dense_core_block_bytes",
+    "get_dense_core_block_bytes",
     "set_blas_num_threads",
     "get_blas_num_threads",
     "set_internal_dispatch_num_threads",
@@ -207,6 +217,11 @@ __all__: list[str] = [
     "get_host_svd_costs",
     "host_svd_statistics",
     "reset_host_svd_statistics",
+    "small_gemm_available",
+    "set_small_gemm",
+    "get_small_gemm",
+    "set_small_gemm_max_work",
+    "get_small_gemm_max_work",
     "set_logging_level",
     "set_logger",
     "get_logger",
@@ -356,6 +371,7 @@ __all__: list[str] = [
     "ttnExpression",
     "ttn_scal_op",
     "sop_ttn_contraction",
+    "ttn_hadamard_op",
     "msttnExpression",
     "ms_ttn_scal_op",
     "ms_sop_ttn_contraction_term",

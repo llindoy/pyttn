@@ -37,8 +37,8 @@ namespace ttns
         using spo_core = typename ms_environment_type::spo_core;
         using mfo_core = typename ms_environment_type::mfo_core;
         using kpo = kronecker_product_operator_mel<T, backend>;
-        using dense_engine = dense_section_engine<T, backend>;
-        using dense_type = dense_section<T, backend>;
+        using dense_engine = dense_core_engine<T, backend>;
+        using dense_workspace = dense_core_workspace<T, backend>;
 
         using ms_env_container_type = typename ms_environment_type::container_type;
         using ms_env_node_type = typename ms_env_container_type::node_type;
@@ -52,8 +52,11 @@ namespace ttns
         using rank_4 = std::vector<linalg::tensor<value_type, 3, backend>>;
 
     public:
-        // Total number of two-site-variance terms contributing to set index `row`
-        static inline size_type get_nterms(const multiset_sttn_node_data<T, backend> &h, size_type row, const ms_env_type &hprim, const multiset_action_selection *selection = nullptr)
+        // Total number of two-site-variance terms contributing to set index `row`.  A source set flagged in `src_in_transit` contributes
+        // no cross-set term: the decomposition that precedes the expansion narrowed its bond (a rank deficient matricisation), so its
+        // bond matrix is rectangular while the child tensor and the child's environment blocks keep the old dimension until the child
+        // absorbs the bond matrix.
+        static inline size_type get_nterms(const multiset_sttn_node_data<T, backend> &h, size_type row, const ms_env_type &hprim, const multiset_action_selection *selection = nullptr, const std::vector<uint8_t> *src_in_transit = nullptr)
         {
             size_type nterms = 0;
             for (size_type ci = 0; ci < h[row].size(); ++ci)
@@ -66,6 +69,7 @@ namespace ttns
                 else
                 {
                     if (selection != nullptr && !selection->input_active(col)) continue;
+                    if (src_in_transit != nullptr && (*src_in_transit)[col]) continue;
                     nterms += h[row][ci].nterms();
                     if (hprim.Eshift(row, ci) != T(0))
                     {
@@ -76,7 +80,7 @@ namespace ttns
             return nterms;
         }
 
-        static inline void set_indices(const multiset_sttn_node_data<T, backend> &h, size_type row, linalg::vector<size_type> &hinds, linalg::vector<size_type> &cis, linalg::vector<T> &coeffs, const ms_env_type &hprim, const multiset_action_selection *selection = nullptr)
+        static inline void set_indices(const multiset_sttn_node_data<T, backend> &h, size_type row, linalg::vector<size_type> &hinds, linalg::vector<size_type> &cis, linalg::vector<T> &coeffs, const ms_env_type &hprim, const multiset_action_selection *selection = nullptr, const std::vector<uint8_t> *src_in_transit = nullptr)
         {
             size_type off = 0;
             for (size_type ci = 0; ci < h[row].size(); ++ci)
@@ -99,6 +103,7 @@ namespace ttns
                 else 
                 {
                     if (selection != nullptr && !selection->input_active(col)) continue;
+                    if (src_in_transit != nullptr && (*src_in_transit)[col]) continue;
                     for (size_type ind = 0; ind < hb.nterms(); ++ind)
                     {
                         hinds[off] = ind;
@@ -119,7 +124,7 @@ namespace ttns
         }
 
         template <typename RSetType>
-        static inline void construct_two_site_energy_terms_lower(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, const ms_env_type &hprim, triad &res, triad &HA, triad &temp, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, const RSetType &rset, const std::vector<real_type> &src_amp, const std::vector<uint8_t> &src_r_valid, size_type nworkers, bool apply_projector = true, const multiset_action_selection */*selection*/ = nullptr)
+        static inline void construct_two_site_energy_terms_lower(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, const ms_env_type &hprim, triad &res, triad &HA, triad &temp, std::vector<dense_workspace> &dense, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, const RSetType &rset, const std::vector<real_type> &src_amp, const std::vector<uint8_t> &src_r_valid, size_type nworkers, bool apply_projector = true, const multiset_action_selection */*selection*/ = nullptr)
         {
 #ifdef TRACE_LOG
             logging::trace("constructing the multiset terms required to evaluate the two site energy terms on the node further from the root of the ttn.");
@@ -127,7 +132,30 @@ namespace ttns
             try
             {
                 const auto &a = A(row).as_matrix();
-                ASSERT(nworkers <= HA.size() && nworkers <= temp.size(), "Failed to construct the multiset two site energy terms.  More workers were requested than there are scratch buffer slots.");
+                ASSERT(nworkers <= HA.size() && nworkers <= temp.size() && nworkers <= dense.size(), "Failed to construct the multiset two site energy terms.  More workers were requested than there are scratch buffer slots.");
+
+                // the dense terms of a block: its ket with the children's spf stacks and the dense core, the parent bond left open.
+                // The terms of a block are contiguous and its dense terms come first.
+                std::vector<size_type> dense_blocks;
+                for (size_type r = 0; r < hinds.size(); ++r)
+                {
+                    if ((r == 0 || cis[r - 1] != cis[r]) && hinds[r] < hinf()[row][cis[r]].dense_width()){dense_blocks.push_back(r);}
+                }
+                dispatch_work_items<backend>(dense_blocks.size(), nworkers, 0, [&](size_type k, size_type ti)
+                {
+                    const size_type ci = cis[dense_blocks[k]];
+                    const auto &hcinf = hinf()[row][ci];
+                    const size_type col = hcinf.col();
+                    const size_type open = A(col).nmodes();
+                    ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                    CALL_AND_HANDLE(dense_engine::contract_children(hcinf, hslice, A(col), dense[ti]), "Failed to construct the dense section's two site energy terms.");
+                    for (size_type r = dense_blocks[k]; r < hinds.size() && cis[r] == ci && hinds[r] < hcinf.dense_width(); ++r)
+                    {
+                        auto x = dense_engine::slice(dense[ti], open, hinds[r]);
+                        CALL_AND_HANDLE(res[r] = linalg::trans(x), "Failed to store the dense section's two site energy terms.");
+                    }
+                });
+
                 dispatch_work_items<backend>(hinds.size(), nworkers, 0, [&](size_type r, size_type ti)
                 {
                     size_type ind = hinds[r];
@@ -136,14 +164,19 @@ namespace ttns
                     size_type col = hcinf.col();
                     bool diagonal = (col == row);
                     bool is_eshift_term = (ind == hcinf.nterms());
+                    bool is_dense_term = (ind < hcinf.dense_width());
 
                     size_type rawdim1 = diagonal ? A(row).size(1) : A(col).size(1);
                     CALL_AND_HANDLE(HA[ti].resize(A(row).size(0), rawdim1), "Failed to resize temporary array.");
                     CALL_AND_HANDLE(temp[ti].resize(A(row).size(0), rawdim1), "Failed to resize temporary array.");
-                    CALL_AND_HANDLE(res[r].resize(A(row).size(0), rawdim1), "Failed to resize array.");
-                    CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
+                    if (!is_dense_term)
+                    {
+                        CALL_AND_HANDLE(res[r].resize(A(row).size(0), rawdim1), "Failed to resize array.");
+                        CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
+                    }
 
-                    if (A.is_leaf())
+                    if (is_dense_term){}
+                    else if (A.is_leaf())
                     {
                         const auto &hprimblock = hprim.mode_operators(row, ci);
                         if (is_eshift_term)
@@ -167,44 +200,6 @@ namespace ttns
                                 auto &indices = hcinf[ind].spf_indexing()[i][0];
                                 CALL_AND_HANDLE(hprimblock[indices[0]][indices[1]].apply(A(col).as_matrix(), HA[ti]), "Failed to apply leaf operator.");
                                 CALL_AND_HANDLE(res[r] += hcinf[ind].spf_coeff(i) * HA[ti], "Failed to apply matrix product to obtain result.");
-                            }
-                        }
-                    }
-                    else if (ind < hcinf.dense_width())
-                    {
-                        {
-                            ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                            const auto &nd = hcinf.dense_tensor();
-                            const auto &dims = hcinf.dense_child_dims();
-                            const size_type nrows = nd.shape(0);
-
-                            nd.from_host();
-                            std::vector<std::array<size_type, 2>> spinds;
-                            for (size_type flat = 0; flat < nrows; ++flat)
-                            {
-                                const T wv = nd(flat, ind);
-                                if (wv == T(0))
-                                {
-                                    continue;
-                                }
-                                CALL_AND_HANDLE(dense_engine::row_factors(flat, dims, spinds), "Failed to decode the dense section's child multi-index.");
-                                if (diagonal)
-                                {
-                                    CALL_AND_HANDLE(kpo::kron_prod([&hslice](size_t nu, size_t cri) -> decltype(auto)
-                                                                   { return hslice[nu]().spf(cri); },
-                                                                   spinds, A(row), temp[ti], HA[ti]),
-                                                    "Failed to apply kronecker product operator for a dense section entry.");
-                                }
-                                else
-                                {
-                                    CALL_AND_HANDLE(kpo::kron_prod([&hslice](size_t nu, size_t cri) -> decltype(auto)
-                                                                   { return hslice[nu]().spf(cri); },
-                                                                   [&hslice](size_t nu) -> decltype(auto)
-                                                                   { return hslice[nu]().spf_id(); },
-                                                                   spinds, A(row), A(col), temp[ti], HA[ti]),
-                                                    "Failed to apply kronecker product operator for a dense section entry.");
-                                }
-                                CALL_AND_HANDLE(res[r] += wv * HA[ti], "Failed to accumulate the dense section contribution.");
                             }
                         }
                     }
@@ -251,17 +246,11 @@ namespace ttns
                     }
 
 
-                    if (!diagonal)
-                    {
-                        bool use_mf_id = is_eshift_term || hcinf.is_identity_mf_at(ind);
-                        const auto &proj = use_mf_id ? h()(row, ci).mf_id() : h()(row, ci).mf(ind);
-                        CALL_AND_HANDLE(temp[ti] = res[r] * trans(proj), "Failed to project the driving term onto row's own hrank.");
-                        CALL_AND_HANDLE(res[r] = temp[ti], "Failed to project the driving term onto row's own hrank.");
-                    }
-
+                    // A cross-set term keeps the bond index of its source set: the two factors of a term are contracted over it
+                    // (Eq. M-explicit), so that no environment matrix of the bond itself enters.
                     if (apply_projector)
                     {
-                        CALL_AND_HANDLE(temp[ti].resize(A(row).size(1), A(row).size(1)), "Failed to resize temporary array.");
+                        CALL_AND_HANDLE(temp[ti].resize(A(row).size(1), res[r].shape(1)), "Failed to resize temporary array.");
                         CALL_AND_HANDLE(temp[ti] = adjoint(a) * res[r], "Failed to compute matrix element.");
                         CALL_AND_HANDLE(res[r] -= a * temp[ti], "Failed to subtract off the projected contribution to the Hamiltonian.");
                         CALL_AND_HANDLE(temp[ti].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
@@ -275,7 +264,7 @@ namespace ttns
             }
         }
 
-        static inline void construct_two_site_energy_terms_upper(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, rank_4 &res, triad &HA, triad &temp, triad &temp2, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, size_type nworkers, bool apply_projector = true)
+        static inline void construct_two_site_energy_terms_upper(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, rank_4 &res, triad &HA, triad &temp, triad &temp2, std::vector<dense_workspace> &dense, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, size_type nworkers, bool apply_projector = true)
         {
 #ifdef TRACE_LOG
             logging::trace("constructing the multiset terms required to evaluate the two site energy terms on the node closer to the root of the ttn.");
@@ -285,18 +274,49 @@ namespace ttns
                 size_type mode = h.child_id();
                 const auto &hinf_p = hinf.parent();
 
-                auto complete_skip_mode_projection = [&A, row, mode](size_type col, ms_sop_env_slice<T, backend> &hslice, mat &HAt, mat &tempt)
+                // accumulates a cross-set contribution, which carries the bond dimension of its source set in the child mode
+                auto accumulate_cross = [](linalg::tensor<value_type, 3, backend> &acc, const T &coeff, const mat &x)
                 {
-                    auto _row3 = A(row).as_rank_3(mode);
-                    auto _col3 = A(col).as_rank_3(mode);
-                    auto _temp3 = tempt.reinterpret_shape(_row3.shape(0), _col3.shape(1), _row3.shape(2));
-                    CALL_AND_HANDLE(HAt.resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
-                    auto _HA3 = HAt.reinterpret_shape(_row3.shape(0), _row3.shape(1), _row3.shape(2));
-                    CALL_AND_HANDLE(_HA3 = contract_mode(hslice().spf_id(), _temp3), "Failed to complete the skip-slot projection.");
-                    CALL_AND_HANDLE(tempt = HAt, "Failed to copy the skip-slot-projected result back into the working buffer.");
+                    auto a = acc.reinterpret_shape(x.shape(0), x.shape(1));
+                    CALL_AND_HANDLE(a += coeff * x, "Failed to accumulate a cross-set mean field contribution.");
                 };
 
-                ASSERT(nworkers <= HA.size() && nworkers <= temp.size() && nworkers <= temp2.size(), "Failed to construct the multiset two site energy terms.  More workers were requested than there are scratch buffer slots.");
+                ASSERT(nworkers <= HA.size() && nworkers <= temp.size() && nworkers <= temp2.size() && nworkers <= dense.size(), "Failed to construct the multiset two site energy terms.  More workers were requested than there are scratch buffer slots.");
+
+                // the dense terms of a block: its ket with the other children's spf stacks, the parent's dense core and its mean
+                // field stack, child mode left open.  The terms of a block are contiguous and its dense terms come first.
+                std::vector<size_type> dense_blocks;
+                for (size_type r = 0; r < hinds.size(); ++r)
+                {
+                    if ((r == 0 || cis[r - 1] != cis[r]) && hinds[r] < hinf()[row][cis[r]].dense_mf_width()){dense_blocks.push_back(r);}
+                }
+                dispatch_work_items<backend>(dense_blocks.size(), nworkers, 0, [&](size_type k, size_type ti)
+                {
+                    const size_type ci = cis[dense_blocks[k]];
+                    const auto &hcinf = hinf()[row][ci];
+                    const size_type col = hcinf.col();
+                    ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                    CALL_AND_HANDLE(dense_engine::contract(hinf_p()[row][ci], hslice.parent(), A(col), mode, col == row, dense[ti]), "Failed to construct the dense section's two site energy terms.");
+
+                    auto _row3 = A(row).as_rank_3(mode);
+                    const size_type kdim = A(col).dim(mode);
+                    for (size_type r = dense_blocks[k]; r < hinds.size() && cis[r] == ci && hinds[r] < hcinf.dense_mf_width(); ++r)
+                    {
+                        auto x = dense_engine::view(dense_engine::slice(dense[ti], mode, hinds[r]).buffer(), kdim, _row3.shape(0), _row3.shape(2));
+                        auto rt = res[r].reinterpret_shape(_row3.shape(0), _row3.shape(1), _row3.shape(2));
+                        if (col == row)
+                        {
+                            CALL_AND_HANDLE(rt = linalg::transpose(x, std::array<int, 3>{{1, 0, 2}}), "Failed to store the dense section's two site energy terms.");
+                        }
+                        else
+                        {
+                            // the open mode keeps the dimension of the ket
+                            CALL_AND_HANDLE(res[r].resize(_row3.shape(0), kdim, _row3.shape(2)), "Failed to resize the dense section's two site energy term.");
+                            CALL_AND_HANDLE(res[r] = linalg::transpose(x, std::array<int, 3>{{1, 0, 2}}), "Failed to store the dense section's two site energy terms.");
+                        }
+                    }
+                });
+
                 dispatch_work_items<backend>(hinds.size(), nworkers, 0, [&](size_type r, size_type ti)
                 {
                     size_type ind = hinds[r];
@@ -305,111 +325,32 @@ namespace ttns
                     const auto &hcinf_p = hinf_p()[row][ci];
                     size_type col = hcinf.col();
                     bool diagonal = (col == row);
+                    bool is_dense_term = (ind < hcinf.dense_mf_width());
 
                     CALL_AND_HANDLE(HA[ti].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
                     CALL_AND_HANDLE(temp[ti].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
-                    CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
+                    if (!is_dense_term)
+                    {
+                        if (!diagonal)
+                        {
+                            auto _row3 = A(row).as_rank_3(mode);
+                            CALL_AND_HANDLE(res[r].resize(_row3.shape(0), A(col).dim(mode), _row3.shape(2)), "Failed to resize a cross-set two site energy term.");
+                        }
+                        CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
+                    }
 
-                    auto rmat = res[r].reinterpret_shape(A(row).shape(0), A(row).shape(1));
 
                     ms_sop_env_slice<T, backend> hslice(h, row, ci);
                     auto h_p = hslice.parent();
-                    if (ind == hcinf.nterms())
+                    // the constant coupling of a block, and a cross-set term that acts as the identity above this bond: the ket of
+                    // the source set between the overlaps of the other children and of the parent
+                    if (ind == hcinf.nterms() || (!diagonal && !is_dense_term && hcinf.is_identity_mf_at(ind) && hcinf[ind].nmf_terms() == 0))
                     {
                         CALL_AND_HANDLE(kpo::kpo_id(h_p, A(col), mode, HA[ti], temp[ti]), "Failed to apply kronecker product operator.");
                         CALL_AND_HANDLE(HA[ti] = temp[ti] * trans(h_p().mf_id()), "Failed to apply action of parent mean field operator.");
-                        CALL_AND_HANDLE(temp[ti] = HA[ti], "Failed to copy the parent-mf-projected result back into the working buffer.");
-                        CALL_AND_HANDLE(complete_skip_mode_projection(col, hslice, HA[ti], temp[ti]), "Failed to complete the skip-slot projection.");
-                        CALL_AND_HANDLE(rmat += temp[ti], "Failed to accumulate the projected mean field contribution.");
+                        CALL_AND_HANDLE(accumulate_cross(res[r], T(1), HA[ti]), "Failed to accumulate the mean field contribution.");
                     }
-                    else if (ind < hcinf.dense_mf_width())
-                    {
-                        {
-                            const auto &nd_p = hcinf_p.dense_tensor();
-                            const auto &dims_p = hcinf_p.dense_child_dims();
-                            const size_type dwp = hcinf_p.dense_width();
-                            const size_type nmodes_p = dims_p.size();
-                            const size_type dmw = hcinf.dense_mf_width();
-
-                            ASSERT(dwp > 0 && mode < nmodes_p && dims_p[mode] == dmw,
-                                   "Failed to construct the multiset two site energy terms.  The parent's dense block does not match this node's dense mean field width.");
-
-                            // See the matching comment in the spf pass - scalar reads, so one
-                            // explicit host sync serves both backends.
-                            nd_p.from_host();
-
-                            size_type stride = 1;
-                            for (size_type nu = mode + 1; nu < nmodes_p; ++nu)
-                            {
-                                stride *= dims_p[nu];
-                            }
-                            size_type npre = 1;
-                            for (size_type nu = 0; nu < mode; ++nu)
-                            {
-                                npre *= dims_p[nu];
-                            }
-
-                            std::vector<std::array<size_type, 2>> sib;
-                            std::vector<size_type> pc(nmodes_p, 0);
-                            mat base;
-                            mat Sq;
-                            for (size_type pre = 0; pre < npre; ++pre)
-                            {
-                                for (size_type post = 0; post < stride; ++post)
-                                {
-                                    dense_type::sibling_factors(pre, post, mode, dims_p, pc, sib);
-
-                                    if (diagonal)
-                                    {
-                                        CALL_AND_HANDLE(kpo::kron_prod([&h_p](size_t nu, size_t cri) -> decltype(auto)
-                                                                       { return h_p[nu]().spf(cri); },
-                                                                       sib, A(row), HA[ti], temp[ti]),
-                                                        "Failed to evaluate action of kronecker product operator.");
-                                    }
-                                    else
-                                    {
-                                        CALL_AND_HANDLE(kpo::kron_prod([&h_p](size_t nu, size_t cri) -> decltype(auto)
-                                                                       { return h_p[nu]().spf(cri); },
-                                                                       [&h_p](size_t nu) -> decltype(auto)
-                                                                       { return h_p[nu]().spf_id(); },
-                                                                       sib, A(row), A(col), mode, HA[ti], temp[ti]),
-                                                        "Failed to evaluate action of kronecker product operator.");
-                                    }
-                                    CALL_AND_HANDLE(base = temp[ti], "Failed to store the sibling contraction.");
-
-                                    for (size_type q = 0; q < dwp; ++q)
-                                    {
-                                        const size_type flat_p = (pre * dmw + ind) * stride + post;
-                                        const T wv = nd_p(flat_p, q);
-                                        if (wv == T(0))
-                                        {
-                                            continue;
-                                        }
-                                        if (!hcinf_p.is_identity_mf_at(q))
-                                        {
-                                            CALL_AND_HANDLE(Sq = base * trans(h_p().mf(q)), "Failed to apply action of parent mean field operator.");
-                                        }
-                                        else if (!diagonal)
-                                        {
-                                            CALL_AND_HANDLE(Sq = base * trans(h_p().mf_id()), "Failed to apply action of parent mean field operator.");
-                                        }
-                                        else
-                                        {
-                                            CALL_AND_HANDLE(Sq = base, "Failed to apply action of parent mean field operator.");
-                                        }
-
-                                        if (!diagonal)
-                                        {
-                                            CALL_AND_HANDLE(temp[ti] = Sq, "Failed to copy the parent-mf-projected result back into the working buffer.");
-                                            CALL_AND_HANDLE(complete_skip_mode_projection(col, hslice, HA[ti], temp[ti]), "Failed to complete the skip-slot projection.");
-                                            CALL_AND_HANDLE(Sq = temp[ti], "Failed to copy the skip-slot-projected result back.");
-                                        }
-                                        CALL_AND_HANDLE(rmat += wv * Sq, "Failed to accumulate the dense mean field contribution.");
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    else if (is_dense_term){}
                     else
                     {
                         for (size_type it = 0; it < hcinf[ind].nmf_terms(); ++it)
@@ -419,6 +360,7 @@ namespace ttns
 
                             if (diagonal)
                             {
+                                auto rmat = res[r].reinterpret_shape(A(row).shape(0), A(row).shape(1));
                                 CALL_AND_HANDLE(mfo_core::kron_prod(hslice, hcinf, ind, it, A(row), HA[ti], temp[ti]), "Failed to evaluate action of kronecker product operator.");
                                 if (!hcinf_p.is_identity_mf_at(pi))
                                 {
@@ -447,9 +389,7 @@ namespace ttns
                                 {
                                     CALL_AND_HANDLE(HA[ti] = temp[ti] * trans(h_p().mf_id()), "Failed to apply action of parent mean field operator.");
                                 }
-                                CALL_AND_HANDLE(temp[ti] = HA[ti], "Failed to copy the parent-mf-projected result back into the working buffer.");
-                                CALL_AND_HANDLE(complete_skip_mode_projection(col, hslice, HA[ti], temp[ti]), "Failed to complete the skip-slot projection.");
-                                CALL_AND_HANDLE(rmat += hcinf[ind].mf_coeff(it) * temp[ti], "Failed to accumulate the projected mean field contribution.");
+                                CALL_AND_HANDLE(accumulate_cross(res[r], hcinf[ind].mf_coeff(it), HA[ti]), "Failed to accumulate the mean field contribution.");
                             }
                         }
                     }
@@ -462,7 +402,7 @@ namespace ttns
                             auto _A = A(row).as_rank_3(mode);
                             auto _temp = temp[ti].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
 
-                            CALL_AND_HANDLE(HA[ti].resize(_A.shape(1), _A.shape(1)), "Failed to resize temporary array.");
+                            CALL_AND_HANDLE(HA[ti].resize(res[r].shape(1), _A.shape(1)), "Failed to resize temporary array.");
                             auto contract_val = linalg::tensordot(res[r], _temp, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                             {
                                 const size_type wsize = contract_val.bound_workspace_size();

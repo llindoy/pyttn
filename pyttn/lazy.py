@@ -92,7 +92,7 @@ _ttn_expression_types = tuple(
 class lazy:
     """Decorator for lazy evaluation of TTN expression.
 
-    :param mode: The evaluation mode to apply to the decorated function's own returned expression (Default: None)
+    :param mode: The evaluation mode to apply to the function's returned expression (Default: None)
     :type mode: pyttn.ttnpp.eval_mode, optional
     :param nbond: The maximum bond dimension to apply. (Default: None)
     :type nbond: int, optional
@@ -102,11 +102,9 @@ class lazy:
     :type nsweeps: int, optional
     :param als_guess: The ALS guess mode to use. (Default: None)
     :type als_guess: pyttn.ttnpp.eval_mode, optional
+    :param intermediate_bond_factor: The maximum bond dimension after the leaf-to-root pass of the cbc as a factor of nbond. (Default: None)
+    :type intermediate_bond_factor: float, optional
 
-    .. note::
-       The heterogeneous residency placement policy is a property of the state, not of an
-       expression: set `gpu_threshold`/`gpu_return_threshold` on the ttn/ms_ttn the expression's
-       terms refer to.
     """
 
     def __init__(
@@ -118,6 +116,7 @@ class lazy:
         als_guess=None,
         full_contraction=None,
         nthreads=None,
+        intermediate_bond_factor=None,
     ):
         self._settings = {
             "mode": mode,
@@ -127,6 +126,7 @@ class lazy:
             "als_guess": als_guess,
             "full_contraction": full_contraction,
             "nthreads": nthreads,
+            "intermediate_bond_factor": intermediate_bond_factor,
         }
 
     def __enter__(self):

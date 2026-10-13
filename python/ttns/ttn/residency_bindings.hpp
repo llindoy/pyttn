@@ -60,7 +60,7 @@ void bind_residency_policy(Cls &cls)
                 }
             }
             o.gpu_threshold(v); },
-        "The number of tensor elements at or above which a node of this state is placed on the GPU.  Zero disables the policy entirely, running every operation on the device exactly as before it existed, and is the default: heterogeneous placement is opt in.  Lowering it below the return threshold lowers that too, so setting 32768 on a fresh state gives the (32768, 16384) band.  On a backend with a single memory space this reads 0 and only 0 may be assigned. (Default: 0)");
+        "The number of tensor elements at or above which a node of this state is placed on the GPU.  Zero disables the policy entirely, so that every node is placed on the device, and is the default: heterogeneous placement is opt in.  (The decompositions of a small device node are still done on the host, see node_host_elements of pyttn.set_host_svd_costs; with that set to 0 a zero threshold runs every operation on the device exactly as before the policy existed.)  Lowering it below the return threshold lowers that too, so setting 32768 on a fresh state gives the (32768, 16384) band.  On a backend with a single memory space this reads 0 and only 0 may be assigned. (Default: 0)");
 
     cls.def_property(
         "gpu_return_threshold", [](const obj_type &o)

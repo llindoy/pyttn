@@ -123,8 +123,11 @@ namespace linalg
             ASSERT(x.size() == ct.shape(1), "Cannot generate random vector output vector is not the correct size.");
             ASSERT(ct.shape(0) < ct.shape(1), "Cannot generate random orthogonal output vector if the matrix fully spans the space.");
 
-            while (!vector_generated)
+            // a basis that is not finite, or that spans the space numerically, never gives a vector: give up rather than loop
+            const size_type max_attempts = 64;
+            for (size_type attempt = 0; !vector_generated; ++attempt)
             {
+                if (attempt == max_attempts){RAISE_NUMERIC("Unable to generate a random vector orthogonal to the basis: the basis is not finite or spans the space.");}
                 // generate a random vector
                 rng.fill_normal(x);
 

@@ -28,9 +28,10 @@ namespace py = pybind11;
 inline void initialise_decomposition_mode_enum(py::module &m)
 {
     py::enum_<ttns::orthogonality::decomposition_mode>(m, "decomposition_mode")
-        .value("gesvd", ttns::orthogonality::decomposition_mode::gesvd, "One whole-matrix singular value decomposition per site decomposition (the pre G-svd behaviour).")
-        .value("qr_first", ttns::orthogonality::decomposition_mode::qr_first, "Householder QR first, SVD of the small R only, and a QR alone on a bond at capacity whose singular values nothing can read (the default; a no-op on the blas backend).")
-        .value("randomised", ttns::orthogonality::decomposition_mode::randomised, "A truncating decomposition tries a randomised SVD first, accepting it only when an explicit residual shows the truncation criterion is met, and otherwise falls back to qr_first.  Decompositions that do not truncate are exact.  blas backend only; elsewhere it behaves as qr_first.");
+        .value("gesvd", ttns::orthogonality::decomposition_mode::gesvd, "SVD")
+        .value("qr_first", ttns::orthogonality::decomposition_mode::qr_first, "Householder QR followed by SVD of R.")
+        .value("randomised", ttns::orthogonality::decomposition_mode::randomised, "Randomised SVD.")
+        .value("gram", ttns::orthogonality::decomposition_mode::gram, "Eigendecomposition of Gram matrix.");
 }
 
 template <typename T, typename backend, typename node_data_type>
@@ -75,7 +76,7 @@ void init_ttn(py::module &m, const std::string &label)
 
      using conv = linalg::pybuffer_converter<backend>;
 
-#ifdef PYTTN_BUILD_CUDA_NO
+#ifdef PYTTN_BUILD_CUDA
      using otherbackend = typename other_backend<backend>::type;
 #endif
 
@@ -108,22 +109,21 @@ void init_ttn(py::module &m, const std::string &label)
          .def("max_dim", &_ttn_node_data::max_dim)
          .def("max_dims", &_ttn_node_data::max_dims)
          .def("capacity", &_ttn_node_data::capacity, R"mydelim(
-            :returns: The number of elements PHYSICALLY allocated for this node's tensor.  Equal to max_capacity() for a node of a tree built with allocate_full=True; for a lazily allocated node it starts at the node's initial nelems() and grows geometrically towards max_capacity() as the bonds around the node grow.
-            :rtype: int
+            :returns: The number of elements allocated for this node's tensor
 
             )mydelim")
          .def("max_capacity", &_ttn_node_data::logical_capacity, R"mydelim(
-            :returns: The number of elements this node would occupy at its LOGICAL maximum shape, max_dimen()*max_hrank() - the shape set by the capacity tree.  This is the ceiling that a lazily allocated node's capacity() grows towards, and it does not depend on how the node is allocated.
+            :returns: The number of elements this node would have if allocated to its capacity. 
             :rtype: int
 
             )mydelim")
          .def("allocate_full", &_ttn_node_data::allocate_full, R"mydelim(
-            :returns: Whether this node holds its storage at its logical maximum (max_capacity()) rather than growing it on demand.
+            :returns: Whether this node is at capacity.
             :rtype: bool
 
             )mydelim")
          .def("growth_factor", &_ttn_node_data::growth_factor, R"mydelim(
-            :returns: The factor by which this node's capacity is multiplied at each growth event when allocate_full() is False.
+            :returns: The growth factor for reallocating buffers.
             :rtype: float
 
             )mydelim")
@@ -131,9 +131,6 @@ void init_ttn(py::module &m, const std::string &label)
          .def("__str__", [](const _ttn_node_data &o)
               {std::ostringstream oss; oss << o; return oss.str(); })
 
-         // set_matrix is the resizing setter: the caller may hand in a differently shaped
-         // matrix, which the node's own set_matrix() resizes its storage to.  That is exactly
-         // what assigning through the (then resizing) matrix base used to do.
          .def("set_matrix", [](_ttn_node_data &i, const linalg::matrix<T, backend> &mat)
               { i.set_matrix(mat); })
 #ifdef PYTTN_BUILD_CUDA_NO
@@ -142,8 +139,6 @@ void init_ttn(py::module &m, const std::string &label)
 #endif
          .def("set_matrix", [](_ttn_node_data &i, py::buffer &mat)
               {
-                  // copy_to_tensor resizes its destination, so it cannot target the node's
-                  // fixed-shape view; stage the buffer in a matrix and hand that to set_matrix.
                   linalg::matrix<T, backend> tmp;
                   CALL_AND_HANDLE(conv::copy_to_tensor(mat, tmp), "Failed to set matrix.");
                   i.set_matrix(tmp); })
@@ -162,9 +157,7 @@ void init_ttn(py::module &m, const std::string &label)
                   CALL_AND_HANDLE(i.as_matrix() = tmp, "Failed to set tensor.");
               }, py::arg("tensor"),
               R"mydelim(
-            Set the node's tensor from an array whose axes are the node's modes, in order, followed
-            by its rank.  Unlike ``set_matrix`` this also resizes the node's mode dimensions, so the
-            bonds either side must be made to agree again before the tree is used.
+            Set the node's tensor from an array whose axes are the node's modes.
 
             :param tensor: The node's new tensor, with one axis per mode and a final rank axis.
             :type tensor: numpy.ndarray
@@ -174,11 +167,7 @@ void init_ttn(py::module &m, const std::string &label)
              "as_matrix", [](py::object self)
              { _ttn_node_data &i = self.cast<_ttn_node_data &>();
                return node_data_to_python<T, backend>(self, i); }, R"mydelim(
-            :returns: The node's (dimen, hrank) tensor.  On the blas backend this is a numpy array VIEWING the node's own storage zero-copy (its base keeps the owner alive); on the cuda backend it is an owning copy in the bound cuda matrix type.
-
-            .. warning::
-               The blas array is invalidated by anything that reallocates the node's buffer.  For a tree built with ``allocate_full=True`` that only happens on an explicit ``reallocate``/``resize`` past the capacity tree; for a lazily allocated tree (``allocate_full=False``) every bond growth can move the buffer, so re-fetch ``as_matrix()`` after any operation that can grow a bond rather than holding on to the array across one.
-
+            :returns: The node's (dimen, hrank) tensor.  
             )mydelim")
          .def("backend", [](const _ttn_node_data &)
               { return linalg::traits<backend>::label(); });
@@ -192,17 +181,15 @@ void init_ttn(py::module &m, const std::string &label)
          .def("is_root", &_ttn_node::is_root)
          .def("is_leaf", &_ttn_node::is_leaf)
          .def("is_frozen", &_ttn_node::is_frozen, R"mydelim(
-            :returns: Whether or not this node is currently frozen by the freeze_saturated_nodes optimisation (either the bottom-up or the top-down/complement-saturation criterion) - i.e. whether its own site update, orthogonality shift, subspace expansion and environment updates are all being skipped.
+            :returns: Whether or not this node is frozen 
             :rtype: bool
 
             )mydelim")
          .def("parent_bond_frozen", &_ttn_node::parent_bond_frozen, R"mydelim(
-            :returns: Whether this node's parent is frozen while this node itself is not - i.e. whether this node is the active boundary of a top-down frozen region (its own site update still runs, but its bond towards its parent is fixed).
-            :rtype: bool
+            :returns: Whether this node's parent is frozen while the node isn't
 
             )mydelim")
-         .def("complex_dtype", [](const _ttn_node &)
-              { return !std::is_same<T, real_type>::value; })
+         .def("complex_dtype", [](const _ttn_node &){ return !std::is_same<T, real_type>::value; })
          .def_property_readonly("dtype", [](const  _ttn_node &){
                if constexpr (std::is_same<T, real_type>::value){return py::dtype::of<real_type>();}
                else{return py::dtype::of<T>();} })
@@ -223,7 +210,7 @@ void init_ttn(py::module &m, const std::string &label)
 
      // expose the ttn node class.  This is our core tensor network object.
      auto ttn_cls = py::class_<_ttn>(m, (std::string("ttn_") + label).c_str());
-     //the heterogeneous residency placement policy, which the state owns
+     //the heterogeneous residency placement rules
      bind_residency_policy(ttn_cls);
      ttn_cls
          .def(py::init())
@@ -232,11 +219,23 @@ void init_ttn(py::module &m, const std::string &label)
          .def(py::init<const ttn<real_type, backend> &>())
 #endif
 
-#ifdef PYTTN_BUILD_CUDA_NO
+#ifdef PYTTN_BUILD_CUDA
          .def(py::init<const ttn<T, otherbackend> &>())
 #ifdef BUILD_REAL_TTN
          .def(py::init<const ttn<real_type, otherbackend> &>())
 #endif
+#endif
+         .def("to_host", [](const _ttn &o)
+              { return ttn<T, linalg::blas_backend>(o); }, "Return a new ttn on the host (blas) backend holding a copy of this state: its tensors, bond dimensions and capacities, orthogonality centre and frozen node flags.  For a state that is already on the host this is a plain copy.")
+#ifdef PYTTN_BUILD_CUDA
+         .def("to_device", [](const _ttn &o, py::object gpu_threshold)
+              {
+                  ttn<T, linalg::cuda_backend> r(o);
+                  if (!gpu_threshold.is_none()){r.gpu_threshold(gpu_threshold.cast<size_t>());}
+                  return r; }, py::arg("gpu_threshold") = py::none(), "Return a new ttn on the device (cuda) backend holding a copy of this state: its tensors, bond dimensions and capacities, orthogonality centre and frozen node flags.  gpu_threshold, if given, sets the residency policy of the new state (see :attr:`gpu_threshold`); otherwise a state made from a host one has the default policy (every node on the device) and one made from a device one keeps its policy.")
+#else
+         .def("to_device", [](const _ttn &, py::object) -> _ttn
+              { throw std::runtime_error("to_device requires a pyTTN build with CUDA support (this build has no pyttn.ttnpp.cuda)."); }, py::arg("gpu_threshold") = py::none(), "Return a new ttn on the device (cuda) backend.  Not available in this build, which has no CUDA support.")
 #endif
 
 #ifdef BUILD_REAL_TTN
@@ -264,12 +263,12 @@ void init_ttn(py::module &m, const std::string &label)
                else{return py::dtype::of<T>();} })
          .def("assign", &_ttn::template operator= <T, backend, true>)
          .def("assign", &_ttn::template operator= <T, backend, false>)
+         .def("assign", [](_ttn &o, const _ttn &i)
+              { o = i; })
 
 #ifdef BUILD_REAL_TTN
          .def("assign", &_ttn::template operator= <real_type, backend, true>)
          .def("assign", &_ttn::template operator= <real_type, backend, false>, "For details see :meth:`pyttn.ttn_dtype.assign`")
-         .def("assign", [](_ttn &o, const _ttn &i)
-              { o = i; })
          .def("assign", [](_ttn &o, const ttn<real_type, backend> &i)
               { o = i; })
 #endif
@@ -290,51 +289,47 @@ void init_ttn(py::module &m, const std::string &label)
 
          .def_property_readonly("allocate_full", [](const _ttn &o)
               { return o.allocate_full(); }, R"mydelim(
-            :returns: Whether every node of the tree holds its storage at its logical maximum - the shape set by the capacity tree - rather than growing it on demand.  True for a tree constructed with allocate_full=True (the default) and for one unpickled from such a tree; False as soon as any node is lazily allocated.  Read only: the flag is fixed when the tree is built.
+            :returns: Whether every node of the tree is allocated to capacity
             :rtype: bool
 
             )mydelim")
          .def_property("growth_factor", [](const _ttn &o)
               { return o.growth_factor(); }, [](_ttn &o, double f)
               { o.set_growth_factor(f); }, R"mydelim(
-            The factor by which a lazily allocated node's capacity is multiplied each time it has to grow (default 2.0, must be at least 1.0).  Setting it stamps every node of the tree.  A node whose capacity starts at c0 and ends at its maximum cmax is therefore reallocated at most ceil(log(cmax/c0)/log(growth_factor)) times.  Ignored entirely while allocate_full is True.
-
+            Growth factor for reallocations
             )mydelim")
          .def_property("decomposition_mode", [](const _ttn &o)
               { return o.orthogonality_engine().decomposition_mode(); }, [](_ttn &o, orthogonality::decomposition_mode m)
               { o.orthogonality_engine().decomposition_mode() = m; }, R"mydelim(
-            How the orthogonality sweeps factorise a node tensor (unit G-svd).  ``decomposition_mode.qr_first`` (the default) has the cuda backend Householder-QR a tall site matrix and SVD only the small R, and skips the singular values altogether (a QR alone) on a bond that is already at capacity when no truncation, bond cap, or subspace expansion can read them; ``decomposition_mode.gesvd`` restores the single whole-matrix cuSOLVER gesvd.  The blas backend's LAPACK gesvd already QR-preprocesses, so the setting changes nothing there.
-
+            How decompositions are performed.
             )mydelim")
+         .def("randomised_statistics", [](const _ttn &o)
+              { const auto &r = o.orthogonality_engine().randomised_stats(); py::dict d; d["accepted"] = r.accepted; d["declined"] = r.declined; d["retries"] = r.retries; d["skipped"] = r.skipped; return d; },
+              "statistics for randomised svd.")
+         .def("reset_randomised_statistics", [](_ttn &o)
+              { o.orthogonality_engine().reset_randomised_stats(); },
+              "Zero the randomised_statistics().")
          .def_property("minimum_truncated_bond", [](const _ttn &o)
               { return o.minimum_truncated_bond(); }, [](_ttn &o, size_t n)
               { o.set_minimum_truncated_bond(n); }, R"mydelim(
-            The narrowest bond a truncation of this state may leave, where the matricisation it
-            decomposes has the rows to complete the padded columns to an orthonormal set.  The
-            default of 2 keeps room for a subspace expansion to grow a bond back; an algorithm that
-            wants a bond of one where the state needs only one, such as a tempo memory chain, sets
-            it to 1.
+            Minimum bond dimension following a truncation.
 
             )mydelim")
          .def_property("truncation_mode", [](const _ttn &o)
               { return o.orthogonality_engine().truncation_mode(); }, [](_ttn &o, orthogonality::truncation_mode m)
               { o.orthogonality_engine().truncation_mode() = m; }, R"mydelim(
-            The criterion ``truncate`` and the truncating centre shifts apply to the singular
-            values, with an always relative tolerance: ``singular_values_truncation`` (the default)
-            keeps every value above tol times their norm, ``discarded_norm_truncation`` drops the
-            smallest while the discarded norm stays within tol times the largest.
+            Criteria used for determining how to truncate singular values.
 
             )mydelim")
          .def("total_capacity", [](const _ttn &o)
               { return o.total_capacity(); }, R"mydelim(
-            :returns: The total number of tensor elements PHYSICALLY allocated across the tree's nodes.  Equal to total_max_capacity() when allocate_full is True; for a lazily allocated tree it starts at the sum of the nodes' occupied sizes and grows towards it.
+            :returns: The total number of tensor elements allocated across the tree.
             :rtype: int
 
             )mydelim")
          .def("total_max_capacity", [](const _ttn &o)
               { return o.total_max_capacity(); }, R"mydelim(
-            :returns: The total number of tensor elements the tree would occupy with every node at its logical maximum shape - what a tree built with allocate_full=True costs from construction.
-            :rtype: int
+            :returns: The total number of elements if allocated to capacity.
 
             )mydelim")
          .def("node_capacities", [](const _ttn &o)
@@ -346,7 +341,7 @@ void init_ttn(py::module &m, const std::string &label)
                         res.push_back(static_cast<size_t>(a.total_capacity()));
                     }
                     return res; }, R"mydelim(
-            :returns: The physically allocated capacity of each node, in the tree's node traversal order (the same order as :meth:`node`).
+            :returns: The allocated capacity of each node.
             :rtype: list[int]
 
             )mydelim")
@@ -519,39 +514,43 @@ void init_ttn(py::module &m, const std::string &label)
               { o.pad_to(topology, collapse_bond_matrices); }, py::arg("topology"), py::arg("collapse_bond_matrices") = true)
          .def("pad_to", [](_ttn &o, const ntree<size_t> &topology, const ntree<size_t> &capacity, bool collapse_bond_matrices)
               { o.pad_to(topology, capacity, collapse_bond_matrices); }, py::arg("topology"), py::arg("capacity"), py::arg("collapse_bond_matrices") = true,
-              "Grow every bond of this ttn up to the bond dimensions a target tree of bond dimensions gives rise to, adding unoccupied orthonormal functions that leave the state it holds unchanged.\n\n"
-              ":param topology: The tree of target bond dimensions, of the same topology and local dimensions as this ttn\n"
-              ":type topology: ntree\n"
-              ":param capacity: The tree of bond capacities capping the target, the target tree itself when omitted\n"
-              ":type capacity: ntree, optional\n"
-              ":param collapse_bond_matrices: Whether the target tree is sanitised with its bond matrices collapsed, as construction does. (Default: True)\n"
-              ":type collapse_bond_matrices: bool, optional")
+              R"mydelim()
+              Grow every bond of this ttn up to the bond dimensions a target tree of bond dimensions gives rise to, adding unoccupied orthonormal functions that leave the state it holds unchanged.
+              
+              :param topology: The tree of target bond dimensions, of the same topology and local dimensions as this ttn
+              :type topology: ntree
+              :param capacity: The tree of bond capacities capping the target, the target tree itself when omitted
+              :type capacity: ntree, optional
+              :param collapse_bond_matrices: Whether the target tree is sanitised with its bond matrices collapsed. (Default: True)
+              :type collapse_bond_matrices: bool, optional
+               )mydelim")
          .def("pad_to", [](_ttn &o, const _ttn &other)
               { o.pad_to(static_cast<const ttn_base<ttn_node_data, T, backend> &>(other)); }, py::arg("other"),
-              "Grow every bond of this ttn up to the bond dimensions another network of the same structure holds, adding unoccupied orthonormal functions that leave the state it holds unchanged.\n\n"
-              ":param other: The network whose bond dimensions are the target\n"
-              ":type other: ttn_dtype")
+              R"mydelim(
+              Grow every bond of this ttn up to the values of another ttn
+              :param other: The network whose bond dimensions are the target
+              :type other: ttn_dtype
+          )mydelim")
 
          .def("generation", [](const _ttn &o)
-              { return o.generation(); }, "Monotonic counter bumped whenever this ttn's tensor content/bond dimension changes - used by sweeping algorithms to detect out-of-band modification.")
+              { return o.generation(); }, "Counter for tracking if the ttn has been modified externally")
          .def("mark_modified", [](_ttn &o)
-              { o.mark_modified(); }, "Explicitly signal that this ttn's tensor content was changed by code this object cannot observe itself (e.g. direct mutation of a node-data reference obtained via .at()/.node()) - call after such a mutation so sweeping algorithms sharing this state correctly detect it as stale.")
+              { o.mark_modified(); }, "Flags that the state has been modified externally.")
          .def("refresh_frozen_state", [](_ttn &o)
-              { o.refresh_true_dims_and_frozen_state(); }, "Recompute this ttn's true subtree dimensions and freeze_saturated_nodes frozen flags from scratch, e.g. after a node tensor was resized outside the sweeping algorithm.")
+              { o.refresh_true_dims_and_frozen_state(); }, "Recompute the true subtree dimensions and freeze flags.")
 
          .def("normalise", &_ttn::normalise, "For details see :meth:`pyttn.ttn_dtype.normalise`")
          .def("norm", &_ttn::norm, "For details see :meth:`pyttn.ttn_dtype.norm`")
 
          .def("todense", [](const _ttn &o)
               { linalg::vector<T, backend> state; CALL_AND_RETHROW(to_dense(o, state)); return state; },
-              "Contract this ttn down to its full dense amplitude vector (size = product of every leaf's own physical dimension, in left-to-right depth-first leaf order).  The root node's hrank must be 1 (a single, normalised quantum state).")
+              "Contract to dense vector.")
 
          .def("__str__", [](const _ttn &o)
               {std::stringstream oss;   oss << o; return oss.str(); })
 
          .def("__setitem__", [](_ttn &i, size_t ind, const _ttn_node_data &o)
                {
-                    //first over write the orthogonality centre. 
                     i[ind]() = o; 
                     i.reset_orthogonality_centre();
                }, "For details see :meth:`pyttn.ttn_dtype.__setitem__`")
@@ -576,11 +575,7 @@ void init_ttn(py::module &m, const std::string &label)
               { CALL_AND_HANDLE(ttns::roll_nodes(i, moves, validate, centre), "Failed to roll the nodes of the ttn."); },
               py::arg("moves"), py::arg("validate") = true, py::arg("centre") = -1,
               R"mydelim(
-            Permute the tensors held by the nodes without copying any of them: each move
-            (source, destination) sends node ``source``'s tensor to node ``destination``, the moves
-            together forming a permutation.  The topology is unchanged and a tensor's axes stay
-            attached to the same positions of its node, so every bond must agree on both sides
-            afterwards.
+            Permute the tensors held by the nodes without copying any of them.
 
             :param moves: (source, destination) pairs of node ids, see :meth:`node_id`.
             :type moves: list[tuple[int, int]]
@@ -668,42 +663,69 @@ void init_ttn(py::module &m, const std::string &label)
               { CALL_AND_RETHROW(return o.apply_one_body_operator(op, index, shift_orthogonality)); }, py::arg(), py::arg(), py::arg("shift_orthogonality") = true, "For details see :meth:`pyttn.ttn_dtype.rapply_one_body_operator`")
          .def("apply_product_operator", [](_ttn &o, prodop &op, bool shift_orthogonality)
               { CALL_AND_RETHROW(return o.apply_product_operator(op, shift_orthogonality)); }, py::arg(), py::arg("shift_orthogonality") = true, "For details see :meth:`pyttn.ttn_dtype.apply_product_operator`")
-         .def("apply_op", [](_ttn &o, Optype &op, real_type tol, size_t nchi, bool zipup)
-              {CALL_AND_RETHROW(return o.apply_operator(op, tol, nchi,zipup));}, py::arg(), py::arg("tol")=-1.0, py::arg("nchi")=0, py::arg("zipup")=false)
+         .def("apply_op", [](_ttn &o, Optype &op, real_type tol, size_t nchi, bool zipup) -> _ttn &
+              {
+                    ttns::apply_options<T> a;
+                    const bool truncating = tol > real_type(0) || nchi > 0;
+                    a.expr.eval = truncating ? (zipup ? ttns::eval_mode::zipup : ttns::eval_mode::cbc) : ttns::eval_mode::exact;
+                    a.expr.tol = truncating ? std::max(tol, real_type(0)) : real_type(0);
+                    a.expr.nbond = nchi;
+                    CALL_AND_RETHROW(return ttns::apply_operator(o, op, a)); },
+              py::arg(), py::arg("tol")=-1.0, py::arg("nchi")=0, py::arg("zipup")=false,
+              "Apply a one- or two-body operator.")
          .def("apply_operator", [](_ttn &o, Optype &op, ttns::eval_mode mode, size_t nbond, real_type tol,
                                    size_t nsweeps, ttns::eval_mode als_guess, bool full_contraction,
                                    size_t nthreads, bool force_ttno, real_type tol_op, size_t nbond_op, bool dense,
-                                   bool restrict_active)
+                                   bool restrict_active, real_type intermediate_bond_factor, orthogonality::decomposition_mode decomposition_mode,
+                                   size_t randomised_min_dimension, real_type randomised_max_fraction,
+                                   size_t randomised_oversampling, size_t randomised_power_iterations, real_type randomised_cap_factor) -> _ttn &
               {
                     ttns::apply_options<T> a;
-                    a.mode = mode; a.nbond = nbond; a.tol = tol; a.nsweeps = nsweeps;
-                    a.als_guess = als_guess; a.full_contraction = full_contraction;
-                    a.nthreads = nthreads; a.force_ttno = force_ttno; a.restrict_active = restrict_active;
+                    a.expr.eval = mode; a.expr.nbond = nbond; a.expr.tol = tol; a.expr.nsweeps = nsweeps;
+                    a.expr.als_guess = als_guess; a.expr.full_contraction = full_contraction;
+                    a.expr.nthreads = nthreads; a.force_ttno = force_ttno; a.restrict_active = restrict_active;
+                    a.expr.inter_bond_factor = intermediate_bond_factor;
                     a.op_opts.tol_op = tol_op; a.op_opts.nbond_op = nbond_op; a.op_opts.dense = dense;
+                    a.expr.dmode = decomposition_mode; a.expr.rsvd_min_dim = randomised_min_dimension;
+                    a.expr.rsvd_max_fraction = randomised_max_fraction; a.expr.rsvd_p = randomised_oversampling;
+                    a.expr.rsvd_q = randomised_power_iterations; a.expr.rsvd_cap_factor = randomised_cap_factor;
                     CALL_AND_RETHROW(return ttns::apply_operator(o, op, a)); },
-              py::arg("op"), py::arg("mode") = ttns::eval_mode::zipup, py::arg("nbond") = 0,
+              py::return_value_policy::reference_internal, py::arg("op"), py::arg("mode") = ttns::eval_mode::zipup, py::arg("nbond") = 0,
               py::arg("tol") = 0.0, py::arg("nsweeps") = 1, py::arg("als_guess") = ttns::eval_mode::none,
               py::arg("full_contraction") = false, py::arg("nthreads") = 1, py::arg("force_ttno") = false,
               py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("dense") = true, py::arg("restrict_active") = true,
+              py::arg("intermediate_bond_factor") = real_type(0),
+              py::arg("decomposition_mode") = orthogonality::decomposition_mode::qr_first,
+              py::arg("randomised_min_dimension") = 64, py::arg("randomised_max_fraction") = real_type(-1),
+              py::arg("randomised_oversampling") = 8, py::arg("randomised_power_iterations") = 1, py::arg("randomised_cap_factor") = real_type(0),
               "Apply a dense operator acting on any number of modes.")
          .def("apply_operators", [](_ttn &o, const std::vector<Optype> &ops, ttns::eval_mode mode, size_t nbond,
                                     real_type tol, size_t nsweeps, ttns::eval_mode als_guess, bool full_contraction,
-                                    size_t nthreads, bool force_ttno, real_type tol_op, size_t nbond_op, size_t max_cluster_dim, bool dense,
-                                    bool restrict_active)
+                                    size_t nthreads, bool force_ttno, real_type tol_op, size_t nbond_op, bool dense,
+                                    bool restrict_active, real_type intermediate_bond_factor, orthogonality::decomposition_mode decomposition_mode,
+                                    size_t randomised_min_dimension, real_type randomised_max_fraction,
+                                    size_t randomised_oversampling, size_t randomised_power_iterations, real_type randomised_cap_factor) -> _ttn &
               {
                     ttns::apply_options<T> a;
-                    a.mode = mode; a.nbond = nbond; a.tol = tol; a.nsweeps = nsweeps;
-                    a.als_guess = als_guess; a.full_contraction = full_contraction;
-                    a.nthreads = nthreads; a.force_ttno = force_ttno; a.restrict_active = restrict_active;
+                    a.expr.eval = mode; a.expr.nbond = nbond; a.expr.tol = tol; a.expr.nsweeps = nsweeps;
+                    a.expr.als_guess = als_guess; a.expr.full_contraction = full_contraction;
+                    a.expr.nthreads = nthreads; a.force_ttno = force_ttno; a.restrict_active = restrict_active;
+                    a.expr.inter_bond_factor = intermediate_bond_factor;
                     a.op_opts.tol_op = tol_op; a.op_opts.nbond_op = nbond_op;
-                    a.op_opts.max_cluster_dim = max_cluster_dim; a.op_opts.dense = dense;
+                    a.op_opts.dense = dense;
+                    a.expr.dmode = decomposition_mode; a.expr.rsvd_min_dim = randomised_min_dimension;
+                    a.expr.rsvd_max_fraction = randomised_max_fraction; a.expr.rsvd_p = randomised_oversampling;
+                    a.expr.rsvd_q = randomised_power_iterations; a.expr.rsvd_cap_factor = randomised_cap_factor;
                     CALL_AND_RETHROW(return ttns::apply_operators(o, ops, a)); },
-              py::arg("ops"), py::arg("mode") = ttns::eval_mode::zipup, py::arg("nbond") = 0,
+              py::return_value_policy::reference_internal, py::arg("ops"), py::arg("mode") = ttns::eval_mode::zipup, py::arg("nbond") = 0,
               py::arg("tol") = 0.0, py::arg("nsweeps") = 1, py::arg("als_guess") = ttns::eval_mode::none,
               py::arg("full_contraction") = false, py::arg("nthreads") = 1, py::arg("force_ttno") = false,
-              py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("max_cluster_dim") = 4096, py::arg("dense") = true,
-              py::arg("restrict_active") = true,
-              "Apply an ordered product of operators as a single ttno, in one sweep.")
+              py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("dense") = true,
+              py::arg("restrict_active") = true, py::arg("intermediate_bond_factor") = real_type(0),
+              py::arg("decomposition_mode") = orthogonality::decomposition_mode::qr_first,
+              py::arg("randomised_min_dimension") = 64, py::arg("randomised_max_fraction") = real_type(-1),
+              py::arg("randomised_oversampling") = 8, py::arg("randomised_power_iterations") = 1, py::arg("randomised_cap_factor") = real_type(0),
+              "Apply a product of operators as a single ttno.")
          .def("apply_operator", [](_ttn &o, siteop &op, bool shift_orthogonality)
               { CALL_AND_RETHROW(return o.apply_operator(op, shift_orthogonality)); }, py::arg(), py::arg("shift_orthogonality") = true)
          .def("apply_operator", [](_ttn &o, prodop &op, bool shift_orthogonality)
@@ -774,7 +796,7 @@ void init_ttn(py::module &m, const std::string &label)
                     _ttn i;
                     using contr = sop_ttn_contraction_engine<T, backend>;
                     CALL_AND_RETHROW(contr::sop_ttn_contraction(op, o, i));
-                    return py::cast(i); }, "Returns o @ op - a concrete ttn by default, or a lazy ttnExpression inside a pyttn.lazy() scope.")
+                    return py::cast(i); }, "Returns o @ op.")
          .def("backend", [](const _ttn &)
               { return linalg::traits<backend>::label(); })
 #ifdef CEREAL_LIBRARY_FOUND

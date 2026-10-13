@@ -91,9 +91,31 @@ namespace ttns
         void set_reserve_ceiling(size_type c) { m_reserve_ceiling = c; }
         size_type reserve_ceiling() const { return m_reserve_ceiling; }
 
-        void resize_matrices(size_type n, size_type m)
+        // preserve: keep the values, as the leading block of the enlarged matrices with zeros elsewhere.  Without it the values are
+        // undefined after a change of shape (the buffer is reinterpreted with the new row length), which is all a caller needs that
+        // recomputes them before they are read.
+        void resize_matrices(size_type n, size_type m, bool preserve = false)
         {
             const size_type need = n * m;
+            preserve = preserve && m_dim1 != 0 && m_dim2 != 0 && n >= m_dim1 && m >= m_dim2 && (n != m_dim1 || m != m_dim2);
+            if (preserve)
+            {
+                std::vector<linalg::matrix<T, B>> old(m_data.size() + (m_has_identity ? 1 : 0));
+                for (size_type i = 0; i < m_data.size(); ++i){CALL_AND_HANDLE(old[i] = m_data[i], "Failed to copy a matrix of an observable node.");}
+                if (m_has_identity){CALL_AND_HANDLE(old[m_data.size()] = m_id, "Failed to copy the identity buffer.");}
+                CALL_AND_RETHROW(resize_matrices(n, m, false));
+                for (size_type i = 0; i < m_data.size(); ++i)
+                {
+                    CALL_AND_HANDLE(m_data[i].fill_zeros(), "Failed to zero a resized matrix of an observable node.");
+                    CALL_AND_HANDLE(m_data[i].set_subblock(old[i]), "Failed to restore a matrix of an observable node.");
+                }
+                if (m_has_identity)
+                {
+                    CALL_AND_HANDLE(m_id.fill_zeros(), "Failed to zero the resized identity buffer.");
+                    CALL_AND_HANDLE(m_id.set_subblock(old[m_data.size()]), "Failed to restore the identity buffer.");
+                }
+                return;
+            }
             if (need > m_capacity)
             {
                 const size_type target = static_cast<size_type>(capacity_policy::grow_target(static_cast<std::size_t>(m_capacity),static_cast<std::size_t>(need),static_cast<std::size_t>(m_reserve_ceiling),capacity_policy{}.growth_factor));

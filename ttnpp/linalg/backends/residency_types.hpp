@@ -111,6 +111,7 @@ namespace linalg
         struct policy
         {
             static inline void mark_scratch(const void *) {}
+            static inline void mark_partitioned(const void *, std::size_t) {}
             static inline scope_state current_scope() { return scope_state{preference::none, 0}; }
             static inline void set_current_scope(scope_state) {}
             static inline std::uint64_t new_scope_id() { return 0; }

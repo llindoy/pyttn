@@ -126,6 +126,10 @@ install(
     DESTINATION ${CMAKE_INSTALL_PREFIX}
 )
 
+if(PYTTN_BUILD_SELFTEST AND NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/selftest/linalg_selftest.cpp)
+    message(WARNING "PYTTN_BUILD_SELFTEST is set but python/selftest is not present (it is a local development setup); the selftest modules are not built.")
+    set(PYTTN_BUILD_SELFTEST OFF)
+endif()
 if(PYTTN_BUILD_SELFTEST)
     set(SELFTEST_SRC selftest/linalg_selftest.cpp)
 

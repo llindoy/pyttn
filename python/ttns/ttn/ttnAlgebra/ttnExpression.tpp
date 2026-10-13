@@ -24,11 +24,11 @@ inline void initialise_ttn_expression_enum(py::module &m)
 {
     using namespace ttns;
     py::enum_<eval_mode>(m, "eval_mode")
-        .value("exact", eval_mode::exact, "Exact (uncompressed) evaluation - every term's contribution is placed block-diagonally at each node, with no truncation.")
-        .value("zipup", eval_mode::zipup, "Bottom-up zip-up evaluation - each node's exact merge is immediately SVD-truncated, carrying the remainder factor up to the parent.")
-        .value("als", eval_mode::als, "Alternating-least-squares sweeping evaluation - fits a fixed bond-dimension trial to the expression via a DMRG-style one-site sweep (see the als class and ttnExpression.als_guess).")
-        .value("cbc", eval_mode::cbc, "Cholesky-Based Compression (arXiv:2601.19650) - a deterministic, non-iterative three-pass evaluation that reaches truncate()-comparable fidelity without eval_mode.als's sweep-count/local-minima risk. Bond dimension is fixed via tol/nbond, exactly like eval_mode.zipup.")
-        .value("none", eval_mode::none, "No evaluation - the expression is not evaluated.");
+        .value("exact", eval_mode::exact, "Exact evaluation.")
+        .value("zipup", eval_mode::zipup, "Zip Up.")
+        .value("als", eval_mode::als, "Alternating-least-squares sweeping evaluation.")
+        .value("cbc", eval_mode::cbc, "Cholesky-Based Compression (arXiv:2601.19650).")
+        .value("none", eval_mode::none, "No evaluation.");
 
 }
 
@@ -43,11 +43,11 @@ void init_ttn_expression(py::module &m, const std::string &label)
 
     using _ttn_scal_op = ttn_scal_op<_ttn>;
     using _sop_ttn_contraction = sop_ttn_contraction<_ttn>;
+    using _ttn_hadamard_op = ttn_hadamard_op<_ttn>;
     using _ttnExpression = ttnExpression<T, backend>;
 
     using _ms_ttn = ms_ttn<T, backend>;
     using _mssop = multiset_sop_operator<T, backend>;
-    using _ms_sop_ttn_contraction = ms_sop_ttn_contraction<T, backend>;
 
     using _ms_ttn_scal_op = ms_ttn_scal_op<T, backend>;
     using _ms_sop_ttn_contraction_term = ms_sop_ttn_contraction_term<T, backend>;
@@ -63,7 +63,7 @@ void init_ttn_expression(py::module &m, const std::string &label)
         .def("backend", [](const _ttn_scal_op &)
              { return linalg::traits<backend>::label(); })
         .doc() = R"mydelim(
-          A single scaled-ttn term (coeff * A) usable as a term in a :class:`ttnExpression`.
+          A scaled-ttn term (coeff * A).
           )mydelim";
 
     py::class_<_sop_ttn_contraction>(m, (std::string("sop_ttn_contraction_") + label).c_str())
@@ -74,27 +74,18 @@ void init_ttn_expression(py::module &m, const std::string &label)
         .def("backend", [](const _sop_ttn_contraction &)
              { return linalg::traits<backend>::label(); })
         .doc() = R"mydelim(
-          A single (coeff * sop_operator @ A) contraction term usable as a term in a :class:`ttnExpression`.
+          A coeff * sop_operator @ A contraction term.
           )mydelim";
 
-    py::class_<_ms_sop_ttn_contraction>(m, (std::string("ms_sop_ttn_contraction_") + label).c_str())
-        .def(py::init<const _mssop &, const _ms_ttn &, T>(), py::arg(), py::arg(), py::arg("coeff") = T(1.0))
-        .def(py::init([](const _mssop &op, const _ms_ttn &A, const numpy_type &coeff)
-                       { return _ms_sop_ttn_contraction(op, A, T(coeff)); }),
+    py::class_<_ttn_hadamard_op>(m, (std::string("ttn_hadamard_op_") + label).c_str())
+        .def(py::init<const _ttn &, const _ttn &, T>(), py::arg(), py::arg(), py::arg("coeff") = T(1.0))
+        .def(py::init([](const _ttn &u, const _ttn &v, const numpy_type &coeff)
+                       { return _ttn_hadamard_op(u, v, T(coeff)); }),
              py::arg(), py::arg(), py::arg("coeff") = numpy_type(1))
-        .def("evaluate", [](const _ms_sop_ttn_contraction &a, _ms_ttn &r, eval_mode mode, size_type nbond, real_type tol, size_type nsweeps, eval_mode als_guess, bool full_contraction, size_type nthreads)
-             { a.evaluate(r, mode, nbond, tol, nsweeps, als_guess, full_contraction, nthreads); },
-             py::arg("r"), py::arg("mode") = eval_mode::exact, py::arg("nbond") = size_type(0), py::arg("tol") = real_type(0),
-             py::arg("nsweeps") = size_type(1), py::arg("als_guess") = eval_mode::none,
-             py::arg("full_contraction") = false, py::arg("nthreads") = size_type(1),
-             "Evaluate coeff * (multiset_sop_operator @ ms_ttn) "
-             "For cross-set (row != col) operator coupling r must already have the same topology/nset as the ms_ttn this was constructed against. "
-             "When mode is eval_mode.als: nsweeps is the number of ALS sweeps per row; "
-             "als_guess, The mode used to evaluate the initial guess for the ALS sweep.")
-        .def("backend", [](const _ms_sop_ttn_contraction &)
+        .def("backend", [](const _ttn_hadamard_op &)
              { return linalg::traits<backend>::label(); })
         .doc() = R"mydelim(
-          The action of a multiset_sop_operator on an ms_ttn, evaluated directly via :meth:`evaluate` 
+          An elementwise product term coeff * (u o v) of two ttns on the same topology.
           )mydelim";
 
     py::class_<_ms_ttn_scal_op>(m, (std::string("ms_ttn_scal_op_") + label).c_str())
@@ -103,8 +94,7 @@ void init_ttn_expression(py::module &m, const std::string &label)
                        { return _ms_ttn_scal_op(A, T(coeff)); }),
              py::arg(), py::arg("coeff") = numpy_type(1))
         .doc() = R"mydelim(
-          A single scaled-ms_ttn term (coeff * A) usable as a term in a :class:`msttnExpression` -
-          the whole-ms_ttn analogue of :class:`ttn_scal_op`.
+          A scaled-ms_ttn term (coeff * A)
           )mydelim";
 
     py::class_<_ms_sop_ttn_contraction_term>(m, (std::string("ms_sop_ttn_contraction_term_") + label).c_str())
@@ -113,7 +103,7 @@ void init_ttn_expression(py::module &m, const std::string &label)
                        { return _ms_sop_ttn_contraction_term(op, A, T(coeff)); }),
              py::arg(), py::arg(), py::arg("coeff") = numpy_type(1))
         .doc() = R"mydelim(
-          A single (coeff * multiset_sop_operator @ A) contraction term.
+          A coeff * multiset_sop_operator @ A contraction term.
           )mydelim";
 
     auto mscls = py::class_<_msttnExpression>(m, (std::string("msttnExpression_") + label).c_str());
@@ -163,38 +153,25 @@ void init_ttn_expression(py::module &m, const std::string &label)
         .def("evaluate", [](const _msttnExpression &a, _ms_ttn &r)
              { a.evaluate(r); },
              py::arg("r"),
-             "Evaluate this expression into r. If r does not already have the same topology/nset "
-             "as this expression's own terms, it is reconstructed from the first term automatically "
-             "(mirroring plain ttnExpression's own no-arg evaluate) - except under eval_mode.als "
-             "with als_guess None, where r is the caller's own trial and a mismatch "
-             "raises instead of silently discarding it.")
+             "Evaluate this expression into r.")
         .def("evaluate", [](const _msttnExpression &a)
              { _ms_ttn r; a.evaluate(r); return r; },
-             "Evaluate this expression, auto-constructing and returning a new ms_ttn matching the "
-             "topology/nset of this expression's own terms.")
+             "Evaluate this expression.")
 
         .def("backend", [](const _msttnExpression &)
              { return linalg::traits<backend>::label(); })
 
         .doc() = R"mydelim(
-          A lazy sum of ms_ttn_scal_op/ms_sop_ttn_contraction_term terms - the whole-ms_ttn
-          analogue of :class:`ttnExpression` - evaluated into a concrete :class:`ms_ttn` via
-          :meth:`evaluate` according to :attr:`mode` (``exact``, ``zipup``, ``als`` or ``cbc``).
-          Genuine cross-set (row != col) operator coupling from any
-          :class:`ms_sop_ttn_contraction_term` is fully supported. If no ms_ttn is given to
-          :meth:`evaluate`, one is auto-constructed from this expression's own first term
-          (mirroring :class:`ttnExpression`'s own no-arg evaluate); otherwise the given ms_ttn is
-          reconstructed to match if it doesn't already, except under eval_mode.als with
-          als_guess not equal to eval_mode.none, where it is the caller's own trial and a mismatch raises.
+          A lazy sum of ms_ttn_scal_op/ms_sop_ttn_contraction_term term.
           )mydelim";
 
-    BIND_RW_PROPERTY(mscls, _msttnExpression, eval_mode, mode, "The evaluation mode used by evaluate() - one of eval_mode.exact, eval_mode.zipup, eval_mode.als, eval_mode.cbc.");
-    BIND_RW_PROPERTY(mscls, _msttnExpression, size_type, nsweeps, "The number of ALS sweeps to perform (per row) when mode is eval_mode.als. (Default: 1)");
-    BIND_RW_PROPERTY(mscls, _msttnExpression, real_type, tol, "The singular value truncation tolerance used when mode is eval_mode.zipup or eval_mode.cbc (and, if als_guess is not eval_mode.none, for the ALS warm start).");
-    BIND_RW_PROPERTY(mscls, _msttnExpression, size_type, nbond, "The maximum bond dimension used when mode is eval_mode.zipup or eval_mode.cbc (and, if als_guess is not eval_mode.none, for the ALS warm start).");
-    BIND_RW_PROPERTY(mscls, _msttnExpression, eval_mode, als_guess, "When mode is eval_mode.als: The mode used to evaluate the initial guess for the ALS sweep.");
-    BIND_RW_PROPERTY(mscls, _msttnExpression, bool, full_contraction, "When mode is eval_mode.zipup or eval_mode.cbc: if False (default), more than 2 simultaneous terms are combined via pairwise (binary-tree) reduction instead of one node-level merge across every term at once - this keeps every intermediate tensor bounded by nbond regardless of how many terms there are, instead of scaling combinatorially with term count. If True, reproduces the original 'combine every term at once' behaviour unconditionally.");
-    BIND_RW_PROPERTY(mscls, _msttnExpression, size_type, nthreads, "Degree of parallelism for the independent per-pair evaluations within one level of pairwise reduction (irrelevant when full_contraction is True, or when a row has 2 or fewer simultaneous terms). (Default: 1, fully serial)");
+    BIND_RW_PROPERTY(mscls, _msttnExpression, eval_mode, mode, "The evaluation mode used by evaluate().");
+    BIND_RW_PROPERTY(mscls, _msttnExpression, size_type, nsweeps, "The number of ALS sweeps to perform. (Default: 1)");
+    BIND_RW_PROPERTY(mscls, _msttnExpression, real_type, tol, "The singular value truncation tolerance used for zip up and cbc.");
+    BIND_RW_PROPERTY(mscls, _msttnExpression, size_type, nbond, "The maximum bond dimension used for zip up and cbc.");
+    BIND_RW_PROPERTY(mscls, _msttnExpression, eval_mode, als_guess, "Mode to use for construction ALS initial guess.");
+    BIND_RW_PROPERTY(mscls, _msttnExpression, bool, full_contraction, "Whether or not to evaluate the expression in one large operation or a binary reduction.");
+    BIND_RW_PROPERTY(mscls, _msttnExpression, size_type, nthreads, "Number of threads for reduction based evaluation. (Default: 1, fully serial)");
 
     auto cls = py::class_<_ttnExpression>(m, (std::string("ttnExpression_") + label).c_str());
     cls.def(py::init())
@@ -204,6 +181,8 @@ void init_ttn_expression(py::module &m, const std::string &label)
              { return a += b; }, py::return_value_policy::reference)
         .def("__iadd__", [](_ttnExpression &a, const _sop_ttn_contraction &b) -> _ttnExpression &
              { return a += b; }, py::return_value_policy::reference)
+        .def("__iadd__", [](_ttnExpression &a, const _ttn_hadamard_op &b) -> _ttnExpression &
+             { return a += b; }, py::return_value_policy::reference)
         .def("__iadd__", [](_ttnExpression &a, const _ttn &b) -> _ttnExpression &
              { return a += b; }, py::return_value_policy::reference)
         .def("__iadd__", [](_ttnExpression &a, const _ttnExpression &b) -> _ttnExpression &
@@ -212,6 +191,8 @@ void init_ttn_expression(py::module &m, const std::string &label)
         .def("__isub__", [](_ttnExpression &a, const _ttn_scal_op &b) -> _ttnExpression &
              { return a -= b; }, py::return_value_policy::reference)
         .def("__isub__", [](_ttnExpression &a, const _sop_ttn_contraction &b) -> _ttnExpression &
+             { return a -= b; }, py::return_value_policy::reference)
+        .def("__isub__", [](_ttnExpression &a, const _ttn_hadamard_op &b) -> _ttnExpression &
              { return a -= b; }, py::return_value_policy::reference)
         .def("__isub__", [](_ttnExpression &a, const _ttn &b) -> _ttnExpression &
              { return a -= b; }, py::return_value_policy::reference)
@@ -246,42 +227,36 @@ void init_ttn_expression(py::module &m, const std::string &label)
              { _ttn r; a.evaluate(r); return r; })
         .def("evaluate", [](_ttnExpression &a, multiset_ttn_slice<T, backend, false> &r)
              { a.evaluate(r); },
-             "Evaluate this expression directly into one set of an ms_ttn (via ms_ttn.slice(i)) - "
-             "every term's own reference ttn must already match that slice's topology; there is no "
-             "cross-set operator coupling here (each set is evaluated entirely independently).")
+             "Evaluate this expression directly into one set of an ms_ttn.")
 
         .def("backend", [](const _ttnExpression &)
              { return linalg::traits<backend>::label(); })
 
         .doc() = R"mydelim(
-          A lazy sum of ttn/sop_ttn_contraction terms, evaluated into a concrete
-          :class:`ttn` via :meth:`evaluate` according to :attr:`mode` (``exact``, ``zipup``
-          or ``als``).
+          A lazy sum of ttn/sop_ttn_contraction terms.).
           )mydelim";
 
-    BIND_RW_PROPERTY(cls, _ttnExpression, eval_mode, mode, "The evaluation mode used by evaluate() - one of eval_mode.exact, eval_mode.zipup, eval_mode.als, eval_mode.cbc.");
-    BIND_RW_PROPERTY(cls, _ttnExpression, size_type, nsweeps, "The number of ALS sweeps to perform when mode is eval_mode.als. (Default: 1)");
-    BIND_RW_PROPERTY(cls, _ttnExpression, real_type, tol, "The singular value truncation tolerance used when mode is eval_mode.zipup (and, if als_guess is not eval_mode.none, for the ALS warm start).");
-    BIND_RW_PROPERTY(cls, _ttnExpression, size_type, nbond, "The maximum bond dimension used when mode is eval_mode.zipup (and, if als_guess is not eval_mode.none, for the ALS warm start).");
-    BIND_RW_PROPERTY(cls, _ttnExpression, orthogonality::truncation_mode, truncation_mode, "The criterion the zipup and cbc truncations apply to the singular values: truncation_mode.singular_values_truncation (the default) keeps every value above tol; truncation_mode.discarded_norm_truncation drops the smallest while the norm of everything dropped stays within tol (the convention OQuPy uses).");
-    BIND_RW_PROPERTY(cls, _ttnExpression, size_type, minimum_truncated_bond, "The narrowest bond this evaluation's truncations may leave, where the matricisation they decompose has the rows to complete the padded columns to an orthonormal set.  (Default: 2)");
-    BIND_RW_PROPERTY(cls, _ttnExpression, orthogonality::decomposition_mode, decomposition_mode, "How the truncating decompositions of the zipup and cbc evaluations are computed (cbc's first two passes; its third only isometrises and is always exact).  decomposition_mode.randomised tries a randomised SVD with a rank guessed from the previous node, accepts it only if an explicit residual meets the truncation criterion, doubles the rank otherwise, and falls back to the exact SVD once the rank plus oversampling passes randomised_max_fraction of the smaller dimension.  (Default: decomposition_mode.qr_first)");
+    BIND_RW_PROPERTY(cls, _ttnExpression, eval_mode, mode, "The evaluation mode used by evaluate().");
+    BIND_RW_PROPERTY(cls, _ttnExpression, size_type, nsweeps, "The number of ALS sweeps to perform. (Default: 1)");
+    BIND_RW_PROPERTY(cls, _ttnExpression, real_type, tol, "The singular value truncation tolerance used for zip up and cbc.");
+    BIND_RW_PROPERTY(cls, _ttnExpression, size_type, nbond, "The maximum bond dimension used for zip up and cbc.");
+    BIND_RW_PROPERTY(cls, _ttnExpression, real_type, intermediate_bond_factor, "The maximum bond dimension for the leaf-to-root pass of cbc as a factor of nbond.");
+    BIND_RW_PROPERTY(cls, _ttnExpression, orthogonality::truncation_mode, truncation_mode, "Singular value truncation criteria.");
+    BIND_RW_PROPERTY(cls, _ttnExpression, size_type, minimum_truncated_bond, "The minimum bond dimension after truncating.  (Default: 2)");
+    BIND_RW_PROPERTY(cls, _ttnExpression, orthogonality::decomposition_mode, decomposition_mode, "How the truncating decompositions of the zipup and cbc evaluations, and of the truncation sweep that follows them, are computed (cbc's first two passes; its third only isometrises and is always exact).  decomposition_mode.gram takes each truncation from the eigendecomposition of the smaller Gram matrix, falling back to the exact svd, on the host where the cost model has it faster, where the tolerance lies below its resolution (a weight of about 100 eps of the largest).  decomposition_mode.randomised tries a randomised SVD with a rank guessed from the previous node, accepts it only if an explicit residual meets the truncation criterion, doubles the rank otherwise, and falls back to the exact SVD once the rank plus oversampling passes randomised_max_fraction of the smaller dimension.  (Default: decomposition_mode.qr_first)");
     BIND_RW_PROPERTY(cls, _ttnExpression, size_type, randomised_min_dimension, "Matrices whose smaller dimension is below this always use the exact SVD. (Default: 64)");
     BIND_RW_PROPERTY(cls, _ttnExpression, real_type, randomised_max_fraction, "The randomised attempt gives up once its rank plus oversampling passes this fraction of the smaller dimension. (Default: 0.35 on the blas backend, 0.65 on cuda)");
     BIND_RW_PROPERTY(cls, _ttnExpression, size_type, randomised_oversampling, "The oversampling of the randomised sketch. (Default: 8)");
     BIND_RW_PROPERTY(cls, _ttnExpression, size_type, randomised_power_iterations, "The number of power iterations of the randomised sketch. (Default: 1)");
+    BIND_RW_PROPERTY(cls, _ttnExpression, real_type, randomised_cap_factor, "The factor within which a randomised truncation at the bond cap must be of the best truncation there to be accepted, 0 declining every such sketch. (Default: 0)");
     cls.def("clear_terms", &_ttnExpression::clear_terms, "Remove every term, keeping the settings and the scratch storage, so an expression evaluated repeatedly with a changing term reuses its buffers.");
     cls.def("randomised_statistics", [](const _ttnExpression &e)
             { auto r = e.randomised_statistics(); py::dict d; d["accepted"] = r[0]; d["declined"] = r[1]; d["retries"] = r[2]; d["skipped"] = r[3]; return d; },
             "Counts from the randomised decomposition, summed over the workers: accepted, declined to the exact SVD, rank doublings, and requests not eligible.");
     cls.def("reset_randomised_statistics", &_ttnExpression::reset_randomised_statistics);
-    cls.def("fused_branch_statistics", [](const _ttnExpression &e)
-            { auto r = e.fused_branch_statistics(); py::dict d; d["fused"] = r[0]; d["raw"] = r[1]; return d; },
-            "Counts of the branch merges of the zipup/cbc passes, summed over this expression's own workers: those taken by the fused block-by-block contraction, and those that fell back to the full merged tensor.");
-    cls.def("reset_fused_branch_statistics", &_ttnExpression::reset_fused_branch_statistics);
-    BIND_RW_PROPERTY(cls, _ttnExpression, bool, truncation_sweep, "When mode is eval_mode.zipup: follow the contraction with a canonical truncation sweep of the result, using truncation_mode, so that every bond is cut against its true singular values.  The sweep's tolerance is always relative, as ttn.truncate's is. (Default: False)");
-    BIND_RW_PROPERTY(cls, _ttnExpression, bool, fused_branch_force, "Take the fused branch contraction at every eligible node, ignoring the cost estimate that otherwise chooses between it and the full merged tensor.  For testing and benchmarking. (Default: False)");
-    BIND_RW_PROPERTY(cls, _ttnExpression, bool, fused_branch_contraction, "Whether the zipup and cbc contract each child's carried factor into a branch node block by block, instead of first building the node's full merged tensor and then folding the factors in.  Used only where estimated cheaper and only for terms that can list their blocks. (Default: True)");
+    BIND_RW_PROPERTY(cls, _ttnExpression, bool, truncation_sweep, "When mode is eval_mode.zipup: follow the contraction with a canonical truncation sweep of the result, using truncation_mode, so that every bond is cut against its true singular values.  After a single pass along a chain the sweep carries the centre back to where the zipup started, cutting each bond once, and so leaves the centre there; elsewhere it is a full truncation sweep.  The sweep's tolerance is always relative, as ttn.truncate's is. (Default: True)");
+    BIND_RW_PROPERTY(cls, _ttnExpression, bool, tree_zipup, "When mode is eval_mode.zipup: run the canonical tree zipup from the operands' orthogonality centre, weighting each truncation by the bond weights (True), or the plain leaf-to-root sweep that truncates each node against its own singular values and leaves the centre at the root (False).  An engine that retruncates the result itself, as the TEMPO engines do, is faster and more accurate with the plain sweep and the truncation sweep off. (Default: True)");
+    BIND_RW_PROPERTY(cls, _ttnExpression, bool, operator_weights, "When mode is eval_mode.zipup: weight each truncation by the bond weights of the operator, as though it were canonical about the zipup's centre, as well as by the operand's. (Default: True)");
     BIND_RW_PROPERTY(cls, _ttnExpression, bool, relative_truncation, "Whether tol is relative - to the largest singular value for truncation_mode.discarded_norm_truncation, to the total norm otherwise - rather than absolute. (Default: False)");
     BIND_RW_PROPERTY(cls, _ttnExpression, eval_mode, als_guess, "When mode is eval_mode.als: The mode used to evaluate the initial guess for the ALS sweep.");
     BIND_RW_PROPERTY(cls, _ttnExpression, bool, full_contraction, "When mode is eval_mode.zipup or eval_mode.cbc: if False (default), more than 2 simultaneous terms are combined via pairwise (binary-tree) reduction instead of one node-level merge across every term at once - this keeps every intermediate tensor bounded by nbond regardless of how many terms there are, instead of scaling combinatorially with term count. If True, reproduces the original 'combine every term at once' behaviour unconditionally.");

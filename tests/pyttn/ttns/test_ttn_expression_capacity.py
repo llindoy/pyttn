@@ -126,12 +126,12 @@ def test_fresh_result_tree_is_allocated_to_its_result():
         assert list(d.max_dims()) == list(d.dims())
 
 
-def test_evaluate_into_saturated_tree_refreshes_frozen_state():
+def test_evaluate_into_saturated_tree_leaves_no_node_frozen():
     """A result tree built fully saturated (hrank == capacity == true_dim everywhere, so
-    freeze_saturated_nodes freezes every interior node from construction) must have its
-    frozen flags recomputed, not left stale, when a lower-rank expression shrinks its
-    bonds: after evaluate(), each node's is_frozen() must match a tree freshly built at
-    the resulting (smaller) bond dimension, not the frozen-at-construction state."""
+    freeze_saturated_nodes freezes every interior node from construction) must not keep those
+    flags once an expression is evaluated into it, and the evaluation must not freeze any node
+    itself: a node holding the orthogonality centre can be saturated without being an isometry, so
+    freezing is left to the algorithms that establish it."""
     A = ttn(ntreeBuilder.mps_tree(DIMS, CAP), dtype=np.complex128)
     A.set_state([0] * N)
     assert any(A.node(i).is_frozen() for i in range(A.ntensors()))
@@ -147,11 +147,7 @@ def test_evaluate_into_saturated_tree_refreshes_frozen_state():
     e += tp.ttn_scal_op_complex(C, 0.5 + 0.0j)
     e.evaluate(A)
 
-    ref = ttn(ntreeBuilder.mps_tree(DIMS, small_chi), dtype=np.complex128)
-    ref.set_state([0] * N)
-
-    for i in range(A.ntensors()):
-        assert A.node(i).is_frozen() == ref.node(i).is_frozen(), i
+    assert not any(A.node(i).is_frozen() for i in range(A.ntensors()))
 
 
 def _random_small(chi, seed):
@@ -179,8 +175,7 @@ def test_every_eval_mode_keeps_the_result_tree_capacity():
 
 def test_multiset_als_evaluation_leaves_no_stale_frozen_flags():
     """msttnExpression's ALS branch writes each row by assigning into a slice, so it has to
-    refresh the result's frozen flags itself: re-running the refresh afterwards must be a
-    no-op, i.e. the flags left behind must already be the ones recomputed from scratch."""
+    clear the result's frozen flags itself: no node of the result may be left frozen."""
     sysinf = system_modes(N)
     for i in range(N):
         sysinf[i] = tls_mode()
@@ -199,7 +194,13 @@ def test_multiset_als_evaluation_leaves_no_stale_frozen_flags():
     A.set_seed(5)
     A.random()
     msop = multiset_sop_operator(Hms, A, sysinf)
-    contraction = tp.ms_sop_ttn_contraction_complex(msop, A)
+    contraction = tp.msttnExpression_complex()
+    contraction += tp.ms_sop_ttn_contraction_term_complex(msop, A)
+    contraction.mode = tp.eval_mode.als
+    contraction.nbond = 2
+    contraction.tol = 0.0
+    contraction.nsweeps = 2
+    contraction.als_guess = tp.eval_mode.zipup
 
     # als_guess=zipup with a small nbond rebuilds the result at a lower bond dimension, which
     # is exactly the resize that used to leave the one-way frozen flags stale
@@ -208,9 +209,6 @@ def test_multiset_als_evaluation_leaves_no_stale_frozen_flags():
     res.random()
     assert any(res.node(i).is_frozen() for i in range(res.ntensors()))
 
-    contraction.evaluate(res, tp.eval_mode.als, 2, 0.0, 2, tp.eval_mode.zipup)
+    contraction.evaluate(res)
 
-    after = [res.node(i).is_frozen() for i in range(res.ntensors())]
-    res.refresh_frozen_state()
-    recomputed = [res.node(i).is_frozen() for i in range(res.ntensors())]
-    assert after == recomputed
+    assert not any(res.node(i).is_frozen() for i in range(res.ntensors()))

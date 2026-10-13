@@ -68,6 +68,13 @@ namespace linalg
 
         void from_host() const{this->pull_from_device(this->m_buffer, this->m_totsize);}
 
+        // the element mirror describes the storage this tensor had, so it is dropped when the tensor is pointed at a borrowed block
+        void borrow(typename base_type::device_pointer p, size_type capacity)
+        {
+            CALL_AND_RETHROW(base_type::borrow(p, capacity));
+            this->clear_host();
+        }
+
         // accessors which access the tensor as a 1d array
         inline const_reference operator()(size_type index) const
         {

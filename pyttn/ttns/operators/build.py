@@ -30,6 +30,12 @@ def _build_product_operator(h, system_modes, opdict, backend: str, dtype):
         return product_operator(h, system_modes, opdict, backend=backend, dtype=dtype)
     return product_operator(h, system_modes, backend=backend, dtype=dtype)
 
+
+def _build_site_operator(h, system_modes, opdict, backend: str, dtype):
+    if opdict is not None:
+        return site_operator(h, system_modes, opdict, backend=backend, dtype=dtype)
+    return site_operator(h, system_modes, backend=backend, dtype=dtype)
+
 #to do add multiset generalisation.
 def build_operator(op, system_modes, site_map: Optional[Dict[str, int]] = None, nmodes: Optional[int] = None, A=None, opdict=None, backend: str = "blas", dtype=np.complex128):
     """Build the cheapest (depending on whether it can be treated as a site_operator, product_operator, or sop_operator) representation for an operator.
@@ -66,12 +72,12 @@ def build_operator(op, system_modes, site_map: Optional[Dict[str, int]] = None, 
         
         if nterms == 1:
             term, coeff = next(iter(op))
-            local_opdict = opdict if opdict is not None else op.get_operator_dictionary()
-            pop = term.as_sPOP(local_opdict)
+            # the SOP's own label table resolves the term's operator indices; opdict supplies the operators themselves
+            pop = term.as_sPOP(op.get_operator_dictionary())
             factors = list(pop)
             is_unit_coeff = not coeff.is_time_dependent() and (coeff - 1).is_zero()
             if len(factors) == 1 and is_unit_coeff:
-                return site_operator(factors[0], system_modes, backend=backend, dtype=dtype)
+                return _build_site_operator(factors[0], system_modes, opdict, backend, dtype)
             nbo = sNBO()
             nbo.coeff = coeff
             for factor in factors:
@@ -82,7 +88,7 @@ def build_operator(op, system_modes, site_map: Optional[Dict[str, int]] = None, 
         return sop_operator(op, A, system_modes, opdict) if opdict is not None else sop_operator(op, A, system_modes)
 
     if isinstance(op, sOP):
-        return site_operator(op, system_modes, backend=backend, dtype=dtype)
+        return _build_site_operator(op, system_modes, opdict, backend, dtype)
 
     if isinstance(op, (sPOP, sNBO)):
         return _build_product_operator(op, system_modes, opdict, backend, dtype)

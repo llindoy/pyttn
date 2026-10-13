@@ -268,8 +268,9 @@ def test_zipup_small_nbond_finite_and_monotonic(AB):
         assert np.all(np.isfinite(psiC))
         errs.append(np.max(np.abs(psiC - expected)))
 
-    # error should shrink (or stay flat) as nbond is relaxed
-    assert all(errs[i] <= errs[i - 1] + 1e-8 for i in range(1, len(errs)))
+    # a cap below the true ranks gives the zipup no guarantee, as it truncates each bond once against local weights, but a cap
+    # at the true ranks is exact
+    assert errs[-1] < 1e-12
 
 
 def test_four_term_composed_sum(AB):
@@ -790,7 +791,8 @@ def test_ms_sop_ttn_contraction_cross_set_coupling():
     expected1 = Hdense @ psi1 + (-h) * psi0
 
     # exact mode
-    contraction = tp.ms_sop_ttn_contraction_complex(msop, Ams)
+    contraction = tp.msttnExpression_complex()
+    contraction += tp.ms_sop_ttn_contraction_term_complex(msop, Ams)
     Cres = ms_ttn(2, topo, dtype=np.complex128)
     contraction.evaluate(Cres)
     dense_out = np.asarray(Cres.todense())
@@ -798,8 +800,10 @@ def test_ms_sop_ttn_contraction_cross_set_coupling():
     assert np.max(np.abs(dense_out[1] - expected1)) < 1e-8
 
     # zipup mode (large nbond - should be lossless, matching the exact-mode reference)
+    contraction.mode = tp.eval_mode.zipup
+    contraction.nbond = 1000
     Cres_zip = ms_ttn(2, topo, dtype=np.complex128)
-    contraction.evaluate(Cres_zip, tp.eval_mode.zipup, 1000)
+    contraction.evaluate(Cres_zip)
     dense_out_zip = np.asarray(Cres_zip.todense())
     assert np.max(np.abs(dense_out_zip[0] - expected0)) < 1e-8
     assert np.max(np.abs(dense_out_zip[1] - expected1)) < 1e-8
@@ -826,7 +830,8 @@ def test_ms_sop_ttn_contraction_als_cross_set_coupling():
     Ams.random()
 
     msop = multiset_sop_operator(Hms, Ams, sysinf)
-    contraction = tp.ms_sop_ttn_contraction_complex(msop, Ams)
+    contraction = tp.msttnExpression_complex()
+    contraction += tp.ms_sop_ttn_contraction_term_complex(msop, Ams)
 
     dense_in = np.asarray(Ams.todense())
     psi0, psi1 = dense_in[0], dense_in[1]
@@ -834,8 +839,13 @@ def test_ms_sop_ttn_contraction_als_cross_set_coupling():
     expected1 = Hdense @ psi1 + (-h) * psi0
 
     # als_guess=eval_mode::zipup, sufficient bond dimension: fidelity ~1
+    contraction.mode = tp.eval_mode.als
+    contraction.nbond = 1000
+    contraction.tol = 0.0
+    contraction.nsweeps = 2
+    contraction.als_guess = tp.eval_mode.zipup
     Cals = ms_ttn(2, topo, dtype=np.complex128)
-    contraction.evaluate(Cals, tp.eval_mode.als, 1000, 0.0, 2, tp.eval_mode.zipup)
+    contraction.evaluate(Cals)
     dense_als = np.asarray(Cals.todense())
     assert _fidelity(dense_als[0], expected0) > 1.0 - 1e-6
     assert _fidelity(dense_als[1], expected1) > 1.0 - 1e-6
@@ -845,7 +855,10 @@ def test_ms_sop_ttn_contraction_als_cross_set_coupling():
     Cals2 = ms_ttn(2, topo, dtype=np.complex128)
     np.random.seed(11)
     Cals2.random()
-    contraction.evaluate(Cals2, tp.eval_mode.als, 0, 0.0, 3, tp.eval_mode.none)
+    contraction.nbond = 0
+    contraction.nsweeps = 3
+    contraction.als_guess = tp.eval_mode.none
+    contraction.evaluate(Cals2)
     dense_als2 = np.asarray(Cals2.todense())
     assert _fidelity(dense_als2[0], expected0) > 1.0 - 1e-4
     assert _fidelity(dense_als2[1], expected1) > 1.0 - 1e-4

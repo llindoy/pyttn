@@ -25,9 +25,6 @@ option(BUILD_REAL_TTN "Build real-valued TTN objects" OFF)
 option(DEBUG "Enable debug messages" OFF)
 option(USE_SPDLOG "Enable spdlog" ON)
 option(USE_GEMM3M "Enable GEMM3M optimization" OFF)
-# Opt-in pybind11 module exposing the C++ selftest battery for the dynamic-rank tensor
-# (linalg::dynTensor) as pyttn._linalg_selftest.  Off by default: a normal install never
-# builds or ships this test hook.  See python/CMakeLists.txt for the target itself.
 option(PYTTN_BUILD_SELFTEST "Build the opt-in pyttn._linalg_selftest test module" OFF)
 
 # -------------------- Compiler standards --------------------
@@ -218,12 +215,6 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 # -------------------- CUDA --------------------
 if(USE_CUDA)
-    # Default to auto-detecting the locally present GPU's compute capability ("native", CMake
-    # >=3.24) rather than building device code for a hardcoded list of architectures - a full
-    # multi-arch build takes nvcc roughly N times as long as a single-arch one. This only changes
-    # the *default*; pass an explicit -DCMAKE_CUDA_ARCHITECTURES=75;80;86 (or any subset) to build
-    # a portable wheel for multiple/absent GPUs (e.g. CI runners with no GPU visible at configure
-    # time, where "native" cannot detect anything).
     if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
         if(CMAKE_VERSION VERSION_LESS 3.24)
             set(CMAKE_CUDA_ARCHITECTURES 75 80 86 CACHE STRING "CUDA architectures to build for" FORCE)

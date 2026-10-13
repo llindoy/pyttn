@@ -63,7 +63,8 @@ def holstein_dynamics(ansatz, g, w0, J, N, chi1, beta=None, chi2=None, tmax=200,
                       freeze_weight_absolute_tolerance=0.0,
                       freeze_predicted_relative_tolerance=0.0,
                       freeze_predicted_absolute_tolerance=0.0,
-                      freeze_safety_factor=1.0, freeze_estimator_actions=1):
+                      freeze_safety_factor=1.0, freeze_estimator_actions=1,
+                      krylov_initialise_state=True):
     # set up the time evolution parameters
     nsteps = int(tmax / (dt)) + 1
     if beta is None:
@@ -148,12 +149,12 @@ def holstein_dynamics(ansatz, g, w0, J, N, chi1, beta=None, chi2=None, tmax=200,
     coeff[int(N // 2)] = 1
     A.set_state(coeff, state)
 
-
+    if krylov_initialise_state:
+        krylov_initialise(A, h, dt, order=2)
 
     # set up the sum of product operator object for evolution
     h = ms_sop_operator(H, A, sysinf, nthreads=16)
     # fill the unoccupied single-particle functions with the short-time Krylov directions
-    krylov_initialise(A, h, dt, order=3)
     # setup the matrix element calculation object
     mel = matrix_element(A)
 
@@ -255,6 +256,7 @@ if __name__ == "__main__":
     parser.add_argument("--freeze_predicted_absolute_tolerance", type=float, default=0.0)
     parser.add_argument("--freeze_safety_factor", type=float, default=1.0)
     parser.add_argument("--freeze_estimator_actions", type=int, default=1)
+    parser.add_argument("--krylov_init", action="store_true")
 
     # integration time parameters
     parser.add_argument("--dt", type=float, default=0.05)
@@ -291,4 +293,5 @@ if __name__ == "__main__":
         freeze_predicted_absolute_tolerance=args.freeze_predicted_absolute_tolerance,
         freeze_safety_factor=args.freeze_safety_factor,
         freeze_estimator_actions=args.freeze_estimator_actions,
+        krylov_initialise_state=args.krylov_init
     )

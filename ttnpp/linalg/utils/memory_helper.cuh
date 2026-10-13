@@ -444,6 +444,28 @@ namespace linalg
         public:
             template <typename T>
             static inline void copy(const T *const src, size_type n, T *const dest) { CALL_AND_HANDLE(internal::cuda_transfer::copy(src, n, dest, cudaMemcpyDeviceToDevice), "Failed to perform device to device memory transfer."); }
+
+            // copy between ranges that may overlap.  An overlapping device to device copy is undefined, so it goes through a temporary
+            template <typename T>
+            static inline void move(const T *const src, size_type n, T *const dest)
+            {
+                using device_allocator = allocator<T, cuda_backend>;
+                if (n == 0 || src == dest){return;}
+                if (dest >= src + n || src >= dest + n){CALL_AND_RETHROW(copy(src, n, dest)); return;}
+                T *temp = nullptr;
+                CALL_AND_HANDLE(temp = device_allocator::allocate(n), "Failed to allocate the temporary of an overlapping device to device move.");
+                try
+                {
+                    copy(src, n, temp);
+                    copy(static_cast<const T *>(temp), n, dest);
+                }
+                catch (...)
+                {
+                    device_allocator::deallocate(temp);
+                    throw;
+                }
+                CALL_AND_RETHROW(device_allocator::deallocate(temp));
+            }
             template <typename T>
             static inline void copy(const T *const src, size_type n, T *const dest, cudaStream_t stream) { CALL_AND_HANDLE(internal::cuda_transfer::copy(src, n, dest, cudaMemcpyDeviceToDevice, stream), "Failed to perform asynchronous device to device memory transfer."); }
 

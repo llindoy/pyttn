@@ -138,19 +138,24 @@ class SuperOp:
         linfo = lsys.build_system_modes(lsys.composite_labels())
         lprim_to_idx = linfo["primitive_label_to_index"]
 
+        for label in op.index_to_label.values():
+            if label not in hprim_to_idx:
+                raise ValueError(f"Label '{label}' is not present in hsys.")
+
+        # transpose in the Hilbert-space mode ordering, which is the ordering the operator dictionary and system modes are keyed by
+        hop = op.compile(hprim_to_idx, nmodes=len(hprim_to_idx))
         if opdict is None:
-            sop_t, _ = symbolic_transpose(op.expr, hinfo["system_modes"])
+            sop_t, _ = symbolic_transpose(hop, hinfo["system_modes"])
+            raw_hdict = None
             Lopdict = None
         else:
-            raw_hdict = OperatorDictionary(opdict.nmodes(), dtype=opdict.dtype)
-            sop_t, raw_hdict = symbolic_transpose(op.expr, opdict._opdict, hinfo["system_modes"], raw_hdict, suffix=suffix)
+            raw_hdict = OperatorDictionary(len(hprim_to_idx), dtype=opdict.dtype)
+            sop_t, raw_hdict = symbolic_transpose(hop, hinfo["system_modes"], opdict._opdict, raw_hdict, suffix=suffix)
             Lopdict = LabelledOperatorDictionary(OperatorDictionary(len(lprim_to_idx), dtype=opdict.dtype))
 
         tilde_index_to_label = {}
-        for idx, label in op.index_to_label.items():
-            if label not in hprim_to_idx:
-                raise ValueError(f"Label '{label}' is not present in hsys.")
-            tilde_label = f"{label}{suffix}"
+        for prim, idx in hprim_to_idx.items():
+            tilde_label = f"{prim}{suffix}"
             if tilde_label not in lprim_to_idx:
                 raise ValueError(f"Primitive '{tilde_label}' is not present in lsys.")
             tilde_index_to_label[idx] = tilde_label
@@ -160,14 +165,11 @@ class SuperOp:
         rsop = op_tilde.compile(lprim_to_idx, nmodes=len(lprim_to_idx))
         rop = lCSOP(rsop, {v: k for k, v in lprim_to_idx.items()})
 
-        if opdict is not None:
-            hidx_to_prim = { v: k for k, v in hprim_to_idx.items() }
-            for label in raw_hdict.labels():
-                for mode in raw_hdict.modes(label):
-                    site_op = raw_hdict(mode, label)
-                    prim = hidx_to_prim[mode]
-                    tilde_prim = f"{prim}{suffix}"
-                    Lopdict.insert(lprim_to_idx[tilde_prim], label,site_op)
+        if raw_hdict is not None:
+            hidx_to_prim = {v: k for k, v in hprim_to_idx.items()}
+            for mode in range(raw_hdict.nmodes()):
+                for label, site_op in raw_hdict.site_dictionary(mode).items():
+                    Lopdict.insert(lprim_to_idx[f"{hidx_to_prim[mode]}{suffix}"], label, site_op)
 
         return rop, Lopdict
     

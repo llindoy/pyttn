@@ -17,7 +17,13 @@
 #include <linalg/linalg.hpp>
 #include <common/omp.hpp>
 #include <linalg/decompositions/singular_value_decomposition/singular_value_decomposition.hpp>
+#include <utils/iterative_linear_algebra/expmv.hpp>
+#include <utils/iterative_linear_algebra/arnoldi.hpp>
+#include <utils/iterative_linear_algebra/bicgstabl.hpp>
+#include <pybind11/numpy.h>
+#include <chrono>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <sstream>
 #include <cstdint>
@@ -50,6 +56,118 @@ void initialise_blas_backend(py::module &m)
             )mydelim");
 }
 
+template <typename T>
+struct gemm_scalar
+{
+    static T cast(const std::complex<double> &a) { return static_cast<T>(a.real()); }
+};
+template <typename T>
+struct gemm_scalar<std::complex<T>>
+{
+    static std::complex<T> cast(const std::complex<double> &a) { return std::complex<T>(static_cast<T>(a.real()), static_cast<T>(a.imag())); }
+};
+
+// C = alpha op(A) op(B) + beta C through the blas backend's gemm, on column major numpy buffers;
+// returns the seconds per product over the repeats.  For the tests and timings of the gemm paths.
+template <typename T>
+static void bind_blas_gemm(py::module &m)
+{
+    using array = py::array_t<T, py::array::f_style>;
+    m.def("_blas_gemm", [](char opa, char opb, std::complex<double> alpha, array A, array B, std::complex<double> beta, array C, size_t repeats)
+          {
+              using alg = linalg::backend_algebra<linalg::blas_backend>;
+              using int_type = alg::int_type;
+              if (A.ndim() != 2 || B.ndim() != 2 || C.ndim() != 2)
+              {
+                  throw std::invalid_argument("_blas_gemm: the three arrays must be matrices.");
+              }
+              const bool na = (opa == 'N'), nb = (opb == 'N');
+              const int_type M = static_cast<int_type>(C.shape(0)), N = static_cast<int_type>(C.shape(1));
+              const int_type K = static_cast<int_type>(na ? A.shape(1) : A.shape(0));
+              if ((na ? A.shape(0) : A.shape(1)) != M || (nb ? B.shape(1) : B.shape(0)) != N || (nb ? B.shape(0) : B.shape(1)) != K)
+              {
+                  throw std::invalid_argument("_blas_gemm: incompatible shapes.");
+              }
+              const T al = gemm_scalar<T>::cast(alpha), be = gemm_scalar<T>::cast(beta);
+              const T *a = A.data(), *b = B.data();
+              T *c = C.mutable_data();
+              const int_type lda = static_cast<int_type>(A.shape(0)), ldb = static_cast<int_type>(B.shape(0)), ldc = M;
+              const auto t0 = std::chrono::steady_clock::now();
+              for (size_t r = 0; r < repeats; ++r)
+              {
+                  alg::gemm(opa, opb, M, N, K, al, a, lda, b, ldb, be, c, ldc);
+              }
+              return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / static_cast<double>(repeats ? repeats : 1);
+          }, py::arg("opa"), py::arg("opb"), py::arg("alpha"), py::arg("A").noconvert(), py::arg("B").noconvert(), py::arg("beta"), py::arg("C").noconvert(), py::arg("repeats") = 1);
+}
+
+// The Krylov solvers on the hermitian matrix H with an action that raises on its fail_at-th application (0: never).  Returns the
+// solution and the number of applications.  For the tests of how the solvers treat a failing action against a true breakdown.
+static void bind_krylov_action_probe(py::module &m)
+{
+    using T = std::complex<double>;
+    using array = py::array_t<T, py::array::c_style | py::array::forcecast>;
+    m.def("_krylov_action_probe", [](const std::string &solver, array H, array x0, size_t krylov_dim, size_t fail_at)
+          {
+              using backend = linalg::blas_backend;
+              if (H.ndim() != 2 || x0.ndim() != 1 || H.shape(0) != H.shape(1) || H.shape(0) != x0.shape(0))
+              {
+                  throw std::invalid_argument("_krylov_action_probe: H must be square and x0 a vector of its dimension.");
+              }
+              const size_t n = static_cast<size_t>(x0.shape(0));
+              linalg::matrix<T, backend> Hm(n, n);
+              linalg::vector<T, backend> x(n), b(n);
+              for (size_t i = 0; i < n; ++i)
+              {
+                  x(i) = x0.at(i);
+                  b(i) = x0.at(i);
+                  for (size_t j = 0; j < n; ++j){Hm(i, j) = H.at(i, j);}
+              }
+              size_t napplied = 0;
+              auto action = [&](const auto &v, auto &r)
+              {
+                  ++napplied;
+                  if (napplied == fail_at){RAISE_EXCEPTION("_krylov_action_probe: the action failed.");}
+                  CALL_AND_RETHROW(r = Hm * v);
+              };
+              if (solver == "expmv" || solver == "expmv_fixed_step")
+              {
+                  const T coeff(0.0, -1.0);
+                  if (solver == "expmv")
+                  {
+                      utils::expmv<T, backend, true> integ(krylov_dim, n);
+                      size_t order_used = 0, steps_used = 0;
+                      integ(x, 1.0, coeff, size_t(2), order_used, steps_used, action);
+                  }
+                  else
+                  {
+                      utils::expmv<T, backend, false> integ(krylov_dim, n);
+                      integ(x, 1.0, coeff, action);
+                  }
+              }
+              else if (solver == "arnoldi")
+              {
+                  utils::arnoldi<T, backend> eig(krylov_dim, n);
+                  eig.mode() = utils::eigenvalue_target::smallest_real;
+                  T E(0);
+                  size_t order_used = 0, niters_used = 0;
+                  eig(x, E, size_t(2), order_used, niters_used, action);
+              }
+              else if (solver == "bicgstabl")
+              {
+                  utils::bicgstabl<T, utils::preconditioner::identity, backend> lin(2, n);
+                  lin(x, b, action);
+              }
+              else
+              {
+                  throw std::invalid_argument("_krylov_action_probe: unknown solver.");
+              }
+              py::array_t<T> out(n);
+              for (size_t i = 0; i < n; ++i){out.mutable_at(i) = x(i);}
+              return py::make_tuple(out, napplied);
+          }, py::arg("solver"), py::arg("H"), py::arg("x0"), py::arg("krylov_dim"), py::arg("fail_at") = 0);
+}
+
 void initialise_blas_thread_control(py::module &m)
 {
     using namespace linalg;
@@ -63,9 +181,6 @@ void initialise_blas_thread_control(py::module &m)
           { linalg::backend_algebra<blas_backend>::mkl_batched_gemm_min_work() = work < 0 ? size_t(0) : static_cast<size_t>(work); }, py::arg("work"), R"mydelim(
         Set the smallest product size (M*N*K) that a strided batched gemm hands to MKL's batched routine.
 
-        Smaller batches loop over plain gemm calls, which reach MKL's small-matrix fast path.  Only
-        acts on builds linked against MKL with USE_MKL; a no-op otherwise.
-
         :param work: The minimum M*N*K per product (Default: 32768)
         :type work: int
         )mydelim");
@@ -77,20 +192,53 @@ void initialise_blas_thread_control(py::module &m)
         :rtype: int
         )mydelim");
 
+    bind_blas_gemm<float>(m);
+    bind_blas_gemm<double>(m);
+    bind_blas_gemm<std::complex<float>>(m);
+    bind_blas_gemm<std::complex<double>>(m);
+    bind_krylov_action_probe(m);
+
+    m.def("small_gemm_available", []()
+          { return linalg::small_gemm::available(); }, R"mydelim(
+        Whether this build has the small matrix gemm fast path (MKL JIT kernels).
+
+        :returns: True if pyTTN was built against MKL
+        :rtype: bool
+        )mydelim");
+    m.def("set_small_gemm", [](bool enable)
+          { linalg::small_gemm::set_enabled(enable); }, py::arg("enable"), R"mydelim(
+        Set whether small matrix products of the blas backend are served by MKL JIT kernels. Has no effect without MKL.
+        The environment variable PYTTN_SMALL_GEMM=0 disables the path at start up.
+
+        :param enable: Whether to use the fast path
+        :type enable: bool
+        )mydelim");
+    m.def("get_small_gemm", []()
+          { return linalg::small_gemm::enabled(); }, R"mydelim(
+        Whether small matrix products of the blas backend are served by MKL JIT kernels.
+
+        :returns: True if the fast path is in use (always False without MKL)
+        :rtype: bool
+        )mydelim");
+    m.def("set_small_gemm_max_work", [](long long work)
+          { linalg::small_gemm::set_max_work(work < 0 ? size_t(0) : static_cast<size_t>(work)); }, py::arg("work"), R"mydelim(
+        Set the largest product size (M*N*K) the small matrix gemm fast path serves.
+        The environment variable PYTTN_SMALL_GEMM_MAX_WORK sets it at start up.
+
+        :param work: The maximum M*N*K per product (Default: 32768)
+        :type work: int
+        )mydelim");
+    m.def("get_small_gemm_max_work", []()
+          { return linalg::small_gemm::max_work(); }, R"mydelim(
+        The largest product size (M*N*K) the small matrix gemm fast path serves.
+
+        :returns: The maximum M*N*K per product
+        :rtype: int
+        )mydelim");
     m.def("set_blas_num_threads", [](long long nthreads)
           { blas_backend::set_blas_num_threads(nthreads < 1 ? size_type(1) : static_cast<size_type>(nthreads)); }, py::arg("nthreads"), R"mydelim(
         Set the number of threads the linked BLAS library uses internally.
 
-        This is process-wide state, and is deliberately separate from the
-        per-algorithm `num_threads`/`set_var_num_threads` arguments accepted by
-        dmrg, tdvp and als, which control pyTTN's own OpenMP dispatch.  The
-        default is 1: BLAS's own internal threading is uncoordinated with
-        pyTTN's dispatch-level parallelism, and letting both thread at once
-        oversubscribes the machine.  For the matrix sizes typical of tree
-        tensor network contractions this is not merely wasteful but measurably
-        slower in wall-clock time than running BLAS serially and leaving all
-        parallelism to pyTTN itself.  Raise it only if you are running pyTTN
-        single-threaded and want BLAS to use the spare cores instead.
 
         :param nthreads: The number of threads BLAS may use internally. Values below 1 are clamped to 1.
         :type nthreads: int
@@ -108,25 +256,14 @@ void initialise_blas_thread_control(py::module &m)
     // Signed for the same reason as set_blas_num_threads above.
     m.def("set_internal_dispatch_num_threads", [](long long nthreads)
           { blas_backend::set_internal_dispatch_num_threads(nthreads < 1 ? size_type(1) : static_cast<size_type>(nthreads)); }, py::arg("nthreads"), R"mydelim(
-        Set the OpenMP dispatch width used by pyTTN's low level utility
-        routines that parallelise internally but take no thread-count
-        argument, namely the fallback batched gemm and the sum-of-product
-        ttn contraction's per-node loop.
-
-        This is a separate, independent setting from set_blas_num_threads:
-        changing either has no effect on the other.  It is process-wide state
-        and defaults to 1.  Most users should not need it - the per-algorithm
-        `num_threads`/`set_var_num_threads` arguments to dmrg, tdvp and als
-        control the parallelism that actually matters for a sweep.
-
+        Set the OpenMP nthreads used for internal dispatch of algorithms.
         :param nthreads: The dispatch width for those internal routines. Values below 1 are clamped to 1.
         :type nthreads: int
         )mydelim");
 
     m.def("get_internal_dispatch_num_threads", []()
           { return blas_backend::get_internal_dispatch_num_threads(); }, R"mydelim(
-        Get the OpenMP dispatch width used by pyTTN's low level internal
-        utility routines.  Independent of get_blas_num_threads().
+        Get the OpenMP num threads for pyTTN's low level routines
 
         :returns: The current internal dispatch width (Default: 1)
         :rtype: int
@@ -134,11 +271,7 @@ void initialise_blas_thread_control(py::module &m)
 
     m.def("get_openmp_num_threads", []()
           { return static_cast<size_type>(omp_get_max_threads()); }, R"mydelim(
-        Get the number of threads an OpenMP parallel region opened by pyTTN
-        would use (the OpenMP maximum thread count, so ``OMP_NUM_THREADS`` or
-        ``omp_set_num_threads``).  This is the default ``set_var_num_threads``
-        of a multiset sweep on the blas backend.  Returns 1 when pyTTN was
-        built without OpenMP.
+        Get the number of threads an OpenMP parallel region will use pyTTN
 
         :returns: The OpenMP maximum thread count
         :rtype: int
@@ -152,14 +285,7 @@ void initialise_host_svd_controls(py::module &m)
 
     m.def("set_host_svd", [](bool enable)
           { host_svd_costs().enabled = enable; }, py::arg("enable"), R"mydelim(
-        Enable or disable the host route of the cuda dense singular value decomposition.
-
-        With this on, the cuda engine stages a small enough decomposition into page locked
-        host memory, decomposes it with the blas engine, and puts U, S and V^H back into the
-        device buffers the caller passed; which decompositions take the route is decided per
-        decomposition by the cost model of set_host_svd_costs.  Process-wide state, read
-        only by the cuda backend, and disabled by default because the route stalls the
-        asynchronous device pipeline of a sweeping algorithm.
+        Set whether or not cuda svd can use the host engine
 
         :param enable: Whether a decomposition may be served on the host
         :type enable: bool
@@ -167,7 +293,7 @@ void initialise_host_svd_controls(py::module &m)
 
     m.def("get_host_svd", []()
           { return host_svd_costs().enabled; }, R"mydelim(
-        Whether the host route of the cuda singular value decomposition is enabled.
+        If the host route of the cuda singular value decomposition is allowed.
 
         :returns: True if a small decomposition may be served by LAPACK on the host (Default: False)
         :rtype: bool
@@ -175,41 +301,12 @@ void initialise_host_svd_controls(py::module &m)
 
     m.def("set_host_svd_costs", [](py::object costs, py::kwargs kw)
           { pyttn_host_svd_costs::apply_args(costs, kw); }, py::arg("costs") = py::none(), R"mydelim(
-        Set the constants of the cost model that places a cuda dense singular value
-        decomposition on the device or on the host.
+        Set up a cost model for determining where to dispatch decompositions to
 
-        Takes the dict get_host_svd_costs returns (so a set of constants round trips),
-        keyword arguments, or both; anything not mentioned is left alone.  An unknown key, a
-        value that is not a float, or one that is negative or not finite, is an error.
-
-        For an ``m`` by ``n`` matrix with ``k = min(m, n)`` and ``w = m n k``, the model is
-
-        .. math::
-
-            t_\mathrm{device} = a + b\, w^{p}, \qquad
-            t_\mathrm{host} = a_h + b_h\, w^{p_h} + 4 t_\mathrm{copy} + \frac{B}{\mathrm{BW}},
-
-        where ``a``, ``b``, ``p`` belong to whichever cuSOLVER route the shape would
-        otherwise take - a tall matrix's QR-first composite (``a_qr``, ``b_qr``, ``p_qr``,
-        plus the cost of the gesvd of its ``n`` by ``n`` R factor) or the whole matrix
-        bidiagonalisation (``a_gesvd``, ...) - and ``B`` is the number of bytes the host
-        route moves across the bus.  The decomposition runs on the host iff
-        ``t_host < t_device``.
-
-        The times are wall times in milliseconds, the bandwidth is in GB/s and the copy
-        latency in milliseconds.  The defaults are fitted on an A100 with CUDA 12 and MKL's
-        LAPACK on the host, for complex double, with ``real_scale_device`` and
-        ``real_scale_host`` carrying the real double case; they are exposed because they are
-        machine specific and can be refitted with
-        ``backend.initialise(mixed_residency_decompositions=True)``.
-
-        The keys, with their defaults: ``a_gesvd`` 0.3501, ``b_gesvd`` 4.193e-2, ``p_gesvd``
-        0.3885 (one cusolverDn gesvd call); ``a_qr`` 0.0, ``b_qr`` 2.788e-4, ``p_qr``
-        0.556 (the QR-first composite, excluding the SVD of R); ``a_host`` 0.045,
-        ``b_host`` 1.126e-5, ``p_host`` 0.846 (one LAPACK decomposition);
-        ``pcie_bandwidth`` 2.89 (effective page locked bandwidth at these transfer sizes,
-        GB/s); ``copy_latency`` 0.015 (one staged copy and its stream synchronisation, ms);
-        ``real_scale_device`` 0.695 and ``real_scale_host`` 0.436.
+        One constant is not part of the cost model: ``node_host_elements`` (Default: 8000).  On the cuda backend a node placed on the
+        device with at most that many tensor elements, all of its sets together, has its decompositions done by LAPACK on the host,
+        whether or not ``set_host_svd`` is enabled; its buffer is copied to the host and back once.  Set it to 0 for strictly device
+        only operation, in which a state with ``gpu_threshold == 0`` keeps no host copy of anything.
 
         :param costs: The constants to set, as the dict get_host_svd_costs returns - any subset of the keys, the ``enabled`` flag included. (Default: None)
         :type costs: dict, optional
@@ -219,7 +316,7 @@ void initialise_host_svd_controls(py::module &m)
 
     m.def("get_host_svd_costs", []()
           { return pyttn_host_svd_costs::to_dict(); }, R"mydelim(
-        The current constants of the host/device singular value decomposition cost model.
+        The parameters of the host/device cost model.
 
         :returns: The constants of set_host_svd_costs, plus the enabled flag
         :rtype: dict
@@ -232,14 +329,12 @@ void initialise_host_svd_controls(py::module &m)
               d["host"] = py::int_(static_cast<long long>(s.host));
               d["device"] = py::int_(static_cast<long long>(s.device));
               d["declined"] = py::int_(static_cast<long long>(s.declined));
+              d["host_eig"] = py::int_(static_cast<long long>(s.host_eig));
+              d["device_eig"] = py::int_(static_cast<long long>(s.device_eig));
               return d;
           }, R"mydelim(
-        How many dense singular value decompositions each route has served since the
-        counters were last reset.
+        Statistics on which svd approach was used for evaluation.
 
-        ``host`` counts the decompositions LAPACK served, ``device`` those cuSOLVER served,
-        and ``declined`` those the cost model put on the host but which could not go there
-        and were served on the device instead (also counted in ``device``).
 
         :returns: The per route decomposition counts
         :rtype: dict
@@ -250,8 +345,6 @@ void initialise_host_svd_controls(py::module &m)
         Reset the counters of host_svd_statistics to zero.
         )mydelim");
 
-    // Test plumbing, not public API: the address of this module's instance of the process wide
-    // settings above, for the opt-in pyttn._svd_selftest to adopt rather than keeping its own.
     m.def("_host_svd_state_address", []()
           { return reinterpret_cast<std::uintptr_t>(linalg::host_svd_state_address()); },
           "The address of this module's host svd settings, for another module built from the same headers to adopt.  Not public API.");

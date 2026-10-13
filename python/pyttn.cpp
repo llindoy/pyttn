@@ -42,6 +42,8 @@
 #include "pyttn_typedef.hpp"
 #include "lazy_context.hpp"
 
+#include <ttns_lib/core/dense_core_engine.hpp>
+
 #include "linalg/backend.hpp"
 #include "linalg/orthogonal_vector_gen.hpp"
 #include "linalg/sparseMatrix.hpp"
@@ -163,6 +165,23 @@ PYBIND11_MODULE(ttnpp, m)
         .value("critical", spdlog::level::level_enum::critical)
         .value("off", spdlog::level::level_enum::off);
 #endif
+
+    m.def("set_dense_core_block_bytes", [](long long bytes)
+          { ttns::dense_core_block_bytes() = bytes < 1 ? std::size_t(1) : static_cast<std::size_t>(bytes); }, py::arg("bytes"), R"mydelim(
+        Set the size in bytes that the running tensor of a dense TTNO core contraction may reach before the core is
+        contracted a block at a time.
+
+        :param bytes: The byte budget. Values below 1 are clamped to 1, which contracts one core index at a time.
+        :type bytes: int
+        )mydelim");
+
+    m.def("get_dense_core_block_bytes", []()
+          { return ttns::dense_core_block_bytes(); }, R"mydelim(
+        Get the byte budget of the running tensor of a dense TTNO core contraction.
+
+        :returns: The byte budget (Default: 256 MiB)
+        :rtype: int
+        )mydelim");
 
     //
     // Wrap the required linear algebra types to enable python based instantiation

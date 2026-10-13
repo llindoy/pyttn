@@ -60,6 +60,10 @@ class BuildResult:
     :type method_leaf_state: dict[str, np.ndarray], optional
     :param local_state: Hook (label, entry) -> [(coefficient, {leaf label: vector})] vectorising one system mode's local state in this method's own convention
     :type local_state: Callable, optional
+    :param opdict: The operator dictionary of the generator's user-defined operators, keyed by site_map, or None if the build was given none
+    :type opdict: OperatorDictionary, optional
+    :param opdict_labels: The primitive mode label of each mode index of an operator dictionary given to the build, used to re-key it onto site_map
+    :type opdict_labels: dict[int, str], optional
     """
 
     generator: object
@@ -82,6 +86,8 @@ class BuildResult:
     initial_state: object = None
     method_leaf_state: Dict[str, object] = field(default_factory=dict)
     local_state: Optional[Callable] = None
+    opdict: object = None
+    opdict_labels: Optional[Dict[int, str]] = None
 
     def jordan_wigner(self, op: Union[lSOP, lCSOP]) -> Union[lSOP, lCSOP]:
         """Jordan-Wigner transform a labelled operator (lSOP/lCSOP) using this build's ordering."""

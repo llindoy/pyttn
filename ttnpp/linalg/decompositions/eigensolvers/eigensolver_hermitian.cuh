@@ -30,6 +30,7 @@ namespace linalg
             static_assert(is_number<T>::value, "Failed to initialise hermitian eigensolver working space object.");
             using size_type = typename traits<cuda_backend>::size_type;
             using int_type = typename traits<cuda_backend>::int_type;
+            using device_value_type = typename device_type<T, cuda_backend>::type;
 
             struct additional_working
             {
@@ -46,7 +47,7 @@ namespace linalg
                 void clear() {}
             };
 
-            static inline void call(const char JOBZ, const char UPLO, const int_type N, T *A, const int_type LDA, typename get_real_type<T>::type *W, T *WORK, const int_type LWORK, additional_working &working)
+            static inline void call(const char JOBZ, const char UPLO, const int_type N, device_value_type *A, const int_type LDA, typename get_real_type<T>::type *W, device_value_type *WORK, const int_type LWORK, additional_working &working)
             {
                 int_type n = N;
                 int_type lda = LDA;
@@ -61,7 +62,7 @@ namespace linalg
                 CALL_AND_RETHROW(cusolver::heev_error_handling(working.m_cpu_info(0), 'a'));
             }
 
-            static inline int_type query_worksize(const char JOBZ, const char UPLO, const int_type N, T *A, const int_type LDA, typename get_real_type<T>::type *W, additional_working & /* working */)
+            static inline int_type query_worksize(const char JOBZ, const char UPLO, const int_type N, device_value_type *A, const int_type LDA, typename get_real_type<T>::type *W, additional_working & /* working */)
             {
                 int_type n = N;
                 int_type lda = LDA;

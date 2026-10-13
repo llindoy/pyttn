@@ -29,11 +29,13 @@ namespace linalg
     //   gesvd    - gesvd
     //   qr_first - Householder QR, SVD of the small R, U = Q U_R. 
     //   qr_only  - QR alone: U <- Q, the V^H slot <- R and S <- norm preserving placeholder
+    //   qr_no_values - as qr_only with S zeroed, for a caller that reads nothing of the spectrum (the placeholder is a read back on a device)
     enum class svd_mode
     {
         gesvd = 0,
         qr_first = 1,
-        qr_only = 2
+        qr_only = 2,
+        qr_no_values = 3
     };
 
     struct host_svd_cost_constants
@@ -60,6 +62,20 @@ namespace linalg
         // scale for real
         double real_scale_device = 0.695;
         double real_scale_host = 0.436;
+
+        // the Hermitian eigensolver of the gram route, as a + b w^p ms with w = n^3 for an n x n matrix: cuSOLVER heevd and LAPACK heevd
+        // on one host thread, fit on an A100 (crossover near n = 80)
+        double a_heevd = 0.5653;
+        double b_heevd = 4.696e-3;
+        double p_heevd = 0.3885;
+        double a_heevd_host = 0.1707;
+        double b_heevd_host = 1.727e-5;
+        double p_heevd_host = 0.846;
+
+        // a device node with at most this many elements (all of its sets together) has its decompositions done on the host: its
+        // buffer crosses once in each direction, where the device pays kernels and read backs for every set.  0 turns it off, which
+        // is what keeps a device only state (gpu_threshold == 0) from ever leaving the device
+        double node_host_elements = 8000.0;
     };
 
     // How many decompositions each route has performed
@@ -68,6 +84,8 @@ namespace linalg
         std::size_t host = 0;      // decompositions LAPACK performed
         std::size_t device = 0;    // decompositions cuSOLVER performed
         std::size_t declined = 0;  // host route wanted by the model but not take
+        std::size_t host_eig = 0;   // gram eigendecompositions LAPACK performed
+        std::size_t device_eig = 0; // gram eigendecompositions cuSOLVER performed
     };
 
     struct host_svd_state
@@ -76,6 +94,8 @@ namespace linalg
         std::atomic<std::size_t> host{0};
         std::atomic<std::size_t> device{0};
         std::atomic<std::size_t> declined{0};
+        std::atomic<std::size_t> host_eig{0};
+        std::atomic<std::size_t> device_eig{0};
     };
 
     namespace detail
@@ -109,6 +129,8 @@ namespace linalg
         c.host = s.host.load(std::memory_order_relaxed);
         c.device = s.device.load(std::memory_order_relaxed);
         c.declined = s.declined.load(std::memory_order_relaxed);
+        c.host_eig = s.host_eig.load(std::memory_order_relaxed);
+        c.device_eig = s.device_eig.load(std::memory_order_relaxed);
         return c;
     }
 
@@ -118,6 +140,8 @@ namespace linalg
         s.host.store(0, std::memory_order_relaxed);
         s.device.store(0, std::memory_order_relaxed);
         s.declined.store(0, std::memory_order_relaxed);
+        s.host_eig.store(0, std::memory_order_relaxed);
+        s.device_eig.store(0, std::memory_order_relaxed);
     }
 
     // estimate of device svd cost based on size.
@@ -149,6 +173,33 @@ namespace linalg
         if (!host_svd_costs().enabled){return false;}
         if (m == 0 || n == 0){return false;}
         return modelled_host_svd_time(m, n, ku, value_bytes, real_bytes) < modelled_device_svd_time(m, n, tall, value_bytes);
+    }
+
+    // estimate of the device Hermitian eigensolver's cost for an n x n matrix
+    inline double modelled_device_eig_time(std::size_t n, std::size_t value_bytes)
+    {
+        const host_svd_cost_constants &c = host_svd_costs();
+        const double w = static_cast<double>(n) * static_cast<double>(n) * static_cast<double>(n);
+        const double scale = (value_bytes >= 2 * sizeof(double)) ? 1.0 : c.real_scale_device;
+        return scale * (c.a_heevd + c.b_heevd * std::pow(w, c.p_heevd));
+    }
+
+    // estimate of the host Hermitian eigensolver's cost for an n x n matrix, with the matrix sent over and its eigenpairs back
+    inline double modelled_host_eig_time(std::size_t n, std::size_t value_bytes, std::size_t real_bytes)
+    {
+        const host_svd_cost_constants &c = host_svd_costs();
+        const double w = static_cast<double>(n) * static_cast<double>(n) * static_cast<double>(n);
+        const double bytes = static_cast<double>(value_bytes) * 2.0 * static_cast<double>(n) * static_cast<double>(n) + static_cast<double>(real_bytes) * static_cast<double>(n);
+        const double transfer = (c.pcie_bandwidth > 0.0) ? bytes / (c.pcie_bandwidth * 1.0e6) : 0.0;
+        const double scale = (value_bytes >= 2 * sizeof(double)) ? 1.0 : c.real_scale_host;
+        return scale * (c.a_heevd_host + c.b_heevd_host * std::pow(w, c.p_heevd_host) + 3.0 * c.copy_latency) + transfer;
+    }
+
+    // whether the host route is enabled and the model has an n x n Hermitian eigendecomposition cheaper on the host
+    inline bool host_eig_preferred(std::size_t n, std::size_t value_bytes, std::size_t real_bytes)
+    {
+        if (!host_svd_costs().enabled || n == 0){return false;}
+        return modelled_host_eig_time(n, value_bytes, real_bytes) < modelled_device_eig_time(n, value_bytes);
     }
 
     enum svd_result_ordering

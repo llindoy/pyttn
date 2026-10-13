@@ -66,6 +66,15 @@ namespace linalg
         shape_type m_stride;     ///< A vector of length tensor_rank() storing the strides of the tensor
         size_type m_totsize;     ///< The total size of the array
         size_type m_totcapacity; ///< The total capacity of the array
+        bool m_borrowed = false; ///< Whether m_buffer is a block of storage owned elsewhere (see borrow)
+
+        // Drop the buffer, freeing it unless it is borrowed.
+        void release_buffer()
+        {
+            if (m_buffer != nullptr && !m_borrowed){CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Failed to deallocate the buffer of a dynamic rank tensor object.");}
+            m_buffer = nullptr;
+            m_borrowed = false;
+        }
 
     public:
         dynTensorBase() : m_buffer(nullptr), m_shape(), m_stride(), m_totsize{0}, m_totcapacity{0} {}
@@ -94,9 +103,10 @@ namespace linalg
         dynTensorBase(const Container &src) : dynTensorBase() { CALL_AND_HANDLE(copy_assign_impl(src), "Failed to copy construct dynamic rank tensor object."); }
         dynTensorBase(const self_type &src) : dynTensorBase() { CALL_AND_HANDLE(copy_assign_impl(src), "Failed to copy construct dynamic rank tensor object."); }
 
-        dynTensorBase(self_type &&src) noexcept : m_buffer{src.m_buffer}, m_shape(std::move(src.m_shape)), m_stride(std::move(src.m_stride)), m_totsize{src.m_totsize}, m_totcapacity{src.m_totcapacity}
+        dynTensorBase(self_type &&src) noexcept : m_buffer{src.m_buffer}, m_shape(std::move(src.m_shape)), m_stride(std::move(src.m_stride)), m_totsize{src.m_totsize}, m_totcapacity{src.m_totcapacity}, m_borrowed{src.m_borrowed}
         {
             src.m_buffer = nullptr;
+            src.m_borrowed = false;
             src.m_totsize = 0;
             src.m_totcapacity = 0;
             src.m_shape.clear();
@@ -110,11 +120,7 @@ namespace linalg
         {
             try
             {
-                if (m_buffer != nullptr)
-                {
-                    allocator::deallocate(m_buffer);
-                }
-                m_buffer = nullptr;
+                release_buffer();
             }
             catch (...)
             {
@@ -144,12 +150,11 @@ namespace linalg
         {
             if (this != &src)
             {
-                if (m_buffer != nullptr)
-                {
-                    CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Move assignment operator failed.  Error when deallocating the current arrays buffer.");
-                }
+                CALL_AND_HANDLE(release_buffer(), "Move assignment operator failed.  Error when deallocating the current arrays buffer.");
                 m_buffer = src.m_buffer;
+                m_borrowed = src.m_borrowed;
                 src.m_buffer = nullptr;
+                src.m_borrowed = false;
                 m_totsize = src.m_totsize;
                 src.m_totsize = 0;
                 m_totcapacity = src.m_totcapacity;
@@ -173,6 +178,7 @@ namespace linalg
             {
                 swap(m_totsize, src.m_totsize);
                 swap(m_totcapacity, src.m_totcapacity);
+                swap(m_borrowed, src.m_borrowed);
                 swap(m_shape, src.m_shape);
                 swap(m_stride, src.m_stride);
                 device_pointer temp = src.m_buffer;
@@ -184,14 +190,32 @@ namespace linalg
 
         inline self_type &swap_buffer(dynTensor<value_type, backend_type> &src)
         {
+            if (m_borrowed || src.borrowed()){RAISE_EXCEPTION("Unable to swap the buffers of dynamic rank tensor objects.  A borrowed buffer cannot be swapped.");}
             CALL_AND_RETHROW(internal::tensor_buffer_swap::swap_buffers(*this, src));
             return *this;
         }
+
+        // View capacity elements of storage owned elsewhere instead of owning a buffer.  A borrowed tensor keeps its shape if it
+        // still fits, never frees the storage and cannot outgrow it: the owner of the storage is responsible for growing it.
+        inline void borrow(device_pointer p, size_type capacity)
+        {
+            CALL_AND_HANDLE(release_buffer(), "Failed to borrow storage for a dynamic rank tensor object.");
+            m_buffer = p;
+            m_borrowed = true;
+            m_totcapacity = capacity;
+            if (m_totsize > capacity)
+            {
+                m_totsize = 0;
+                m_shape.clear();
+                m_stride.clear();
+            }
+        }
+        inline bool borrowed() const { return m_borrowed; }
+
         // deallocate the memory allocated and zero the array
         inline void deallocate()
         {
-            if (m_buffer != nullptr){CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Deallocate failed.  Error when deallocating buffer object.");}
-            m_buffer = nullptr;
+            CALL_AND_HANDLE(release_buffer(), "Deallocate failed.  Error when deallocating buffer object.");
             m_totsize = 0;
             m_totcapacity = 0;
             m_shape.clear();
@@ -217,6 +241,7 @@ namespace linalg
         {
             if (capacity > m_totcapacity)
             {
+                if (m_borrowed){RAISE_EXCEPTION("Failed to reserve storage for the dynamic rank tensor object.  A borrowed buffer cannot grow.");}
                 device_pointer temp = nullptr;
                 CALL_AND_HANDLE(temp = allocator::allocate(capacity), "Failed to reserve storage for the dynamic rank tensor object.  Error when allocating the new storage buffer.");
                 if (m_buffer != nullptr)
@@ -232,7 +257,7 @@ namespace linalg
 
         inline void shrink_to_fit()
         {
-            if (m_totsize < m_totcapacity)
+            if (m_totsize < m_totcapacity && !m_borrowed)
             {
                 device_pointer temp = nullptr;
                 CALL_AND_HANDLE(temp = allocator::allocate(m_totsize), "Failed to shrink the buffer object.  Error when allocating the new storage buffer.");
@@ -255,6 +280,7 @@ namespace linalg
                 init_stride();
                 if (m_totcapacity < mtotsize)
                 {
+                    if (m_borrowed){RAISE_EXCEPTION("Failed to resize dynamic rank tensor object.  A borrowed buffer cannot grow.");}
                     if (m_buffer != nullptr)
                     {
                         CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Failed to resize dynamic rank tensor object.  Error when deallocating previous buffer.");
@@ -532,6 +558,7 @@ namespace linalg
         {
             if (m_totcapacity < src.size())
             {
+                if (m_borrowed){RAISE_EXCEPTION("Copy assignment failed.  A borrowed buffer cannot grow.");}
                 if (m_buffer != nullptr){CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Copy assignment failed.  Error when deallocating the buffer.");}
                 CALL_AND_HANDLE(m_buffer = allocator::allocate(src.size()), "Copy assignment failed.  Error when allocating the buffer.")
                 m_totcapacity = src.size();
@@ -550,6 +577,7 @@ namespace linalg
             static_assert(is_same_backend<Container, self_type>::value, "Unable to instantiate copy_assign_impl.");
             if (m_totcapacity < src.size())
             {
+                if (m_borrowed){RAISE_EXCEPTION("Copy assignment failed.  A borrowed buffer cannot grow.");}
                 if (m_buffer != nullptr){CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Copy assignment failed.  Error when deallocating the buffer.");}
                 CALL_AND_HANDLE(m_buffer = allocator::allocate(src.size()), "Copy assignment failed.  Error when allocating the buffer.")
                 m_totcapacity = src.size();

@@ -20,10 +20,11 @@ import pytest
 import pyttn.ttnpp as tp
 from pyttn import Op, ntreeBuilder, ttn
 
-# The in-place one- and two-body application paths (ttn::apply_operator, used whenever an Op acts
-# on at most two modes and force_ttno is off) take a tolerance and a bond cap.  The zipup variant
-# truncated every bond of the path it walks except the last one it enlarges, so a gate applied
-# repeatedly multiplied that bond by the gate's own operator bond every step.
+# The one- and two-body application paths used whenever an Op acts on at most two modes and
+# force_ttno is off take a tolerance and a bond cap, a two-body operator being zipped up or
+# compressed on the subtree between its modes (eval_mode.exact ignores both).  An earlier zipup
+# variant truncated every bond of the path it walked except the last one it enlarged, so a gate
+# applied repeatedly multiplied that bond by the gate's own operator bond every step.
 #
 # The oracle is the gate embedded densely over every mode and applied to the state's own dense
 # amplitude vector, independent of the tensor network machinery.
@@ -97,7 +98,7 @@ def _bonds(A):
 
 
 @pytest.mark.parametrize("topology", ["mps", "balanced"])
-@pytest.mark.parametrize("eval_mode_name", ["exact", "zipup"])
+@pytest.mark.parametrize("eval_mode_name", ["cbc", "zipup"])
 @pytest.mark.parametrize("modes", [[0, 1], [0, 3], [1, 2]])
 @pytest.mark.parametrize("truncation", [{"tol": 1e-10}, {"nbond": 4}, {"tol": 1e-10, "nbond": 4}])
 def test_repeated_in_place_two_body_application_does_not_grow_the_bonds(topology, eval_mode_name, modes, truncation):
@@ -114,7 +115,7 @@ def test_repeated_in_place_two_body_application_does_not_grow_the_bonds(topology
 
 
 @pytest.mark.parametrize("topology", ["mps", "balanced"])
-@pytest.mark.parametrize("eval_mode_name", ["exact", "zipup"])
+@pytest.mark.parametrize("eval_mode_name", ["cbc", "zipup"])
 @pytest.mark.parametrize("modes", [[0, 3], [1, 2]])
 def test_in_place_two_body_honours_the_bond_cap(topology, eval_mode_name, modes):
     """The cap applies to every bond the application walks, which for a pair of modes with a node

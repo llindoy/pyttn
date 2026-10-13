@@ -58,6 +58,7 @@ namespace linalg
             std::size_t host_bytes = 0;
             bool host_pinned = false;
             bool pinned_requested = false;          //whether the mirror should be page locked
+            bool parked = false;                    //held by the recycling cache: its mirror is not counted
 
             std::atomic<std::uint8_t> valid{masks::dev};
 
@@ -65,6 +66,11 @@ namespace linalg
             //requested window on a cross side read.  Atomic so that the hot
             //path can confirm an existing tag without the registry lock.
             std::atomic<bool> scratch{false};
+
+            //a partitioned allocation is shared by several tensors (the sets of
+            //a multiset node), each written on its own.  A write of its first
+            //block is then not a write of the whole allocation.
+            bool partitioned = false;
 
             //upper bound on the bytes written on the currently authoritative
             //side.  Node and environment tensors are capacity sized, so a
@@ -136,6 +142,8 @@ namespace linalg
             // only be the sole valid copy of an allocation if a mirror exists,
             // so zero means every allocation is valid on the device and device
             // side accesses need no registry work at all (the pure device path).
+            // The mirror of a parked record is not counted: nobody owns the
+            // block, so no access can reach it.
             inline std::atomic<std::size_t> &host_state_count()
             {
                 static std::atomic<std::size_t> c{0};
@@ -197,9 +205,31 @@ namespace linalg
                 return *mine;
             }
 
-            inline void count_hit()
+            //Everything the hot path needs per thread, in ONE trivially constructible thread_local (no init guard, a single
+            //__tls_get_addr per acquire instead of one for the table and one for the hit counter, each behind a guard).
+            struct tls_block
             {
-                auto &h = local_counters().cache_hits;
+                void *table;
+                thread_counters *ctr;
+            };
+
+            inline tls_block &tls()
+            {
+                static thread_local tls_block t{nullptr, nullptr};
+                return t;
+            }
+
+            __attribute__((noinline)) inline thread_counters *init_counters(tls_block &t)
+            {
+                t.ctr = &local_counters();
+                return t.ctr;
+            }
+
+            inline void count_hit(tls_block &t)
+            {
+                thread_counters *c = t.ctr;
+                if (__builtin_expect(c == nullptr, 0)){c = init_counters(t);}
+                auto &h = c->cache_hits;
                 h.store(h.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
             }
 
@@ -240,7 +270,7 @@ namespace linalg
                 {
                     if (r.host_pinned){cuda_safe_call(cudaFreeHost(r.host));}
                     else{std::free(r.host);}
-                    host_state_count().fetch_sub(1, std::memory_order_relaxed);
+                    if (!r.parked){host_state_count().fetch_sub(1, std::memory_order_relaxed);}
                 }
                 r.host = nullptr;
                 r.host_bytes = 0;
@@ -305,7 +335,9 @@ namespace linalg
              *   - a write leaves only s valid.  A write starting at offset 0 is
              *     a fresh fill: nothing is paged in first and hi is reset to the
              *     written range.  A write elsewhere first pages in the live
-             *     extent (so the untouched part survives) and grows hi.
+             *     extent (so the untouched part survives) and grows hi.  In a
+             *     partitioned allocation a write at offset 0 is only a fresh
+             *     fill if it covers the whole live extent.
              * scratch buffers:
              *   - never transferred on a write; hi resets when the writing side
              *     changes and tracks the written extent.
@@ -340,7 +372,7 @@ namespace linalg
                     return;
                 }
 
-                const bool fresh = (a == access::write && offset == 0);
+                const bool fresh = (a == access::write && offset == 0 && (!r.partitioned || end >= r.hi));
                 if (!fresh && !r.valid_on(s))
                 {
                     CALL_AND_RETHROW(copy_locked(r, s, 0, std::max(r.hi, end)));
@@ -362,8 +394,11 @@ namespace linalg
             // block that has just come back from cudaMalloc.
             inline void revive_locked(record &r)
             {
+                if (r.parked && r.host != nullptr){host_state_count().fetch_add(1, std::memory_order_relaxed);}
+                r.parked = false;
                 r.valid.store(masks::dev, std::memory_order_relaxed);
                 r.scratch.store(false, std::memory_order_relaxed);
+                r.partitioned = false;
                 r.hi = r.bytes;
                 r.written_side = masks::dev;
                 r.live.store(true, std::memory_order_relaxed);
@@ -373,8 +408,10 @@ namespace linalg
             inline void retire_locked(record *r)
             {
                 free_mirror_locked(*r);
+                r->parked = false;
                 r->valid.store(masks::dev, std::memory_order_relaxed);
                 r->scratch.store(false, std::memory_order_relaxed);
+                r->partitioned = false;
                 r->dev = nullptr;
                 r->bytes = 0;
                 r->hi = 0;
@@ -421,8 +458,10 @@ namespace linalg
                 r->host_bytes = 0;
                 r->host_pinned = false;
                 r->pinned_requested = false;
+                r->parked = false;
                 r->valid.store(masks::dev, std::memory_order_relaxed);
                 r->scratch.store(false, std::memory_order_relaxed);
+                r->partitioned = false;
                 //the written extent is unknown until a write is recorded
                 r->hi = bytes;
                 r->written_side = masks::dev;
@@ -446,7 +485,8 @@ namespace linalg
 
             /*
              * Park a device allocation.  The block keeps its record, its size
-             * and its host mirror but is no longer owned by anyone: the byte
+             * and its host mirror but is no longer owned by anyone, so the
+             * mirror leaves host_state_count() until the block is recycled: the byte
              * count of the allocation is returned (0 if dev is not the base of
              * a registered allocation, in which case nothing has changed and
              * the caller must free it the usual way).
@@ -465,6 +505,8 @@ namespace linalg
                 auto it = map.find(dev);
                 if (it == map.end()){return 0;}
                 record &r = *it->second;
+                if (!r.parked && r.host != nullptr){detail::host_state_count().fetch_sub(1, std::memory_order_relaxed);}
+                r.parked = true;
                 detail::bump(r);
                 return r.bytes;
             }
@@ -522,6 +564,23 @@ namespace linalg
                 //the written extent is kept: whichever side is valid now holds it
                 r->written_side = (r->host_valid() && !r->device_valid() ? masks::host : masks::dev);
                 detail::bump(*r);
+            }
+
+            //tag the allocation starting at ptr as partitioned, with its first
+            //live_bytes bytes in use.  The owner calls this whenever it lays its
+            //blocks out afresh, which is also what keeps hi at the packed extent
+            //rather than at the largest extent ever written.
+            static void mark_partitioned(const void *ptr, std::size_t live_bytes)
+            {
+                if (ptr == nullptr){return;}
+                std::lock_guard<std::mutex> lock(detail::registry_mutex());
+                auto it = detail::records().find(const_cast<void *>(ptr));
+                if (it == detail::records().end()){return;}
+                record &r = *it->second;
+                if (r.partitioned && r.hi == live_bytes){return;}
+                r.partitioned = true;
+                r.hi = std::min(live_bytes, r.bytes);
+                detail::bump(r);
             }
 
             // A device side write made inside a host scope (the rng fill): copy
@@ -655,10 +714,18 @@ namespace linalg
             static constexpr std::size_t cache_bits = 13;
             static constexpr std::size_t cache_size = std::size_t(1) << cache_bits;
 
-            inline cache_entry *cache_table()
+            __attribute__((noinline)) inline cache_entry *make_cache_table(tls_block &t)
             {
                 static thread_local std::vector<cache_entry> table(cache_size, cache_entry{});
+                t.table = table.data();
                 return table.data();
+            }
+
+            inline cache_entry *cache_table(tls_block &t)
+            {
+                cache_entry *p = static_cast<cache_entry *>(t.table);
+                if (__builtin_expect(p == nullptr, 0)){p = make_cache_table(t);}
+                return p;
             }
 
             inline std::size_t cache_slot(const void *ptr)
@@ -680,7 +747,8 @@ namespace linalg
             // pure device path: with no host state anywhere every allocation is
             // valid on the device, so a device access needs no registry work
             if (s == side::device && detail::host_state_count().load(std::memory_order_relaxed) == 0){return handle{const_cast<void *>(ptr), nullptr, 0, 0};}
-            detail::cache_entry &e = detail::cache_table()[detail::cache_slot(ptr)];
+            detail::tls_block &tb = detail::tls();
+            detail::cache_entry &e = detail::cache_table(tb)[detail::cache_slot(ptr)];
             const bool need_write = (a != access::read);
             if (e.key == ptr && e.side_mask == mask_of(s) && (!need_write || e.writable) &&
                 e.rec != nullptr && e.rec->serial.load(std::memory_order_relaxed) == e.serial)
@@ -688,7 +756,7 @@ namespace linalg
                 const std::size_t n = (nbytes == 0 ? e.avail : nbytes);
                 if (n <= e.nbytes)
                 {
-                    detail::count_hit();
+                    detail::count_hit(tb);
                     return handle{e.resolved, e.rec, e.serial, e.avail};
                 }
             }
@@ -719,7 +787,7 @@ namespace linalg
         inline void mark_scratch_cached(const void *ptr)
         {
             if (ptr == nullptr || !detail::heterogeneous_enabled().load(std::memory_order_relaxed)){return;}
-            const detail::cache_entry &e = detail::cache_table()[detail::cache_slot(ptr)];
+            const detail::cache_entry &e = detail::cache_table(detail::tls())[detail::cache_slot(ptr)];
             if (e.key == ptr && e.rec != nullptr && e.rec->serial.load(std::memory_order_relaxed) == e.serial &&
                 e.rec->scratch.load(std::memory_order_relaxed)){return;}
             CALL_AND_RETHROW(registry::mark_scratch(ptr));
@@ -730,6 +798,7 @@ namespace linalg
         struct policy<cuda_backend>
         {
             static inline void mark_scratch(const void *ptr) { CALL_AND_RETHROW(mark_scratch_cached(ptr)); }
+            static inline void mark_partitioned(const void *ptr, std::size_t live_bytes) { CALL_AND_RETHROW(registry::mark_partitioned(ptr, live_bytes)); }
             static inline scope_state current_scope() { return scope_storage<cuda_backend>(); }
             static inline void set_current_scope(scope_state st)
             {

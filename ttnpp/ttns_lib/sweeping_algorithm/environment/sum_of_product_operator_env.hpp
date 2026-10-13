@@ -222,7 +222,7 @@ namespace ttns
 #endif
             if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
             {
-                const auto *selection = !op.is_time_dependent() && !_a1().empty() ? _a1()[0].active_selection() : nullptr;
+                const auto *selection = !op.is_time_dependent() ? _a1().active_selection() : nullptr;
                 CALL_AND_HANDLE(mfo_core::evaluate(op.contraction_info()[_h.id()], _a1, m_buf, _h, m_opsum_nthreads, m_set_var_nthreads, selection), "Failed to evaluate the mean field operator.");
             }
             else
@@ -238,7 +238,7 @@ namespace ttns
 #endif
             if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
             {
-                const auto *selection = !op.is_time_dependent() && !_a1().empty() ? _a1()[0].active_selection() : nullptr;
+                const auto *selection = !op.is_time_dependent() ? _a1().active_selection() : nullptr;
                 CALL_AND_HANDLE(spo_core::evaluate(op, op.contraction_info()[_h.id()], _a1, _h, m_buf, false, force_update, m_opsum_nthreads, m_set_var_nthreads, selection), "Failed to evaluate the single particle operator.");
             }
             else

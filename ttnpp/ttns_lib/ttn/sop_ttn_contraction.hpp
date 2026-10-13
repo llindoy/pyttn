@@ -15,14 +15,108 @@
 #ifndef PYTTN_TTNS_LIB_TTN_SOP_TTN_CONTRACTION_HPP_
 #define PYTTN_TTNS_LIB_TTN_SOP_TTN_CONTRACTION_HPP_
 
+#include <algorithm>
+
 #include <linalg/linalg.hpp>
 #include <common/work_dispatcher.hpp>
 
 #include "ttn.hpp"
+#include "ttn_node_utils.hpp"
+#include "../core/dense_core_engine.hpp"
 #include "../operators/sop_operator.hpp"
 
 namespace ttns
 {
+
+    // The action of the dense section of the operator node op on the node tensor a, scaled by coeff and added to dest.  Legs
+    // 0..n-1 are the children and leg n is the parent bond.  Along leg i the terms of an expression lie side by side on the
+    // merged axis D_i, this operator's block starting at offset[i] and holding the core index r_i slowest and the ket index
+    // k_i fastest.  A leg with a factor, F_i[b_i, D_i] for a child and F_n[D_n, b_n] for the parent bond, is contracted with
+    // it and has the dest axis b_i; a leg without one (null, or beyond the end of factors) keeps the merged axis D_i.
+    //
+    //      S_i[r_i, b_i, k_i]       the operator's block of each factor, as the stack of its leg
+    //      X[r_o.. | k_o.. | b_c..]  the zip of a, the core W and the stacks, o the legs without a factor and c those with one
+    //      Z[l_0..l_n]              X with its axes in leg order, l_i = (r_i k_i) or b_i
+    //      dest[offset + l] += coeff Z[l]
+    //
+    // The zip closes the legs whose factors shrink them most (r_i k_i / b_i) first: its running tensor is the result widened by
+    // that ratio of every leg still to close, which is the square of the bond product for a Hadamard product.
+    template <typename T, typename backend, typename Optype, typename Atype, typename ptr_type>
+    void add_dense_section(const Optype &op, const Atype &a, const T &coeff, const std::vector<const linalg::matrix<T, backend> *> &factors,
+                           const std::vector<typename backend::size_type> &offset, const std::vector<typename backend::size_type> &dest_dims, ptr_type dest,
+                           dense_core_workspace<T, backend> &ws)
+    {
+        using size_type = typename backend::size_type;
+        using engine = dense_core_engine<T, backend>;
+        using ops = linalg::backend_algebra<backend>;
+        const size_type n = a.nmodes();
+        ASSERT(op.dense_child_dims().size() == n, "Failed to apply a dense section.  Its child dimensions do not match the node's number of children.");
+
+        ws.r.assign(op.dense_child_dims().begin(), op.dense_child_dims().end());
+        ws.r.push_back(op.dense_width());
+        ws.k.assign(a.dims().begin(), a.dims().end());
+        ws.k.push_back(a.hrank());
+        ws.b.resize(n + 1);
+        if (ws.stacks.size() < n + 1){ws.stacks.resize(n + 1);}
+
+        std::vector<size_type> closed;
+        for (size_type i = 0; i <= n; ++i)
+        {
+            const size_type r = ws.r[i], k = ws.k[i];
+            ws.b[i] = r * k;
+            if (i >= factors.size() || factors[i] == nullptr){continue;}
+            const auto &F = *factors[i];
+            const size_type b = F.shape(i < n ? 0 : 1);
+            ASSERT(offset[i] + r * k <= F.shape(i < n ? 1 : 0), "Failed to apply a dense section.  A factor does not cover the operator's block of its axis.");
+            CALL_AND_HANDLE(ws.stacks[i].resize(r, b * k), "Failed to resize a dense core operator stack.");
+            if (i < n)
+            {
+                // the columns [b, (r k)] of the block, then S[r, b, k]
+                CALL_AND_HANDLE(ws.y.resize(b, r * k), "Failed to resize the dense core scratch buffer.");
+                ops::copy_matrix_subblock(b, r * k, F.buffer() + offset[i], F.shape(1), ws.y.buffer(), r * k);
+                CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(ws.y.buffer(), {b, r, k}, {1, 0, 2}, ws.stacks[i].buffer()), "Failed to gather a carried factor as an operator stack.");
+            }
+            else
+            {
+                // the rows [(r k), b] of the block are contiguous
+                CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(F.buffer() + offset[n] * b, {r, k, b}, {0, 2, 1}, ws.stacks[n].buffer()), "Failed to gather the parent factor as an operator stack.");
+            }
+            ws.b[i] = b;
+            closed.push_back(i);
+        }
+        std::stable_sort(closed.begin(), closed.end(), [&ws](size_type i, size_type j){return ws.b[i] * ws.r[j] * ws.k[j] < ws.b[j] * ws.r[i] * ws.k[i];});
+        CALL_AND_HANDLE(engine::zip(a.as_matrix().buffer(), op.dense_tensor(), closed, ws), "Failed to contract the dense core with the node tensor.");
+
+        // X[r_o.. | k_o.. | b_c..] -> Z[l_0..l_n], and the position of the operator's block in dest
+        const size_type nopen = n + 1 - closed.size();
+        std::vector<size_type> xdims(nopen + n + 1), perm, stride(n + 1, 1);
+        for (size_type i = n; i-- > 0;){stride[i] = stride[i + 1] * dest_dims[i + 1];}
+        size_type start = 0;
+        for (size_type i = 0, io = 0; i <= n; ++i)
+        {
+            const auto c = std::find(closed.begin(), closed.end(), i);
+            if (c == closed.end())
+            {
+                ASSERT(offset[i] + ws.b[i] <= dest_dims[i], "Failed to apply a dense section.  The operator's block lies outside its axis.");
+                xdims[io] = ws.r[i];
+                xdims[nopen + io] = ws.k[i];
+                perm.push_back(io);
+                perm.push_back(nopen + io++);
+                start += offset[i] * stride[i];
+            }
+            else
+            {
+                ASSERT(ws.b[i] == dest_dims[i], "Failed to apply a dense section.  A factor does not match its axis.");
+                const size_type ic = 2 * nopen + static_cast<size_type>(c - closed.begin());
+                xdims[ic] = ws.b[i];
+                perm.push_back(ic);
+            }
+        }
+        CALL_AND_HANDLE(ws.y.resize(1, ws.x.size()), "Failed to resize the dense core scratch buffer.");
+        CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(ws.x.buffer(), xdims, perm, ws.y.buffer()), "Failed to order the axes of a dense section's action.");
+        CALL_AND_HANDLE(ops::scatter_accumulate_block(typename linalg::device_type<T, backend>::type(coeff), start, ws.y.buffer(), ws.y.size() / ws.b[n], ws.b[n], dest, ws.b, stride),
+                        "Failed to accumulate the action of a dense section.");
+    }
 
     template <typename T, typename backend>
     class sop_ttn_contraction_engine;
@@ -288,7 +382,7 @@ namespace ttns
         }
 
         template <typename Optype, typename Atype, typename Btype>
-        static inline void sop_ttn_contraction_branch(const Optype &cinf, const Atype &a, Btype &b, bool include_constant_contribution, const T &Eshift, T coeff = T(1.0), const std::vector<size_type> &dest_dims_in = {}, const std::vector<size_type> &offset_in = {}, size_type max_cols_per_chunk = 0)
+        static inline void sop_ttn_contraction_branch(const Optype &cinf, const Atype &a, Btype &b, bool include_constant_contribution, const T &Eshift, T coeff = T(1.0), const std::vector<size_type> &dest_dims_in = {}, const std::vector<size_type> &offset_in = {}, bool dense = true)
         {
             size_type N = cinf.size();
             const auto &op = cinf();
@@ -381,18 +475,20 @@ namespace ttns
 
             auto *Bv = b.buffer();
 
+            // the dense section, by direct contraction with its core
             const size_type dw = op.dense_width();
-            if (dw > 0)
+            if (dw > 0 && dense)
             {
-                T rcoeff = cinf.is_root() ? coeff : T(1.0);
-                CALL_AND_HANDLE(add_dense_block(op, rcoeff, Ai, Bv, Adims, offset, dest_stride, max_cols_per_chunk),
-                                "Failed to scatter the dense section of the operator node.");
+                dense_core_workspace<T, backend> ws;
+                CALL_AND_HANDLE(add_dense_section(op, a, cinf.is_root() ? coeff : T(1.0), std::vector<const linalg::matrix<T, backend> *>(), offset, dest_dims, Bv, ws),
+                                "Failed to apply the dense section of the operator node.");
             }
 
             // now in this case we don't need to perform any contractions it is simply a sparse tensor, tensor kron prod
             for (size_type ind = dw; ind < op.nterms(); ++ind)
             {
-                opind[N] = ind;
+                // the terms of the root are summed on its single parent index
+                opind[N] = cinf.is_root() ? 0 : ind;
 
                 T rcoeff = 1;
                 if (cinf.is_root())
@@ -471,91 +567,6 @@ namespace ttns
 
                 // and add the identity block to the matrix
                 add_block(rcoeff, coeff_index, Ai, Bv, Adims, dest_stride);
-            }
-        }
-
-        // Bulk scatter of a node's dense section into the output tensor.
-        template <typename Optype, typename A1type, typename Bvtype>
-        static inline void add_dense_block(const Optype &op, const T &rcoeff, const A1type &Ai, Bvtype *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &offset, const std::vector<size_type> &dest_stride, size_type max_cols_per_chunk)
-        {
-            const size_type N = Adims.size() - 1;
-            const auto &nd = op.dense_tensor();
-            const auto &dims = op.dense_child_dims();
-            const size_type dw = op.dense_width();
-            const size_type nrows = nd.shape(0);
-
-            ASSERT(dims.size() == N, "Failed to scatter the dense section.  The dense block's child dimensions do not match the node's number of children.");
-
-            const size_type Arows = Ai.shape(0);
-            const size_type Acols = Ai.shape(1);
-
-            std::vector<size_type> adoff(Arows, 0);
-            {
-                std::vector<size_type> aind(N, 0);
-                for (size_type ad = 0; ad < Arows; ++ad)
-                {
-                    size_type s = 0;
-                    for (size_type i = 0; i < N; ++i)
-                    {
-                        s += aind[i] * dest_stride[i];
-                    }
-                    adoff[ad] = s;
-                    for (size_type i = N; i-- > 0;)
-                    {
-                        if (++aind[i] < Adims[i])
-                        {
-                            break;
-                        }
-                        aind[i] = 0;
-                    }
-                }
-            }
-
-            // constant part of the destination index - this term's own placement offset
-            size_type base0 = offset[N];
-            for (size_type i = 0; i < N; ++i)
-            {
-                base0 += offset[i] * dest_stride[i];
-            }
-
-            const size_type chunk = (max_cols_per_chunk == 0 || max_cols_per_chunk > dw) ? dw : max_cols_per_chunk;
-            const T *ndbuf = nd.buffer();
-            const T *Abuf = Ai.buffer();
-
-            for (size_type flat = 0; flat < nrows; ++flat)
-            {
-                size_type rem = flat;
-                size_type cbase = 0;
-                for (size_type i = N; i-- > 0;)
-                {
-                    size_type ci = rem % dims[i];
-                    rem /= dims[i];
-                    cbase += ci * Adims[i] * dest_stride[i];
-                }
-
-                const T *w = ndbuf + flat * dw;
-                for (size_type o0 = 0; o0 < dw; o0 += chunk)
-                {
-                    const size_type nb = (chunk < dw - o0) ? chunk : (dw - o0);
-                    for (size_type ad = 0; ad < Arows; ++ad)
-                    {
-                        Bvtype *dst = Bv + (base0 + cbase + adoff[ad] + o0 * Acols);
-                        const T *arow = Abuf + ad * Acols;
-                        for (size_type o = 0; o < nb; ++o)
-                        {
-                            const T wv = rcoeff * w[o0 + o];
-                            if (wv == T(0))
-                            {
-                                continue;
-                            }
-                            Bvtype *row = dst + o * Acols;
-                            for (size_type k = 0; k < Acols; ++k)
-                            {
-                                row[k] += wv * arow[k];
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -857,15 +868,10 @@ namespace ttns
             bv = linalg::transpose(HA, {1, 0, 2});
         }
         template <typename Optype, typename Atype, typename Btype>
-        static inline void sop_ttn_contraction_branch(const Optype &cinf, const Atype &a, Btype &b, bool include_constant_contribution, const T &Eshift, T coeff = T(1.0), const std::vector<size_type> &dest_dims_in = {}, const std::vector<size_type> &offset_in = {}, size_type max_cols_per_chunk = 0)
+        static inline void sop_ttn_contraction_branch(const Optype &cinf, const Atype &a, Btype &b, bool include_constant_contribution, const T &Eshift, T coeff = T(1.0), const std::vector<size_type> &dest_dims_in = {}, const std::vector<size_type> &offset_in = {}, bool dense = true)
         {
             size_type N = cinf.size();
             const auto &op = cinf();
-
-            // max_cols_per_chunk is a host cache-blocking hint for the blas path; the whole dense
-            // section goes in one kernel launch here, so it is accepted for signature parity
-            // and otherwise unused.
-            (void)max_cols_per_chunk;
 
             std::vector<size_type> opdims(N + 1);
             std::vector<size_type> Adims(N + 1);
@@ -946,17 +952,19 @@ namespace ttns
             const auto &Ai = a.as_matrix();
             auto *Bv = b.buffer();
 
+            // the dense section, by direct contraction with its core
             const size_type dw = op.dense_width();
-            if (dw > 0)
+            if (dw > 0 && dense)
             {
-                T rcoeff = cinf.is_root() ? coeff : T(1.0);
-                CALL_AND_HANDLE(add_dense_block<backend>(op, rcoeff, Ai, Bv, Adims, offset, dest_stride),
-                                "Failed to scatter the dense section of the operator node.");
+                dense_core_workspace<T, backend> ws;
+                CALL_AND_HANDLE(add_dense_section(op, a, cinf.is_root() ? coeff : T(1.0), std::vector<const linalg::matrix<T, backend> *>(), offset, dest_dims, Bv, ws),
+                                "Failed to apply the dense section of the operator node.");
             }
 
             for (size_type ind = dw; ind < op.nterms(); ++ind)
             {
-                opind[N] = ind;
+                // the terms of the root are summed on its single parent index
+                opind[N] = cinf.is_root() ? 0 : ind;
 
                 T rcoeff = 1;
                 if (cinf.is_root())
@@ -1011,33 +1019,6 @@ namespace ttns
                 size_type coeff_index = expand_coeff_index(opind, Adims, offset, dest_stride);
                 add_block<backend>(rcoeff, coeff_index, Ai, Bv, Adims, dest_stride);
             }
-        }
-
-        // Bulk scatter of a node's dense section - the cuda counterpart of the blas
-        // specialisation's add_dense_block.  The index algebra (base0, and the per-row/per-A-row
-        // offsets) matches that function exactly; here everything but base0 is computed inside
-        // the kernel, so a single launch covers the whole section.
-        template <typename BackendT, typename Optype, typename A1type, typename BvPtrType>
-        static inline void add_dense_block(const Optype &op, const T &rcoeff, const A1type &Ai, BvPtrType *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &offset, const std::vector<size_type> &dest_stride)
-        {
-            const size_type N = Adims.size() - 1;
-            const auto &nd = op.dense_tensor();
-            const auto &dims = op.dense_child_dims();
-
-            ASSERT(dims.size() == N, "Failed to scatter the dense section.  The dense block's child dimensions do not match the node's number of children.");
-
-            // constant part of the destination index - this term's own placement offset
-            size_type base0 = offset[N];
-            for (size_type i = 0; i < N; ++i)
-            {
-                base0 += offset[i] * dest_stride[i];
-            }
-
-            using device_T = typename linalg::device_type<T, BackendT>::type;
-            device_T drcoeff(rcoeff);
-            CALL_AND_HANDLE(
-                (linalg::backend_algebra<BackendT>::scatter_accumulate_dense_block(drcoeff, base0, Ai.buffer(), Ai.shape(0), Ai.shape(1), nd.buffer(), nd.shape(0), op.dense_width(), Bv, Adims, dims, dest_stride)),
-                "Failed to scatter-accumulate the dense section on cuda backend.");
         }
 
         template <typename BackendT, typename A1type, typename BvPtrType>

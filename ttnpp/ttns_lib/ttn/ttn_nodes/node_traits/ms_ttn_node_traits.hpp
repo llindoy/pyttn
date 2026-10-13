@@ -34,11 +34,7 @@ namespace ttns
 
             inline typename std::enable_if<std::is_convertible<U, T>::value, void>::type operator()(hdata &o, const hdata2 &i)
             {
-                CALL_AND_RETHROW(o.resize(i.size()));
-                for (size_t ind = 0; ind < i.size(); ++ind)
-                {
-                    CALL_AND_RETHROW(o[ind] = i[ind]);
-                }
+                CALL_AND_RETHROW(o.assign(i));
             }
         };
 

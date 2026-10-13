@@ -170,6 +170,7 @@ namespace ttns
 
         bool &eval_but_dont_apply() { return m_ss_expand.eval_but_dont_apply(); }
         const bool &eval_but_dont_apply() const { return m_ss_expand.eval_but_dont_apply(); }
+
         bool &only_apply_when_no_unoccupied() { return m_ss_expand.only_apply_when_no_unoccupied(); }
         const bool &only_apply_when_no_unoccupied() const { return m_ss_expand.only_apply_when_no_unoccupied(); }
 
@@ -220,11 +221,11 @@ namespace ttns
         // perform the subspace expansion as we are moving down a tree.  This requires us to evaluate the optimal functions to add
         // into A2.  For A1 they will be overwriten by the r matrix in the next step so we just
         // here the A1 and A2 tensors must be left and right orthogonal respectively with the non-orthogonal component stored in r
-        bool subspace_expansion_down(hnode &A1, hnode &A2, bond_matrix_type &r, population_matrix_type &S, env_node_type &h, const env_type &op, environment_type &env, linalg::random_engine<backend> &rng)
+        bool subspace_expansion_down(hnode &A1, hnode &A2, bond_matrix_type &r, population_matrix_type &S, env_node_type &h, const env_type &op, environment_type &env, linalg::random_engine<backend> &rng, bool root_bond = false)
         {
             try
             {
-                return m_ss_expand.down(A1, A2, r, S, h, op, rng, m_eigensolver, env.buffer(), m_subspace_weighting_factor);
+                return m_ss_expand.down(A1, A2, r, S, h, op, rng, m_eigensolver, env.buffer(), m_subspace_weighting_factor, root_bond);
             }
             catch (const std::exception &ex)
             {

@@ -164,6 +164,7 @@ namespace ttns
 
         bool &eval_but_dont_apply() { return m_ss_expand.eval_but_dont_apply(); }
         const bool &eval_but_dont_apply() const { return m_ss_expand.eval_but_dont_apply(); }
+
         bool &only_apply_when_no_unoccupied() { return m_ss_expand.only_apply_when_no_unoccupied(); }
         const bool &only_apply_when_no_unoccupied() const { return m_ss_expand.only_apply_when_no_unoccupied(); }
 
@@ -224,13 +225,15 @@ namespace ttns
         const orthogonality::truncation_mode &truncation_mode() const { return m_ss_expand.truncation_mode(); }
 
         const ms_subspace_expansion<T, backend> &subspace_expander() const { return m_ss_expand; }
+        // restricts the upward expansion to the sets with a nonzero entry (nullptr: all sets)
+        void set_up_expansion_set_mask(const std::vector<char> *mask) { m_ss_expand.set_up_expansion_set_mask(mask); }
 
     public:
-        bool subspace_expansion_down(hnode &A1, hnode &A2, bond_matrix_type &r, population_matrix_type &S, env_node_type &h, const env_type &op, environment_type &env, linalg::random_engine<backend> &rng)
+        bool subspace_expansion_down(hnode &A1, hnode &A2, bond_matrix_type &r, population_matrix_type &S, env_node_type &h, const env_type &op, environment_type &env, linalg::random_engine<backend> &rng, bool root_bond = false)
         {
             try
             {
-                return m_ss_expand.down(A1, A2, r, S, h, op, rng, m_eigensolver, env.buffer(), m_subspace_weighting_factor);
+                return m_ss_expand.down(A1, A2, r, S, h, op, rng, m_eigensolver, env.buffer(), m_subspace_weighting_factor, root_bond);
             }
             catch (const std::exception &ex)
             {

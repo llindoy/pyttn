@@ -25,13 +25,9 @@
 #include <vector>
 #include <string>
 
-// The constants of the host/device singular value decomposition cost model as a python
-// dict, and the reverse.  Every entry point that reads or writes them goes through this
-// pair, so that they all speak the same keys with the same validation.
+// Constants for modelling the cost of decompositions using different devices
 namespace pyttn_host_svd_costs
 {
-    // Every constant of the model: the dict key and where it lives.  The enabled flag is
-    // not here, being a bool that both directions handle separately.
     inline const std::vector<std::pair<const char *, double linalg::host_svd_cost_constants::*>> &entries()
     {
         using c = linalg::host_svd_cost_constants;
@@ -40,7 +36,10 @@ namespace pyttn_host_svd_costs
             {"a_qr", &c::a_qr}, {"b_qr", &c::b_qr}, {"p_qr", &c::p_qr},
             {"a_host", &c::a_host}, {"b_host", &c::b_host}, {"p_host", &c::p_host},
             {"pcie_bandwidth", &c::pcie_bandwidth}, {"copy_latency", &c::copy_latency},
-            {"real_scale_device", &c::real_scale_device}, {"real_scale_host", &c::real_scale_host}};
+            {"real_scale_device", &c::real_scale_device}, {"real_scale_host", &c::real_scale_host},
+            {"a_heevd", &c::a_heevd}, {"b_heevd", &c::b_heevd}, {"p_heevd", &c::p_heevd},
+            {"a_heevd_host", &c::a_heevd_host}, {"b_heevd_host", &c::b_heevd_host}, {"p_heevd_host", &c::p_heevd_host},
+            {"node_host_elements", &c::node_host_elements}};
         return e;
     }
 
@@ -52,9 +51,6 @@ namespace pyttn_host_svd_costs
         for (const auto &e : entries()){d[e.first] = pybind11::float_(c.*(e.second));}
         return d;
     }
-
-    // Apply a mapping of constants, leaving every key it does not mention alone; an unknown
-    // or invalid key is an error rather than a silent no-op.
     inline void apply(const pybind11::dict &costs)
     {
         auto &c = linalg::host_svd_costs();
@@ -67,36 +63,17 @@ namespace pyttn_host_svd_costs
                 continue;
             }
             double linalg::host_svd_cost_constants::*slot = nullptr;
-            for (const auto &e : entries())
-            {
-                if (key == e.first){slot = e.second; break;}
-            }
-            if (slot == nullptr)
-            {
-                throw std::invalid_argument("unknown singular value decomposition cost constant '" + key + "' (expected the keys of get_host_svd_costs)");
-            }
+            for (const auto &e : entries()){if (key == e.first){slot = e.second; break;}}
+            if (slot == nullptr){throw std::invalid_argument("unknown singular value decomposition cost constant '" + key + "' (expected the keys of get_host_svd_costs)");}
             double v = 0.0;
-            try
-            {
-                v = pybind11::cast<double>(pybind11::reinterpret_borrow<pybind11::object>(item.second));
-            }
-            catch (const std::exception &)
-            {
-                throw std::invalid_argument("the singular value decomposition cost constant '" + key + "' must be a float");
-            }
-            if (!std::isfinite(v))
-            {
-                throw std::invalid_argument("the singular value decomposition cost constant '" + key + "' must be finite");
-            }
-            if (v < 0.0)
-            {
-                throw std::invalid_argument("the singular value decomposition cost constant '" + key + "' must not be negative");
-            }
+            try{v = pybind11::cast<double>(pybind11::reinterpret_borrow<pybind11::object>(item.second));}
+            catch (const std::exception &){throw std::invalid_argument("the singular value decomposition cost constant '" + key + "' must be a float");}
+            if (!std::isfinite(v)){throw std::invalid_argument("the singular value decomposition cost constant '" + key + "' must be finite");}
+            if (v < 0.0){throw std::invalid_argument("the singular value decomposition cost constant '" + key + "' must not be negative");}
             c.*slot = v;
         }
     }
 
-    // The one setter behind pyttn.set_host_svd_costs: a mapping, keyword arguments, or both.
     inline void apply_args(const pybind11::object &costs, const pybind11::kwargs &kw)
     {
         if (!costs.is_none())

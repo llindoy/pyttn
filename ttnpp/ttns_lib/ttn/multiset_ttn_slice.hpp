@@ -277,6 +277,8 @@ namespace ttns
         // a slice shares the parent ms_ttn's tree, so recomputing true dimensions/frozen flags is necessarily whole-tree.
         template <bool enabled = CONST, typename = typename std::enable_if<!enabled>::type>
         void refresh_true_dims_and_frozen_state() { CALL_AND_RETHROW(base_type::obj().refresh_true_dims_and_frozen_state()); }
+        template <bool enabled = CONST, typename = typename std::enable_if<!enabled>::type>
+        void refresh_true_dims_and_unfreeze() { CALL_AND_RETHROW(base_type::obj().refresh_true_dims_and_unfreeze()); }
 
         size_type &slice_index() { return m_slice_index; }
         const size_type &slice_index() const { return m_slice_index; }

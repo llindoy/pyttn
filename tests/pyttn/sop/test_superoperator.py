@@ -311,3 +311,44 @@ def test_anticommutator_multiterm_operator(spin_system):
     HR, _ = SuperOp.right(H(), hsys, lsys)
 
     assert str(A) == str(HL + HR)
+
+
+def _generic_opdict(M):
+    import numpy as np
+    from pyttn import site_operator
+    from pyttn.ttns.sop import LabelledOperatorDictionary, OperatorDictionary
+
+    raw = OperatorDictionary(2)
+    raw.insert(1, "m", site_operator(np.ascontiguousarray(M), optype="matrix", mode=1))
+    return LabelledOperatorDictionary(raw)
+
+
+def test_labelled_opdict_indexes_wrapped_operators():
+    import numpy as np
+
+    opdict = _generic_opdict(np.eye(3, dtype=complex))
+    assert opdict.labels() == ["m"]
+    assert opdict.modes("m") == [1]
+
+
+def test_commutator_transposes_user_operators_onto_tilde_modes():
+    import numpy as np
+    from pyttn import boson_mode, generic_mode
+
+    hsys = SystemInfo()
+    hsys["b"] = boson_mode(3)
+    hsys["g"] = generic_mode(3)
+    lsys = hsys.liouville_space(grouping="paired", suffix="~")
+    M = np.array([[0, 1, 0], [2j, 0, 0], [0, 3, 0]], dtype=complex)
+    opdict = _generic_opdict(M)
+
+    # the operator acts on the second Hilbert mode only, so its own index ordering differs from the system's
+    @operator
+    def H():
+        return op("m", "g")
+
+    C, Copdict = SuperOp.commutator(H(), hsys, lsys, opdict)
+    lmap = lsys.build_system_modes(lsys.composite_labels())["primitive_label_to_index"]
+    assert np.allclose(np.array(Copdict[(lmap["g"], "m")].todense()), M)
+    assert np.allclose(np.array(Copdict[(lmap["g~"], "m~")].todense()), M.T)
+    assert set(C.index_to_label[i] for i in range(len(C.index_to_label))) == set(lmap)

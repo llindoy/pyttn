@@ -189,7 +189,8 @@ namespace linalg
                              size_t strideC, size_t batchCount)
         {
 #ifdef USE_MKL
-            if (static_cast<size_t>(M) * static_cast<size_t>(N) * static_cast<size_t>(K) >= mkl_batched_gemm_min_work())
+            const size_t work = static_cast<size_t>(M) * static_cast<size_t>(N) * static_cast<size_t>(K);
+            if (work >= mkl_batched_gemm_min_work() && !small_gemm::serves(work))
             {
                 mkl_extensions::batched_strided_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount);
                 return;
@@ -636,61 +637,6 @@ namespace linalg
                 for (size_type ah = 0; ah < Ai_cols; ++ah)
                 {
                     Bv[base + ah * dest_stride[N]] += lcoeff * Ai[ad * Ai_cols + ah];
-                }
-            }
-        }
-
-        template <typename T>
-        static inline void scatter_accumulate_dense_block(const T &rcoeff, size_type base0, const T *Ai, size_type Ai_rows, size_type Ai_cols, const T *w, size_type nrows, size_type dw, T *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &dense_dims, const std::vector<size_type> &dest_stride)
-        {
-            const size_type N = Adims.size() - 1;
-            ASSERT(dense_dims.size() == N, "Failed to scatter the dense section.  The dense block's child dimensions do not match the node's number of children.");
-            if (nrows == 0 || dw == 0 || Ai_rows == 0 || Ai_cols == 0)
-            {
-                return;
-            }
-
-            std::vector<size_type> adoff(Ai_rows, 0);
-            for (size_type ad = 0; ad < Ai_rows; ++ad)
-            {
-                size_type tmp = ad;
-                size_type s = 0;
-                for (size_type id = 0; id < N; ++id)
-                {
-                    const size_type d = N - 1 - id;
-                    s += (tmp % Adims[d]) * dest_stride[d];
-                    tmp /= Adims[d];
-                }
-                adoff[ad] = s;
-            }
-
-            for (size_type flat = 0; flat < nrows; ++flat)
-            {
-                size_type tmp = flat;
-                size_type cbase = 0;
-                for (size_type id = 0; id < N; ++id)
-                {
-                    const size_type d = N - 1 - id;
-                    cbase += (tmp % dense_dims[d]) * Adims[d] * dest_stride[d];
-                    tmp /= dense_dims[d];
-                }
-                const T *wrow = w + flat * dw;
-                for (size_type o = 0; o < dw; ++o)
-                {
-                    const T wv = rcoeff * wrow[o];
-                    if (wv == T(0))
-                    {
-                        continue;
-                    }
-                    for (size_type ad = 0; ad < Ai_rows; ++ad)
-                    {
-                        T *dst = Bv + (base0 + cbase + adoff[ad] + o * Ai_cols);
-                        const T *arow = Ai + ad * Ai_cols;
-                        for (size_type ah = 0; ah < Ai_cols; ++ah)
-                        {
-                            dst[ah] += wv * arow[ah];
-                        }
-                    }
                 }
             }
         }

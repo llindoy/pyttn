@@ -16,12 +16,11 @@
 #include "../../../ttns/operators/ttn_to_sop.tpp"
 #include "../../../pyttn_typedef.hpp"
 
-// Only the materialisation surface is registered for cuda.  ttn_to_sop()/ms_ttn_to_sop()
-// stay blas-only: the former reads a ttn's node coefficients element by element on the
-// host, the latter takes an ms_ttn_matrix, which only the blas-only tci bindings register.
-// The blas entry point itself lives in the host-compiled ttn_to_sop_ttn.cpp, which the
-// cuda build also compiles.
+// The materialisation surface and ttn_to_sop() are registered for cuda; ttn_to_sop() reads the node coefficients through host
+// copies and builds the operator on the device.  ms_ttn_to_sop() stays blas-only: it takes an ms_ttn_matrix, which only the
+// blas-only tci bindings register.  The blas entry points live in the host-compiled ttn_to_sop_ttn.cpp.
 void initialise_ttn_to_sop_ttn_cuda(py::module &m)
 {
     initialise_ttn_to_sop_materialise_types<pyttn_real_type, linalg::cuda_backend>(m);
+    initialise_ttn_to_sop_function_types<pyttn_real_type, linalg::cuda_backend>(m);
 }

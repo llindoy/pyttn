@@ -301,3 +301,83 @@ def test_saturated_six_spin_tree_stays_normalised_and_propagates():
 
     assert np.ptp(trajectories["plain"]) > 1e-3
     assert np.max(np.abs(trajectories["krylov"] - trajectories["plain"])) < 1e-8
+
+
+def _check_state_exact(A, psi0):
+    mel = matrix_element(A)
+    assert abs(A.norm() - 1.0) < 1e-13
+    assert abs(abs(mel(A, psi0)) - 1.0) < 1e-13
+
+
+@pytest.mark.parametrize("step_tol", [1e-14, 1e-10, 1e-6])
+def test_step_tol_keeps_the_state_exact(step_tol):
+    """step_tol only truncates the Krylov vectors, which enter at zero weight, so the state is exact for any value."""
+    sysinf, H = _tfim()
+    A = _product_state(sysinf, H, chi0=2, cap=8)
+    psi0 = copy.deepcopy(A)
+    h = sop_operator(H, A, sysinf)
+
+    tp.krylov_initialise(A, h, DT, order=3, step_tol=step_tol)
+
+    _check_state_exact(A, psi0)
+    assert A.maximum_bond_dimension() <= 8
+
+
+def _holstein(nsite, nhilb, cap, allocate_full=True, g=1.0):
+    sysinf = system_modes(nsite)
+    for i in range(nsite):
+        sysinf[i] = boson_mode(nhilb)
+    H = multiset_SOP(nsite, nsite)
+    for i in range(nsite):
+        j = (i + 1) % nsite
+        H[i, j] += 1.0
+        H[j, i] += 1.0
+        for k in range(nsite):
+            H[i, i] += 1.0 * sOP("n", k)
+        H[i, i] += g * (sOP("adag", i) + sOP("a", i))
+    dims = [nhilb] * nsite
+    coeff = np.zeros(nsite)
+    coeff[nsite // 2] = 1.0
+    state = [[0] * nsite for _ in range(nsite)]
+
+    def make(topo, *capacity, **kwargs):
+        B = ms_ttn(nsite, topo, *capacity, dtype=np.complex128, **kwargs)
+        B.set_state(coeff, state)
+        return B
+
+    A = make(ntreeBuilder.mps_tree(dims, 2, lhd=2), ntreeBuilder.mps_tree(dims, cap, lhd=nhilb), allocate_full=allocate_full)
+    psi0 = make(ntreeBuilder.mps_tree(dims, 2, lhd=2))
+    return sysinf, H, A, psi0
+
+
+@pytest.mark.parametrize("allocate_full", [True, False])
+def test_ms_ttn_bonds_follow_the_expansion_not_the_capacity(allocate_full):
+    """The truncated Krylov vectors of a local Hamiltonian have small bonds, so an uncapped initialisation in a much
+    larger capacity tree returns the same small bonds whatever the capacity and however A is allocated."""
+    bonds = {}
+    for cap in (16, 32):
+        sysinf, H, A, psi0 = _holstein(6, 8, cap, allocate_full=allocate_full)
+        Hop = multiset_sop_operator(H, A, sysinf)
+
+        tp.krylov_initialise(A, Hop, DT, order=4)
+
+        _check_state_exact(A, psi0)
+        bonds[cap] = list(A.maximum_bond_dimension_per_set())
+        assert A.allocate_full == allocate_full
+    assert bonds[16] == bonds[32]
+    assert 2 < max(bonds[16]) <= 8
+
+
+def test_ms_ttn_step_tol_keyword_bounds_the_bonds():
+    sysinf, H, A, psi0 = _holstein(6, 8, 16)
+    Hop = multiset_sop_operator(H, A, sysinf)
+    B = copy.deepcopy(A)
+
+    tp.krylov_initialise(A, Hop, DT, order=4, step_tol=1e-10)
+    tp.krylov_initialise(B, Hop, DT, order=4, step_tol=1e-3)
+
+    _check_state_exact(A, psi0)
+    _check_state_exact(B, psi0)
+    # a looser step tolerance keeps fewer Krylov directions
+    assert B.maximum_bond_dimension() <= A.maximum_bond_dimension() <= 8
+    assert sum(B.maximum_bond_dimension_per_set()) < sum(A.maximum_bond_dimension_per_set())

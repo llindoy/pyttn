@@ -170,8 +170,7 @@ namespace ttns
                         size_type bdw = bcinf().dense_width();
                         if (bdw > 0)
                         {
-                            if (bcinf().dense_raw().empty()){temp.set_dense(bcinf().dense_tensor(), bcinf().dense_child_dims());}
-                            else{temp.set_dense(bcinf().dense_raw(), bcinf().dense_child_dims(), bdw);}
+                            temp.set_dense(bcinf().dense_tensor(), bcinf().dense_child_dims());
                         }
                         temp.set_dense_mf_width(bcinf().dense_mf_width());
 
@@ -423,13 +422,6 @@ namespace ttns
                     {
                         auto &cinf = _cinf[si][sj];
 
-                        if (cinf.is_dense_time_dependent())
-                        {
-                            m_time_dependent_operators_set[si][sj] = true;
-                            m_time_dependent_operators = true;
-                            m_time_dependent_coefficients_set[si][sj] = true;
-                            m_time_dependent_coefficients = true;
-                        }
                         if (n.is_leaf())
                         {
                             for (size_type ind = cinf.dense_width(); ind < cinf.nterms(); ++ind)

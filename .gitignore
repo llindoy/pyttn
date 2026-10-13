@@ -171,6 +171,8 @@ src/test/
 !tests/pyttn/ttns/*.py
 # development-only python tests (golden, allocation, flat dispatch) are untracked
 tests/pyttn/local/
+# the opt-in C++ selftest modules (PYTTN_BUILD_SELFTEST) are a local development test setup only
+python/selftest/
 !tests/ttns/*
 !tests/ttns/**
 !tests/utils/*

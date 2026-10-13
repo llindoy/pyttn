@@ -322,10 +322,7 @@ namespace ttns
         size_type m_reserved_capacity = 0;
 
         multiset_update_buffer<T, backend> mbuf;
-        linalg::vector<T, backend> m_est_q0, m_est_q, m_est_next, m_estimate, m_est_term, m_est_block;
-        multiset_flat_layout m_est_layout;
-        size_type m_est_layout_centre = 0;
-        bool m_est_layout_valid = false;
+        linalg::vector<T, backend> m_est_q, m_est_next, m_estimate, m_est_term;
         
     public:
         tdvp_engine() : m_dt(0), m_t(0), m_coeff(1) {}
@@ -396,8 +393,6 @@ namespace ttns
                 CALL_AND_RETHROW(mbuf.clear());
                 CALL_AND_HANDLE(m_expmv.clear(), "Failed to clear the krylov subspace engine.");
                 m_reserved_capacity = 0;
-                m_est_layout = multiset_flat_layout{};
-                m_est_layout_valid = false;
             }
             catch (const std::exception &ex)
             {
@@ -433,62 +428,36 @@ namespace ttns
         const bool &use_time_dependent_hamiltonian() const { return m_use_time_dependent_hamiltonian; }
         bool &use_time_dependent_hamiltonian() { return m_use_time_dependent_hamiltonian; }
 
-        size_type estimate_population_growth(ttn_type &A, const environment_type &env, env_node_type &h, env_type &op, size_type actions, std::vector<real_type> &predicted)
+        // The weight each set would have after one step, from `actions` terms of the Taylor series of the step applied to the
+        // orthogonality centre, which is read in place.  With max_actions above actions the order is adaptive: terms are added, up
+        // to max_actions, until the newest one puts no more than `tolerance` into any of the candidate sets.  A set k couplings away
+        // from the populated ones is first reached by term k, so a fixed order is blind beyond that many couplings.
+        size_type estimate_population_growth(ttn_type &A, const environment_type &env, env_node_type &h, env_type &op, size_type actions, std::vector<real_type> &predicted,
+                                             size_type max_actions = 0, const multiset_action_selection::mask_type &candidates = {}, real_type tolerance = real_type(0))
         {
             predicted.clear();
             if (actions == 0 || !A.has_orthogonality_centre()) return 0;
             auto &centre = A[A.orthogonality_centre()];
-            bool layout_matches = m_est_layout_valid && m_est_layout_centre == A.orthogonality_centre() &&
-                                  m_est_layout.blocks.size() == centre().size();
-            if (layout_matches)
-            {
-                for (size_type alpha = 0; alpha < centre().size(); ++alpha)
-                {
-                    const auto &block = m_est_layout.blocks[alpha];
-                    if (block.size != centre()[alpha].size() ||
-                        block.shape[0] != centre()[alpha].size(0) ||
-                        block.shape[1] != centre()[alpha].size(1))
-                    {
-                        layout_matches = false;
-                        break;
-                    }
-                }
-            }
-            if (!layout_matches)
-            {
-                m_est_layout = multiset_flat_layout{};
-                m_est_layout.blocks.resize(centre().size());
-                size_type offset = 0;
-                for (size_type alpha = 0; alpha < centre().size(); ++alpha)
-                {
-                    m_est_layout.blocks[alpha].global_set_id = alpha;
-                    m_est_layout.blocks[alpha].offset = offset;
-                    m_est_layout.blocks[alpha].size = centre()[alpha].size();
-                    m_est_layout.blocks[alpha].shape = {centre()[alpha].size(0), centre()[alpha].size(1)};
-                    offset += m_est_layout.blocks[alpha].size;
-                }
-                m_est_layout.total_size = offset;
-                m_est_layout.validate();
-                m_est_layout_centre = A.orthogonality_centre();
-                m_est_layout_valid = true;
-            }
-            const auto &layout = m_est_layout;
-            const size_type offset = layout.total_size;
-
-            ttn_type::flatten(centre(), m_est_q0);
-            m_est_q = m_est_q0;
-            m_estimate = m_est_q0;
-            if (m_est_next.size() != offset) m_est_next.resize(offset);
-            if (m_est_term.size() != offset) m_est_term.resize(offset);
+            const auto q0 = centre().flat();
+            const auto &layout = centre().layout();
+            m_est_q = q0;
+            m_estimate = q0;
+            if (m_est_next.size() != q0.size()) m_est_next.resize(q0.size());
             size_type executed = 0;
-            try
+            const auto set_weight = [&layout](const auto &v, size_type alpha)
             {
-                if (!centre.is_leaf())
+                const auto &block = layout[alpha];
+                const linalg::reinterpreted_tensor<const T, 1, backend> part(block.size, false, v.buffer() + block.offset, block.size);
+                return std::real(linalg::dot_product(linalg::conj(part), part));
+            };
+            const auto run = [&](const auto &action)
+            {
+                try
                 {
-                    env.ceb.set_pointer(&(centre()));
-                    for (size_type j = 1; j <= actions; ++j)
+                    action.set_pointer(&(centre()));
+                    for (size_type j = 1; j <= std::max(actions, max_actions); ++j)
                     {
-                        env.ceb(m_est_q, h, op, env.buffer(), m_est_next);
+                        action(m_est_q, h, op, env.buffer(), m_est_next);
                         const real_type nrm = std::sqrt(std::real(linalg::dot_product(linalg::conj(m_est_next), m_est_next)));
                         if (!std::isfinite(nrm)) break;
                         m_est_term = m_est_next;
@@ -498,43 +467,39 @@ namespace ttns
                         m_estimate += m_est_term;
                         m_est_q = m_est_next;
                         ++executed;
+                        if (j >= actions && j < max_actions)
+                        {
+                            bool converged = true;
+                            for (size_type alpha = 0; alpha < candidates.size() && converged; ++alpha)
+                            {
+                                converged = !candidates[alpha] || set_weight(m_est_term, alpha) <= tolerance;
+                            }
+                            if (converged){break;}
+                        }
                     }
-                    env.ceb.unset_pointer();
-                }
-                else
-                {
-                    env.cel.set_pointer(&(centre()));
-                    for (size_type j = 1; j <= actions; ++j)
-                    {
-                        env.cel(m_est_q, h, op, env.buffer(), m_est_next);
-                        const real_type nrm = std::sqrt(std::real(linalg::dot_product(linalg::conj(m_est_next), m_est_next)));
-                        if (!std::isfinite(nrm)) break;
-                        m_est_term = m_est_next;
-                        T factor = T(1);
-                        for (size_type p = 1; p <= j; ++p) factor *= (m_coeff * m_dt) / static_cast<real_type>(p);
-                        m_est_term *= factor;
-                        m_estimate += m_est_term;
-                        m_est_q = m_est_next;
-                        ++executed;
-                    }
-                    env.cel.unset_pointer();
-                }
+                    action.unset_pointer();
 
-                predicted.resize(layout.nset(), real_type(0));
-                for (size_type alpha = 0; alpha < layout.nset(); ++alpha)
-                {
-                    const auto &block = layout[alpha];
-                    if (m_est_block.size() != block.size) m_est_block.resize(block.size);
-                    linalg::backend_algebra<backend>::copy(m_estimate.buffer() + block.offset, block.size, m_est_block.buffer());
-                    predicted[alpha] = std::real(linalg::dot_product(linalg::conj(m_est_block), m_est_block));
-                    if (!std::isfinite(predicted[alpha]) || predicted[alpha] < real_type(0)) { predicted.clear(); return executed; }
+                    // the weights are accumulated set by set: they decide which sets are frozen
+                    predicted.resize(layout.nset(), real_type(0));
+                    for (size_type alpha = 0; alpha < layout.nset(); ++alpha)
+                    {
+                        predicted[alpha] = set_weight(m_estimate, alpha);
+                        if (!std::isfinite(predicted[alpha]) || predicted[alpha] < real_type(0)) { predicted.clear(); return; }
+                    }
                 }
-            }
-            catch (...)
-            {
-                if (centre.is_leaf()) env.cel.unset_pointer(); else env.ceb.unset_pointer();
-                predicted.clear();
-            }
+                // a numerical failure of the estimate leaves no prediction; any other failure of the action is an error
+                catch (const common::invalid_value &)
+                {
+                    action.unset_pointer();
+                    predicted.clear();
+                }
+                catch (...)
+                {
+                    action.unset_pointer();
+                    throw;
+                }
+            };
+            if (centre.is_leaf()){run(env.cel);} else{run(env.ceb);}
             return executed;
         }
 
@@ -545,36 +510,10 @@ namespace ttns
 #endif
             try
             {
-                size_type nevals = 0;
-                mbuf.setup(A());
-
-                const auto *selection = A().empty() ? nullptr : A()[0].active_selection();
-                if (!A.is_leaf())
-                {
-                    env.ceb.set_pointer(&(A()));
-                    if (selection) env.ceb.bind_selection(*selection);
-                    size_type order_used, dtsteps_used;
-                    size_type guess = m_order_est.guess(h.id(), size_type(2));
-                    CALL_AND_HANDLE(nevals += m_expmv(mbuf.A(), m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, env.ceb, h, op, env.buffer()), "Failed to evolve the branch coefficient matrix.");
-                    m_order_est.observe(h.id(), order_used);
-                    env.ceb.unset_pointer();
-                }
-                else
-                {
-                    // if we are at a leaf node we update its child operators.  This is simply done by calling the update yunction
-                    CALL_AND_HANDLE(op.update(A.leaf_index(), m_t, m_dt / real_type(2.0)), "Failed to update primitive Hamiltonian object.");
-
-                    env.cel.set_pointer(&(A()));
-                    if (selection) env.cel.bind_selection(*selection);
-                    size_type order_used, dtsteps_used;
-                    size_type guess = m_order_est.guess(h.id(), size_type(2));
-                    CALL_AND_HANDLE(nevals += m_expmv(mbuf.A(), m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, env.cel, h, op, env.buffer()), "Failed to evolve the leaf coefficient matrix.");
-                    m_order_est.observe(h.id(), order_used);
-                    env.cel.unset_pointer();
-                }
-                if (selection) mbuf.restore_inactive(*selection);
-                ttn_type::unpack(mbuf.A(), A());
-                return nevals;
+                if (!A.is_leaf()){return evolve_site_tensor(A, env.ceb, env, h, op);}
+                // if we are at a leaf node we update its child operators.  This is simply done by calling the update yunction
+                CALL_AND_HANDLE(op.update(A.leaf_index(), m_t, m_dt / real_type(2.0)), "Failed to update primitive Hamiltonian object.");
+                return evolve_site_tensor(A, env.cel, env, h, op);
             }
             catch (const common::invalid_value &ex)
             {
@@ -588,6 +527,33 @@ namespace ttns
             }
         }
 
+    protected:
+        // With every set updated the solver runs in place on the node's buffer; under a selection that leaves sets out, on a vector
+        // of the updated sets, which is written back afterwards.
+        template <typename action_type>
+        size_type evolve_site_tensor(hnode &A, const action_type &action, const environment_type &env, env_node_type &h, env_type &op)
+        {
+            const auto *selection = A().active_selection();
+            auto x = A().flat();
+            action.set_pointer(&(A()));
+            size_type nevals = 0, order_used, dtsteps_used;
+            const size_type guess = m_order_est.guess(h.id(), size_type(2));
+            const auto evolve = [&](auto &v){CALL_AND_HANDLE(nevals = m_expmv(v, m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, action, h, op, env.buffer()), "Failed to evolve the coefficient matrix.");};
+            if (selection == nullptr || selection->all_active()){evolve(x);}
+            else
+            {
+                action.bind_selection(*selection, x, h, op, env.buffer());
+                auto &y = mbuf.gather(A(), selection, true, action.has_source() ? 1 : 0);
+                if (action.has_source()){action.scale_source(x, y);}
+                evolve(y);
+                mbuf.scatter(A(), selection, true);
+            }
+            m_order_est.observe(h.id(), order_used);
+            action.unset_pointer();
+            return nevals;
+        }
+
+    public:
         void update_bond_tensor(bond_matrix_type &r, const environment_type &env, env_node_type &h, env_type &op, const multiset_action_selection *selection = nullptr)
         {
 #ifdef TRACE_LOG
@@ -595,17 +561,16 @@ namespace ttns
 #endif
             try
             {
-                mbuf.setup(r);
+                auto &x = mbuf.gather(r, selection);
 
                 env.fha.set_pointer(&(r));
                 if (selection) env.fha.bind_selection(*selection);
                 size_type order_used, dtsteps_used;
                 size_type guess = m_bond_order_est.guess(h.id(), size_type(2));
-                CALL_AND_HANDLE(m_expmv(mbuf.A(), -m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, env.fha, h, op, env.buffer()), "Failed to time evolve the r matrix backwards in time.");
+                CALL_AND_HANDLE(m_expmv(x, -m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, env.fha, h, op, env.buffer()), "Failed to time evolve the r matrix backwards in time.");
                 m_bond_order_est.observe(h.id(), order_used);
                 env.fha.unset_pointer();
-                if (selection) mbuf.restore_inactive(*selection);
-                ttn_type::unpack(mbuf.A(), r);
+                mbuf.scatter(r, selection);
             }
             catch (const common::invalid_value &ex)
             {

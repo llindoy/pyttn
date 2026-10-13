@@ -23,17 +23,22 @@
 #include "../tree/ntree.hpp"
 #include "capacity_policy.hpp"
 
+#include <array>
+
 #include <vector>
 #include <algorithm>
 #include <limits>
 #include <type_traits>
 #include <memory>
+#include <optional>
 #include <new>
 #include "../multiset_helpers/multiset_action_selection.hpp"
 #include "../multiset_helpers/multiset_execution_context.hpp"
 
 namespace ttns
 {
+    template <typename T, typename backend>
+    class multiset_node_data;
 
     template <typename T, typename backend = linalg::blas_backend>
     class ttn_node_data
@@ -68,14 +73,18 @@ namespace ttns
         size_type m_true_dim;
         size_type m_complement_true_dim;
         bool m_is_frozen;
-        std::weak_ptr<multiset_execution_context> m_execution_context;
 
         capacity_policy m_policy{};
         shape_type m_matshape{{size_type(0), size_type(0)}};
         matrix_view_type m_matview{size_type(0), false, static_cast<view_device_pointer>(nullptr), size_type(0), size_type(0)};
 
         friend tree_node<tree_base<ttn_node_data<T, backend>>>;
-        friend tree_node<tree_base<std::vector<ttn_node_data<T, backend>>>>;
+        friend tree_node<tree_base<multiset_node_data<T, backend>>>;
+
+        // The multiset node this object is a set of (nullptr otherwise).  Such a set does not own its storage: m_tensor borrows a
+        // block of the node's buffer, and every request for more room goes to the node, which moves the other sets to make it.
+        multiset_node_data<T, backend> *m_owner = nullptr;
+        friend class multiset_node_data<T, backend>;
 
         template <typename U, typename be>
         friend class ttn_node_data;
@@ -146,6 +155,11 @@ namespace ttns
         // Make sure the storage buffer can hold sufficiently many (need) elements
         void ensure_capacity(size_type need)
         {
+            if (m_owner != nullptr)
+            {
+                if (need > m_tensor.capacity()){CALL_AND_HANDLE(m_owner->grow_set(*this, need), "Failed to grow the block of a multiset node set.");}
+                return;
+            }
             // an allocate_full node is read through capacity views spanning max_dimen*max_hrank elements, so its buffer must hold that many however its shape has changed
             if (m_policy.allocate_full)
             {
@@ -168,6 +182,14 @@ namespace ttns
             refresh_views();
         }
 
+        // Discard the contents and make room for n elements
+        void reset_storage(size_type n)
+        {
+            if (m_owner == nullptr){CALL_AND_RETHROW(m_tensor.reallocate(n)); return;}
+            m_tensor.resize(mode_shape_type());
+            CALL_AND_RETHROW(ensure_capacity(n));
+        }
+
         template <typename Other>
         void copy_metadata(Other&& o)
         {
@@ -182,11 +204,12 @@ namespace ttns
             m_is_frozen = o.m_is_frozen;
         }
     public:
-        ttn_node_data() : m_tensor(), m_mode_dims(), m_mode_capacity(), m_max_hrank(0), m_max_dimen(0), m_true_dim(0), m_complement_true_dim(0), m_is_frozen(false), m_execution_context() {  }
+        ttn_node_data() : m_tensor(), m_mode_dims(), m_mode_capacity(), m_max_hrank(0), m_max_dimen(0), m_true_dim(0), m_complement_true_dim(0), m_is_frozen(false) {  }
         ttn_node_data(ttn_node_data &&o) noexcept
             : m_tensor(std::move(o.m_tensor)), m_mode_dims(std::move(o.m_mode_dims)), m_mode_capacity(std::move(o.m_mode_capacity)), m_max_hrank(o.m_max_hrank), m_max_dimen(o.m_max_dimen), 
-            m_true_dim(o.m_true_dim), m_complement_true_dim(o.m_complement_true_dim), m_is_frozen(o.m_is_frozen), m_execution_context(std::move(o.m_execution_context)), m_policy(o.m_policy)
+            m_true_dim(o.m_true_dim), m_complement_true_dim(o.m_complement_true_dim), m_is_frozen(o.m_is_frozen), m_owner(o.m_owner), m_policy(o.m_policy)
         {
+            o.m_owner = nullptr;
             refresh_views();
             o.refresh_views();
         }
@@ -196,7 +219,6 @@ namespace ttns
             copy_metadata(o);
             CALL_AND_HANDLE(m_tensor.allocate(copy_allocation_of(o)), "Failed to copy assign ttn_node_data. Failed when applying base type copy operator.");
             CALL_AND_HANDLE(m_tensor = o.m_tensor, "Failed to copy assign ttn_node_data. Failed when applying base type copy operator.");
-            m_execution_context.reset();            
             refresh_views();
         }
 
@@ -206,17 +228,15 @@ namespace ttns
             copy_metadata(o);
             CALL_AND_HANDLE(m_tensor.allocate(copy_allocation_of(o)), "Failed to copy assign ttn_node_data. Failed when applying base type copy operator.");
             CALL_AND_HANDLE(m_tensor = o.m_tensor, "Failed to copy assign ttn_node_data. Failed when applying base type copy operator.");
-            m_execution_context.reset(); 
             refresh_views();  
         }
 
         ttn_node_data &operator=(const ttn_node_data &o)
         {
             copy_metadata(o);
-            const size_type _target = copy_allocation_of(o);
-            if (m_tensor.capacity() < _target){CALL_AND_HANDLE(m_tensor.reallocate(_target), "Failed to copy assign ttn_node_data. Failed when applying base type copy operator.");}
+            const size_type _target = (m_owner != nullptr ? static_cast<size_type>(o.size()) : copy_allocation_of(o));
+            if (m_tensor.capacity() < _target){CALL_AND_HANDLE(reset_storage(_target), "Failed to copy assign ttn_node_data. Failed when applying base type copy operator.");}
             CALL_AND_HANDLE(m_tensor = o.m_tensor, "Failed to copy assign ttn_node_data. Failed when applying base type copy operator.");
-            m_execution_context.reset();
             refresh_views();
             return *this;
         }
@@ -226,17 +246,18 @@ namespace ttns
         operator=(const ttn_node_data<U, be> &o)
         {
             copy_metadata(o);
-            const size_type _target = copy_allocation_of(o);
-            if (m_tensor.capacity() < _target){CALL_AND_HANDLE(m_tensor.reallocate(_target), "Failed to copy assign ttn_node_data. Failed when applying base type copy operator.");}
+            const size_type _target = (m_owner != nullptr ? static_cast<size_type>(o.size()) : copy_allocation_of(o));
+            if (m_tensor.capacity() < _target){CALL_AND_HANDLE(reset_storage(_target), "Failed to copy assign ttn_node_data. Failed when applying base type copy operator.");}
 
             CALL_AND_HANDLE(m_tensor = o.m_tensor, "Failed to copy assign ttn_node_data. Failed when applying base type copy operator.");
-            m_execution_context.reset();
             refresh_views();
             return *this;
         }
 
         ttn_node_data &operator=(ttn_node_data &&o)
         {
+            // borrowed storage cannot change hands, so a set of a multiset node is copied instead
+            if (m_owner != nullptr || o.m_owner != nullptr){CALL_AND_RETHROW(return this->operator=(static_cast<const ttn_node_data &>(o)));}
 
             CALL_AND_HANDLE(m_tensor = std::move(o.m_tensor), "Failed to move assign ttn_node_data. Failed when applying base type move operator.");
             m_mode_dims = std::move(o.m_mode_dims);
@@ -246,20 +267,10 @@ namespace ttns
             m_complement_true_dim = o.m_complement_true_dim;
             m_is_frozen = o.m_is_frozen;
             m_max_dimen = o.m_max_dimen;
-            m_execution_context = std::move(o.m_execution_context);
             m_policy = o.m_policy;
             refresh_views();
             o.refresh_views();
             return *this;
-        }
-
-        void bind_execution_context(const std::shared_ptr<multiset_execution_context> &context) { m_execution_context = context; }
-        void clear_execution_context() noexcept { m_execution_context.reset(); }
-        std::shared_ptr<multiset_execution_context> execution_context() const { return m_execution_context.lock(); }
-        const multiset_action_selection *active_selection() const
-        {
-            auto context = m_execution_context.lock();
-            return context && context->active ? &context->selection : nullptr;
         }
 
         template <typename U, typename ube>
@@ -284,7 +295,9 @@ namespace ttns
             ASSERT(i < 2, "Unable to access ttn_node_data size element.  Index out of bounds.");
             return m_matshape[i];
         }
-        size_type capacity() const { return m_tensor.capacity(); }
+        // the number of elements this object can hold without its storage moving.  A set of an allocate_full multiset node reports
+        // its logical maximum, which the node has reserved for it, although its own block is no larger than its contents.
+        size_type capacity() const { return (m_owner != nullptr && m_policy.allocate_full) ? std::max(logical_capacity(), m_tensor.capacity()) : m_tensor.capacity(); }
 
         //how memory allocation is handled
         const capacity_policy &policy() const { return m_policy; }
@@ -415,7 +428,7 @@ namespace ttns
             for (size_type i = 0; i < max_mode_dims.size(); ++i){ndimen *= max_mode_dims[i];}
             m_max_hrank = max_hrank;
             m_max_dimen = ndimen;
-            m_tensor.reallocate(ndimen * max_hrank);
+            reset_storage(ndimen * max_hrank);
             refresh_views();
         }
 
@@ -431,7 +444,7 @@ namespace ttns
             m_max_hrank = i.max_hrank();
             m_max_dimen = ndimen;
             const size_type target = i.allocate_full() ? (ndimen * m_max_hrank) : i.capacity();
-            m_tensor.reallocate(target);
+            reset_storage(target);
             CALL_AND_RETHROW(set_policy(i.policy()));
             refresh_views();
         }
@@ -668,7 +681,8 @@ namespace ttns
         void clear()
         {
             m_mode_dims.clear();
-            m_tensor.clear();
+            if (m_owner == nullptr){m_tensor.clear();}
+            else{m_tensor.resize(mode_shape_type());}
             refresh_views();
         }
 
@@ -824,7 +838,7 @@ namespace ttns
         template <typename archive>
         void save(archive &ar) const
         {
-            matrix_base_serialisation_buffer serialisation_buffer{const_cast<device_pointer>(m_tensor.buffer()), m_tensor.size(), m_tensor.capacity(), &m_matshape};
+            matrix_base_serialisation_buffer serialisation_buffer{const_cast<device_pointer>(m_tensor.buffer()), m_tensor.size(), capacity(), &m_matshape};
             CALL_AND_HANDLE(ar(serialisation_buffer), "Failed to serialise ttn_node_data object.  Error when serialising the matrix contents.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("dims", m_mode_dims)), "Failed to serialise ttn_node_object object.  Error when serialising mode dimensions.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("capacity", m_mode_capacity)), "Failed to serialise ttn_node_object object.  Error when serialising mode dimensions.");
@@ -947,13 +961,18 @@ namespace ttns
             }
         }
 
+        // sets the node to the normalised psi0 padded with orthonormal unoccupied vectors, so that it is an isometry however
+        // psi0 is scaled (a saturated leaf is never revisited by orthogonalise), and returns the norm of psi0 for the caller to
+        // carry on the root
         template <typename U, typename be>
-        void set_node_vector(const linalg::vector<U, be> &psi0, linalg::random_engine<backend> &rng)
+        real_type set_node_vector(const linalg::vector<U, be> &psi0, linalg::random_engine<backend> &rng)
         {
             size_type s1 = this->shape(0);
             size_type s2 = this->shape(1);
 
             linalg::vector<T, be> _psi0(psi0);
+            real_type nrm = std::sqrt(std::real(linalg::dot_product(linalg::conj(_psi0), _psi0)));
+            if (nrm > real_type(0)){_psi0 /= nrm;}
             linalg::matrix<T, backend> ct(s2, s1);
             ct.fill_zeros();
             CALL_AND_HANDLE(ct[0] = _psi0, "Failed to assign psi0 in htucker.");
@@ -961,6 +980,7 @@ namespace ttns
             CALL_AND_RETHROW(orthog::pad_random(ct, 1, rng));
 
             this->as_matrix() = linalg::trans(ct);
+            return nrm;
         }
 
         void set_node_purification(linalg::random_engine<backend> &rng)
@@ -1075,7 +1095,7 @@ namespace ttns
             ASSERT(size1 <= size2, "Failed to construct the ttn.  No single subtensor in the ttn can have a larger hierarchical rank than it has basis functions.");
 
             // allocate_full allocates maximum size
-            m_tensor.reallocate(allocate_full ? capacity2 * capacity1 : size2 * size1);
+            reset_storage(allocate_full ? capacity2 * capacity1 : size2 * size1);
             m_tensor.resize(make_mode_shape(this->m_mode_dims, size1));
             refresh_views();
             this->fill_zeros();
@@ -1131,7 +1151,7 @@ namespace ttns
             ASSERT(size1 <= size2, "Failed to construct the ttn.  No single subtensor in the ttn can have a larger hierarchical rank than it has basis functions.");
 
             // allocate_full allocates maximum size
-            m_tensor.reallocate(allocate_full ? capacity2 * capacity1 : size2 * size1);
+            reset_storage(allocate_full ? capacity2 * capacity1 : size2 * size1);
             m_tensor.resize(make_mode_shape(this->m_mode_dims, size1));
             refresh_views();
             this->fill_zeros();
@@ -1139,6 +1159,12 @@ namespace ttns
     };
 
 
+}
+
+#include "multiset_node_data.hpp"
+
+namespace ttns
+{
     // View for the ttn node object - non writable
     template <typename T, typename backend = linalg::blas_backend>
     class ttn_node_data_view
@@ -1348,43 +1374,29 @@ namespace ttns
         using r2l_core = orthogonality::root_to_leaf_decomposition_engine<T, backend>;
         using l2r_core = orthogonality::leaf_to_root_decomposition_engine<T, backend>;
 
+        // f(set, thread) for every set of the node, or for the sets a selection updates
         template <typename Function>
-        static void for_each_set(node_type &A, orthogonality_type &orth, Function &&f)
+        static void for_each_set(node_type &A, orthogonality_type &orth, const multiset_action_selection *selection, Function &&f)
         {
             size_type requested_nthreads = orth.parallelise() ? orth.nthreads() : 1;
-            dispatch_work_items<backend>(A.nset(), requested_nthreads, 0, std::forward<Function>(f));
-        }
-
-        template <typename Function>
-        static void for_each_selected_set(node_type &/*A*/, orthogonality_type &orth, const multiset_action_selection &selection, Function &&f)
-        {
-            ASSERT(selection.bound(), "Cannot dispatch an unbound multiset selection.");
-            const auto &ids = selection.active_output_rows();
-            const size_type nactive = ids.size();
-            ASSERT(nactive > 0, "A selected multiset operation requires an active set.");
-            size_type requested_nthreads = orth.parallelise() ? orth.nthreads() : 1;
-            dispatch_work_items<backend>(nactive, requested_nthreads, 0, [&](size_type ai, size_type tid)
+            if (selection == nullptr){dispatch_work_items<backend>(A.nset(), requested_nthreads, 0, std::forward<Function>(f)); return;}
+            ASSERT(selection->bound(), "Cannot dispatch an unbound multiset selection.");
+            const auto &ids = selection->active_output_rows();
+            ASSERT(ids.size() > 0, "A selected multiset operation requires an active set.");
+            dispatch_work_items<backend>(ids.size(), requested_nthreads, 0, [&](size_type ai, size_type tid)
             {
                 f(ids[ai], tid);
             });
         }
 
     public:
-        static void decompose_down(node_type &A, orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false)
+        static void decompose_down(node_type &A, orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, const multiset_action_selection *selection = nullptr)
         {
             orth.resize_data(A);
-            for_each_set(A, orth, [&](size_type i, size_type tid)
+            for_each_set(A, orth, selection, [&](size_type i, size_type tid)
             {
-                CALL_AND_HANDLE( r2l_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), orth.work(i), mode, tol, nchi, true, orth.truncation_mode(), save_svd), "Failed to compute the root to leaf decomposition for a node.");
+                CALL_AND_HANDLE( r2l_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), orth.work(i), mode, tol, nchi, true, orth.truncation_mode(), save_svd, false, orth.decomposition_mode()), "Failed to compute the root to leaf decomposition for a node.");
             });
-            orth.most_recent_node() = A.id();
-        }
-
-        static void decompose_down(node_type &A, orthogonality_type &orth, size_type mode, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false)
-        {
-            orth.resize_data(A);
-            for_each_selected_set(A, orth, selection, [&](size_type i, size_type tid)
-            { CALL_AND_HANDLE(r2l_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), orth.work(i), mode, tol, nchi, true, orth.truncation_mode(), save_svd), "Failed to compute the selected root to leaf decomposition."); });
             orth.most_recent_node() = A.id();
         }
 
@@ -1400,93 +1412,91 @@ namespace ttns
             const auto &d = A.dataview(i);
             return d.hrank() >= d.max_hrank();
         }
+        // A decomposition is a QR when its caller reads at most the norm of the spectrum: a caller that asks for norm_only (a pure
+        // shift of the orthogonality centre: nothing is truncated and no singular value or population is read), or any caller at a
+        // bond at capacity (it cannot be expanded, so nothing reads its values).  A caller that reads nothing (unused) keeps the SVD
+        // below capacity: QR and SVD complete a rank deficient factor differently, and the fixed-bond sweeps keep their completion.
+        static orthogonality::spectrum spectrum_needed(orthogonality::spectrum needs, bool at_capacity)
+        {
+            if (needs == orthogonality::spectrum::norm_only){return orthogonality::spectrum::norm_only;}
+            if (!at_capacity){return orthogonality::spectrum::values;}
+            return needs == orthogonality::spectrum::unused ? orthogonality::spectrum::unused : orthogonality::spectrum::norm_only;
+        }
+
+        // The side the decompositions of a node run on.  A small node of a device backend goes to the host for them
+        // (host_svd_costs().node_host_elements): all of its sets cross in one transfer, the residency of its buffer.
+        struct decomposition_scope
+        {
+            std::optional<linalg::residency::current_side_scope<backend>> host;
+            explicit decomposition_scope(const node_type &A)
+            {
+                if constexpr (!std::is_same<backend, linalg::blas_backend>::value)
+                {
+                    const double limit = linalg::host_svd_costs().node_host_elements;
+                    if (limit <= 0.0 || linalg::residency::policy<backend>::current_scope().side == linalg::residency::preference::host){return;}
+                    double elements = 0.0;
+                    for (size_type i = 0; i < A.nset(); ++i){elements += static_cast<double>(A.dataview(i).size());}
+                    if (elements <= limit){host.emplace(linalg::residency::preference::host);}
+                }
+                else{(void)A;}
+            }
+        };
 
         // decompose_down + apply_to_node
-        static void decompose_down_and_apply_to_node(node_type &A, orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false)
+        static void decompose_down_and_apply_to_node(node_type &A, orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, orthogonality::spectrum needs = orthogonality::spectrum::values, const multiset_action_selection *selection = nullptr)
         {
+            decomposition_scope side(A);
             orth.resize_data(A);
-            for_each_set(A, orth, [&](size_type i, size_type tid)
+            for_each_set(A, orth, selection, [&](size_type i, size_type tid)
             {
-                CALL_AND_HANDLE(r2l_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), orth.work(i), mode, tol, nchi, true, orth.truncation_mode(), save_svd, false, orth.decomposition_mode(), bond_at_capacity_down(A, mode, i)),
+                CALL_AND_HANDLE(r2l_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), orth.work(i), mode, tol, nchi, true, orth.truncation_mode(), save_svd, false, orth.decomposition_mode(), spectrum_needed(needs, bond_at_capacity_down(A, mode, i))),
                     "Failed to compute the root to leaf decomposition for a node.");
-                CALL_AND_HANDLE(r2l_core::apply_to_node(A.dataview(i), orth.U(i)),
+                CALL_AND_HANDLE(r2l_core::apply_to_node(A.dataview(i), orth.U(i), mode),
                     "Failed to apply result of decomposition to node.");
             });
+            A.compact();
             orth.most_recent_node() = A.id();
         }
 
-        static void decompose_down_and_apply_to_node(node_type &A, orthogonality_type &orth, size_type mode, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false)
+        static void decompose_up(node_type &A, orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, const multiset_action_selection *selection = nullptr)
         {
             orth.resize_data(A);
-            for_each_selected_set(A, orth, selection, [&](size_type i, size_type tid)
+            for_each_set(A, orth, selection, [&](size_type i, size_type tid)
             {
-                CALL_AND_HANDLE(r2l_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), orth.work(i), mode, tol, nchi, true, orth.truncation_mode(), save_svd, false, orth.decomposition_mode(), bond_at_capacity_down(A, mode, i)), "Failed to compute the selected root to leaf decomposition.");
-                CALL_AND_HANDLE(r2l_core::apply_to_node(A.dataview(i), orth.U(i)), "Failed to apply selected decomposition to node.");
-            });
-            orth.most_recent_node() = A.id();
-        }
-
-        static void decompose_up(node_type &A, orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false)
-        {
-            orth.resize_data(A);
-            for_each_set(A, orth, [&](size_type i, size_type tid)
-            {
-                CALL_AND_HANDLE(l2r_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), tol, nchi, true, orth.truncation_mode(), save_svd),
+                CALL_AND_HANDLE(l2r_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), tol, nchi, true, orth.truncation_mode(), save_svd, orth.decomposition_mode()),
                     "Failed to evaluate the leaf_to_root_decomposition for a given node.");
             });
-            orth.most_recent_node() = A.id();
-        }
-
-        static void decompose_up(node_type &A, orthogonality_type &orth, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false)
-        {
-            orth.resize_data(A);
-            for_each_selected_set(A, orth, selection, [&](size_type i, size_type tid)
-            { CALL_AND_HANDLE(l2r_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), tol, nchi, true, orth.truncation_mode(), save_svd), "Failed to compute the selected leaf to root decomposition."); });
             orth.most_recent_node() = A.id();
         }
 
         // decompose_up + apply_to_node
-        static void decompose_up_and_apply_to_node(node_type &A, orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false)
+        static void decompose_up_and_apply_to_node(node_type &A, orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, orthogonality::spectrum needs = orthogonality::spectrum::values, const multiset_action_selection *selection = nullptr)
         {
+            decomposition_scope side(A);
             orth.resize_data(A);
-            for_each_set(A, orth, [&](size_type i, size_type tid)
+            for_each_set(A, orth, selection, [&](size_type i, size_type tid)
             {
-                CALL_AND_HANDLE(l2r_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), tol, nchi, true, orth.truncation_mode(), save_svd, orth.decomposition_mode(), bond_at_capacity_up(A, i)),
+                CALL_AND_HANDLE(l2r_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), tol, nchi, true, orth.truncation_mode(), save_svd, orth.decomposition_mode(), spectrum_needed(needs, bond_at_capacity_up(A, i))),
                     "Failed to evaluate the leaf_to_root_decomposition for a given node.");
                 CALL_AND_HANDLE(r2l_core::apply_to_node(A.dataview(i), orth.U(i)),
                     "Failed to apply result of decomposition to node.");
             });
-            orth.most_recent_node() = A.id();
-        }
-
-        static void decompose_up_and_apply_to_node(node_type &A, orthogonality_type &orth, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false)
-        {
-            orth.resize_data(A);
-            for_each_selected_set(A, orth, selection, [&](size_type i, size_type tid)
-            {
-                CALL_AND_HANDLE(l2r_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), tol, nchi, true, orth.truncation_mode(), save_svd, orth.decomposition_mode(), bond_at_capacity_up(A, i)), "Failed to compute the selected leaf to root decomposition.");
-                CALL_AND_HANDLE(r2l_core::apply_to_node(A.dataview(i), orth.U(i)), "Failed to apply selected decomposition to node.");
-            });
+            A.compact();
             orth.most_recent_node() = A.id();
         }
 
         /*
          * Function for applying results of orthogonality decomposition to a node
          */
-        static void apply_to_node(node_type &A, orthogonality_type &orth)
+        static void apply_to_node(node_type &A, orthogonality_type &orth, const multiset_action_selection *selection = nullptr)
         {
-            for_each_set(A, orth, [&](size_type i, size_type)
+            for_each_set(A, orth, selection, [&](size_type i, size_type)
             {
                 CALL_AND_HANDLE(
                     r2l_core::apply_to_node(A.dataview(i), orth.U(i)),
                     "Failed to apply result of decomposition to node.");
             });
-        }
-
-        static void apply_to_node(node_type &A, orthogonality_type &orth, const multiset_action_selection &selection)
-        {
-            for_each_selected_set(A, orth, selection, [&](size_type i, size_type)
-            { CALL_AND_HANDLE(r2l_core::apply_to_node(A.dataview(i), orth.U(i)), "Failed to apply selected decomposition to node."); });
+            A.compact();
         }
 
         /*
@@ -1494,91 +1504,67 @@ namespace ttns
          * either to this node or its parent, or apply bond matrices below this node either to this node or its child
          */
         // apply the bond matrix stored in orth to the parent of this node.
-        static void apply_bond_matrix_to_parent(node_type &A, orthogonality_type &orth)
+        static void apply_bond_matrix_to_parent(node_type &A, orthogonality_type &orth, const multiset_action_selection *selection = nullptr)
         {
             ASSERT(orth.most_recent_node() == A.id(), "Cannot apply bond matrix to parent.  The most recently decomposed node is not this node.");
             // apply the action of the current bond matrix to the node.  Here this applies the matrix along the bond pointing down into the node
-            for_each_set(A, orth, [&](size_type i, size_type)
+            for_each_set(A, orth, selection, [&](size_type i, size_type)
             {
                 CALL_AND_HANDLE(
                     l2r_core::apply_bond_matrix(A.dataview(i), A.parent().dataview(i), A.child_id(), orth.R(i), orth.work(i)),
                     "Failed to apply bond matrix downwards along the bond.");
             });
-        }
-
-        static void apply_bond_matrix_to_parent(node_type &A, orthogonality_type &orth, const multiset_action_selection &selection)
-        {
-            ASSERT(orth.most_recent_node() == A.id(), "Cannot apply selected bond matrix to parent from an unrelated node.");
-            for_each_selected_set(A, orth, selection, [&](size_type i, size_type)
-            { CALL_AND_HANDLE(l2r_core::apply_bond_matrix(A.dataview(i), A.parent().dataview(i), A.child_id(), orth.R(i), orth.work(i)), "Failed to apply selected bond matrix to parent."); });
+            A.parent().compact();
         }
 
         // apply the bond matrix stored in orth from the parent of this node
-        static void apply_bond_matrix_from_parent(node_type &A, orthogonality_type &orth)
+        static void apply_bond_matrix_from_parent(node_type &A, orthogonality_type &orth, const multiset_action_selection *selection = nullptr)
         {
             ASSERT(orth.most_recent_node() == A.parent().id(), "Cannot apply bond matrix from parent.  The most recently decomposed node is not the parent of this node.");
-            for_each_set(A, orth, [&](size_type i, size_type)
+            for_each_set(A, orth, selection, [&](size_type i, size_type)
             {
                 CALL_AND_HANDLE(
                     r2l_core::apply_bond_matrix(A.dataview(i), orth.R(i), orth.work(i)),
                     "Failed to apply bond matrix downwards along the bond.");
             });
+            A.compact();
         }
 
-        static void apply_bond_matrix_from_parent(node_type &A, orthogonality_type &orth, const multiset_action_selection &selection)
-        {
-            ASSERT(orth.most_recent_node() == A.parent().id(), "Cannot apply selected bond matrix from an unrelated parent.");
-            for_each_selected_set(A, orth, selection, [&](size_type i, size_type)
-            { CALL_AND_HANDLE(r2l_core::apply_bond_matrix(A.dataview(i), orth.R(i), orth.work(i)), "Failed to apply selected bond matrix from parent."); });
-        }
-
-        static void apply_bond_matrix_to_child(node_type &A, orthogonality_type &orth, size_type mode)
+        static void apply_bond_matrix_to_child(node_type &A, orthogonality_type &orth, size_type mode, const multiset_action_selection *selection = nullptr)
         {
             ASSERT(orth.most_recent_node() == A.id(), "Cannot apply bond matrix to child.  The most recently decomposed node is not this node.");
             // apply the action of the current bond matrix to the node.  Here this applies the matrix along the bond pointing down into the node
-            for_each_set(A, orth, [&](size_type i, size_type)
+            for_each_set(A, orth, selection, [&](size_type i, size_type)
             {
                 CALL_AND_HANDLE(
                     r2l_core::apply_bond_matrix(A[mode].dataview(i), orth.R(i), orth.work(i)),
                     "Failed to apply bond matrix downwards along the bond.");
             });
+            A[mode].compact();
         }
 
-        static void apply_bond_matrix_to_child(node_type &A, orthogonality_type &orth, size_type mode, const multiset_action_selection &selection)
-        {
-            ASSERT(orth.most_recent_node() == A.id(), "Cannot apply selected bond matrix to child from an unrelated node.");
-            for_each_selected_set(A, orth, selection, [&](size_type i, size_type)
-            { CALL_AND_HANDLE(r2l_core::apply_bond_matrix(A[mode].dataview(i), orth.R(i), orth.work(i)), "Failed to apply selected bond matrix to child."); });
-        }
-
-        static void apply_bond_matrix_from_child(node_type &A, orthogonality_type &orth, size_type mode)
+        static void apply_bond_matrix_from_child(node_type &A, orthogonality_type &orth, size_type mode, const multiset_action_selection *selection = nullptr)
         {
             ASSERT(orth.most_recent_node() == A[mode].id(), "Cannot apply bond matrix from child.  The most recently decomposed node is not the expected child of this node.");
             // apply the action of the current bond matrix to the node.  Here this applies the matrix along the bond pointing down into the node
-            for_each_set(A, orth, [&](size_type i, size_type)
+            for_each_set(A, orth, selection, [&](size_type i, size_type)
             {
                 CALL_AND_HANDLE(
                     l2r_core::apply_bond_matrix(A[mode].dataview(i), A.dataview(i), mode, orth.R(i), orth.work(i)),
                     "Failed to apply bond matrix downwards along the bond.");
             });
-        }
-
-        static void apply_bond_matrix_from_child(node_type &A, orthogonality_type &orth, size_type mode, const multiset_action_selection &selection)
-        {
-            ASSERT(orth.most_recent_node() == A[mode].id(), "Cannot apply selected bond matrix from an unrelated child.");
-            for_each_selected_set(A, orth, selection, [&](size_type i, size_type)
-            { CALL_AND_HANDLE(l2r_core::apply_bond_matrix(A[mode].dataview(i), A.dataview(i), mode, orth.R(i), orth.work(i)), "Failed to apply selected bond matrix from child."); });
+            A.compact();
         }
 
         /*
          * Functions for handling the movement of the orthogonality centre up or down
          */
-        static void shift_orthogonality_down(node_type &A, orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false)
+        static void shift_orthogonality_down(node_type &A, orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, const multiset_action_selection *selection = nullptr)
         {
-            for_each_set(A, orth, [&](size_type i, size_type tid)
+            for_each_set(A, orth, selection, [&](size_type i, size_type tid)
             {
                 CALL_AND_HANDLE(
-                    r2l_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), orth.work(i), mode, tol, nchi, true, orth.truncation_mode(), save_svd),
+                    r2l_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), orth.work(i), mode, tol, nchi, true, orth.truncation_mode(), save_svd, false, orth.decomposition_mode()),
                     "Failed to compute the root to leaf decomposition for a node.");
 
                 // now we need to apply to node and apply the bond matrix enforcing truncation
@@ -1586,25 +1572,16 @@ namespace ttns
                     r2l_core::apply_with_truncation(A.dataview(i), A[mode].dataview(i), mode, orth.R(i), orth.U(i)),
                     "Failed to apply the result of the root to leaf decomposition imposing the correct truncation.");
             });
+            A.compact(); A[mode].compact();
             orth.most_recent_node() = A.id();
         }
 
-        static void shift_orthogonality_down(node_type &A, orthogonality_type &orth, size_type mode, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false)
+        static void shift_orthogonality_up(node_type &A, orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, const multiset_action_selection *selection = nullptr)
         {
-            for_each_selected_set(A, orth, selection, [&](size_type i, size_type tid)
-            {
-                CALL_AND_HANDLE(r2l_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), orth.work(i), mode, tol, nchi, true, orth.truncation_mode(), save_svd), "Failed to compute the selected root to leaf decomposition.");
-                CALL_AND_HANDLE(r2l_core::apply_with_truncation(A.dataview(i), A[mode].dataview(i), mode, orth.R(i), orth.U(i)), "Failed to apply the selected root to leaf decomposition.");
-            });
-            orth.most_recent_node() = A.id();
-        }
-
-        static void shift_orthogonality_up(node_type &A, orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false)
-        {
-            for_each_set(A, orth, [&](size_type i, size_type tid)
+            for_each_set(A, orth, selection, [&](size_type i, size_type tid)
             {
                 CALL_AND_HANDLE(
-                    l2r_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), tol, nchi, true, orth.truncation_mode(), save_svd),
+                    l2r_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), tol, nchi, true, orth.truncation_mode(), save_svd, orth.decomposition_mode()),
                     "Failed to evaluate the leaf_to_root_decomposition for a given node.");
 
                 // now we need to apply to node and to parent making use of truncation
@@ -1612,18 +1589,10 @@ namespace ttns
                     l2r_core::apply_with_truncation(A.dataview(i), A.parent().dataview(i), A.child_id(), orth.R(i), orth.U(i)),
                     "Failed when applying the result of the leaf_to_root_decomposition imposing the correct truncation.");
             });
+            A.compact(); A.parent().compact();
             orth.most_recent_node() = A.id();
         }
 
-        static void shift_orthogonality_up(node_type &A, orthogonality_type &orth, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false)
-        {
-            for_each_selected_set(A, orth, selection, [&](size_type i, size_type tid)
-            {
-                CALL_AND_HANDLE(l2r_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), tol, nchi, true, orth.truncation_mode(), save_svd), "Failed to evaluate the selected leaf to root decomposition.");
-                CALL_AND_HANDLE(l2r_core::apply_with_truncation(A.dataview(i), A.parent().dataview(i), A.child_id(), orth.R(i), orth.U(i)), "Failed to apply the selected leaf to root decomposition.");
-            });
-            orth.most_recent_node() = A.id();
-        }
     };
 
     template <typename T, typename backend>
@@ -1777,6 +1746,15 @@ namespace ttns
             orthogonality::decomposition_mode &decomposition_mode() { return m_decomposition_mode; }
             const orthogonality::decomposition_mode &decomposition_mode() const { return m_decomposition_mode; }
 
+            // Accept/decline/retry/skip counts of the randomised decomposition summed over the operator applications made on this state, kept here because init() rebuilds the engines
+            const typename engine_type::randomised_statistics &randomised_stats() const { return m_rsvd_stats; }
+            typename engine_type::randomised_statistics &randomised_stats() { return m_rsvd_stats; }
+            void reset_randomised_stats() { m_rsvd_stats = typename engine_type::randomised_statistics(); }
+            void accumulate_randomised_stats(const std::array<size_type, 4> &o)
+            {
+                m_rsvd_stats.accepted += o[0]; m_rsvd_stats.declined += o[1]; m_rsvd_stats.retries += o[2]; m_rsvd_stats.skipped += o[3];
+            }
+
             // The narrowest bond a truncation may leave, kept here because init() rebuilds the engines
             size_type minimum_truncated_bond() const { return m_min_bond; }
             void set_minimum_truncated_bond(size_type n)
@@ -1833,6 +1811,7 @@ namespace ttns
 
         protected:
             engine_type m_ortho_engine;
+            typename engine_type::randomised_statistics m_rsvd_stats;
             matrix_type m_U;
             matrix_type m_R;
             linalg::diagonal_matrix<real_type, backend> m_S;
@@ -1866,6 +1845,8 @@ namespace ttns
         tree_node() : base_type() {}
 
         void zero() { m_data.fill_zeros(); }
+        // a single set node has nothing to pack (see the multiset node)
+        void compact() {}
 
         size_type maxsize() const { return m_data.size(); }
         size_type maxcapacity() const { return m_data.capacity(); }
@@ -2078,11 +2059,14 @@ namespace ttns
         }
 
         template <typename U, typename be>
-        void set_leaf_node_vector(size_type /* set_index */, const linalg::vector<U, be> &psi0, linalg::random_engine<backend> &rng)
+        real_type set_leaf_node_vector(size_type /* set_index */, const linalg::vector<U, be> &psi0, linalg::random_engine<backend> &rng)
         {
             ASSERT(this->is_leaf(), "Function is only applicable for leaf state nodes.");
-            this->m_data.set_node_vector(psi0, rng);
+            return this->m_data.set_node_vector(psi0, rng);
         }
+
+        template <typename U>
+        void scale_set(size_type /* set_index */, const U &u){m_data.tensor() *= u;}
 
         void set_leaf_purification(size_type /* set_index */, linalg::random_engine<backend> &rng)
         {
@@ -2096,8 +2080,8 @@ namespace ttns
         // Functions for handling subsections of the movement of the orthogonality centre up or down
         void decompose_down(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_down(*this, orth, mode, tol, nchi, save_svd)); }
         void decompose_up(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_up(*this, orth, tol, nchi, save_svd)); }
-        void decompose_down_and_apply_to_node(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_down_and_apply_to_node(*this, orth, mode, tol, nchi, save_svd)); }
-        void decompose_up_and_apply_to_node(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_up_and_apply_to_node(*this, orth, tol, nchi, save_svd)); }
+        void decompose_down_and_apply_to_node(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, orthogonality::spectrum needs = orthogonality::spectrum::values) { CALL_AND_RETHROW(node_helper::decompose_down_and_apply_to_node(*this, orth, mode, tol, nchi, save_svd, needs)); }
+        void decompose_up_and_apply_to_node(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, orthogonality::spectrum needs = orthogonality::spectrum::values) { CALL_AND_RETHROW(node_helper::decompose_up_and_apply_to_node(*this, orth, tol, nchi, save_svd, needs)); }
 
         // Function for applying results of orthogonality decomposition to a node
         void apply_to_node(orthogonality_type &orth) { CALL_AND_RETHROW(node_helper::apply_to_node(*this, orth)); }

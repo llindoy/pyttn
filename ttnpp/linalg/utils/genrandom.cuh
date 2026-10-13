@@ -293,6 +293,15 @@ namespace linalg
         linalg::random_engine<blas_backend> m_host;
     };
 
+    // Copy the state of a random engine across backends: the host generator is the part the two have in common, so a device engine made
+    // from a host one is a fresh device engine holding that host generator, and a host engine made from a device one is its host generator.
+    inline void copy_random_engine(random_engine<cuda_backend> &dst, const random_engine<blas_backend> &src)
+    {
+        dst = random_engine<cuda_backend>();
+        dst.host_engine() = src;
+    }
+    inline void copy_random_engine(random_engine<blas_backend> &dst, const random_engine<cuda_backend> &src) { dst = src.host_engine(); }
+
 } // namespace linalg
 
 #endif // PYTTN_LINALG_UTILS_GENRANDOM_CUH_

@@ -88,7 +88,7 @@ def _count_nodes(A):
 
     There is no bound ``nnodes()``/``__len__`` on either class that returns this
     (``__len__`` returns ``nmodes()``, the number of primitive modes), so this
-    walks the tree the same way ``heterogeneous_golden.node_element_counts`` does.
+    walks the tree the same way ``reference_models.node_element_counts`` does.
     """
     is_multiset = is_ms_ttn(A)
 

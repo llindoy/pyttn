@@ -84,8 +84,7 @@ namespace ttns
             size_type p_dense_width = p().dense_width();
             if (p_dense_width > 0)
             {
-                if (p().dense_raw().empty()){c().set_dense(p().dense_tensor(), p().dense_child_dims());}
-                else{c().set_dense(p().dense_raw(), p().dense_child_dims(), p_dense_width);}
+                c().set_dense(p().dense_tensor(), p().dense_child_dims());
             }
 
             c().set_dense_mf_width(p().dense_mf_width());

@@ -19,7 +19,6 @@
 #include <ttns_lib/operators/sop_operator.hpp>
 #include <ttns_lib/operators/multiset_sop_operator.hpp>
 #include <ttns_lib/ttn/ttnAlgebra/ttnExpression.hpp>
-#include <ttns_lib/ttn/ttnAlgebra/ms_sop_ttn_contraction.hpp>
 #include <ttns_lib/ttn/ttnAlgebra/msttnExpression.hpp>
 #include "../../../utils.hpp"
 

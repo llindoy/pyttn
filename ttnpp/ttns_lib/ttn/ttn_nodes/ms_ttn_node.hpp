@@ -26,20 +26,6 @@
 
 #include "ttn_node.hpp"
 
-namespace ttns
-{
-    template <typename T, typename backend>
-    using multiset_node_data = std::vector<ttn_node_data<T, backend>>;
-
-    template <typename T, typename backend>
-    std::ostream &operator<<(std::ostream &os, const multiset_node_data<T, backend> &t)
-    {
-        for (size_t i = 0; i < t.size(); ++i){os << "set index: " << i << std::endl << t[i] << std::endl;}
-        return os;
-    }
-
-}
-
 #include "node_traits/ttn_node_traits.hpp"
 #include "node_traits/ms_ttn_node_traits.hpp"
 #include "node_traits/tensor_node_traits.hpp"
@@ -304,7 +290,10 @@ namespace ttns
     public:
         tree_node() : base_type() {}
 
-        void zero(){for (size_type i = 0; i < m_data.size(); ++i){m_data[i].fill_zeros();}}
+        void zero(){m_data.elements().fill_zeros();}
+
+        // close the gaps left in the node's buffer by sets that have shrunk (see multiset_node_data)
+        void compact() { CALL_AND_RETHROW(m_data.compact()); }
 
         size_type maxsize() const
         {
@@ -475,21 +464,12 @@ namespace ttns
             return bs;
         }
 
-        bool allocate_full() const
-        {
-            for (size_type i = 0; i < nset(); ++i){if (!m_data[i].allocate_full()){return false;}}
-            return true;
-        }
+        bool allocate_full() const { return m_data.allocate_full(); }
         double growth_factor() const { return m_data.empty() ? capacity_policy{}.growth_factor : m_data[0].growth_factor(); }
         void set_growth_factor(double f){for (size_type i = 0; i < nset(); ++i){m_data[i].set_growth_factor(f);}}
 
 
-        size_type total_capacity() const
-        {
-            size_type bs = 0;
-            for (size_type i = 0; i < nset(); ++i){bs += m_data[i].capacity();}
-            return bs;
-        }
+        size_type total_capacity() const { return m_data.buffer_capacity(); }
         size_type total_max_capacity() const
         {
             size_type bs = 0;
@@ -546,14 +526,14 @@ namespace ttns
         template <typename U>
         typename std::enable_if<linalg::is_number<U>::value, self_type &>::type operator*=(const U &u)
         {
-            for (size_type i = 0; i < this->nset(); ++i){m_data[i].as_matrix() *= u;}
+            m_data.elements() *= u;
             return *this;
         }
 
         template <typename U>
         typename std::enable_if<linalg::is_number<U>::value, self_type &>::type operator/=(const U &u)
         {
-            for (size_type i = 0; i < this->nset(); ++i){m_data[i].as_matrix() /= u;}
+            m_data.elements() /= u;
             return *this;
         }
 
@@ -562,8 +542,10 @@ namespace ttns
         typename std::enable_if<std::is_integral<Itype>::value, void>::type
         setup_data_from_topology_node(const ntree_node<ntree<Itype, Atype>> &tree_iter, const ntree_node<ntree<Itype, Atype>> &capacity_iter, size_type ndims, size_type nset = 1, bool purification = false, bool allocate_full = true)
         {
-            m_data.resize(nset);
-            for (size_type i = 0; i < nset; ++i){m_data[i].setup_data_from_topology_node(tree_iter, capacity_iter, ndims, purification, allocate_full);}
+            // each set is sized on its own and the node then makes one allocation for all of them
+            std::vector<ttn_node_data<T, backend>> sets(nset);
+            for (size_type i = 0; i < nset; ++i){sets[i].setup_data_from_topology_node(tree_iter, capacity_iter, ndims, purification, allocate_full);}
+            CALL_AND_RETHROW(m_data.assign(sets));
         }
 
         template <typename Itype, typename Atype>
@@ -571,8 +553,9 @@ namespace ttns
         setup_data_from_topology_node(const ntree_node<ntree<std::vector<Itype>, Atype>> &tree_iter, const ntree_node<ntree<std::vector<Itype>, Atype>> &capacity_iter, size_type ndims, size_type nset = 1, bool purification = false, bool allocate_full = true)
         {
             ASSERT(tree_iter.value().size() == nset, "Cannot setup data from topology node the nset variable has not been set correctly.");
-            m_data.resize(nset);
-            for (size_type i = 0; i < nset; ++i){m_data[i].setup_data_from_topology_node(tree_iter, capacity_iter, ndims, i, purification, allocate_full);}
+            std::vector<ttn_node_data<T, backend>> sets(nset);
+            for (size_type i = 0; i < nset; ++i){sets[i].setup_data_from_topology_node(tree_iter, capacity_iter, ndims, i, purification, allocate_full);}
+            CALL_AND_RETHROW(m_data.assign(sets));
         }
 
     public:
@@ -611,11 +594,14 @@ namespace ttns
         }
 
         template <typename U, typename be>
-        void set_leaf_node_vector(size_type sind, const linalg::vector<U, be> &psi0, linalg::random_engine<backend> &rng)
+        real_type set_leaf_node_vector(size_type sind, const linalg::vector<U, be> &psi0, linalg::random_engine<backend> &rng)
         {
             ASSERT(this->is_leaf(), "Function is only applicable for leaf state nodes.");
-            this->m_data[sind].set_node_vector(psi0, rng);
+            return this->m_data[sind].set_node_vector(psi0, rng);
         }
+
+        template <typename U>
+        void scale_set(size_type sind, const U &u){m_data[sind].as_matrix() *= u;}
 
         void set_leaf_purification(size_type sind, linalg::random_engine<backend> &rng)
         {
@@ -623,39 +609,32 @@ namespace ttns
             this->m_data[sind].set_node_purification(rng);
         }
 
-        void conj(){for (size_t i = 0; i < this->nset(); ++i){this->m_data[i].conj();}}
+        void conj()
+        {
+            auto v = m_data.elements();
+            v = linalg::conj(v);
+        }
 
     public:
         // Functions for handling subsections of the movement of the orthogonality centre up or down
-        void decompose_down(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::decompose_down(*this, orth, mode, *s, tol, nchi, save_svd)); } else { CALL_AND_RETHROW(node_helper::decompose_down(*this, orth, mode, tol, nchi, save_svd)); } }
-        void decompose_down(orthogonality_type &orth, size_type mode, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_down(*this, orth, mode, selection, tol, nchi, save_svd)); }
-        void decompose_up(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::decompose_up(*this, orth, *s, tol, nchi, save_svd)); } else { CALL_AND_RETHROW(node_helper::decompose_up(*this, orth, tol, nchi, save_svd)); } }
-        void decompose_up(orthogonality_type &orth, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_up(*this, orth, selection, tol, nchi, save_svd)); }
-        void decompose_down_and_apply_to_node(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::decompose_down_and_apply_to_node(*this, orth, mode, *s, tol, nchi, save_svd)); } else { CALL_AND_RETHROW(node_helper::decompose_down_and_apply_to_node(*this, orth, mode, tol, nchi, save_svd)); } }
-        void decompose_down_and_apply_to_node(orthogonality_type &orth, size_type mode, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_down_and_apply_to_node(*this, orth, mode, selection, tol, nchi, save_svd)); }
-        void decompose_up_and_apply_to_node(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::decompose_up_and_apply_to_node(*this, orth, *s, tol, nchi, save_svd)); } else { CALL_AND_RETHROW(node_helper::decompose_up_and_apply_to_node(*this, orth, tol, nchi, save_svd)); } }
-        void decompose_up_and_apply_to_node(orthogonality_type &orth, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_up_and_apply_to_node(*this, orth, selection, tol, nchi, save_svd)); }
+        void decompose_down(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_down(*this, orth, mode, tol, nchi, save_svd, m_data.active_selection())); }
+        void decompose_up(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::decompose_up(*this, orth, tol, nchi, save_svd, m_data.active_selection())); }
+        void decompose_down_and_apply_to_node(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, orthogonality::spectrum needs = orthogonality::spectrum::values) { CALL_AND_RETHROW(node_helper::decompose_down_and_apply_to_node(*this, orth, mode, tol, nchi, save_svd, needs, m_data.active_selection())); }
+        void decompose_up_and_apply_to_node(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, orthogonality::spectrum needs = orthogonality::spectrum::values) { CALL_AND_RETHROW(node_helper::decompose_up_and_apply_to_node(*this, orth, tol, nchi, save_svd, needs, m_data.active_selection())); }
 
         // Function for applying results of orthogonality decomposition to a node
-        void apply_to_node(orthogonality_type &orth) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::apply_to_node(*this, orth, *s)); } else { CALL_AND_RETHROW(node_helper::apply_to_node(*this, orth)); } }
-        void apply_to_node(orthogonality_type &orth, const multiset_action_selection &selection) { CALL_AND_RETHROW(node_helper::apply_to_node(*this, orth, selection)); }
+        void apply_to_node(orthogonality_type &orth) { CALL_AND_RETHROW(node_helper::apply_to_node(*this, orth, m_data.active_selection())); }
 
         // Functions for applying bond matrix.  Here we implement four functions that allow for us to apply bond matrices above this node
         // either to this node or its parent, or apply bond matrices below this node either to this node or its child
-        void apply_bond_matrix_to_parent(orthogonality_type &orth) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_parent(*this, orth, *s)); } else { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_parent(*this, orth)); } }
-        void apply_bond_matrix_to_parent(orthogonality_type &orth, const multiset_action_selection &selection) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_parent(*this, orth, selection)); }
-        void apply_bond_matrix_from_parent(orthogonality_type &orth) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_parent(*this, orth, *s)); } else { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_parent(*this, orth)); } }
-        void apply_bond_matrix_from_parent(orthogonality_type &orth, const multiset_action_selection &selection) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_parent(*this, orth, selection)); }
-        void apply_bond_matrix_to_child(orthogonality_type &orth, size_type mode) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_child(*this, orth, mode, *s)); } else { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_child(*this, orth, mode)); } }
-        void apply_bond_matrix_to_child(orthogonality_type &orth, size_type mode, const multiset_action_selection &selection) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_child(*this, orth, mode, selection)); }
-        void apply_bond_matrix_from_child(orthogonality_type &orth, size_type mode) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_child(*this, orth, mode, *s)); } else { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_child(*this, orth, mode)); } }
-        void apply_bond_matrix_from_child(orthogonality_type &orth, size_type mode, const multiset_action_selection &selection) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_child(*this, orth, mode, selection)); }
+        void apply_bond_matrix_to_parent(orthogonality_type &orth) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_parent(*this, orth, m_data.active_selection())); }
+        void apply_bond_matrix_from_parent(orthogonality_type &orth) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_parent(*this, orth, m_data.active_selection())); }
+        void apply_bond_matrix_to_child(orthogonality_type &orth, size_type mode) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_to_child(*this, orth, mode, m_data.active_selection())); }
+        void apply_bond_matrix_from_child(orthogonality_type &orth, size_type mode) { CALL_AND_RETHROW(node_helper::apply_bond_matrix_from_child(*this, orth, mode, m_data.active_selection())); }
 
         // Functions for handling the movement of the orthogonality centre up or down
-        void shift_orthogonality_down(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::shift_orthogonality_down(*this, orth, mode, *s, tol, nchi, save_svd)); } else { CALL_AND_RETHROW(node_helper::shift_orthogonality_down(*this, orth, mode, tol, nchi, save_svd)); } }
-        void shift_orthogonality_down(orthogonality_type &orth, size_type mode, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::shift_orthogonality_down(*this, orth, mode, selection, tol, nchi, save_svd)); }
-        void shift_orthogonality_up(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { const auto *s = m_data.empty() ? nullptr : m_data[0].active_selection(); if (s) { CALL_AND_RETHROW(node_helper::shift_orthogonality_up(*this, orth, *s, tol, nchi, save_svd)); } else { CALL_AND_RETHROW(node_helper::shift_orthogonality_up(*this, orth, tol, nchi, save_svd)); } }
-        void shift_orthogonality_up(orthogonality_type &orth, const multiset_action_selection &selection, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::shift_orthogonality_up(*this, orth, selection, tol, nchi, save_svd)); }
+        void shift_orthogonality_down(orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::shift_orthogonality_down(*this, orth, mode, tol, nchi, save_svd, m_data.active_selection())); }
+        void shift_orthogonality_up(orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false) { CALL_AND_RETHROW(node_helper::shift_orthogonality_up(*this, orth, tol, nchi, save_svd, m_data.active_selection())); }
     };
 
 } // namespace ttns

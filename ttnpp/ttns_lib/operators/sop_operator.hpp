@@ -117,7 +117,7 @@ namespace ttns
         bool payload_time_dependent() const
         {
             const payload &p = rp();
-            return p.dense.is_time_dependent() || p.sparse.is_time_dependent();
+            return p.sparse.is_time_dependent();
         }
 
         void set_contraction_info(const std::vector<operator_contraction_info<T>> &o)
@@ -128,11 +128,6 @@ namespace ttns
         void set_dense(const linalg::matrix<T, backend> &dense, const std::vector<size_t> &child_dense_dims)
         {
             CALL_AND_RETHROW(wp().dense.set(dense, child_dense_dims));
-        }
-
-        void set_dense(const std::vector<literal::coeff<T>> &raw, const std::vector<size_t> &child_dense_dims, size_t dense_width)
-        {
-            CALL_AND_RETHROW(wp().dense.set(raw, child_dense_dims, dense_width));
         }
 
         void clear_dense()
@@ -162,10 +157,7 @@ namespace ttns
             if (m_p.use_count() > 1 && !payload_time_dependent()){return;}
             auto &p = wp();
             CALL_AND_RETHROW(p.sparse.update_coefficients(t, force_update));
-            if (p.dense.is_time_dependent() || force_update){CALL_AND_RETHROW(p.dense.update_coefficients(t, force_update));}
         }
-
-        bool is_dense_time_dependent() const { return rp().dense.is_time_dependent(); }
 
     public:
         // Direct access to the two sections.
@@ -187,8 +179,6 @@ namespace ttns
         linalg::matrix<T, backend> &dense_tensor() { return wp().dense.coefficients(); }
 
         const std::vector<size_t> &dense_child_dims() const { return rp().dense.child_ranks(); }
-
-        const std::vector<literal::coeff<T>> &dense_raw() const { return rp().dense.raw_coefficients(); }
 
         size_t nterms() const { return dense_width() + rp().sparse.nterms(); }
 
@@ -221,8 +211,8 @@ namespace ttns
             return is_dense_index(i) ? true : term(i).is_identity_mf();
         }
 
-        // A dense index's time-dependence is tracked at the whole-block level.
-        bool is_time_dependent_at(size_t i) const { return is_dense_index(i) ? is_dense_time_dependent() : term(i).is_time_dependent(); }
+        // Dense section coefficients are purely numeric and never time dependent.
+        bool is_time_dependent_at(size_t i) const { return is_dense_index(i) ? false : term(i).is_time_dependent(); }
 
         const size_t &row() const { return m_i_index; }
         size_t &row() { return m_i_index; }
@@ -450,11 +440,6 @@ namespace ttns
             {
                 auto &n = *it;
                 auto &cinf = n();
-                if (cinf.is_dense_time_dependent())
-                {
-                    m_time_dependent_operators = true;
-                    m_time_dependent_coefficients = true;
-                }
                 if (n.is_leaf())
                 {
                     for (size_type ind = cinf.dense_width(); ind < cinf.nterms(); ++ind)

@@ -103,7 +103,8 @@ def test_default_matmul_is_eager_and_correct(AB, tfim_msop):
     C2 = A @ tfim_msop
     assert isinstance(C1, type(A))
     assert isinstance(C2, type(A))
-    manual = tp.ms_sop_ttn_contraction_complex(tfim_msop, A)
+    manual = tp.msttnExpression_complex()
+    manual += tp.ms_sop_ttn_contraction_term_complex(tfim_msop, A)
     expected = type(A)(A)
     manual.evaluate(expected)
     assert np.max(np.abs(_dense(C1) - _dense(expected))) < 1e-10
@@ -168,7 +169,8 @@ def test_matmul_outside_lazy_scope_is_eager(AB, tfim_msop):
     A_copy @= tfim_msop
     assert isinstance(A_copy, type(A))
 
-    manual = tp.ms_sop_ttn_contraction_complex(tfim_msop, A)
+    manual = tp.msttnExpression_complex()
+    manual += tp.ms_sop_ttn_contraction_term_complex(tfim_msop, A)
     expected = type(A)(A)
     manual.evaluate(expected)
     assert np.max(np.abs(_dense(A_copy) - _dense(expected))) < 1e-10

@@ -42,6 +42,7 @@ namespace ttns
             static void add_apply(expr_type &e, const op_type &H, const ttn_type &psi) { e += sop_ttn_contraction<ttn_type>(H, psi); }
             static void add_scaled(expr_type &e, const ttn_type &psi, T c) { e += ttn_scal_op<ttn_type>(psi, c); }
             static size_type nset(const ttn_type &) { return 1; }
+            static ttn_type lazy(const ttn_type &, const ntree<std::size_t> &topo, const ntree<std::size_t> &capacity) { return ttn_type(topo, capacity, true, false, false, false); }
             static ttn_node_data<T, backend> &data(ttn_type &A, size_type ni, size_type) { return A[ni](); }
             static const ttn_node_data<T, backend> &data(const ttn_type &A, size_type ni, size_type) { return A[ni](); }
         };
@@ -58,6 +59,7 @@ namespace ttns
             static void add_apply(expr_type &e, const op_type &H, const ttn_type &psi) { e += ms_sop_ttn_contraction_term<T, backend>(H, psi); }
             static void add_scaled(expr_type &e, const ttn_type &psi, T c) { e += ms_ttn_scal_op<T, backend>(psi, c); }
             static size_type nset(const ttn_type &A) { return A.nset(); }
+            static ttn_type lazy(const ttn_type &A, const ntree<std::size_t> &topo, const ntree<std::size_t> &capacity) { return ttn_type(A.nset(), topo, capacity, true, false, false); }
             static ttn_node_data<T, backend> &data(ttn_type &A, size_type ni, size_type s) { return A[ni].dataview(s); }
             static const ttn_node_data<T, backend> &data(const ttn_type &A, size_type ni, size_type s) { return A[ni].dataview(s); }
         };
@@ -123,6 +125,61 @@ namespace ttns
             }
         }
 
+        //append the subtree of A below n to the ntree node t, with bond dimension 1 on every bond or (capacity) the bond capacities of A
+        template <typename ttn_type, typename node_type>
+        void append_topology(const ttn_type &A, const node_type &n, typename ntree<std::size_t>::node_type &t, bool capacity)
+        {
+            using tr = traits<ttn_type>;
+            using size_type = typename tr::size_type;
+            if (n.is_leaf())
+            {
+                t.insert(tr::data(A, n.id(), 0).max_dim(0));
+                return;
+            }
+            for (size_type i = 0; i < n.size(); ++i)
+            {
+                size_type c = 1;
+                for (size_type s = 0; capacity && s < tr::nset(A); ++s){c = std::max(c, tr::data(A, n[i].id(), s).max_hrank());}
+                std::size_t ci = t.insert(c);
+                append_topology(A, n[i], t[ci], capacity);
+            }
+        }
+
+        //a copy of A with the bond capacities of A, whose nodes only allocate the storage they occupy and grow on demand.  Every
+        //intermediate of the initialisation is a copy of this state, so none of them is allocated at the bond capacity of A.
+        template <typename ttn_type>
+        ttn_type working_copy(const ttn_type &A)
+        {
+            using tr = traits<ttn_type>;
+            if (A.is_purification() || A.is_ttndo()){return ttn_type(A);}
+            ntree<std::size_t> topo, capacity;
+            topo.insert(1);
+            capacity.insert(tr::data(A, A[0].id(), 0).max_hrank());
+            append_topology(A, A[0], topo(), false);
+            append_topology(A, A[0], capacity(), true);
+            ttn_type B(tr::lazy(A, topo, capacity));
+            B.copy_residency_policy(A);
+            B.random_engine() = A.random_engine();
+            B.random_engine_host() = A.random_engine_host();
+            copy_tensors(B, A, std::vector<std::size_t>(A.size(), std::numeric_limits<std::size_t>::max()));
+            //the copy also carries the saturation state of A, which truncation and orthogonalisation consult
+            for (const auto &n : A)
+            {
+                for (typename tr::size_type s = 0; s < tr::nset(A); ++s)
+                {
+                    const auto &sd = tr::data(A, n.id(), s);
+                    auto &dd = tr::data(B, n.id(), s);
+                    dd.set_true_dim(sd.true_dim());
+                    dd.set_complement_true_dim(sd.complement_true_dim());
+                    dd.set_frozen(sd.is_frozen());
+                }
+            }
+            B.set_highest_active_node(A.highest_unfrozen_node_id());
+            if (A.has_orthogonality_centre()){B.force_set_orthogonality_centre(A.orthogonality_centre());}
+            else{B.reset_orthogonality_centre();}
+            return B;
+        }
+
         template <typename ttn_type>
         void finalise(ttn_type &A, const ttn_type &src, const std::vector<std::size_t> &caps)
         {
@@ -134,9 +191,10 @@ namespace ttns
     //initialise unoccupied SPFs of tensor network A using direction propagated using a power series approximation
     //to the short time dynamics under H.  This start by compressing each bond in A down to max(2, exact_rank), then evaluating
     //powers of the Hamiltonian on this state and accumulating phi = sum_{k=1}^{order} (-i dt)^k/k! H^k A.
-    //The final states is then prepared as A + 0*phi with exact summation followed by orthogonalisation without truncation
+    //Each power and each partial sum is truncated to the relative tolerance step_tol, so that the intermediates stay at the bond
+    //dimension the expansion needs.  The final states is then prepared as A + 0*phi with exact summation followed by orthogonalisation without truncation
     template <typename T, typename backend, template <typename, typename> class ttn_class>
-    void krylov_initialise(ttn_class<T, backend> &A, const typename krylov_initialise_detail::traits<ttn_class<T, backend>>::op_type &H, typename linalg::get_real_type<T>::type dt, std::size_t order = 2, typename linalg::get_real_type<T>::type tol = 1e-14, std::size_t max_chi = 0)
+    void krylov_initialise(ttn_class<T, backend> &A, const typename krylov_initialise_detail::traits<ttn_class<T, backend>>::op_type &H, typename linalg::get_real_type<T>::type dt, std::size_t order = 2, typename linalg::get_real_type<T>::type tol = 1e-14, std::size_t max_chi = 0, typename linalg::get_real_type<T>::type step_tol = 1e-10)
     {
         using ttn_type = ttn_class<T, backend>;
         using tr = krylov_initialise_detail::traits<ttn_type>;
@@ -160,7 +218,8 @@ namespace ttns
             if (!n.is_root() && caps[n.id()] < 2){compressible = false;}
         }
 
-        ttn_type psi0(A);
+        ttn_type psi0;
+        CALL_AND_HANDLE(psi0 = krylov_initialise_detail::working_copy(A), "Failed to copy the initial state.");
         if (compressible){CALL_AND_HANDLE(psi0.truncate(tol), "Failed to compress the initial state.");}
         else{CALL_AND_HANDLE(psi0.orthogonalise(true), "Failed to orthogonalise the initial state.");}
         size_type nphi = 0;
@@ -181,45 +240,45 @@ namespace ttns
             return;
         }
 
-        std::vector<ttn_type> terms;
-        std::vector<T> coeffs;
+        ttn_type phi;
+        bool has_phi = false;
         ttn_type prev(psi0);
         T c(1.0);
         for (size_type k = 1; k <= order; ++k)
         {
-            expr_type e;
-            tr::add_apply(e, H, prev);
-            e.mode() = eval_mode::cbc;
-            e.tol() = tol;
-            e.nbond() = nphi;
             ttn_type psik;
-            CALL_AND_HANDLE(psik = e, "Failed to apply the Hamiltonian to a Krylov vector.");
-            CALL_AND_HANDLE(psik.orthogonalise(), "Failed to orthogonalise a Krylov vector.");
+            {
+                expr_type e;
+                tr::add_apply(e, H, prev);
+                e.mode() = eval_mode::cbc;
+                e.tol() = step_tol;
+                e.relative_truncation() = true;
+                e.nbond() = nphi;
+                CALL_AND_HANDLE(psik = e, "Failed to apply the Hamiltonian to a Krylov vector.");
+                CALL_AND_HANDLE(psik.orthogonalise(), "Failed to orthogonalise a Krylov vector.");
+            }
             real_type nrm = psik.norm();
             if (!(nrm > real_type(0))){break;}
             psik.normalise();
             c *= krylov_initialise_detail::propagator_factor<T>() * dt * nrm / static_cast<real_type>(k);
-            terms.push_back(psik);
-            coeffs.push_back(c);
+
+            ttn_type acc;
+            {
+                expr_type e;
+                if (has_phi){tr::add_scaled(e, phi, T(1.0));}
+                tr::add_scaled(e, psik, c);
+                e.mode() = eval_mode::cbc;
+                e.tol() = step_tol;
+                e.relative_truncation() = true;
+                e.nbond() = nphi;
+                CALL_AND_HANDLE(acc = e, "Failed to accumulate the Krylov expansion term.");
+                CALL_AND_HANDLE(acc.orthogonalise(), "Failed to orthogonalise the Krylov expansion term.");
+            }
+            phi = acc;
+            has_phi = true;
             prev = psik;
         }
-        if (terms.empty())
-        {
-            krylov_initialise_detail::finalise(A, psi0, caps);
-            return;
-        }
-
-        ttn_type phi;
-        {
-            expr_type e;
-            for (size_type i = 0; i < terms.size(); ++i){tr::add_scaled(e, terms[i], coeffs[i]);}
-            e.mode() = eval_mode::cbc;
-            e.tol() = tol;
-            e.nbond() = nphi;
-            CALL_AND_HANDLE(phi = e, "Failed to form the Krylov expansion term.");
-            CALL_AND_HANDLE(phi.orthogonalise(), "Failed to orthogonalise the Krylov expansion term.");
-        }
-        if (!(phi.norm() > real_type(0)))
+        if (!has_phi || !(phi.norm() > real_type(0)))
         {
             krylov_initialise_detail::finalise(A, psi0, caps);
             return;

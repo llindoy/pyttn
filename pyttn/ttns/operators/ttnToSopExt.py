@@ -19,7 +19,7 @@ from pyttn.ttnpp import (
     to_sparse_msttno as _to_sparse_msttno_blas,
     ms_ttn_to_sop,
     ms_ttn_to_sop_report,
-    ttn_to_sop,
+    ttn_to_sop as _ttn_to_sop_blas,
     ttn_to_sop_options_complex,
     ttn_to_sop_report,
 )
@@ -32,6 +32,7 @@ try:
     from pyttn.ttnpp.cuda import ms_combine as _ms_combine_cuda
     from pyttn.ttnpp.cuda import to_dense_msttno as _to_dense_msttno_cuda
     from pyttn.ttnpp.cuda import to_sparse_msttno as _to_sparse_msttno_cuda
+    from pyttn.ttnpp.cuda import ttn_to_sop as _ttn_to_sop_cuda
 
     _cuda_import = True
 except ImportError:
@@ -92,6 +93,23 @@ def to_sparse_ttno(A):
     :rtype: sop_operator
     """
     return _dispatch("to_sparse_ttno", _to_sparse_ttno_blas, _to_sparse_ttno_cuda if _cuda_import else None, A)
+
+
+def ttn_to_sop(A, *args, **kwargs):
+    """Converts a ttn into a sop_operator on the ttn's own backend.
+
+    :param A: The Tree Tensor Network.
+    :type A: ttn
+    :param `*args`: The options (a :func:`ttn_to_sop_options` object) and optionally a :class:`ttn_to_sop_report`.
+    :param `**kwargs`: The same, by keyword (``options``, ``report``).
+    :returns: The operator.
+    :rtype: sop_operator
+    """
+    if A.backend() == "cuda":
+        if not _cuda_import:
+            raise RuntimeError("Failed to convert a cuda ttn to a sop_operator.  pyTTN was not built with cuda support.")
+        return _ttn_to_sop_cuda(A, *args, **kwargs)
+    return _ttn_to_sop_blas(A, *args, **kwargs)
 
 
 def to_dense_ttno(A):

@@ -83,9 +83,10 @@ namespace ttns
         mat_type m_V;
         bool m_only_apply_when_no_unoccupied = false;
         bool m_eval_but_dont_apply = false;
-
         bool m_energy_variance_expansion_enabled = true;
         bool m_adaptive_spawn_rank = true;
+        linalg::vector<T, backend> m_bound_norms;
+        linalg::vector<T, linalg::blas_backend> m_bound_norms_host;
         size_type m_max_spawn_growth_rounds = 6;
         size_type m_max_spawn_krylov_dim = 64;
 
@@ -132,6 +133,12 @@ namespace ttns
         }
 
         // Compute the dominant eigenpairs of the two site variance operator 
+        // true when the norms of the two site terms rule out a spawn, whatever the eigensolver would return
+        bool bound_rules_out_spawn(size_type nterms, real_type svd_scale)
+        {
+            return twosite::bound_rules_out_spawn(m_coeffs, m_2s_1, m_2s_2, nterms, m_bound_norms, m_bound_norms_host, m_trunc_mode, svd_scale, m_spawning_threshold);
+        }
+
         template <typename IntegType, typename BufType>
         size_type solve_variance_eigenpairs(mat_type &vecs, size_type neigs_request, size_type max_add, bool mconjm, size_type nterms, IntegType &eigensolver, BufType &buf, real_type svd_scale)
         {
@@ -170,6 +177,10 @@ namespace ttns
             }
 
             if (eigensolver.krylov_dim() != initial_krylov_dim){CALL_AND_HANDLE(eigensolver.resize(initial_krylov_dim, solver_dim), "Failed to restore the subspace eigensolver krylov subspace.");}
+            // The eigensolver applies M^dagger M (mconjm) or conj(M M^dagger), with M the (lower, upper) two-site energy variation, so its
+            // vectors are the complex conjugates of the functions the state would occupy on the upper (down spawn) or lower (up spawn)
+            // tensor.  Both are conjugated here, once, so every caller receives the directions to append.
+            if (nadd != 0){CALL_AND_HANDLE(vecs = linalg::conj(vecs), "Failed to conjugate the variance directions.");}
             return nadd;
         }
 
@@ -282,8 +293,10 @@ namespace ttns
             }
         }
 
+        // root_bond: the call is the backward loop's expansion on the move down: also expand a bond of the root (the forward loop leaves
+        // those bonds alone) and keep the child's single particle matrices valid (zero padded)
         template <typename IntegType, typename BufType>
-        bool down(hnode &A1, hnode &A2, bond_matrix_type &r, const dmat_type &pops, env_node_type &h, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale)
+        bool down(hnode &A1, hnode &A2, bond_matrix_type &r, const dmat_type &pops, env_node_type &h, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, bool root_bond = false)
         {
 #ifdef TRACE_LOG
             logging::trace("performing downward sweeping subspace expansion.");
@@ -293,7 +306,7 @@ namespace ttns
                 bool unoccupied_spawning = m_unoccupied_threshold > 0;
                 bool subspace_spawning = m_spawning_threshold > 0 && m_energy_variance_expansion_enabled;
 
-                if (A2.is_root() || A1.is_root())
+                if ((A2.is_root() && !root_bond) || A1.is_root())
                 {
                     return false;
                 }
@@ -375,9 +388,9 @@ namespace ttns
                         twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                         // compute the one site objects that are used to compute the two site projected energy
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.term_results, buf.term_scratch, buf.term_stack, buf.batch, m_inds, r, twosite_workers(buf), true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.dense[0], m_inds, r, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the lower site.");
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.term_results, buf.term_scratch, buf.term_stack, buf.batch, m_inds, twosite_workers(buf), true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.dense[0], m_inds, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the upper site.");
 
                         // now we compute the singular value using the sparse functions
@@ -387,14 +400,15 @@ namespace ttns
 
                         // now compute the eigenvectors using this
                         bool mconjm = true;
-                        // computes the complex conjugate of the right singular vectors
-                        CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_V, m_neigenvalues, max_add, mconjm, nterms, eigensolver, buf, svd_scale), "Failed to compute the two site variance eigenpairs.");
-                        CALL_AND_HANDLE(m_V = linalg::conj(m_V), "Failed to conjugate the right singular vectors.");
-
-                        if (nadd > max_add)
+                        // the rows of m_V are the functions to append to the upper tensor (conjugated right singular vectors)
+                        bool skip = false;
+                        CALL_AND_RETHROW(skip = bound_rules_out_spawn(nterms, svd_scale));
+                        if (!skip)
                         {
-                            nadd = max_add;
+                            CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_V, m_neigenvalues, max_add, mconjm, nterms, eigensolver, buf, svd_scale), "Failed to compute the two site variance eigenpairs.");
                         }
+
+                        nadd = twosite::limit_spawned_directions(nadd, max_add, A1().shape(0), A1().shape(1));
 #ifdef ALLOW_EVAL_BUT_DONT_APPLY
                         if (nadd != 0 && !m_eval_but_dont_apply)
 #else
@@ -413,9 +427,10 @@ namespace ttns
                             // expand the A2 tensor padding with the right singular vectors
                             CALL_AND_HANDLE(A2().append_bond_padding(mode, nadd, buf.temp[0], m_V), "Failed to expand A1 tensor.");
 
-                            // resize the Hamiltonian object stored at the child node to the correct size.  Here we don't care about the values
-                            // stored in these matrices as they will be updated before they are used for anything.
-                            CALL_AND_HANDLE(h().resize_matrices(r.shape(0), r.shape(1)), "Failed to resize Hamiltonian matrices.");
+                            // resize the Hamiltonian object stored at the child node to the correct size.  In the forward loop the values are
+                            // recomputed before they are read.  In the backward loop (root_bond) the bond matrix is evolved with the child's
+                            // single particle matrices before the child is updated: they are kept, zero padded like the child.
+                            CALL_AND_HANDLE(h().resize_matrices(r.shape(0), r.shape(1), root_bond), "Failed to resize Hamiltonian matrices.");
 
                             subspace_expanded = true;
                             }
@@ -440,9 +455,8 @@ namespace ttns
                     // expand the A2 tensor padding with the right singular vectors
                     CALL_AND_HANDLE(A2().expand_bond(mode, add, buf.temp[0], rng), "Failed to expand A1 tensor.");
 
-                    // resize the Hamiltonian object stored at the child node to the correct size.  Here we don't care about the values
-                    // stored in these matrices as they will be updated before they are used for anything.
-                    CALL_AND_HANDLE(h().resize_matrices(r.shape(0), r.shape(1)), "Failed to resize Hamiltonian matrices.");
+                    // resize the Hamiltonian object stored at the child node to the correct size (values: see above)
+                    CALL_AND_HANDLE(h().resize_matrices(r.shape(0), r.shape(1), root_bond), "Failed to resize Hamiltonian matrices.");
 
                     nadd += add;
                     subspace_expanded = true;
@@ -547,9 +561,9 @@ namespace ttns
                         twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                         // compute the one site objects that are used to compute the two site projected energy
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.term_results, buf.term_scratch, buf.term_stack, buf.batch, m_inds, twosite_workers(buf), true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.dense[0], m_inds, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the upper site.");
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.term_results, buf.term_scratch, buf.term_stack, buf.batch, m_inds, r, twosite_workers(buf), true),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.dense[0], m_inds, r, twosite_workers(buf), true),
                                         "Failed to construct the component of the two site energy acting on the lower site.");
 
                         // CALL_AND_HANDLE(m_twosite.generate_orthogonal_trial_vector(A1(), A1().nmodes(), rng, m_rvec), "Failed to generate othrogonal tensor.");
@@ -558,13 +572,12 @@ namespace ttns
 
                         bool mconjm = false;
 
-                        // computes U but stored with its columns as rows - e.g. this is U^T.  E.g. the singular vectors are currently the rows of m_U
-                        CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_U, m_neigenvalues, max_add, mconjm, nterms, eigensolver, buf, svd_scale), "Failed to compute the two site variance eigenpairs.");
+                        // the rows of m_U are the functions to append to the lower tensor (left singular vectors, U^T)
+                        bool skip = false;
+                        CALL_AND_RETHROW(skip = bound_rules_out_spawn(nterms, svd_scale));
+                        if (!skip){CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_U, m_neigenvalues, max_add, mconjm, nterms, eigensolver, buf, svd_scale), "Failed to compute the two site variance eigenpairs.");}
 
-                        if (nadd > max_add)
-                        {
-                            nadd = max_add;
-                        }
+                        nadd = twosite::limit_spawned_directions(nadd, max_add, A2tens.shape(0) * A2tens.shape(2), A2tens.shape(1));
                         // here we need to compute the eigenstates of the
 #ifdef ALLOW_EVAL_BUT_DONT_APPLY
                         if (nadd != 0 && !m_eval_but_dont_apply)
@@ -610,7 +623,7 @@ namespace ttns
                     CALL_AND_HANDLE(twosite::expand_matrix(r, buf.temp[0], add), "Failed to expand R matrix.");
 
                     // expand the A1 tensor around the index pointing to the root zero padding
-                    CALL_AND_HANDLE(A1().expand_bond(A1.nmodes(), add, buf.temp[0], rng), "Failed to expand A1 tensor.")
+                    CALL_AND_HANDLE(A1().expand_bond(A1.nmodes(), add, buf.temp[0], rng), "Failed to expand A1 tensor.");
 
                     // resize the Hamiltonian object stored at the child node to the correct size.  Here we don't care about the values
                     // stored in these matrices as they will be updated before they are used for anything.
@@ -648,6 +661,7 @@ namespace ttns
 
         bool &eval_but_dont_apply() { return m_eval_but_dont_apply; }
         const bool &eval_but_dont_apply() const { return m_eval_but_dont_apply; }
+
 
         bool &energy_variance_expansion_enabled() { return m_energy_variance_expansion_enabled; }
         const bool &energy_variance_expansion_enabled() const { return m_energy_variance_expansion_enabled; }

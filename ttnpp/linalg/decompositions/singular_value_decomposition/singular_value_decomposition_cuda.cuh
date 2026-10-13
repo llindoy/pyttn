@@ -247,8 +247,9 @@ namespace linalg
             {
                 try
                 {
-                    CALL_AND_HANDLE(m_gpu_info.resize(1), "Failed to allocate gpu info buffer.");
-                    CALL_AND_HANDLE(m_cpu_info.resize(1), "Failed to allocate cpu info buffer.");
+                    // two slots: the QR-only route reads the status of geqrf and of orgqr back together
+                    CALL_AND_HANDLE(m_gpu_info.resize(2), "Failed to allocate gpu info buffer.");
+                    CALL_AND_HANDLE(m_cpu_info.resize(2), "Failed to allocate cpu info buffer.");
                     CALL_AND_HANDLE(m_nref.resize(1), "Failed to allocate nref buffer.");
                 }
                 catch (const std::exception &ex)
@@ -470,7 +471,8 @@ namespace linalg
                     const bool tall_route = economy_job && (mode != svd_mode::gesvd) && qr_first_eligible(N, M);
                     // The host route comes first because when it is taken nothing else here runs,
                     // not even the workspace query; qr_only is excluded and stays bit identical.
-                    if (mode != svd_mode::qr_only && host_svd_costs().enabled)
+                    const bool qr_mode = (mode == svd_mode::qr_only || mode == svd_mode::qr_no_values);
+                    if (!qr_mode && host_svd_costs().enabled)
                     {
                         const size_type ku = economy_job ? M : N;
                         if (host_svd_route(N, M, ku, tall_route))
@@ -495,8 +497,8 @@ namespace linalg
 
                     if (!done && tall_route)
                     {
-                        const bool qr_only = (mode == svd_mode::qr_only) && (NN < MM);
-                        CALL_AND_HANDLE(done = qr_first_svd(cm, cn, m_mat.buffer(), static_cast<int_type>(m_mat.shape(1)), S.buffer(), Uslot, ldu, VTslot, ldvt, qr_only, s_valid), "Failed to evaluate the QR-first singular value decomposition.");
+                        const bool qr_only = qr_mode && (NN < MM);
+                        CALL_AND_HANDLE(done = qr_first_svd(cm, cn, m_mat.buffer(), static_cast<int_type>(m_mat.shape(1)), S.buffer(), Uslot, ldu, VTslot, ldvt, qr_only, mode == svd_mode::qr_only, s_valid), "Failed to evaluate the QR-first singular value decomposition.");
                     }
                     if (!done)
                     {
@@ -578,7 +580,7 @@ namespace linalg
 
             //QR first factorisation of column major A matrix
             template <typename Tp, typename Rp>
-            bool qr_first_svd(int_type m, int_type n, Tp *A, int_type lda, Rp *S, Tp *Uslot, int_type ldu, Tp *VTslot, int_type ldvt, bool qr_only, bool &s_valid)
+            bool qr_first_svd(int_type m, int_type n, Tp *A, int_type lda, Rp *S, Tp *Uslot, int_type ldu, Tp *VTslot, int_type ldvt, bool qr_only, bool placeholder, bool &s_valid)
             {
                 using alg = backend_algebra<backend_type>;
                 {
@@ -594,8 +596,12 @@ namespace linalg
                 auto *R = m_r.buffer();
 
                 CALL_AND_HANDLE(alg::geqrf(m, n, A, lda, tau, m_work.buffer(), lwork, m_gpu_info.buffer()), "geqrf failed.");
-                CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy geqrf status to host.");
-                CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(0), "geqrf"), "Cusolver geqrf call failed.");
+                // the QR-only route reads this status back with that of orgqr: every read back is a stream synchronisation
+                if (!qr_only)
+                {
+                    CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy geqrf status to host.");
+                    CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(0), "geqrf"), "Cusolver geqrf call failed.");
+                }
 
                 CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, A, lda, R, n), "Failed to extract R.");
                 CALL_AND_HANDLE(alg::zero_strict_lower_col_major(n, R, n), "Failed to clear the lower triangle of R.");
@@ -604,13 +610,18 @@ namespace linalg
                 {
                     CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, R, n, VTslot, ldvt), "Failed to store R.");
 
-                    auto rr = alg::dot(true, static_cast<int_type>(n) * static_cast<int_type>(n), R, 1, R, 1);
-                    const real_type fro = std::sqrt(static_cast<real_type>(real_part(rr)));
-                    CALL_AND_HANDLE(alg::fill_n(S, static_cast<size_type>(n), static_cast<Rp>(fro / std::sqrt(static_cast<real_type>(n)))), "Failed to fill the placeholder singular values.");
+                    if (placeholder)
+                    {
+                        auto rr = alg::dot(true, static_cast<int_type>(n) * static_cast<int_type>(n), R, 1, R, 1);
+                        const real_type fro = std::sqrt(static_cast<real_type>(real_part(rr)));
+                        CALL_AND_HANDLE(alg::fill_n(S, static_cast<size_type>(n), static_cast<Rp>(fro / std::sqrt(static_cast<real_type>(n)))), "Failed to fill the placeholder singular values.");
+                    }
+                    else{CALL_AND_HANDLE(alg::fill_n(S, static_cast<size_type>(n), Rp(0.0)), "Failed to zero the unused singular values.");}
 
-                    CALL_AND_HANDLE(alg::orgqr(m, n, n, A, lda, tau, m_work.buffer(), lwork, m_gpu_info.buffer()), "orgqr failed.");
-                    CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy orgqr status to host.");
-                    CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(0), "orgqr"), "Cusolver orgqr call failed.");
+                    CALL_AND_HANDLE(alg::orgqr(m, n, n, A, lda, tau, m_work.buffer(), lwork, m_gpu_info.buffer() + 1), "orgqr failed.");
+                    CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy the geqrf and orgqr status to host.");
+                    CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(0), "geqrf"), "Cusolver geqrf call failed.");
+                    CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(1), "orgqr"), "Cusolver orgqr call failed.");
                     CALL_AND_HANDLE(alg::copy_matrix_subblock(n, m, A, lda, Uslot, ldu), "Failed to store Q.");
                     s_valid = false;
                     return true;

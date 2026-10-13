@@ -59,9 +59,9 @@ namespace linalg
             ASSERT(TRANSA != blas_backend::op_c && TRANSB != blas_backend::op_c, "gemm_ptr_batch does not support conjugate without transpose.");
             if (count == 0){return;}
 #ifdef USE_MKL
-            if (count < ptr_batch_min_count)
+            if (count < ptr_batch_min_count || small_gemm::serves(static_cast<std::size_t>(M) * static_cast<std::size_t>(N) * static_cast<std::size_t>(K)))
             {
-                //if we are using small batched sizes then we just do the gemms serially
+                //small batches, and shapes the JIT small gemm path serves (faster per term than MKL's batch call), are done serially
                 for (std::size_t i = 0; i < count; ++i){backend_algebra<blas_backend>::gemm(TRANSA, TRANSB, M, N, K, ALPHA, A[i], LDA, B[i], LDB, BETA, C[i], LDC);}
                 return;
             }

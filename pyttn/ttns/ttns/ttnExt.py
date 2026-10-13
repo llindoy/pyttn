@@ -658,7 +658,7 @@ class ttn(metaclass=ABCMeta):
         dtype: Optional[
             Union[float, complex, np.float64, np.complex128]
         ] = np.complex128,
-        backend: str = "blas",
+        backend: Optional[str] = None,
         **kwargs,
     ) -> "ttn":
         """Factory function for constructing a tree tensor network state object
@@ -673,7 +673,7 @@ class ttn(metaclass=ABCMeta):
 
         :param dtype: The dtype to use for the ttn.  (Default: np.complex128)
         :type dtype: {np.float64, np.complex128}, optional
-        :param backend: The computational backend to use for the ttn.  (Default: "blas")
+        :param backend: The computational backend to use for the ttn, that of the ttn copied when omitted and "blas" otherwise.  (Default: None)
         :type backend: {"blas", "cuda"}, optional
         :param `**kwargs`: Additional keyword arguments that are based to the ttn object constructor, including:
 
@@ -682,6 +682,10 @@ class ttn(metaclass=ABCMeta):
         :return: The Tree Tensor Network State object
         :rtype: ttn
         """
+        if backend is None:
+            # a copy stays on the backend of the ttn it copies
+            src = args[0] if len(args) == 1 else None
+            backend = src.backend() if (src is not None and callable(getattr(src, "backend", None)) and hasattr(src, "complex_dtype")) else "blas"
         if backend == "blas":
             return _ttn_blas(*args, dtype=dtype, **kwargs)
         elif _cuda_import and backend == "cuda":
@@ -1254,7 +1258,7 @@ class ttn(metaclass=ABCMeta):
     @abstractmethod
     def apply_op(self, op : Op, tol : float = -1.0, nchi : int = 0, zipup : bool = False) -> None:
         """
-        Apply a matrix valued operator object to the ttn updating its value
+        Apply a one- or two-body operator to the ttn
 
         :param op: The product operator to apply to the system
         :type op: Op
@@ -1262,7 +1266,7 @@ class ttn(metaclass=ABCMeta):
         :type tol: float, optional
         :param nchi: The maximum bond dimension, defaults to 0
         :type nchi: int, optional
-        :param zipup: Whether or not to use the zipup algorithm for computing the action of the operator on the ttn, defaults to False
+        :param zipup: Whether a truncating application uses the zipup rather than the cbc, defaults to False
         :type zipup: bool, optional
         """
         pass
@@ -1271,87 +1275,97 @@ class ttn(metaclass=ABCMeta):
     def apply_operator(self, op, *args, **kwargs) -> None:
         """Apply an operator to the ttn updating its value.
 
-        For a :class:`site_operator` or :class:`product_operator` this applies a product of
-        one-body operators, and takes a single ``shift_orthogonality`` argument.
-
-        For an :class:`Op` - a dense matrix acting on any number of modes - the operator is
-        decomposed into a tree tensor network operator laid out over the subtree spanning the
-        modes it acts on, and contracted onto the state.  One- and two-body operators use
-        specialised in-place paths unless ``force_ttno`` asks otherwise.
-
         :param op: The operator to apply to the system
         :type op: site_operator or product_operator or Op
-        :param shift_orthogonality: (site/product operators only) Whether to shift the
-            orthogonality centre to the leaf node being updated.  (Default: True)
+        :param shift_orthogonality: Whether to shift the orthogonality centre to the leaf node being updated.  (Default: True)
         :type shift_orthogonality: bool, optional
-        :param mode: (Op only) How the contraction is evaluated - one of ``eval_mode.zipup``,
-            ``eval_mode.cbc``, ``eval_mode.exact`` or ``eval_mode.als``.  ``eval_mode.exact``
-            ignores ``tol`` and ``nbond`` entirely.  (Default: zipup)
+        :param mode: (Op only) How the contraction is evaluated (Default: zipup)
         :type mode: eval_mode, optional
-        :param nbond: (Op only) Maximum bond dimension of the resulting state.  0 leaves it
-            uncapped.  (Default: 0)
+        :param nbond:  Maximum bond dimension of the resulting state.  0  is unbounded  (Default: 0)
         :type nbond: int, optional
-        :param tol: (Op only) Singular value tolerance applied to the resulting state.  0
+        :param tol: Singular value tolerance applied to the resulting state.  0
             disables it.  (Default: 0)
         :type tol: float, optional
-        :param nsweeps: (Op only) Number of sweeps used by ``eval_mode.als``.  (Default: 1)
+        :param intermediate_bond_factor: The maximum bond dimension of the leaf-to-root pass of cbc as a factor of ``nbond`` (Default: 0)
+        :type intermediate_bond_factor: float, optional
+        :param nsweeps: Number of sweeps used for als.  (Default: 1)
         :type nsweeps: int, optional
-        :param als_guess: (Op only) How the ``eval_mode.als`` trial is initialised.  (Default: none)
+        :param als_guess: How the als iniitial state is constructed .  (Default: none)
         :type als_guess: eval_mode, optional
-        :param force_ttno: (Op only) Route one- and two-body operators through the tree tensor
-            network operator path as well, rather than the specialised in-place paths.  Used to
-            cross-validate the two against each other.  (Default: False)
+        :param force_ttno: Apply one- and two-body operators using a tree tensor network operator on the whole tree.  (Default: False)
         :type force_ttno: bool, optional
-        :param tol_op: (Op only) Relative tolerance for truncating the *operator's* own bond
-            dimensions.  Distinct from ``tol``, which approximates the result: truncating a
-            unitary gate destroys its unitarity, so this defaults to exact.  (Default: 0)
+        :param tol_op: Relative tolerance for truncating the *operator's* bond dimensions.  (Default: 0)
         :type tol_op: float, optional
-        :param nbond_op: (Op only) Hard cap on the operator's bond dimension.  0 means uncapped.
-            (Default: 0)
+        :param nbond_op: Maximum operator bond dimension. 0 is unbounded (Default: 0)
         :type nbond_op: int, optional
+        :param decomposition_mode: How the truncating decompositions of the application are computed; (Default: decomposition_mode.qr_first)
+        :type decomposition_mode: decomposition_mode, optional
+        :param randomised_min_dimension: Matrices whose smaller dimension is below this always use the exact SVD. (Default: 64)
+        :type randomised_min_dimension: int, optional
+        :param randomised_max_fraction: The randomised attempt gives up once its rank plus oversampling passes this fraction of the smaller dimension. (Default: 0.35 on the blas backend, 0.65 on cuda)
+        :type randomised_max_fraction: float, optional
+        :param randomised_oversampling: The oversampling of the randomised sketch. (Default: 8)
+        :type randomised_oversampling: int, optional
+        :param randomised_power_iterations: The number of power iterations of the randomised sketch. (Default: 1)
+        :type randomised_power_iterations: int, optional
+        :param randomised_cap_factor: "Factor determining whether to use randomised SVD when the nbond value determines truncation. (Default: 0)
+        :type randomised_cap_factor: float, optional
         """
         pass
 
     @abstractmethod
+    def randomised_statistics(self) -> dict:
+        """Return randomised svd statistics.
+
+        :returns: The counts keyed by ``accepted``, ``declined``, ``retries`` and ``skipped``.
+        :rtype: dict
+        """
+        pass
+
+    def reset_randomised_statistics(self) -> None:
+        """Zero the randomised svd statistics"""
+        pass
+
     def apply_operators(self, ops, **kwargs) -> None:
-        """Apply an ordered product of operators as a single tree tensor network operator, in one sweep.
-
-        ``ops[0]`` acts first.  Operators acting on disjoint modes commute, so combining them
-        costs nothing beyond the bond dimension they genuinely need - and nothing at all where
-        their paths through the tree do not overlap.  Operators sharing a mode are fused densely
-        over the union of their supports, which is where the ordering is honoured.
-
-        This is the eager form of a gate layer; see :class:`op_layer` to build the operator
-        without applying it, and :class:`op_application` for the deferred form produced inside a
-        :class:`pyttn.lazy` scope.
+        """Apply a product of operators as a single tree tensor network operator.
 
         :param ops: The operators to apply, in the order they act
         :type ops: list[Op]
-        :param mode: How the contraction is evaluated; ``eval_mode.exact`` ignores ``tol`` and
-            ``nbond`` entirely.  (Default: eval_mode.zipup)
+        :param mode: How the contraction is evaluated;
         :type mode: eval_mode, optional
-        :param nbond: Maximum bond dimension of the resulting state.  0 leaves it uncapped.  (Default: 0)
+        :param nbond: Maximum bond dimension of the final state.  0 leaves it uncapped.  (Default: 0)
         :type nbond: int, optional
-        :param tol: Singular value tolerance applied to the resulting state.  (Default: 0)
+        :param tol: Singular value tolerance applied to the final state.  (Default: 0)
         :type tol: float, optional
-        :param nsweeps: Number of sweeps used by ``eval_mode.als``.  (Default: 1)
+        :param intermediate_bond_factor: The maximum bond dimension used for the leaf-to-root pass of ccbc as a factor of ``nbond``
+        :type intermediate_bond_factor: float, optional
+        :param nsweeps: Number of sweeps used by  als.  (Default: 1)
         :type nsweeps: int, optional
-        :param als_guess: How the ``eval_mode.als`` trial is initialised.  (Default: none)
+        :param als_guess: How the als initial state is prepared.  (Default: none)
         :type als_guess: eval_mode, optional
-        :param tol_op: Relative tolerance for truncating the operator's own bond dimensions.  (Default: 0)
+        :param tol_op: Relative tolerance for truncating operator.  (Default: 0)
         :type tol_op: float, optional
-        :param nbond_op: Hard cap on the operator's bond dimension.  0 means uncapped.  (Default: 0)
+        :param nbond_op: Maximum operator bond dimension.  (Default: 0)
         :type nbond_op: int, optional
-        :param max_cluster_dim: Guard on densely fusing a group of operators whose supports
-            overlap.  Exceeding it raises rather than quietly allocating.  (Default: 4096)
-        :type max_cluster_dim: int, optional
+        :param decomposition_mode: How truncations are performed. (Default: decomposition_mode.qr_first)
+        :type decomposition_mode: decomposition_mode, optional
+        :param randomised_min_dimension: Matrices whose smaller dimension is below this always use the exact SVD. (Default: 64)
+        :type randomised_min_dimension: int, optional
+        :param randomised_max_fraction: The randomised attempt gives up once its rank plus oversampling passes this fraction of the smaller dimension. (Default: 0.35 on the blas backend, 0.65 on cuda)
+        :type randomised_max_fraction: float, optional
+        :param randomised_oversampling: The oversampling of the randomised sketch. (Default: 8)
+        :type randomised_oversampling: int, optional
+        :param randomised_power_iterations: The number of power iterations of the randomised sketch. (Default: 1)
+        :type randomised_power_iterations: int, optional
+        :param randomised_cap_factor: "Factor determining whether to use randomised SVD when the nbond value determines truncation. (Default: 0)
+        :type randomised_cap_factor: float, optional
         """
         pass
 
     @abstractmethod
     def __imatmul__(self, op) -> "ttn":
-        """Apply an operator to the ttn updating its value.  Shifting the orthogonality centre to the leaf nodes that will be updated by this operator
-
+        """Apply an operator to the ttn updating its value. 
+        
         :param op: The product operator to apply to the system
         :type op: site_operator or product_operator or sop_opertor
         :return: The result of the inplace operation op@A

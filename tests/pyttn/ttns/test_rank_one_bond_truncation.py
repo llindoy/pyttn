@@ -125,6 +125,10 @@ def test_truncating_gate_layer_on_a_product_state(eval_mode_name, modes):
     A.apply_operators([Op(M, list(modes), [dim] * len(modes), dtype=np.complex128)],
                       force_ttno=True, tol=1e-10, mode=getattr(tp.eval_mode, eval_mode_name))
 
+    # the zipup records the centre where it leaves it, and moving it back to the root only refactorises the path between them
+    if eval_mode_name == "zipup":
+        assert A.has_orthogonality_centre()
+        A.set_orthogonality_centre(0)
     assert A.is_orthogonalised_at_root()
     # the paths skip the post-application orthogonalisation on the strength of that isometry
     assert _parent_isometry_error(A) < 1e-10

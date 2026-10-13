@@ -104,6 +104,16 @@ namespace ttns
             RAISE_EXCEPTION("Failed to construct TTN object.");
         }
 
+        // construct from a ttn held on another backend (host <-> device)
+        template <typename U, typename be, typename = typename std::enable_if<not std::is_same<be, backend>::value, void>::type>
+        ttn(const ttn<U, be> &other)
+        try : base_type(other) {}
+        catch (const std::exception &ex)
+        {
+            logging::error(ex.what());
+            RAISE_EXCEPTION("Failed to construct TTN object.");
+        }
+
     protected:
         template <typename U, typename be, bool CONST>
         void copy_slice_node(size_type id, const multiset_ttn_slice<U, be, CONST> &other)
@@ -541,9 +551,8 @@ namespace ttns
         }
 
     protected:
-        //a function for applying a two-body operator to a tensor network.  The implementation provided here
-        //performs this contraction using a two site approach
-        void _apply_two_body_operator(const linalg::tensor<T, 4, backend>& _A, const linalg::tensor<T, 4, backend>& _B, size_type i1, size_type i2, real_type tol = real_type(-1), size_type nchi=0, bool zipup = false)
+        //a function for applying a two-body operator to a tensor network
+        void _apply_two_body_operator(const linalg::tensor<T, 4, backend>& _A, const linalg::tensor<T, 4, backend>& _B, size_type i1, size_type i2)
         {
 #ifdef TRACE_LOG
             logging::trace("applying two body operator."); 
@@ -687,41 +696,17 @@ namespace ttns
                     CALL_AND_HANDLE(m_nodes[curr]().set_buffer(active_tensor.buffer(), active_tensor.size()), "Failed to set current tensor buffer");
                     
                     prev = curr;
-                    if(zipup)
-                    {
-                        CALL_AND_HANDLE(this->set_orthogonality_centre(curr, tol, nchi), "Failed to reorthogonalise tensor");
-                    }
                 }
                 CALL_AND_HANDLE(active_tensor = linalg::tensordot(A, m_nodes[i1]().as_matrix(), std::array<int, 1>{{1}}, std::array<int, 1>{{0}}), "Failed to apply two body operator.  Failed to apply operator mpo to tensor.")
                 d = active_tensor.shape();
-                //now set the value of active_tensor so that it can set the leaf tensor value.  
-                //Here we make it so that the dangling bond becomes the first index pointing upwards
-                //of the bond
+
 #ifdef TRACE_LOG
                 logging::trace("applying final tensor to path."); 
 #endif
                 CALL_AND_HANDLE(m_nodes[i1]().resize_bond(m_nodes[i1]().nmodes(), d[1]*d[2]), "Failed to resize tensor node so that it can fit the required node");
                 CALL_AND_HANDLE(m_nodes[i1]().as_matrix() = active_tensor.reinterpret_shape(d[0], d[1]*d[2]), "Failed to set node of tensor given active tensor");
-                if(zipup)
-                {
-                    CALL_AND_HANDLE(this->set_orthogonality_centre(i1), "Failed to reorthogonalise tensor");
-                    if(tol > real_type(0) || nchi > 0)
-                    {
-                        //the bond the final node enlarged is the one bond the sweep has not truncated,
-                        //and only with i1 itself the centre does it carry its true singular values
-                        CALL_AND_HANDLE(this->shift_orthogonality_centre(0, tol, nchi), "Failed to truncate the bond enlarged at the final node");
-                        CALL_AND_HANDLE(this->set_orthogonality_centre(i1), "Failed to reorthogonalise tensor");
-                    }
-                }
-
-                if(!zipup)
-                {
-                    CALL_AND_HANDLE(this->set_orthogonality_centre(i1), "Failed to reorthogonalise tensor");
-                    if(tol > real_type(0) || nchi > 0)
-                    {
-                        CALL_AND_HANDLE(this->set_orthogonality_centre(i2, tol, nchi), "Failed to turncate tensor");
-                    }
-                }
+                this->reset_orthogonality();
+                CALL_AND_HANDLE(this->set_orthogonality_centre(i1), "Failed to reorthogonalise tensor");
                 
             }
             catch(const std::exception& ex)
@@ -824,8 +809,7 @@ namespace ttns
         }
 
         // allow for a generic operator type object.
-        // ttn& apply_one_body_operator
-        ttn &apply_operator(const Op<T, backend> &op, real_type tol = real_type(0), size_type nchi = 0, bool zipup=false)
+        ttn &apply_operator(const Op<T, backend> &op)
         {
             logging::debug("applying generic operator to ttn."); 
 
@@ -847,7 +831,7 @@ namespace ttns
             else if (op.ndim() == 2)
             {
                 auto opmpo = op.as_mpo();
-                CALL_AND_RETHROW(_apply_two_body_operator(opmpo[0], opmpo[1], m_leaf_indices[op.indices()[0]], m_leaf_indices[op.indices()[1]], tol, nchi, zipup));
+                CALL_AND_RETHROW(_apply_two_body_operator(opmpo[0], opmpo[1], m_leaf_indices[op.indices()[0]], m_leaf_indices[op.indices()[1]]));
             }
             else
             {

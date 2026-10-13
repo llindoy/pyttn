@@ -103,6 +103,12 @@ namespace ttns
 
         // whether or not nodes where chi saturates the local hilbert space dimension should be frozen
         bool m_freeze_saturated_nodes = true;
+        // The backward loop of a step expands a bond on the move down, after the parent was evolved and decomposed towards the child and
+        // before the child is evolved (parent-side functions, populated by the child's update that follows).  The set-bonds (lower node
+        // id * nset + set) whose upper tensor already holds a complete basis on its side (a square matricisation: nothing can be appended
+        // to it, e.g. the two bonds of a root with two children) are flagged here and expanded on the move up instead.
+        std::vector<char> m_expand_on_move_up;
+        std::vector<char> m_up_set_mask;
 
         env_container_type m_ham;
 
@@ -121,13 +127,13 @@ namespace ttns
         bool m_trusted_canonical = false;
         bool m_frozen_gauge_stale = false;
 
-        template <typename U, typename State, typename Env, typename HNode, typename Op>
-        static auto estimate_update(U *u, State &A, const Env &env, HNode &h, Op &op, size_type k, std::vector<real_type> &p, int) -> decltype(u->estimate_population_growth(A, env, h, op, k, p), size_type())
+        template <typename U, typename State, typename Env, typename HNode, typename Op, typename... Adaptive>
+        static auto estimate_update(int, U *u, State &A, const Env &env, HNode &h, Op &op, size_type k, std::vector<real_type> &p, Adaptive &&...adaptive) -> decltype(u->estimate_population_growth(A, env, h, op, k, p, std::forward<Adaptive>(adaptive)...), size_type())
         { 
-            return u->estimate_population_growth(A, env, h, op, k, p); 
+            return u->estimate_population_growth(A, env, h, op, k, p, std::forward<Adaptive>(adaptive)...); 
         }
-        template <typename U, typename State, typename Env, typename HNode, typename Op>
-        static size_type estimate_update(U *, State &, const Env &, HNode &, Op &, size_type, std::vector<real_type> &, long) { return 0; }
+        template <typename U, typename State, typename Env, typename HNode, typename Op, typename... Adaptive>
+        static size_type estimate_update(long, U *, State &, const Env &, HNode &, Op &, size_type, std::vector<real_type> &, Adaptive &&...) { return 0; }
         template <typename U>
         static auto update_bond_selection(U *u, bond_matrix_type &r, const environment_type &env, env_node_type &h, env_type &op, const multiset_action_selection *selection, int) -> decltype(u->update_bond_tensor(r, env, h, op, selection), void())
         { 
@@ -190,10 +196,10 @@ namespace ttns
 
         void prepare_set_freezing(ttn_type &A, env_type &op)
         {
-            auto estimate = [this, &A, &op](size_type k, std::vector<real_type> &predicted) -> size_type
+            auto estimate = [this, &A, &op](size_type k, std::vector<real_type> &predicted, std::size_t max_actions, const multiset_action_selection::mask_type &candidates, real_type tolerance) -> size_type
             {
                 auto &centre_h = m_ham[A.orthogonality_centre()];
-                return estimate_update(static_cast<update_type *>(this), A, m_env, centre_h, op, k, predicted, 0);
+                return estimate_update(0, static_cast<update_type *>(this), A, m_env, centre_h, op, k, predicted, max_actions, candidates, tolerance);
             };
             if (this->freeze_sets_enabled())
             {
@@ -218,6 +224,40 @@ namespace ttns
         using residency_policy = linalg::residency::policy<backend>;
 
         using side_scope = linalg::residency::current_side_scope<backend>;
+        // The singular values a decomposition of the sweep leaves behind are read by the subspace expansion only (their norm also
+        // later, as the amplitude of a set that has since been deselected).  Without an expansion policy nothing reads them, and a
+        // decomposition that is a QR anyway (a bond at capacity) need not produce their placeholder.
+        static constexpr orthogonality::spectrum sweep_spectrum = std::is_same<subspace_type, single_site<T, backend, ttn_class, Environment>>::value ? orthogonality::spectrum::unused : orthogonality::spectrum::values;
+        // The decompositions no expansion follows (the forward loop's leaf to root one, and of the backward loop the leaf to root or the
+        // root to leaf one, whichever is left without an expansion) only shift the orthogonality centre: of
+        // their spectrum only the norm is ever read (the amplitude of a deselected set) and a QR does.
+        static constexpr orthogonality::spectrum shift_spectrum = sweep_spectrum == orthogonality::spectrum::values ? orthogonality::spectrum::norm_only : sweep_spectrum;
+
+        // whether the tensor of a node spans, in set i, its whole side of the bond to child mode: nothing can be appended to it there
+        bool upper_tensor_complete(const hnode &A, size_type mode, size_type i) const
+        {
+            const auto &a = A.dataview(i);
+            size_type rest = a.hrank();
+            for (size_type k = 0; k < a.nmodes(); ++k){if (k != mode){rest *= a.dim(k);}}
+            return a.dim(mode) >= rest;
+        }
+
+        // restricts the up expansion to the sets flagged in a mask, for the engines that expand set by set
+        template <typename U, typename = void>
+        struct has_up_set_mask : std::false_type{  };
+        template <typename U>
+        struct has_up_set_mask<U, std::void_t<decltype(std::declval<U &>().set_up_expansion_set_mask(static_cast<const std::vector<char> *>(nullptr)))>> : std::true_type{ };
+        void set_up_set_mask(const std::vector<char> *mask)
+        {
+            if constexpr (has_up_set_mask<subspace_type>::value){static_cast<subspace_type *>(this)->set_up_expansion_set_mask(mask);}
+            else{(void)mask;}
+        }
+        struct up_set_mask_guard
+        {
+            sweeping_algorithm &m_self;
+            up_set_mask_guard(sweeping_algorithm &self, const std::vector<char> *mask) : m_self(self) { m_self.set_up_set_mask(mask); }
+            ~up_set_mask_guard() { m_self.set_up_set_mask(nullptr); }
+        };
 
         void configure_subspace_parallelism(){CALL_AND_RETHROW(subspace_type::set_expansion_nthreads(m_opsum_nthreads, m_set_var_nthreads));}
 
@@ -475,10 +515,10 @@ namespace ttns
                         if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value){selection = this->set_bond_selection().bound() ? &this->set_bond_selection() : A.active_selection();}
                         CALL_AND_RETHROW(update_bond_selection(static_cast<update_type *>(this), _r, _env, _h, _op, selection, 0));
                     };
-                    auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
+                    auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng, bool _root_bond = false) -> bool
                     {
                         bool _expanded = false;
-                        CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng, _root_bond));
                         if (_expanded){CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");}
                         return _expanded;
                     };
@@ -575,10 +615,10 @@ namespace ttns
                     auto node_noop = [](hnode &, const environment_type &, env_node_type &, env_type &) {};
                     auto r_noop = [](bond_matrix_type &, const environment_type &, env_node_type &, env_type &) {};
 
-                    auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
+                    auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng, bool _root_bond = false) -> bool
                     {
                         bool _expanded = false;
-                        CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng, _root_bond));
                         if (_expanded){CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");}
                         return _expanded;
                     };
@@ -598,9 +638,12 @@ namespace ttns
                         CALL_AND_HANDLE(subspace_expanded_f = forward_loop_step(A, op, node_noop, r_noop, subspace_down, env_down, env_up), "Failed to perform backward branch of expansion step.");
 
                         // now perform the backwards loop step but without any evolution of nodes.  Here we apply the subspace expansion in order to
-                        // construct optimal unoccupied SPFs used for the first step of the evolution
+                        // construct optimal unoccupied SPFs used for the first step of the evolution.  This loop always expands on the move up
+                        // (expand_down = false): without an evolution nothing populates the parent-side functions a down
+                        // expansion appends, and the child's leaf to root decomposition that follows drops them again within the same loop,
+                        // whereas the child-side functions of an up expansion are still held when the first step starts.
                         bool subspace_expanded_b = false;
-                        CALL_AND_HANDLE(subspace_expanded_b = backward_loop_step(A, op, node_noop, r_noop, subspace_up, env_down, env_up) ,"Failed to perform subspace expansion step.");
+                        CALL_AND_HANDLE(subspace_expanded_b = backward_loop_step(A, op, node_noop, r_noop, subspace_down, subspace_up, env_down, env_up, false) ,"Failed to perform subspace expansion step.");
 
                         if (subspace_expanded_f || subspace_expanded_b){subspace_expanded = true;}
                         if (!subspace_expanded_f && !subspace_expanded_b){attempt_expansion = false;}
@@ -703,7 +746,7 @@ namespace ttns
             }
 
 
-            CALL_AND_HANDLE(subspace_expanded_f = forward_loop_step(A, op, std::forward<NodeFunc>(nf), std::forward<RFunc>(rf), std::forward<SubspaceFuncDown>(sfd), std::forward<EnvFuncDown>(evd), std::forward<EnvFuncUp>(evu)), "Failed to perform a step of the tdvp_engine object.  Exception raised when performing the forward loop half step.");
+            CALL_AND_HANDLE(subspace_expanded_f = forward_loop_step(A, op, nf, rf, sfd, evd, evu), "Failed to perform a step of the tdvp_engine object.  Exception raised when performing the forward loop half step.");
             CALL_AND_HANDLE(static_cast<update_type *>(this)->advance_half_step(), "Failed to advance the implementation specific objects.");
 
             // if the operator is time dependent then we need to advance it to the current time point and update the single particle function operators
@@ -716,7 +759,7 @@ namespace ttns
             // if the forward step failed due to a numerical issue we return that it failed.
             bool subspace_expanded_b = false;
             CALL_AND_HANDLE(
-                subspace_expanded_b = backward_loop_step(A, op, std::forward<NodeFunc>(nf), std::forward<RFunc>(rf), std::forward<SubspaceFuncUp>(sfu), std::forward<EnvFuncDown>(evd), std::forward<EnvFuncUp>(evu)),
+                subspace_expanded_b = backward_loop_step(A, op, std::forward<NodeFunc>(nf), std::forward<RFunc>(rf), sfd, std::forward<SubspaceFuncUp>(sfu), std::forward<EnvFuncDown>(evd), std::forward<EnvFuncUp>(evu), true),
                 "Failed to perform a step of the tdvp_engine object.  Exception raised when performing the backward loop half step.");
             CALL_AND_HANDLE(static_cast<update_type *>(this)->advance_half_step(), "Failed to advance the implementation specific objects.");
 
@@ -778,7 +821,7 @@ namespace ttns
                     // its environment further is pure gauge freedom with zero effect.
                     if (!A.is_leaf() && !is_node_frozen(A) && !is_node_frozen(A[mode]))
                     {
-                        CALL_AND_HANDLE(A.decompose_down_and_apply_to_node(orthog, mode), "Failed to shift orthogonality down.");
+                        CALL_AND_HANDLE(A.decompose_down_and_apply_to_node(orthog, mode, real_type(0), 0, false, sweep_spectrum), "Failed to shift orthogonality down.");
 
                         bool seloc = false;
                         // as we descend the tree apply the subspace expansion
@@ -808,7 +851,7 @@ namespace ttns
                         if (!A.is_root() && !parent_frozen)
                         {
                             // modify the apply routine to include subspace expansion of the child node
-                            CALL_AND_HANDLE(A.decompose_up_and_apply_to_node(orthog), "Failed to shift orthogonality down.");
+                            CALL_AND_HANDLE(A.decompose_up_and_apply_to_node(orthog, real_type(0), 0, false, shift_spectrum), "Failed to shift orthogonality down.");
                         }
 
                         // swap this out for a general update environment function call
@@ -847,8 +890,9 @@ namespace ttns
         }
 
         /* The backward euler tour update step */
-        template <typename NodeFunc, typename RFunc, typename SubspaceFunc, typename EnvFuncDown, typename EnvFuncUp>
-        bool backward_loop_step(ttn_type &psi, env_type &op, NodeFunc &&nf, RFunc &&rf, SubspaceFunc &&sf, EnvFuncDown &&evd, EnvFuncUp &&evu)
+        /* expand_down selects where a bond is expanded: on the move down (sfd, the steps of a sweep) or on the move up (sfu) */
+        template <typename NodeFunc, typename RFunc, typename SubspaceFuncDown, typename SubspaceFuncUp, typename EnvFuncDown, typename EnvFuncUp>
+        bool backward_loop_step(ttn_type &psi, env_type &op, NodeFunc &&nf, RFunc &&rf, SubspaceFuncDown &&sfd, SubspaceFuncUp &&sfu, EnvFuncDown &&evd, EnvFuncUp &&evu, bool expand_down)
         {
 #ifdef TRACE_LOG
             static constexpr std::string_view info{" performing backward loop"};
@@ -858,6 +902,8 @@ namespace ttns
 
             bool subspace_expanded = false;
             psi.euler_tour().reset_visits();
+            const size_type nset = psi.nset();
+            m_expand_on_move_up.assign(psi.ntensors() * nset, 0);
 
             auto &orthog = psi.orthogonality_engine();
 
@@ -906,7 +952,37 @@ namespace ttns
                     // frozen we skip this entirely
                     if (!A.is_leaf() && !is_node_frozen(A) && !is_node_frozen(A[mode]))
                     {
-                        CALL_AND_HANDLE(A.decompose_down_and_apply_to_node(orthog, mode), "Failed to shift orthogonality down.");
+                        // nothing can be appended to a tensor that is complete on its side of the bond: in the sets where it is, the bond
+                        // is left to the move up; the other sets are expanded here (the expansion itself skips a complete tensor)
+                        bool expand_here = false;
+                        if (expand_down)
+                        {
+                            const size_type flag0 = A[mode].id() * nset;
+                            for (size_type i = 0; i < nset; ++i)
+                            {
+                                const bool complete = upper_tensor_complete(A, mode, i);
+                                m_expand_on_move_up[flag0 + i] = complete ? 1 : 0;
+                                if (!complete){expand_here = true;}
+                            }
+                        }
+
+                        // the populations of this decomposition are read by the expansion that follows it, when there is one
+                        CALL_AND_HANDLE(A.decompose_down_and_apply_to_node(orthog, mode, real_type(0), 0, false, expand_here ? sweep_spectrum : shift_spectrum), "Failed to shift orthogonality down.");
+
+                        // expand the bond as we descend, exactly as the forward loop does: functions are appended to this (just evolved)
+                        // tensor, the child and the bond matrix are zero padded.  Unlike the forward loop this also covers the bonds of
+                        // the root, which no later expansion of this loop reaches, and the bond matrix is evolved backwards with the
+                        // child's single particle environment before the child is updated: the expansion keeps that environment valid
+                        // (the matrices of the zero padded child are the zero padded matrices).
+                        if (expand_here)
+                        {
+                            bool seloc = false;
+                            CALL_AND_HANDLE(seloc = sfd(A[mode], A, psi.active_bond_matrix(), psi.active_population_matrix(), h[mode], op, m_env, psi.random_engine(), true), "Subspace expansion Failed.");
+                            if (seloc)
+                            {
+                                subspace_expanded = true;
+                            }
+                        }
 
                         CALL_AND_HANDLE(evd(op, A, h[mode]), "Failed to update the environment tensor.");
                     }
@@ -917,18 +993,30 @@ namespace ttns
                     bool frozen = is_node_frozen(A);
                     if (!frozen)
                     {
-                        // in the backwards loop we attempt to expand the bond dimension when moving up the tree  but
-                        // never if the parent is frozen 
+                        // with the expansion on the move up (expand_down == false, or a bond the move down had to leave) we attempt to
+                        // expand the bond dimension here, but never if the parent is frozen; otherwise this decomposition only shifts
+                        // the orthogonality centre
                         bool parent_frozen = !A.is_root() && is_node_frozen(A.parent());
                         if (!A.is_root() && !parent_frozen)
                         {
-                            CALL_AND_HANDLE(A.decompose_up_and_apply_to_node(orthog), "Failed to shift orthogonality down.");
-
-                            bool seloc = false;
-                            CALL_AND_HANDLE(seloc = sf(A, A.parent(), psi.active_bond_matrix(), psi.active_population_matrix(), h, op, m_env, psi.random_engine()), "Subspace expansion failed.");
-                            if (seloc)
+                            bool expand_here = !expand_down;
+                            if (expand_down)
                             {
-                                subspace_expanded = true;
+                                m_up_set_mask.assign(m_expand_on_move_up.begin() + A.id() * nset, m_expand_on_move_up.begin() + (A.id() + 1) * nset);
+                                for (size_type i = 0; i < nset; ++i){if (m_up_set_mask[i] != 0){expand_here = true;}}
+                            }
+                            CALL_AND_HANDLE(A.decompose_up_and_apply_to_node(orthog, real_type(0), 0, false, expand_here ? sweep_spectrum : shift_spectrum), "Failed to shift orthogonality down.");
+
+                            if (expand_here)
+                            {
+                                bool seloc = false;
+                                // with the expansion on the move down only the sets flagged there are expanded here
+                                up_set_mask_guard mask_guard(*this, expand_down ? &m_up_set_mask : nullptr);
+                                CALL_AND_HANDLE(seloc = sfu(A, A.parent(), psi.active_bond_matrix(), psi.active_population_matrix(), h, op, m_env, psi.random_engine()), "Subspace expansion failed.");
+                                if (seloc)
+                                {
+                                    subspace_expanded = true;
+                                }
                             }
 
                             CALL_AND_HANDLE(A.apply_bond_matrix_to_parent(orthog), "Failed to apply bond matrix down up.");

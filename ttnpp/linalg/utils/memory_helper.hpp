@@ -20,6 +20,8 @@
 #include "../backends/blas/blas_backend.hpp"
 #include "../backends/residency_types.hpp"
 
+#include <cstring>
+
 
 namespace linalg
 {
@@ -136,6 +138,10 @@ namespace linalg
         public:
             template <typename T>
             static inline void copy(const T *const src, size_type n, T *dest) { CALL_AND_HANDLE(internal::copy_buffers(src, n, dest), "Failed to copy buffers."); }
+
+            // copy between ranges that may overlap
+            template <typename T>
+            static inline void move(const T *const src, size_type n, T *dest) { std::memmove(static_cast<void *>(dest), static_cast<const void *>(src), n * sizeof(T)); }
 
             template <typename T, size_t D>
             static inline void copy_noncontiguous(const T *const src, const std::array<size_type, D> &size, const std::array<size_type, D> &s_strides, T *dest, const std::array<size_type, D> &d_strides)

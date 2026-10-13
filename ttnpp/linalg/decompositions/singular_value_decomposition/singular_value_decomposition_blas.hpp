@@ -599,9 +599,9 @@ namespace linalg
             template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
             valid_decomp_func<matrix_type, mat_type, bool, validate_real_vals_vecs_rl_type, vals_type, uvecs_type, vvecs_type> operator()(const mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh, bool compute_full, svd_mode mode)
             {
-                if (mode == svd_mode::qr_only && !compute_full)
+                if ((mode == svd_mode::qr_only || mode == svd_mode::qr_no_values) && !compute_full)
                 {
-                    CALL_AND_RETHROW(return compute_qr_only(mat, S, U, Vh));
+                    CALL_AND_RETHROW(return compute_qr_only(mat, S, U, Vh, mode == svd_mode::qr_only));
                 }
                 CALL_AND_RETHROW(this->operator()(mat, S, U, Vh, compute_full));
                 return true;
@@ -771,6 +771,7 @@ namespace linalg
             template <typename mat_type, typename vals_type>
             void compute(mat_type &mat, vals_type &S)
             {
+                internal::flush_negligible_components(mat.buffer(), mat.size());
                 size_type worksize;
                 CALL_AND_HANDLE(worksize = query_work_space_(mat, S), "Failed to compute singular values matrix.  Failed to determine optimal work space.");
                 CALL_AND_HANDLE(resize_work_space(worksize), "Failed to compute singular values of matrix. Failed to resize the optimal workspace array.");
@@ -783,6 +784,7 @@ namespace linalg
             template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
             void compute(mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh)
             {
+                internal::flush_negligible_components(mat.buffer(), mat.size());
                 size_type worksize;
                 CALL_AND_HANDLE(worksize = query_work_space_(mat, S, U, Vh), "Failed to compute singular values matrix.  Failed to determine optimal work space.");
                 CALL_AND_HANDLE(resize_work_space(worksize), "Failed to compute singular value decomposition of matrix. Failed to resize the optimal workspace array.");
@@ -825,6 +827,7 @@ namespace linalg
             template <typename mat_type, typename vals_type, typename rvecs_type>
             void compute_inplace(mat_type &U, vals_type &S, rvecs_type &Vh)
             {
+                internal::flush_negligible_components(U.buffer(), U.size());
                 size_type worksize;
                 CALL_AND_HANDLE(worksize = query_work_space_(U, S, Vh), "Failed to compute singular values matrix.  Failed to determine optimal work space.");
                 CALL_AND_HANDLE(resize_work_space(worksize), "Failed to compute singular value decomposition of matrix. Failed to resize the optimal workspace array.");
@@ -833,7 +836,7 @@ namespace linalg
 
             // Economy QR in place of an economy SVD
             template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
-            bool compute_qr_only(const mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh)
+            bool compute_qr_only(const mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh, bool placeholder)
             {
                 CALL_AND_HANDLE(svd_result_validation::minimal_singular_values(mat, S), "Failed to size the singular values array for the QR-only decomposition.");
                 CALL_AND_HANDLE(svd_result_validation::minimal_left_singular_vectors(mat, U), "Failed to size the left singular vectors array for the QR-only decomposition.");
@@ -841,13 +844,13 @@ namespace linalg
 
                 CALL_AND_HANDLE(m_qr(mat, U, Vh), "Failed to evaluate the QR-only decomposition.");
                 const size_type n = (mat.shape(0) < mat.shape(1)) ? mat.shape(0) : mat.shape(1);
-                if (n > 0)
+                if (n > 0 && placeholder)
                 {
                     auto Vhvec = Vh.reinterpret_shape(Vh.shape(0) * Vh.shape(1));
                     real_type frob2 = std::real(linalg::dot_product(linalg::conj(Vhvec), Vhvec));
-                    real_type placeholder = std::sqrt(frob2 / static_cast<real_type>(n));
-                    std::fill_n(S.buffer(), n, placeholder);
+                    std::fill_n(S.buffer(), n, std::sqrt(frob2 / static_cast<real_type>(n)));
                 }
+                else if (n > 0){std::fill_n(S.buffer(), n, real_type(0));}
                 return false;
             }
         };

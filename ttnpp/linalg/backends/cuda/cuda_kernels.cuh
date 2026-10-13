@@ -148,12 +148,6 @@ namespace linalg
             dst[dst_off] = src[src_off];
         }
 
-        template <typename T>
-        __device__ inline bool is_zero_helper(const T& val){return val == T(0);}
-
-        template <typename T>
-        __device__ inline bool is_zero_helper(const cuda::std::complex<T>& val){return val.real() == T(0) && val.imag() == T(0);}
-
         // Metadata for scatter_accumulate_block
         template <size_t MAX_D = 32>
         struct scatter_block_meta
@@ -191,61 +185,6 @@ namespace linalg
             for (size_t d = 0; d < N; ++d){matrix_index += coord[d] * meta.dest_stride[d];}
 
             atomic_add_helper(dest + (coeff_index + matrix_index), lcoeff * Ai[ad * Ai_cols + ah]);
-        }
-
-        // Metadata for scatter_accumulate_dense_block.
-        template <size_t MAX_D = 32>
-        struct scatter_dense_block_meta
-        {
-            static constexpr size_t max_rank = MAX_D;
-
-            size_t Adims[MAX_D];
-            size_t dense_dims[MAX_D];
-            size_t dest_stride[MAX_D + 1];
-            size_t N;
-        };
-
-        //GPU port of scatter_accumulate_dense_block
-        template <typename T, size_t MAX_D = 32>
-        __global__ void scatter_accumulate_dense_block(const T* __restrict__ Ai, size_t Ai_rows, size_t Ai_cols, const T* __restrict__ w, size_t nrows, size_t dw, scatter_dense_block_meta<MAX_D> meta, T rcoeff, size_t base0, T* __restrict__ dest)
-        {
-            size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
-            size_t nelem = nrows * dw * Ai_rows * Ai_cols;
-            if (idx >= nelem) { return; }
-
-            const size_t N = meta.N;
-
-            size_t ah = idx % Ai_cols;
-            size_t rest = idx / Ai_cols;
-            size_t ad = rest % Ai_rows;
-            rest /= Ai_rows;
-            size_t o = rest % dw;
-            size_t flat = rest / dw;
-
-            T wv = rcoeff * w[flat * dw + o];
-            if (is_zero_helper(wv)) { return; }
-
-            size_t cbase = 0;
-            size_t tmp = flat;
-            for (size_t id = 0; id < N; ++id)
-            {
-                size_t d = N - 1 - id;
-                size_t ci = tmp % meta.dense_dims[d];
-                tmp /= meta.dense_dims[d];
-                cbase += ci * meta.Adims[d] * meta.dest_stride[d];
-            }
-
-            size_t adoff = 0;
-            tmp = ad;
-            for (size_t id = 0; id < N; ++id)
-            {
-                size_t d = N - 1 - id;
-                size_t ai = tmp % meta.Adims[d];
-                tmp /= meta.Adims[d];
-                adoff += ai * meta.dest_stride[d];
-            }
-
-            atomic_add_helper(dest + (base0 + cbase + adoff + o * Ai_cols + ah), wv * Ai[ad * Ai_cols + ah]);
         }
 
         template <typename T>

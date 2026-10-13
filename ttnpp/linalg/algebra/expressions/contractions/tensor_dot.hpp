@@ -286,6 +286,7 @@ namespace linalg
                 m_plan.evaluated = false;
                 m_plan.a_buffer = nullptr;
                 m_plan.b_buffer = nullptr;
+                m_cdesc_ready = o.m_cdesc_ready;
             }
 
             size_type ncontracted() const { return _D; }
@@ -327,6 +328,16 @@ namespace linalg
                 size_type kbatch = 0;
                 size_type stride_a = 0;
                 size_type stride_b = 0;
+
+                // cuda backend only: the transpose free batched description, used when every operand of the call is host resident
+                // (the device route is a single cutensor contraction and never looks at it)
+                bool host_batched = false;
+                ttype hb_opA = backend_type::op_n;
+                ttype hb_opB = backend_type::op_t;
+                size_type hb_batch = 0;
+                size_type hb_kbatch = 0;
+                size_type hb_stride_a = 0;
+                size_type hb_stride_b = 0;
 
                 // whether gemm needs a workspace for evaluating the conjugate
                 bool conj_workspace = false;
@@ -375,7 +386,12 @@ namespace linalg
             size_type transposition_working_size() const
             {
 #ifdef PYTTN_BUILD_CUDA
-                if constexpr (std::is_same<backend_type, cuda_backend>::value){return cutensor_working_size();}
+                if constexpr (std::is_same<backend_type, cuda_backend>::value)
+                {
+                    // inside a host scope the call runs as gemm (no cutensor), so the cutensor plan cache is not consulted
+                    if (backend_algebra<backend_type>::host_scope()){return gemm_transposition_working_size();}
+                    return cutensor_working_size();
+                }
 #endif
                 return gemm_transposition_working_size();
             }
@@ -393,7 +409,13 @@ namespace linalg
 
             bool requires_workspace() const { return working_size() != 0; }
 
-            size_type bound_workspace_size() const { return std::max(working_size(), gemm_working_size()); }
+            size_type host_batched_working_size() const
+            {
+                if (!m_plan.host_batched){return 0;}
+                return gemm_transposition_working_size() + ((is_complex<value_type>::value && _conjA) ? m_plan.asize : 0);
+            }
+
+            size_type bound_workspace_size() const { return std::max(std::max(working_size(), gemm_working_size()), host_batched_working_size()); }
 
             template <typename working_type>
             tensordot_expr &bind_workspace(working_type &working)
@@ -631,6 +653,29 @@ namespace linalg
                     }
                 }
 
+#ifdef PYTTN_BUILD_CUDA
+                if constexpr (std::is_same<backend_type, cuda_backend>::value)
+                {
+                    const size_type ap = split_block(_Ainds, _D, arank);
+                    const size_type bp = (ap == 0) ? 0 : split_block(_Binds, _D, brank);
+                    if (ap != 0 && ap == bp && splits_agree(_Ainds, _Binds, _D, ap, arank, brank) && m_plan.asize != 0 && m_plan.bsize != 0)
+                    {
+                        size_type nbatch = 1;
+                        for (size_type i = 0; i < ap; ++i){nbatch *= _A.shape(i);}
+                        if (nbatch != 0 && k % nbatch == 0)
+                        {
+                            m_plan.host_batched = true;
+                            m_plan.hb_batch = nbatch;
+                            m_plan.hb_kbatch = k / nbatch;
+                            m_plan.hb_stride_a = m * m_plan.hb_kbatch;
+                            m_plan.hb_stride_b = n * m_plan.hb_kbatch;
+                            m_plan.hb_opA = _conjA ? backend_type::op_c : backend_type::op_n;
+                            m_plan.hb_opB = _conjB ? backend_type::op_h : backend_type::op_t;
+                        }
+                    }
+                }
+#endif
+
                 // set up the operation flags
                 m_plan.opA = m_plan.transA ? (_conjA ? backend_type::op_h : backend_type::op_t) : (_conjA ? backend_type::op_c : backend_type::op_n);
                 m_plan.opB = m_plan.transB ? (_conjB ? backend_type::op_h : backend_type::op_t) : (_conjB ? backend_type::op_c : backend_type::op_n);
@@ -666,7 +711,8 @@ namespace linalg
                 // set up the cutensor description if running with cuda.
                 if constexpr (std::is_same<backend_type, cuda_backend>::value)
                 {
-                    CALL_AND_HANDLE(compute_cutensor_description(arank, brank), "Failed to compute tensordot.  Failed to construct the cutensor description of the contraction.");
+                    // the cutensor description (about a dozen small vectors) is built lazily: a host resident call never needs it
+                    m_cdesc_ready = false;
                 }
 #endif
             }
@@ -678,6 +724,13 @@ namespace linalg
                 std::vector<std::int64_t> st(D, 1);
                 for (size_t i = 1; i < D; ++i){st[D - (i + 1)] = ext[D - i] * st[D - i];}
                 return st;
+            }
+
+            void ensure_cutensor_description() const
+            {
+                if (m_cdesc_ready){return;}
+                const_cast<tensordot_expr *>(this)->compute_cutensor_description(format::tensor_rank_a(_A), format::tensor_rank_b(_B));
+                m_cdesc_ready = true;
             }
 
             //setup cutensor description
@@ -760,6 +813,12 @@ namespace linalg
 #ifdef PYTTN_BUILD_CUDA
                 if constexpr (std::is_same<backend_type, cuda_backend>::value)
                 {
+                    // all operands host resident: cutensor cannot run, and the gemm route would materialise both permutations.  Take the transpose free batched route (what the blas backend does)
+                    if (m_plan.host_batched && backend_algebra<backend_type>::host_resident(res.buffer(), _A.buffer(), _B.buffer()))
+                    {
+                        CALL_AND_RETHROW(apply_batched_impl(res, beta, coeff_scale, m_plan.hb_opA, m_plan.hb_opB, m_plan.hb_batch, m_plan.hb_kbatch, m_plan.hb_stride_a, m_plan.hb_stride_b));
+                        return;
+                    }
                     bool done = false;
                     CALL_AND_HANDLE(done = apply_contraction_cutensor(res, beta, coeff_scale), "Failed to compute tensordot.");
                     if (done){return;}
@@ -773,6 +832,7 @@ namespace linalg
             template <typename array_type>
             bool apply_contraction_cutensor(array_type &res, value_type beta, value_type coeff_scale)
             {
+                ensure_cutensor_description();
                 if (m_plan.asize == 0 || m_plan.bsize == 0){return false;}
 
                 const const_work_pointer aptr = _A.buffer();
@@ -803,6 +863,7 @@ namespace linalg
             // The plan's workspace requirement
             size_type cutensor_working_size() const
             {
+                ensure_cutensor_description();
                 if (!m_cutensor_ws_known)
                 {
                     std::size_t bytes = 0;
@@ -831,10 +892,13 @@ namespace linalg
             template <typename array_type>
             void apply_contraction_batched(array_type &res, value_type beta, value_type coeff_scale)
             {
-                const value_type coeff = m_coeff * coeff_scale;
+                CALL_AND_RETHROW(apply_batched_impl(res, beta, coeff_scale, m_plan.opA, m_plan.opB, m_plan.batch, m_plan.kbatch, m_plan.stride_a, m_plan.stride_b));
+            }
 
-                ttype opA = m_plan.opA;
-                ttype opB = m_plan.opB;
+            template <typename array_type>
+            void apply_batched_impl(array_type &res, value_type beta, value_type coeff_scale, ttype opA, ttype opB, size_type pbatch, size_type pkbatch, size_type pstride_a, size_type pstride_b)
+            {
+                const value_type coeff = m_coeff * coeff_scale;
 
                 const_work_pointer aptr = _A.buffer();
                 const_work_pointer bptr = _B.buffer();
@@ -847,7 +911,7 @@ namespace linalg
                         const size_type csize = m_plan.asize;
                         work_pointer cbuff = nullptr;
                         if (m_conj_working != nullptr && m_conj_working_size >= csize){cbuff = m_conj_working;}
-                        else if (m_working != nullptr && m_working_size >= gemm_working_size()){cbuff = m_working + gemm_transposition_working_size();}
+                        else if (m_working != nullptr && m_working_size >= gemm_transposition_working_size() + csize){cbuff = m_working + gemm_transposition_working_size();}
                         else
                         {
                             CALL_AND_HANDLE(conj_owned.resize(csize), "Failed to compute tensordot.  Failed to allocate the conjugation workspace.");
@@ -867,13 +931,13 @@ namespace linalg
                 const work_value_type beta_dev = to_device_scalar(beta);
                 CALL_AND_HANDLE(
                     backend_algebra<backend_type>::outer_contract(
-                        opB, opA, m_plan.n, m_plan.m, m_plan.kbatch,
+                        opB, opA, m_plan.n, m_plan.m, pkbatch,
                         alpha_dev,
-                        bptr, m_plan.kbatch, m_plan.stride_b,
-                        aptr, m_plan.kbatch, m_plan.stride_a,
+                        bptr, pkbatch, pstride_b,
+                        aptr, pkbatch, pstride_a,
                         beta_dev,
                         static_cast<work_pointer>(nullptr), m_plan.n, m_plan.m * m_plan.n,
-                        m_plan.batch, res.buffer()),
+                        pbatch, res.buffer()),
                     "Failed to compute tensordot.  Failed to evaluate the batched contraction.");
             }
 
@@ -992,6 +1056,7 @@ namespace linalg
             contraction_plan m_plan;
 
             mutable bool m_cutensor_ws_known = false;
+            mutable bool m_cdesc_ready = false;
             mutable size_type m_cutensor_ws = 0;
 
         }; // tensordot
