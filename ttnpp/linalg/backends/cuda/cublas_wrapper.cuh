@@ -63,9 +63,7 @@ namespace linalg
     namespace cublas
     {
 
-        // now we provide overloaded interface to each of these routines
-        // overloads for all three different axpy calls
-        // y = a*x+y
+        // now we provide overloaded interface to each of these routines overloads for all three different axpy calls y = a*x+y
         static inline void axpy(cublasHandle_t handle, int N, const float *A, const float *X, int INCX, float *Y, int INCY) { CALL_AND_RETHROW(cublas_safe_call(cublasSaxpy(handle, N, A, X, INCX, Y, INCY))); }
         static inline void axpy(cublasHandle_t handle, int N, const double *A, const double *X, int INCX, double *Y, int INCY) { CALL_AND_RETHROW(cublas_safe_call(cublasDaxpy(handle, N, A, X, INCX, Y, INCY))); }
         static inline void axpy(cublasHandle_t handle, int N, const cuda::std::complex<float> *A, const cuda::std::complex<float> *X, int INCX, cuda::std::complex<float> *Y, int INCY) { CALL_AND_RETHROW(cublas_safe_call(cublasCaxpy(handle, N, (const cuComplex *)A, (const cuComplex *)X, INCX, (cuComplex *)Y, INCY))); }

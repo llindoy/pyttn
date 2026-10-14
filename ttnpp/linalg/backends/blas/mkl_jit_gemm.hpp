@@ -15,10 +15,7 @@
 #ifndef PYTTN_LINALG_BACKENDS_BLAS_MKL_JIT_GEMM_HPP_
 #define PYTTN_LINALG_BACKENDS_BLAS_MKL_JIT_GEMM_HPP_
 
-// Small matrix fast path of the blas backend's gemm: products with M*N*K at or below a gate are
-// served by MKL JIT kernels held in a per thread cache.  Without MKL only the controls exist and
-// they report the path as unavailable.
-
+// Small matrix fast path of the blas backend's gemm
 #include <algorithm>
 #include <atomic>
 #include <complex>
@@ -39,18 +36,17 @@
 #include "mkl.h"
 #endif
 
+//TODO: Simplify this file significantly. Remove the environment variable based configuration of small gemm, it should be on by default. 
+
 namespace linalg
 {
     namespace small_gemm
     {
-        // The default gate.  JIT kernels beat the standard call by a clear margin up to about this
-        // M*N*K (Xeon 6338, oneMKL 2026: 1.2 to 1.5 at 32^3, nothing left for chi^2 x chi x chi
-        // beyond it); sweep times were the same within noise for gates between 2e4 and 2e6.
+        // Default size for using MKL jit
         static constexpr std::size_t default_max_work = 32768;
 
         namespace detail
         {
-            // The process wide settings.  Never destroyed, so a thread exiting during interpreter shutdown always finds them.
             struct global_state
             {
                 std::atomic<std::size_t> gate{0}; // max_work when enabled, else 0

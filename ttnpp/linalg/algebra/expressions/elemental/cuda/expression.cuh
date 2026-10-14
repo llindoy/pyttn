@@ -73,26 +73,6 @@ namespace linalg
         /////////////////////////////////////////////////////////////////////////////////
         //     Leaf traversal and remapping, for evaluating a tree on the host        //
         /////////////////////////////////////////////////////////////////////////////////
-        /*
-         * An expression tree is a value: the unary/binary nodes hold their
-         * leaves' raw device pointers by value, and the whole object is passed
-         * into the evaluation kernel by value.  When the residency registry
-         * decides that a tree's terms are better read on the host, the tree
-         * therefore does not need to be rebuilt from its tensors - it is enough
-         * to make a COPY of it in which every leaf pointer has been replaced by
-         * the corresponding pointer into that allocation's host mirror.  The
-         * copy is then read through exactly the same __host__ __device__
-         * operator[]s, since cuda::std::complex<T> and std::complex<T> have the
-         * same layout and the mirror holds the same bytes.
-         *
-         * remap_eval() rebuilds one stored leaf and for_each_eval_leaf() visits
-         * one; both recurse through nested expressions.  The overloads are
-         * declared here and defined after the node classes, since they call
-         * members of those classes.
-         *
-         * A leaf that is not a buffer - the value of a literal_type, say - has
-         * nothing to remap and is copied through unchanged.
-         */
         template <typename T, typename F>
         static inline const T *remap_eval(const T *p, F &&f);
         template <typename vtype, template <typename> class op, typename F>
@@ -193,13 +173,9 @@ namespace linalg
             using eval_type = internal::expression_applicative<result_type, self_type, backend_type>;
 
             unary_expression(typename vtraits::type v) : m_val(v), m_eval(vtraits::data(m_val)) {}
-            // used by remapped() below to rebuild a node around an already
-            // resolved (host mirror) leaf
             unary_expression(typename vtraits::type v, typename vtraits::eval_type e) : m_val(v), m_eval(e) {}
             auto obj() const -> decltype(m_val) { return m_val; }
 
-            // A copy of this node whose leaf has been passed through f.  Host
-            // only: f is the residency resolution.
             template <typename F>
             self_type remapped(F &&f) const { return self_type(m_val, remap_eval(m_eval, std::forward<F>(f))); }
 
@@ -239,12 +215,8 @@ namespace linalg
             using eval_type = internal::expression_applicative<result_type, self_type, backend_type>;
 
             binary_expression(typename ltraits::type l, typename rtraits::type r) : m_lstore(l), m_rstore(r), m_left(ltraits::data(l)), m_right(rtraits::data(r)) {}
-            // used by remapped() below to rebuild a node around already
-            // resolved (host mirror) leaves
             binary_expression(typename ltraits::type l, typename rtraits::type r, typename ltraits::eval_type le, typename rtraits::eval_type re) : m_lstore(l), m_rstore(r), m_left(le), m_right(re) {}
 
-            // A copy of this node whose leaves have been passed through f.
-            // Host only: f is the residency resolution.
             template <typename F>
             self_type remapped(F &&f) const { return self_type(m_lstore, m_rstore, remap_eval(m_left, f), remap_eval(m_right, f)); }
 
@@ -270,7 +242,6 @@ namespace linalg
         /////////////////////////////////////////////////////////////////////////////////
         //      Definitions of the leaf traversal / remapping declared above           //
         /////////////////////////////////////////////////////////////////////////////////
-        // a buffer leaf: f resolves the pointer
         template <typename T, typename F>
         static inline const T *remap_eval(const T *p, F &&f) { return f(p); }
 
@@ -281,8 +252,7 @@ namespace linalg
         template <typename ltype, typename rtype, template <typename> class op, typename F>
         static inline binary_expression<ltype, rtype, op, cuda_backend> remap_eval(const binary_expression<ltype, rtype, op, cuda_backend> &e, F &&f) { return e.remapped(f); }
 
-        // a strided view of a buffer: only the buffer moves, the stride is a
-        // property of the view
+        // a strided view of a buffer
         template <typename T, typename F>
         static inline internal::diagonal_matrix_view_storage_type<T, cuda_backend> remap_eval(const internal::diagonal_matrix_view_storage_type<T, cuda_backend> &d, F &&f)
         {
@@ -292,7 +262,6 @@ namespace linalg
             return r;
         }
 
-        // anything else - the value of a literal, say - has no buffer
         template <typename V, typename F>
         static inline V remap_eval(const V &v, F &&) { return v; }
 
@@ -311,12 +280,6 @@ namespace linalg
         template <typename V, typename G>
         static inline void for_each_eval_leaf(const V &, G &&) {}
 
-        /*
-         * Entry points used by backend_algebra<cuda_backend>'s expression tree
-         * evaluators.  They are found by argument dependent lookup on the
-         * expression type, which is what lets cuda_algebra.cuh call them
-         * without depending on this header.
-         */
         template <typename expr, typename F>
         static inline expr remap_expression(const expr &e, F &&f) { return e.remapped(std::forward<F>(f)); }
 

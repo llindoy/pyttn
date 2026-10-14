@@ -15,7 +15,7 @@
 #ifndef PYTTN_BACKENDS_CUDA_HOST_ACCESS_CUH_
 #define PYTTN_BACKENDS_CUDA_HOST_ACCESS_CUH_
 
-#include "../../utils/memory_helper.cuh"
+#include "memory_helper.cuh"
 #include "residency.cuh"
 
 #include <cstdint>

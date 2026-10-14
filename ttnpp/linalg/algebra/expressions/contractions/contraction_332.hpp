@@ -341,11 +341,6 @@ namespace linalg
             template <typename T3>
             void addition_applicative(T3 &res, value_type coeff_scale = 1.0) { CALL_AND_RETHROW(applicative(res, 1.0, coeff_scale)); }
 
-            // Note the asymmetry with addition_applicative above: a subtraction is beta = +1
-            // with the prefactor negated, not beta = -1.  res -= expr must leave the
-            // destination holding res - expr, and the backends form coeff*op(A)op(B) +
-            // beta*res, so beta is what multiplies the destination and it is the prefactor
-            // that has to carry the minus sign.  Passing beta = -1 evaluates expr - res.
             template <typename T3>
             void subtraction_applicative(T3 &res, value_type coeff_scale = 1.0) { CALL_AND_RETHROW(applicative(res, value_type(1.0), value_type(-1.0) * coeff_scale)); }
 
@@ -373,16 +368,12 @@ namespace linalg
                         size_type ldres = res.shape(1);
                         size_type strideres = this->m_shape[0] * this->m_shape[1];
                         // first we calculate all of the matrix products using batched_gemm
-                        CALL_AND_HANDLE(
-                            backend_algebra<backend_type>::outer_contract(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, m_strideB, Abuffer, m_ldA, m_strideA, beta, m_working_buffer, ldres, strideres, m_t, res.buffer()),
-                            "Error when making call to batched_gemm.");
+                        CALL_AND_HANDLE(backend_algebra<backend_type>::outer_contract(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, m_strideB, Abuffer, m_ldA, m_strideA, beta, m_working_buffer, ldres, strideres, m_t, res.buffer()), "Error when making call to batched_gemm.");
                     }
                     else
                     {
                         size_type ldres = res.shape(1);
-                        CALL_AND_HANDLE(
-                            backend_algebra<backend_type>::gemm(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, Abuffer, m_ldA, beta, res.buffer(), ldres),
-                            "Error when making call to gemm.");
+                        CALL_AND_HANDLE(backend_algebra<backend_type>::gemm(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, Abuffer, m_ldA, beta, res.buffer(), ldres), "Error when making call to gemm.");
                     }
                 }
                 catch (const std::exception &ex)

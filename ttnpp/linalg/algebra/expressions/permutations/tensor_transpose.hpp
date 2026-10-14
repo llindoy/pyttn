@@ -28,8 +28,7 @@ namespace linalg
     {
         namespace internal
         {
-            // shape container for a transpose expression: std::array for static-rank terms,
-            // std::vector for dynamic-rank ones
+            // shape container for a transpose expression
             template <typename tensor_type, bool dynamic = is_dynamic_rank<tensor_type>::value>
             struct transpose_shape_type
             {

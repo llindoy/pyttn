@@ -102,8 +102,7 @@ namespace linalg
                 RAISE_EXCEPTION("Failed to construct dense dense matrix vector product object.");
             }
 
-            // performs the dense matrix vector product.  This uses gemv which expect column major order matrices and so has been written to take that into account.  Rather than performing the operation
-            // C = op(A) op(X) we perform C^T = op(X^T) op(A^T)
+            // performs the dense matrix vector product. 
             template <typename T3>
             void applicative_impl(T3 &res, value_type _beta = value_type(0.0), value_type coeff_scale = value_type(1.0))
             {

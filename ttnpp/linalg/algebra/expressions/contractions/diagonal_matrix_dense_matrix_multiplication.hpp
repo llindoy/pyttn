@@ -114,14 +114,8 @@ namespace linalg
             matrix_matrix_product(const matrix_matrix_product &o, bool make_transpose = false, bool conjugate = false)
             try : base_type(o, make_transpose, conjugate), m_Abuffer(o.m_Abuffer), m_Bbuffer(o.m_Bbuffer), m_Asize(o.m_Asize), m_Bsize(o.m_Bsize), m_incA(o.m_incA), m_ldB(o.m_ldB)
             {
-                if (make_transpose)
-                {
-                    m_sparse_left = !o.m_sparse_left;
-                }
-                else
-                {
-                    m_sparse_left = o.m_sparse_left;
-                }
+                if (make_transpose){m_sparse_left = !o.m_sparse_left;}
+                else{m_sparse_left = o.m_sparse_left;}
             }
             catch (const std::exception &ex)
             {

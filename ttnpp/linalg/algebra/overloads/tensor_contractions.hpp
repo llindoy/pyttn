@@ -327,23 +327,13 @@ namespace linalg
         }
     }
 
-    // template <typename T1, typename T2, typename I1, typename I2, typename D>
-    // tensordot_expr<T1, T2, D>
 
     namespace internal
     {
-        // the tensordot expression type obtained when contracting T1 and T2 over D indices
-        // supplied as fixed size arrays.  The format policy is selected from the term and
-        // index container types.
         template <typename T1, typename T2, size_t D>
         using tensordot_expr_type = expression_templates::tensordot_expr<
             typename expression_templates::tensordot_format<T1, T2, std::array<int, D>, std::array<int, D>>::type>;
 
-        // the tensordot expression type obtained when contracting T1 and T2 over a set of
-        // indices whose size is only known at runtime.  Runtime sized index containers always
-        // select the dynamic format regardless of the terms - contracting two fixed rank
-        // tensors over runtime indices is perfectly legal and simply produces a dynamic rank
-        // result, since the number of indices left over cannot be known until the call is made.
         template <typename T1, typename T2>
         using dyn_tensordot_expr_type = expression_templates::tensordot_expr<
             typename expression_templates::tensordot_format<T1, T2, std::vector<int>, std::vector<int>>::type>;
@@ -419,14 +409,6 @@ namespace linalg
         // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
         return internal::tensordot_expr_type<T1, T2, D>(A.obj(), B.obj(), Ainds, Binds, true, true);
     }
-
-    /*
-     *  tensordot over contraction indices supplied at runtime.  These mirror the fixed size
-     *  index overloads above one for one, but return an expression built on the dynamic
-     *  format and so may only be assigned to a dynTensor.  The contents of the two index
-     *  vectors - equal lengths, in bounds, no repeats - are validated by the expression
-     *  constructor, which is shared with the fixed size index overloads.
-     */
 
     template <typename T1, typename T2>
     typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::dyn_tensordot_expr_type<T1, T2>>::type

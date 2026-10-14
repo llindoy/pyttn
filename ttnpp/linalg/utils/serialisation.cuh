@@ -27,7 +27,7 @@
 #include <cereal/types/complex.hpp>
 #include <cereal/details/helpers.hpp>
 
-#include "memory_helper.cuh"
+#include "../backends/cuda/memory_helper.cuh"
 
 namespace cereal
 {

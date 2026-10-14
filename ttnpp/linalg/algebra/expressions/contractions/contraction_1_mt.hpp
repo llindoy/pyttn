@@ -67,101 +67,83 @@ namespace linalg
                     ASSERT(Bind <= 1, "The contraction index of the rank 2 tensor is out of bounds.");
                     ASSERT(A.shape(Aind) == B.shape(Bind), "The contraction indices do not have the same dimension.");
 
-                    // we determine the type of contraction we are attempting.  In case 0, and case 2 we can evaluate the contraction using a matrix matrix product
-                    // so we will use the parameters we would use for the requested matrix matrix product.   In case 1 this must be performed using a batched gemm
-                    // call and we need to be a bit more careful.
-
-                    // m_Asize and m_Bsize size the buffers m_Abuffer and m_Bbuffer point
-                    // at - which is what applicative() conjugates into the workspace when an
-                    // term carries op_c - and only case 2 below leaves the two arguments
-                    // in that order.  Cases 0 and 1 put the rank 2 term in m_Abuffer and
-                    // the rank 3 one in m_Bbuffer, so they swap the sizes back.  Leaving
-                    // them as set here paired each size with the WRONG buffer in those two
-                    // cases: an op_c operator was conjugated over the rank 3 tensor's
-                    // element count (an out of bounds read, or a partial conjugation when
-                    // the tensor is the smaller of the two) and an op_c tensor over the
-                    // operator's, silently leaving the tail of the tensor unconjugated.  No
-                    // call site in ttns_lib conjugates either term of a contract_mode, so
-                    // this was only ever reachable through the library's own overloads;
-                    // tests/pyttn/linalg/test_degenerate_gemm.py covers all five term
-                    // forms, both backends and all three modes of the rank 3 tensor.
+                    // m_Asize and m_Bsize size the buffers m_Abuffer and m_Bbuffer point at
                     m_Asize = A.size();
                     m_Bsize = B.size();
                     switch (Aind)
                     {
-                    case (0):
-                    {
-                        // in this case we have to evaluate R = op(B^T) A (with possible conjugations of B and A)
-                        m_batched = false;
-                        // the rank 2 term is m_Abuffer here, the rank 3 one m_Bbuffer
-                        m_Asize = B.size();
-                        m_Bsize = A.size();
-                        m_opA = ((Bind == 0) ? (conjB ? backend_type::op_h : backend_type::op_t) : (conjB ? backend_type::op_c : backend_type::op_n));
-                        m_opB = conjA ? backend_type::op_c : backend_type::op_n;
+                        case (0):
+                        {
+                            // in this case we have to evaluate R = op(B^T) A
+                            m_batched = false;
 
-                        m_Abuffer = B.buffer();
-                        m_ldA = B.shape(1);
-                        m_Bbuffer = A.buffer();
-                        m_ldB = A.shape(1) * A.shape(2);
+                            m_Asize = B.size();
+                            m_Bsize = A.size();
+                            m_opA = ((Bind == 0) ? (conjB ? backend_type::op_h : backend_type::op_t) : (conjB ? backend_type::op_c : backend_type::op_n));
+                            m_opB = conjA ? backend_type::op_c : backend_type::op_n;
 
-                        m_m = A.shape(1) * A.shape(2);
-                        m_n = (Bind == 0 ? B.shape(1) : B.shape(0));
-                        m_k = B.shape(Bind);
+                            m_Abuffer = B.buffer();
+                            m_ldA = B.shape(1);
+                            m_Bbuffer = A.buffer();
+                            m_ldB = A.shape(1) * A.shape(2);
 
-                        this->m_shape[0] = (Bind == 0) ? B.shape(1) : B.shape(0);
-                        this->m_shape[1] = A.shape(1);
-                        this->m_shape[2] = A.shape(2);
-                        break;
-                    };
-                    case (1):
-                    {
-                        // set up the batch parameters
-                        m_batched = true;
-                        // the rank 2 term is m_Abuffer here, the rank 3 one m_Bbuffer
-                        m_Asize = B.size();
-                        m_Bsize = A.size();
-                        m_t = A.shape(0);
-                        m_strideB = A.shape(1) * A.shape(2);
+                            m_m = A.shape(1) * A.shape(2);
+                            m_n = (Bind == 0 ? B.shape(1) : B.shape(0));
+                            m_k = B.shape(Bind);
 
-                        // in this case we are evaluating C_i = op(B)^T A_i
-                        m_opA = (Bind == 0) ? (conjB ? backend_type::op_h : backend_type::op_t) : (conjB ? backend_type::op_c : backend_type::op_n);
-                        m_opB = conjA ? backend_type::op_c : backend_type::op_n;
+                            this->m_shape[0] = (Bind == 0) ? B.shape(1) : B.shape(0);
+                            this->m_shape[1] = A.shape(1);
+                            this->m_shape[2] = A.shape(2);
+                            break;
+                        };
+                        case (1):
+                        {
+                            m_batched = true;
+                            // the rank 2 term is m_Abuffer here, the rank 3 one m_Bbuffer
+                            m_Asize = B.size();
+                            m_Bsize = A.size();
+                            m_t = A.shape(0);
+                            m_strideB = A.shape(1) * A.shape(2);
 
-                        m_Abuffer = B.buffer();
-                        m_ldA = B.shape(1);
-                        m_Bbuffer = A.buffer();
-                        m_ldB = A.shape(2);
+                            // in this case we are evaluating C_i = op(B)^T A_i
+                            m_opA = (Bind == 0) ? (conjB ? backend_type::op_h : backend_type::op_t) : (conjB ? backend_type::op_c : backend_type::op_n);
+                            m_opB = conjA ? backend_type::op_c : backend_type::op_n;
 
-                        m_m = A.shape(2);
-                        m_n = (Bind == 0 ? B.shape(1) : B.shape(0));
-                        m_k = B.shape(Bind);
-                        this->m_shape[0] = A.shape(0);
-                        this->m_shape[1] = (Bind == 0) ? B.shape(1) : B.shape(0);
-                        this->m_shape[2] = A.shape(2);
+                            m_Abuffer = B.buffer();
+                            m_ldA = B.shape(1);
+                            m_Bbuffer = A.buffer();
+                            m_ldB = A.shape(2);
 
-                        break;
-                    };
-                    case (2):
-                    {
-                        // R = A op(B)
-                        m_batched = false;
-                        m_m = (Bind == 0 ? B.shape(1) : B.shape(0));
-                        m_n = A.shape(0) * A.shape(1);
-                        m_k = B.shape(Bind);
+                            m_m = A.shape(2);
+                            m_n = (Bind == 0 ? B.shape(1) : B.shape(0));
+                            m_k = B.shape(Bind);
+                            this->m_shape[0] = A.shape(0);
+                            this->m_shape[1] = (Bind == 0) ? B.shape(1) : B.shape(0);
+                            this->m_shape[2] = A.shape(2);
 
-                        m_Abuffer = A.buffer();
-                        m_ldA = A.shape(2);
-                        m_Bbuffer = B.buffer();
-                        m_ldB = B.shape(1);
+                            break;
+                        };
+                        case (2):
+                        {
+                            // R = A op(B)
+                            m_batched = false;
+                            m_m = (Bind == 0 ? B.shape(1) : B.shape(0));
+                            m_n = A.shape(0) * A.shape(1);
+                            m_k = B.shape(Bind);
 
-                        m_opA = conjA ? backend_type::op_c : backend_type::op_n;
-                        m_opB = (Bind == 0) ? (conjB ? backend_type::op_c : backend_type::op_n) : (conjB ? backend_type::op_h : backend_type::op_t);
+                            m_Abuffer = A.buffer();
+                            m_ldA = A.shape(2);
+                            m_Bbuffer = B.buffer();
+                            m_ldB = B.shape(1);
 
-                        this->m_shape[0] = A.shape(0);
-                        this->m_shape[1] = A.shape(1);
-                        this->m_shape[2] = (Bind == 0) ? B.shape(1) : B.shape(0);
-                        break;
-                    };
+                            m_opA = conjA ? backend_type::op_c : backend_type::op_n;
+                            m_opB = (Bind == 0) ? (conjB ? backend_type::op_c : backend_type::op_n) : (conjB ? backend_type::op_h : backend_type::op_t);
+
+                            this->m_shape[0] = A.shape(0);
+                            this->m_shape[1] = A.shape(1);
+                            this->m_shape[2] = (Bind == 0) ? B.shape(1) : B.shape(0);
+                            break;
+                        };
                     };
                 }
                 catch (const std::exception &ex)
@@ -327,11 +309,6 @@ namespace linalg
                 CALL_AND_HANDLE(applicative(res, 1.0, coeff_scale), "Failed to add the result of tensor_contraction_1_mt to input tensor.");
             }
 
-            // Note the asymmetry with addition_applicative above: a subtraction is beta = +1
-            // with the prefactor negated, not beta = -1.  res -= expr must leave the
-            // destination holding res - expr, and the backends form coeff*op(A)op(B) +
-            // beta*res, so beta is what multiplies the destination and it is the prefactor
-            // that has to carry the minus sign.  Passing beta = -1 evaluates expr - res.
             template <typename T3>
             void subtraction_applicative(T3 &res, value_type coeff_scale = 1.0)
             {
@@ -350,16 +327,12 @@ namespace linalg
                     {
                         size_type strideres = res.size(1) * res.size(2);
                         size_type ldres = res.shape(2);
-                        CALL_AND_HANDLE(
-                            backend_algebra<backend_type>::batched_gemm(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, m_strideB, Abuffer, m_ldA, m_strideA, beta, res.buffer(), ldres, strideres, m_t),
-                            "Error when making call to batched_gemm.");
+                        CALL_AND_HANDLE(backend_algebra<backend_type>::batched_gemm(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, m_strideB, Abuffer, m_ldA, m_strideA, beta, res.buffer(), ldres, strideres, m_t), "Error when making call to batched_gemm.");
                     }
                     else
                     {
                         size_type ldres = m_m;
-                        CALL_AND_HANDLE(
-                            backend_algebra<backend_type>::gemm(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, Abuffer, m_ldA, beta, res.buffer(), ldres),
-                            "Error when making call to gemm.");
+                        CALL_AND_HANDLE(backend_algebra<backend_type>::gemm(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, Abuffer, m_ldA, beta, res.buffer(), ldres), "Error when making call to gemm.");
                     }
                 }
                 catch (const std::exception &ex)

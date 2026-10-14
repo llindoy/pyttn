@@ -171,8 +171,7 @@ namespace linalg
             template <typename T, typename OPA>
             static inline void eval(int m, int n, int batchCount, const T &alpha, const T * A, const T &beta, T * B, OPA &&opa)
             {
-                // iterate over the different blocks of the matrix
-                // n is the slower index as we are dealing with a column major matrix
+                // iterate over the different blocks of the matrix n is the slower index as we are dealing with a column major matrix
                 int skip = m * n;
                 if (beta == T(0.0))
                 {

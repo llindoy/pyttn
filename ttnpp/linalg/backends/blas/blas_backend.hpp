@@ -19,10 +19,6 @@
 #include "../../utils/linalg_utils.hpp"
 #include "../backend.hpp"
 
-#ifdef USE_LIBXSMM
-#include <libxsmm.h>
-#endif
-
 #include "extended_blas_functions.hpp"
 #include "blas_wrapper.hpp"
 #include "mkl_wrapper.hpp"
@@ -40,8 +36,8 @@
 extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 extern "C" void goto_set_num_threads(int) __attribute__((weak));
 extern "C" void bli_thread_set_num_threads(long) __attribute__((weak));
-#define PYTTN_WEAK_OPENBLAS_thread_CONTROL 1
-#define PYTTN_WEAK_BLIS_thread_CONTROL 1
+#define PYTTN_WEAK_OPENBLAS_THREAD_CONTROL 1
+#define PYTTN_WEAK_BLIS_THREAD_CONTROL 1
 #endif
 
 // fix up the const correctness here
@@ -56,11 +52,11 @@ namespace linalg
 #ifdef USE_MKL
             mkl_set_num_threads(n);
 #endif
-#ifdef PYTTN_WEAK_OPENBLAS_thread_CONTROL
+#ifdef PYTTN_WEAK_OPENBLAS_THREAD_CONTROL
             if (openblas_set_num_threads){openblas_set_num_threads(n);}
             else if (goto_set_num_threads){goto_set_num_threads(n);}
 #endif
-#ifdef PYTTN_WEAK_BLIS_thread_CONTROL
+#ifdef PYTTN_WEAK_BLIS_THREAD_CONTROL
             if (bli_thread_set_num_threads){bli_thread_set_num_threads(static_cast<long>(n));}
 #endif
             (void)n;
@@ -118,9 +114,6 @@ namespace linalg
         }
         static void initialise(size_type _nthreads, bool _batchpar)
         {
-#ifdef USE_LIBXSMM
-            libxsmm_init(void);
-#endif
             set_num_threads(_nthreads);
             batchpar() = _batchpar;
         }
@@ -152,17 +145,11 @@ namespace linalg
         public:
             scoped_single_thread() : m_prev(blas_backend::get_blas_num_threads()), m_engaged(m_prev > size_type(1))
             {
-                if (m_engaged)
-                {
-                    blas_backend::set_blas_num_threads(size_type(1));
-                }
+                if (m_engaged){blas_backend::set_blas_num_threads(size_type(1));}
             }
             ~scoped_single_thread()
             {
-                if (m_engaged)
-                {
-                    blas_backend::set_blas_num_threads(m_prev);
-                }
+                if (m_engaged){blas_backend::set_blas_num_threads(m_prev);}
             }
             scoped_single_thread(const scoped_single_thread &) = delete;
             scoped_single_thread &operator=(const scoped_single_thread &) = delete;
@@ -174,12 +161,7 @@ namespace linalg
 
         static bool is_initialised() { return true; }
 
-        static void destroy()
-        {
-#ifdef USE_LIBXSMM
-            libxsmm_finalize(void);
-#endif
-        }
+        static void destroy(){}
 
         template <typename Function>
         static void parallel_for(size_type nitems, size_type requested_nthreads, size_type worker_group, Function &&function)
@@ -192,7 +174,6 @@ namespace linalg
         static void parallel_for(size_type nitems, size_type requested_nthreads, size_type worker_group, size_type chunk_hint, Function &&function)
         {
             const size_type requested = std::max<size_type>(size_type(1), requested_nthreads);
-            // consumed by the schedule clause below; unused in the serial fallback.
             const size_type chunk = std::max<size_type>(size_type(1), chunk_hint);
             (void)chunk;
 
@@ -209,38 +190,23 @@ namespace linalg
 #pragma omp parallel for num_threads(effective_nthreads) default(shared) schedule(dynamic, chunk)
                 for (size_type i = 0; i < nitems; ++i)
                 {
-                    if (failed.load(std::memory_order_acquire))
-                    {
-                        continue;
-                    }
-                    try
-                    {
-                        f(i, static_cast<size_type>(omp_get_thread_num()) + worker_group * requested);
-                    }
+                    if (failed.load(std::memory_order_acquire)){continue;}
+                    try{f(i, static_cast<size_type>(omp_get_thread_num()) + worker_group * requested);}
                     catch (...)
                     {
 #pragma omp critical(pyttn_blas_backend_parallel_for_exception)
                         {
-                            if (!first_exception)
-                            {
-                                first_exception = std::current_exception();
-                            }
+                            if (!first_exception){first_exception = std::current_exception();}
                             failed.store(true, std::memory_order_release);
                         }
                     }
                 }
-                if (first_exception)
-                {
-                    std::rethrow_exception(first_exception);
-                }
+                if (first_exception){std::rethrow_exception(first_exception);}
                 return;
             }
 #endif
             const size_type worker = worker_group * requested;
-            for (size_type i = 0; i < nitems; ++i)
-            {
-                std::invoke(function, i, worker);
-            }
+            for (size_type i = 0; i < nitems; ++i){std::invoke(function, i, worker);}
         }
 
     public:

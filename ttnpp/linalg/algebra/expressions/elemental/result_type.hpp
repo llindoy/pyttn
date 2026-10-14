@@ -51,17 +51,7 @@ namespace linalg
             using const_shape_reference = const shape_type &;
         };
 
-        // result type of the dynamic rank dense tensor type.  These objects are tagged with
-        // dynamic_dense_tensor_type rather than dense_tensor_type<rank>, are given a static rank
-        // of 0, and carry their shape as a std::vector rather than a std::array.  The binary
-        // operation combiners below static_assert that both terms agree on the result type
-        // tag, the static rank AND the shape type, so an expression mixing a dynamic rank tensor
-        // with a static rank one is rejected at compile time by those asserts.  For example
-        //     linalg::dynTensor<double> a(...);  linalg::tensor<double, 2> b(...);
-        //     auto c = a + b;
-        // fails with "Invalid rank.  Cannot perform addition between two objects with different
-        // ranks." (0 != 2), and never silently produces an expression that would be evaluated
-        // with the wrong shape.
+        // result type of the dynamic rank dense tensor type.  
         template <typename T, typename backend>
         struct result_type<dynTensor<T, backend>>
         {

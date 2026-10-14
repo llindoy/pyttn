@@ -23,14 +23,6 @@ namespace linalg
 
     namespace expression_templates
     {
-    /*
-     * The apply() overloads below are __host__ __device__ rather than
-     * __device__ only: the same expression tree is evaluated on the host when
-     * the residency registry places its terms there (see
-     * backend_algebra<cuda_backend>::evaluate_expression_tree), and that
-     * evaluation reads the tree through these same operators over the
-     * allocations' host mirrors.
-     */
         template <>
         class complex_op<cuda_backend>
         {

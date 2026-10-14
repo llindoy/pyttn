@@ -98,7 +98,7 @@ namespace linalg
                 RAISE_EXCEPTION("Failed to construct sparse dense matrix vector product object.");
             }
 
-            // This routine expects dense matrices in row major order.  And as such there is no need to perform the reordering of operations required for the dense dense matrix products.
+            // This routine expects dense matrices in row major order. 
             template <typename T3>
             void applicative_impl(T3 &res, value_type _beta = 0.0, value_type coeff_scale = 1.0)
             {

@@ -28,10 +28,7 @@ namespace linalg
     using gemm_type =
         typename std::conditional<
             is_dense<T1>::value,
-            typename std::conditional<
-                is_dense<T2>::value,
-                expression_templates::matrix_matrix_product<T1, T2>,
-                expression_templates::matrix_matrix_product<T2, T1>>::type,
+            typename std::conditional<is_dense<T2>::value,expression_templates::matrix_matrix_product<T1, T2>,expression_templates::matrix_matrix_product<T2, T1>>::type,
             expression_templates::matrix_matrix_product<T1, T2>>::type;
 
     template <typename T, bool conj>
@@ -43,9 +40,9 @@ namespace linalg
     template <typename T1, typename T2>
     struct validate_axpy_binary_type
     {
-        using axpy_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value &&
-                                                             expression_templates::addition_allowed<T1>::value && expression_templates::addition_allowed<T2>::value,
-                                                         expression_templates::binary_expression<T1, T2, expression_templates::addition_op, typename traits<T2>::backend_type>>::type;
+        using axpy_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value && expression_templates::addition_allowed<T1>::value && expression_templates::addition_allowed<T2>::value,
+                                                         expression_templates::binary_expression<T1, T2, expression_templates::addition_op, typename traits<T2>::backend_type>
+                                                        >::type;
     };
     template <typename T1, typename T2>
     using axpy_binary_type = typename validate_axpy_binary_type<T1, T2>::axpy_binary_type;
@@ -55,9 +52,9 @@ namespace linalg
     template <typename T1, typename T2>
     struct validate_hadamard_binary_type
     {
-        using hadamard_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value &&
-                                                                 expression_templates::hadamard_allowed<T1>::value && expression_templates::hadamard_allowed<T2>::value,
-                                                             expression_templates::binary_expression<T1, T2, expression_templates::hadamard_op, typename traits<T2>::backend_type>>::type;
+        using hadamard_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value && expression_templates::hadamard_allowed<T1>::value && expression_templates::hadamard_allowed<T2>::value,
+                                                             expression_templates::binary_expression<T1, T2, expression_templates::hadamard_op, typename traits<T2>::backend_type>
+                                                            >::type;
     };
     template <typename T1, typename T2>
     using hadamard_binary_type = typename validate_hadamard_binary_type<T1, T2>::hadamard_binary_type;
@@ -67,9 +64,9 @@ namespace linalg
     template <typename T1, typename T2>
     struct validate_complex_binary_type
     {
-        using complex_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value &&
-                                                                expression_templates::complex_allowed<T1>::value && expression_templates::complex_allowed<T2>::value,
-                                                            expression_templates::binary_expression<T1, T2, expression_templates::complex_op, typename traits<T2>::backend_type>>::type;
+        using complex_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value && expression_templates::complex_allowed<T1>::value && expression_templates::complex_allowed<T2>::value,
+                                                            expression_templates::binary_expression<T1, T2, expression_templates::complex_op, typename traits<T2>::backend_type>
+                                                        >::type;
     };
     template <typename T1, typename T2>
     using complex_binary_type = typename validate_complex_binary_type<T1, T2>::complex_binary_type;
@@ -79,9 +76,9 @@ namespace linalg
     template <typename T1, typename T2>
     struct validate_polar_binary_type
     {
-        using polar_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value &&
-                                                              expression_templates::polar_allowed<T1>::value && expression_templates::polar_allowed<T2>::value,
-                                                          expression_templates::binary_expression<T1, T2, expression_templates::polar_op, typename traits<T2>::backend_type>>::type;
+        using polar_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value && expression_templates::polar_allowed<T1>::value && expression_templates::polar_allowed<T2>::value,
+                                                          expression_templates::binary_expression<T1, T2, expression_templates::polar_op, typename traits<T2>::backend_type>
+                                                        >::type;
     };
     template <typename T1, typename T2>
     using polar_binary_type = typename validate_polar_binary_type<T1, T2>::polar_binary_type;

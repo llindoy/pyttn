@@ -23,16 +23,9 @@ namespace linalg
         template <typename T1, typename T2, typename = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, void>::type>
         struct is_valid_dot_product : public std::conditional<
                                           is_dense_tensor<T1>::value && is_dense_tensor<T2>::value,
-                                          typename std::conditional<
-                                              traits<T1>::rank == 1 && traits<T2>::rank == 1 &&
-                                                  compatible_traits<T1, T2>::value,
-                                              std::true_type,
-                                              std::false_type>::type,
-                                          typename std::conditional<
-                                              is_diagonal_matrix_type<T1>::value && is_diagonal_matrix_type<T2>::value &&
-                                                  compatible_traits<T1, T2>::value,
-                                              std::true_type,
-                                              std::false_type>::type>::type
+                                          typename std::conditional<traits<T1>::rank == 1 && traits<T2>::rank == 1 && compatible_traits<T1, T2>::value,std::true_type,std::false_type>::type,
+                                          typename std::conditional<is_diagonal_matrix_type<T1>::value && is_diagonal_matrix_type<T2>::value && compatible_traits<T1, T2>::value,std::true_type,std::false_type>::type
+                                        >::type
         {
         };
     } // namespace internal

@@ -25,9 +25,6 @@
 #define blas_set_num_threads(x)
 #endif
 
-#ifdef USE_LIBXSMM
-#include <libxsmm.h>
-#endif
 
 #include "extended_blas_functions.hpp"
 #include "blas_wrapper.hpp"
@@ -90,17 +87,11 @@ namespace linalg
         {
             if (A != T(1.0))
             {
-                for (size_type i = 0; i < N; ++i)
-                {
-                    Y[i * INCY] = A * X[i * INCX];
-                }
+                for (size_type i = 0; i < N; ++i){Y[i * INCY] = A * X[i * INCX];}
             }
             else
             {
-                for (size_type i = 0; i < N; ++i)
-                {
-                    Y[i * INCY] = X[i * INCX];
-                }
+                for (size_type i = 0; i < N; ++i){Y[i * INCY] = X[i * INCX];}
             }
         }
 
@@ -114,22 +105,14 @@ namespace linalg
         template <typename T>
         static inline typename std::enable_if<is_valid_value_type<T>::value, T>::type dot(bool _conj, int_type N, const T *X, int_type INCX, const T *Y, int_type INCY)
         {
-            // A unit stride X is an N x 1 column-major matrix, so X^H Y is one gemv, which uses the
-            // library's vectorised kernel and avoids the Fortran complex dot return convention.
             if (INCX == 1 && N >= 64)
             {
                 T ret(0);
                 gemv(_conj ? blas_backend::op_h : blas_backend::op_t, N, int_type(1), T(1), X, N, Y, INCY, T(0), &ret, int_type(1));
                 return ret;
             }
-            if (!_conj)
-            {
-                return eblas_kernels::dot(N, X, INCX, Y, INCY);
-            }
-            else
-            {
-                return eblas_kernels::conj_dot(N, X, INCX, Y, INCY);
-            }
+            if (!_conj){return eblas_kernels::dot(N, X, INCX, Y, INCY);}
+            else{return eblas_kernels::conj_dot(N, X, INCX, Y, INCY);}
         }
 
         template <typename T>
@@ -159,26 +142,7 @@ namespace linalg
         static inline typename std::enable_if<is_valid_value_type<T>::value, void>::type
         gemm(transform_type TRANSA, transform_type TRANSB, int_type M, int_type N, int_type K, T ALPHA, const T *A, int_type LDA, const T *B, int_type LDB, T BETA, T *C, int_type LDC)
         {
-            // currently we do not bother support libxsmm as it currently doesn't treat complex matrices.  If this is added in the future it will potentially
-            // be worth using it, the majority of the matrix operations involved are small matri operations and this could therefore benefit significantly
-            // from LIBXSMM
-#ifdef USE_LIBXSMM
-            // if we are in one of the regimes
-            if (ALPHA == T(1) && BETA == T(0) && TRANSA == op_n)
-            {
-#ifdef USE_OPENMP
-                // libxsmm_gemm_omp()
-#else
-                // libxsmm_gemm()
-#endif
-            }
-            else
-            {
-                default_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
-            }
-#else
             default_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
-#endif
         }
 
     protected:
@@ -215,8 +179,7 @@ namespace linalg
         }
 
     public:
-        // The smallest product (M*N*K) handed to MKL's strided batched gemm; smaller batches loop
-        // over plain gemm.
+        // The smallest product (M*N*K) for MKL's strided batched gemm
         static size_t &mkl_batched_gemm_min_work()
         {
             static size_t work = 32768;
@@ -230,26 +193,7 @@ namespace linalg
                      int_type LDA, size_t strideA, const T *B, int_type LDB, size_t strideB, T BETA, T *C, int_type LDC,
                      size_t strideC, size_t batchCount)
         {
-            // currently we do not bother support libxsmm as it currently doesn't treat complex matrices.  If this is added in the future it will potentially
-            // be worth using it, the majority of the matrix operations involved are small matri operations and this could therefore benefit significantly
-            // from LIBXSMM
-#ifdef USE_LIBXSMM
-            // if we are in one of the regimes
-            if (ALPHA == T(1) && BETA == T(0) && TRANSA == op_n)
-            {
-#ifdef USE_OPENMP
-                // libxsmm_gemm_batch_omp()
-#else
-                // libxsmm_gemm_bath()
-#endif
-            }
-            else
-            {
-                default_batched_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount);
-            }
-#else
             default_batched_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount);
-#endif
         }
 
         // rank 3-rank 3 to rank 2 tensor contraction implementation
@@ -316,16 +260,10 @@ namespace linalg
         template <typename T>
         static inline void assign(const T *src, size_type n, T *dest, T beta = T(0))
         {
-            if (beta == T(0))
-            {
-                copy(src, n, dest);
-            }
+            if (beta == T(0)){copy(src, n, dest);}
             else
             {
-                for (size_type i = 0; i < n; ++i)
-                {
-                    dest[i] = beta * dest[i] + src[i];
-                }
+                for (size_type i = 0; i < n; ++i){dest[i] = beta * dest[i] + src[i];}
             }
         }
 
@@ -334,63 +272,42 @@ namespace linalg
         {
             if (beta == T(0))
             {
-                for (size_type i = 0; i < n; ++i)
-                {
-                    dest[i] = std::complex<T>(src[i], 0.0);
-                }
+                for (size_type i = 0; i < n; ++i){dest[i] = std::complex<T>(src[i], 0.0);}
             }
             else
             {
-                for (size_type i = 0; i < n; ++i)
-                {
-                    dest[i] = beta * src[i] + std::complex<T>(src[i], 0.0);
-                }
+                for (size_type i = 0; i < n; ++i){dest[i] = beta * src[i] + std::complex<T>(src[i], 0.0);}
             }
         }
 
         template <typename T>
         static inline void addition_assign(const T *src, size_type n, T *dest)
         {
-            for (size_type i = 0; i < n; ++i)
-            {
-                dest[i] += src[i];
-            }
+            for (size_type i = 0; i < n; ++i){dest[i] += src[i];}
         }
 
         template <typename T>
         static inline void subtraction_assign(const T *src, size_type n, T *dest)
         {
-            for (size_type i = 0; i < n; ++i)
-            {
-                dest[i] -= src[i];
-            }
+            for (size_type i = 0; i < n; ++i){dest[i] -= src[i];}
         }
 
         template <typename T>
         static inline void copy_real_to_complex(const T *src, size_type n, std::complex<T> *dest)
         {
-            for (size_type i = 0; i < n; ++i)
-            {
-                dest[i] = std::complex<T>(src[i], 0.0);
-            }
+            for (size_type i = 0; i < n; ++i){dest[i] = std::complex<T>(src[i], 0.0);}
         }
 
         template <typename T>
         static inline void addition_assign_real_to_complex(const T *src, size_type n, std::complex<T> *dest)
         {
-            for (size_type i = 0; i < n; ++i)
-            {
-                dest[i] += std::complex<T>(src[i], 0.0);
-            }
+            for (size_type i = 0; i < n; ++i){dest[i] += std::complex<T>(src[i], 0.0);}
         }
 
         template <typename T>
         static inline void subtraction_assign_real_to_complex(const T *src, size_type n, std::complex<T> *dest)
         {
-            for (size_type i = 0; i < n; ++i)
-            {
-                dest[i] -= std::complex<T>(src[i], 0.0);
-            }
+            for (size_type i = 0; i < n; ++i){dest[i] -= std::complex<T>(src[i], 0.0);}
         }
         template <typename T, typename Func, typename... Args>
         static void func_fill_1(T *res, size_type m, Func &&f, Args &&...args)
@@ -450,21 +367,12 @@ namespace linalg
             ASSERT(n1 <= n2 && m1 <= m2, "fill_block call failed.  The subblock is larger than the full matrix.");
             for (size_t i = 0; i < m1; ++i)
             {
-                for (size_t j = 0; j < n1; ++j)
-                {
-                    dest[i * n2 + j] = src[i * n1 + j];
-                }
-                for (size_t j = n1; j < n2; ++j)
-                {
-                    dest[i * n2 + j] = T(0);
-                }
+                for (size_t j = 0; j < n1; ++j){dest[i * n2 + j] = src[i * n1 + j];}
+                for (size_t j = n1; j < n2; ++j){dest[i * n2 + j] = T(0);}
             }
             for (size_t i = m1; i < m2; ++i)
             {
-                for (size_t j = 0; j < n2; ++j)
-                {
-                    dest[i * n2 + j] = T(0);
-                }
+                for (size_t j = 0; j < n2; ++j){dest[i * n2 + j] = T(0);}
             }
         }
 
@@ -489,7 +397,6 @@ namespace linalg
                 size_type kd = D-(k+1);
                 dest_stride[kd] = dest_stride[kd+1]*dest_dims[kd+1];
             }
-
 
             //now iterate over the source dims array
             for(size_type ind = 0; ind < n_to_add; ++ind)
@@ -529,9 +436,6 @@ namespace linalg
             }
         }
 
-        //arbitrary-rank fallback for D beyond whatever compile-time dispatch the caller maintains -
-        //src_dims/dest_dims/skip are ordinary host arrays of runtime length D.  Used when D exceeds
-        //the range a caller is willing to instantiate the templated, compile-time-D overload above for.
         template <typename T>
         static inline void set_tensor_block(const T* src, const size_type* src_dims, T* dest, const size_type* dest_dims, const size_type* skip, size_type D)
         {
@@ -596,21 +500,12 @@ namespace linalg
             ASSERT(n1 <= n2 && m1 <= m2, "fill_block call failed.  The subblock is larger than the full matrix.");
             for (size_t i = 0; i < m1; ++i)
             {
-                for (size_t j = 0; j < n1; ++j)
-                {
-                    dest[i * n2 + j] = src[i * n1 + j];
-                }
-                for (size_t j = n1; j < n2; ++j)
-                {
-                    dest[i * n2 + j] = T(0);
-                }
+                for (size_t j = 0; j < n1; ++j){dest[i * n2 + j] = src[i * n1 + j];}
+                for (size_t j = n1; j < n2; ++j){dest[i * n2 + j] = T(0);}
             }
             for (size_t i = m1; i < m2; ++i)
             {
-                for (size_t j = 0; j < n2; ++j)
-                {
-                    dest[i * n2 + j] = T(0);
-                }
+                for (size_t j = 0; j < n2; ++j){dest[i * n2 + j] = T(0);}
             }
         }
 
@@ -621,7 +516,6 @@ namespace linalg
             std::vector<size_type> coord(N, 0);
             for (size_type ad = 0; ad < Ai_rows; ++ad)
             {
-                // ad unravelled over Adims[0..N-1], last axis fastest
                 size_type tmp = ad;
                 for (size_type id = 0; id < N; ++id)
                 {
@@ -630,14 +524,8 @@ namespace linalg
                     tmp /= Adims[d];
                 }
                 size_type base = coeff_index;
-                for (size_type d = 0; d < N; ++d)
-                {
-                    base += coord[d] * dest_stride[d];
-                }
-                for (size_type ah = 0; ah < Ai_cols; ++ah)
-                {
-                    Bv[base + ah * dest_stride[N]] += lcoeff * Ai[ad * Ai_cols + ah];
-                }
+                for (size_type d = 0; d < N; ++d){base += coord[d] * dest_stride[d];}
+                for (size_type ah = 0; ah < Ai_cols; ++ah){Bv[base + ah * dest_stride[N]] += lcoeff * Ai[ad * Ai_cols + ah];}
             }
         }
 
@@ -842,16 +730,7 @@ namespace linalg
         }
 
     public:
-        /*
-         * y = alpha * op(A)^T x + beta * y for a CSR matrix A, with op the
-         * identity or complex conjugation.
-         *
-         * eblas_kernels::csrmv walks A by row and so can only form A x; the
-         * transposed product needs the opposite traversal - each stored element
-         * scatters into y[colind] rather than gathering into y[row] - which is
-         * why it is a separate loop rather than a flag on that kernel.  A is
-         * m x n, so op(A)^T is n x m: x has m entries and y has n.
-         */
+        //y = alpha * op(A)^T x + beta * y for a CSR matrix A
         template <typename T, typename OPA, typename OPB>
         static inline void csrmv_transposed(int_type m, int_type n, T alpha, const T *A, const int *rowptr, const int *colind, const T *X, int_type incx, T beta, T *Y, int_type incy, OPA &&opa, OPB &&opb)
         {
@@ -1084,7 +963,6 @@ namespace linalg
             }
         }
 
-        // #ifndef USE_MKL
     private:
         template <int_type MAX_M, int_type MIN_M, typename... Args>
         static inline void itranspose_kps(int_type m, Args &&...args)
@@ -1092,7 +970,6 @@ namespace linalg
             if (MAX_M == MIN_M || m > MAX_M)
             {
                 eblas_kernels::itranspose<MAX_M>::eval(m, std::forward<Args>(args)...);
-                ;
             }
             else
             {
@@ -1106,13 +983,11 @@ namespace linalg
         {
             if (!_conj)
             {
-                itranspose_kps<64, 8>(m, alpha, mat, beta, [](const T &a)
-                                      { return a; });
+                itranspose_kps<64, 8>(m, alpha, mat, beta, [](const T &a){ return a; });
             }
             else
             {
-                itranspose_kps<64, 8>(m, alpha, mat, beta, [](const T &a)
-                                      { return conj(a); });
+                itranspose_kps<64, 8>(m, alpha, mat, beta, [](const T &a){ return conj(a); });
             }
         }
 
@@ -1159,13 +1034,11 @@ namespace linalg
                 ASSERT(in != out, "Failed to evaluate blas_backend::transpose.  The input and output buffers must not be the same.");
                 if (!_conj)
                 {
-                    transpose_kfps<64, 8, 64, 8>(m, n, alpha, in, beta, out, [](const T &a)
-                                                 { return a; });
+                    transpose_kfps<64, 8, 64, 8>(m, n, alpha, in, beta, out, [](const T &a){ return a; });
                 }
                 else
                 {
-                    transpose_kfps<64, 8, 64, 8>(m, n, alpha, in, beta, out, [](const T &a)
-                                                 { return conj(a); });
+                    transpose_kfps<64, 8, 64, 8>(m, n, alpha, in, beta, out, [](const T &a){ return conj(a); });
                 }
             }
         }
@@ -1177,13 +1050,11 @@ namespace linalg
 
             if (!_conj)
             {
-                transpose_kfps<64, 8, 64, 8>(m, n, batchCount, alpha, in, beta, out, [](const T &a)
-                                             { return a; });
+                transpose_kfps<64, 8, 64, 8>(m, n, batchCount, alpha, in, beta, out, [](const T &a){ return a; });
             }
             else
             {
-                transpose_kfps<64, 8, 64, 8>(m, n, batchCount, alpha, in, beta, out, [](const T &a)
-                                             { return conj(a); });
+                transpose_kfps<64, 8, 64, 8>(m, n, batchCount, alpha, in, beta, out, [](const T &a){ return conj(a); });
             }
         }
 
@@ -1369,14 +1240,8 @@ namespace linalg
             if (INFO != 0)
             {
                 std::string method_name;
-                if (type == 's' || type == 'd')
-                {
-                    method_name = "stev";
-                }
-                else
-                {
-                    method_name = "stedc";
-                }
+                if (type == 's' || type == 'd'){method_name = "stev";}
+                else{method_name = "stedc";}
                 std::ostringstream oss;
                 if (INFO < 0)
                 {
@@ -1825,14 +1690,8 @@ namespace linalg
                 {
                     int_type ia = i * ni;
                     int_type iw = i * nf;
-                    for (int_type j = 0; j < ni; ++j)
-                    {
-                        work[iw + j] = A[ia + j];
-                    }
-                    for (int_type j = ni; j < nf; ++j)
-                    {
-                        work[iw + j] = T(0.0);
-                    }
+                    for (int_type j = 0; j < ni; ++j){work[iw + j] = A[ia + j];}
+                    for (int_type j = ni; j < nf; ++j){work[iw + j] = T(0.0);}
                 }
                 copy(work, nt * nf, A);
             }

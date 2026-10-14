@@ -112,14 +112,12 @@ namespace linalg
                 RAISE_EXCEPTION("Failed to construct dense dense matrix matrix product object.");
             }
 
-            // performs the dense matrix matrix product.  This uses gemm which expect column major order matrices and so has been written to take that into account.  Rather than performing the operation
-            // C = op(A) op(B) we perform C^T = op(B^T) op(A^T)
+            // performs the dense matrix matrix product.
             template <typename T3>
             void applicative_impl(T3 &res, value_type _beta = value_type(0.0), value_type coeff_scale = value_type(1.0))
             {
                 try
                 {
-
                     ASSERT(res.buffer() != m_Abuffer && res.buffer() != m_Bbuffer, "The matrix matrix product does not support inplace products.");
 
                     value_type _coeff(m_coeff * coeff_scale);

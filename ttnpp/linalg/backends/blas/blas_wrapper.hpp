@@ -25,13 +25,9 @@
 #endif
 #include "mkl_jit_gemm.hpp"
 
-// With MKL a small product is served by a JIT kernel; everything else makes the standard call.
+//handle small gemm
 #ifdef USE_MKL
-#define PYTTN_TRY_SMALL_GEMM()                                                                              \
-    if (small_gemm::try_gemm(*TRANSA, *TRANSB, *M, *N, *K, *ALPHA, A, *LDA, B, *LDB, *BETA, C, *LDC)) \
-    {                                                                                                       \
-        return;                                                                                             \
-    }
+#define PYTTN_TRY_SMALL_GEMM() if (small_gemm::try_gemm(*TRANSA, *TRANSB, *M, *N, *K, *ALPHA, A, *LDA, B, *LDB, *BETA, C, *LDC)) {return;}
 #else
 #define PYTTN_TRY_SMALL_GEMM()
 #endif
@@ -75,9 +71,7 @@ namespace linalg
 #endif
 
 #ifndef BLAS_NO_TRAILING_UNDERSCORE
-        // now we provide overloaded interface to each of these routines
-        // overloads for all three different axpy calls
-        // y = a* constx+y
+        // now we provide overloaded interface to each of these routines overloads for all three different axpy calls y = a* constx+y
         static inline void axpy(const blas_int_type *const N, const float *const A, const float *const X, const blas_int_type *const INCX, float *const Y, const blas_int_type *const INCY) { saxpy_(N, A, X, INCX, Y, INCY); }
         static inline void axpy(const blas_int_type *const N, const double *const A, const double *const X, const blas_int_type *const INCX, double *const Y, const blas_int_type *const INCY) { daxpy_(N, A, X, INCX, Y, INCY); }
         static inline void axpy(const blas_int_type *const N, const std::complex<float> *const A, const std::complex<float> *const X, const blas_int_type *const INCX, std::complex<float> *const Y, const blas_int_type *const INCY)
@@ -153,8 +147,7 @@ namespace linalg
             zgemm_(TRANSA, TRANSB, M, N, K, reinterpret_cast<ctype>(ALPHA), reinterpret_cast<ctype>(A), LDA, reinterpret_cast<ctype>(B), LDB, reinterpret_cast<ctype>(BETA), reinterpret_cast<type>(C), LDC);
         }
 
-        // now we add some blas like functions for performing additional operations
-        // complex conjugation overload
+        // now we add some blas like functions for performing additional operations complex conjugation overload
         static inline void conj(int /*N */, const float *const /*X */, int /* INCX */, float *const /* Y */, int /* INCY */) {}
         static inline void conj(int /* N */, const double *const /*  X */, int /*  INCX */, double *const /* Y */, int /* INCY */) {}
         static inline void conj(int N, const std::complex<float> *const X, int INCX, std::complex<float> *const Y, int INCY)
@@ -176,9 +169,7 @@ namespace linalg
 
 #else
 
-        // now we provide overloaded interface to each of these routines
-        // overloads for all three different axpy calls
-        // y = a* constx+y
+        // now we provide overloaded interface to each of these routines overloads for all three different axpy calls y = a* constx+y
         static inline void axpy(const blas_int_type *const N, const float *const A, const float *const X, const blas_int_type *const INCX, float *const Y, const blas_int_type *const INCY) { saxpy(N, A, X, INCX, Y, INCY); }
         static inline void axpy(const blas_int_type *const N, const double *const A, const double *const X, const blas_int_type *const INCX, double *const Y, const blas_int_type *const INCY) { daxpy(N, A, X, INCX, Y, INCY); }
         static inline void axpy(const blas_int_type *const N, const std::complex<float> *const A, const std::complex<float> *const X, const blas_int_type *const INCX, std::complex<float> *const Y, const blas_int_type *const INCY)

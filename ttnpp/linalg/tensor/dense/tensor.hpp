@@ -23,7 +23,7 @@
 #include "tensor_slice_traits.hpp"
 
 #include "../../utils/serialisation.hpp"
-#include "../../utils/memory_helper.hpp"
+#include "../../backends/blas/memory_helper.hpp"
 
 
 // TODO: Implement stl allocators (and potentially an aligned allocator) to handle memory rather than the hacky approach I have currently taken.

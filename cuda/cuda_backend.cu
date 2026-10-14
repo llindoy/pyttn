@@ -16,13 +16,12 @@
 #include <common/exception_handling.hpp>
 
 #include <linalg/utils/linalg_utils.hpp>
-#include <linalg/utils/memory_helper.cuh>
-
 
 #include <linalg/backends/cuda/cuda_backend.hpp>
 #include <linalg/backends/cuda/cuda_backend.cuh>
 #include <linalg/backends/cuda/cuda_utils.cuh>
 #include <linalg/backends/cuda/cuda_environment.hpp>
+#include <linalg/backends/cuda/memory_helper.cuh>
 
 #include <linalg/backends/cuda/cublas_wrapper.cuh>
 #include <linalg/backends/cuda/cusparse_wrapper.cuh>
@@ -59,9 +58,6 @@ namespace linalg
     // the initialisation routines for the cuda_backend are not thread safe.
     void cuda_backend::initialise(cuda_environment &&env)
     {
-        // re-initialising replaces the environment (and its memory pool), so
-        // every parked block must be returned while the pool that served it
-        // is still alive
         CALL_AND_HANDLE(memory::allocator_cache::clear(), "Failed to initialise cuda_backend.  Error when clearing the device allocation recycling cache.");
         cuda_backend::initialise_empty_ones_buffers();
         environment() = std::move(env);
@@ -75,8 +71,6 @@ namespace linalg
 
     void cuda_backend::destroy()
     {
-        // the recycling cache holds device blocks that are still registered:
-        // they must go back before the memory pool that served them does
         CALL_AND_HANDLE(memory::allocator_cache::clear(), "Failed to destroy cuda_backend.  Error when clearing the device allocation recycling cache.");
         CALL_AND_HANDLE(cuda_backend::clean_up_ones(), "Failed to destroy cuda_backend.  Error when clearing the allocated ones vectors.");
         CALL_AND_HANDLE(environment().destroy(), "Failed to destroy cuda_backend.  Error when destroying the cuda environment object.");

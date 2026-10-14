@@ -87,7 +87,6 @@ namespace linalg
             matrix_matrix_product_base(const value_type &coeff, const shape_type &As, const shape_type &Bs, bool transA = false, bool transB = false, bool conjA = false, bool conjB = false)
                 : base_type(shape_type{{0, 0}}), m_coeff(coeff), m_working(nullptr), m_working_size(0)
             {
-                // we start by determining all of the required parameters for the gemm call (and determine if the requested matrix-matrix product actually maps onto a gemm call.
                 CALL_AND_HANDLE(initialise_state(As, Bs, transA, transB, conjA, conjB), "Failed to construct matrix_matrix_product object.  Failed to correctly initialise the matrix state.");
             }
 
@@ -95,7 +94,6 @@ namespace linalg
             matrix_matrix_product_base(const value_type &coeff, const shape_type &As, const shape_type &Bs, wbuff &working, bool transA = false, bool transB = false, bool conjA = false, bool conjB = false)
                 : base_type(shape_type{{0, 0}}), m_coeff(coeff), m_working(nullptr), m_working_size(0)
             {
-                // we start by determining all of the required parameters for the gemm call (and determine if the requested matrix-matrix product actually maps onto a gemm call.
                 CALL_AND_HANDLE(initialise_state(As, Bs, transA, transB, conjA, conjB), "Failed to construct matrix_matrix_product object.  Failed to correctly initialise the matrix state.");
                 CALL_AND_HANDLE(bind_conjugate_workspace(working), "Failed to bind working buffer.");
             }
@@ -106,7 +104,6 @@ namespace linalg
 
             matrix_matrix_product_base(const matrix_matrix_product_base &o, bool make_transpose = false, bool conjugate = false) : base_type(shape_type{{0, 0}}), m_working(o.m_working), m_working_size(o.m_working_size)
             {
-                // using linalg::conj;
                 if (make_transpose)
                 {
                     m_coeff = conjugate ? conj(o.m_coeff) : o.m_coeff;
@@ -118,49 +115,49 @@ namespace linalg
 
                     switch (o.m_opA)
                     {
-                    case (backend_type::op_n):
-                    {
-                        m_opB = conjugate ? backend_type::op_h : backend_type::op_t;
-                        break;
-                    };
-                    case (backend_type::op_t):
-                    {
-                        m_opB = conjugate ? backend_type::op_c : backend_type::op_n;
-                        break;
-                    };
-                    case (backend_type::op_c):
-                    {
-                        m_opB = conjugate ? backend_type::op_t : backend_type::op_h;
-                        break;
-                    };
-                    case (backend_type::op_h):
-                    {
-                        m_opB = conjugate ? backend_type::op_n : backend_type::op_c;
-                        break;
-                    };
+                        case (backend_type::op_n):
+                        {
+                            m_opB = conjugate ? backend_type::op_h : backend_type::op_t;
+                            break;
+                        };
+                        case (backend_type::op_t):
+                        {
+                            m_opB = conjugate ? backend_type::op_c : backend_type::op_n;
+                            break;
+                        };
+                        case (backend_type::op_c):
+                        {
+                            m_opB = conjugate ? backend_type::op_t : backend_type::op_h;
+                            break;
+                        };
+                        case (backend_type::op_h):
+                        {
+                            m_opB = conjugate ? backend_type::op_n : backend_type::op_c;
+                            break;
+                        };
                     };
                     switch (o.m_opB)
                     {
-                    case (backend_type::op_n):
-                    {
-                        m_opA = conjugate ? backend_type::op_h : backend_type::op_t;
-                        break;
-                    };
-                    case (backend_type::op_t):
-                    {
-                        m_opA = conjugate ? backend_type::op_c : backend_type::op_n;
-                        break;
-                    };
-                    case (backend_type::op_c):
-                    {
-                        m_opA = conjugate ? backend_type::op_t : backend_type::op_h;
-                        break;
-                    };
-                    case (backend_type::op_h):
-                    {
-                        m_opA = conjugate ? backend_type::op_n : backend_type::op_c;
-                        break;
-                    };
+                        case (backend_type::op_n):
+                        {
+                            m_opA = conjugate ? backend_type::op_h : backend_type::op_t;
+                            break;
+                        };
+                        case (backend_type::op_t):
+                        {
+                            m_opA = conjugate ? backend_type::op_c : backend_type::op_n;
+                            break;
+                        };
+                        case (backend_type::op_c):
+                        {
+                            m_opA = conjugate ? backend_type::op_t : backend_type::op_h;
+                            break;
+                        };
+                        case (backend_type::op_h):
+                        {
+                            m_opA = conjugate ? backend_type::op_n : backend_type::op_c;
+                            break;
+                        };
                     }
                 }
                 else
@@ -173,49 +170,49 @@ namespace linalg
 
                     switch (o.m_opA)
                     {
-                    case (backend_type::op_n):
-                    {
-                        m_opA = conjugate ? backend_type::op_c : backend_type::op_n;
-                        break;
-                    };
-                    case (backend_type::op_t):
-                    {
-                        m_opA = conjugate ? backend_type::op_h : backend_type::op_t;
-                        break;
-                    };
-                    case (backend_type::op_c):
-                    {
-                        m_opA = conjugate ? backend_type::op_n : backend_type::op_c;
-                        break;
-                    };
-                    case (backend_type::op_h):
-                    {
-                        m_opA = conjugate ? backend_type::op_t : backend_type::op_h;
-                        break;
-                    };
+                        case (backend_type::op_n):
+                        {
+                            m_opA = conjugate ? backend_type::op_c : backend_type::op_n;
+                            break;
+                        };
+                        case (backend_type::op_t):
+                        {
+                            m_opA = conjugate ? backend_type::op_h : backend_type::op_t;
+                            break;
+                        };
+                        case (backend_type::op_c):
+                        {
+                            m_opA = conjugate ? backend_type::op_n : backend_type::op_c;
+                            break;
+                        };
+                        case (backend_type::op_h):
+                        {
+                            m_opA = conjugate ? backend_type::op_t : backend_type::op_h;
+                            break;
+                        };
                     };
                     switch (o.m_opB)
                     {
-                    case (backend_type::op_n):
-                    {
-                        m_opB = conjugate ? backend_type::op_c : backend_type::op_n;
-                        break;
-                    };
-                    case (backend_type::op_t):
-                    {
-                        m_opB = conjugate ? backend_type::op_h : backend_type::op_t;
-                        break;
-                    };
-                    case (backend_type::op_c):
-                    {
-                        m_opB = conjugate ? backend_type::op_n : backend_type::op_c;
-                        break;
-                    };
-                    case (backend_type::op_h):
-                    {
-                        m_opB = conjugate ? backend_type::op_t : backend_type::op_h;
-                        break;
-                    };
+                        case (backend_type::op_n):
+                        {
+                            m_opB = conjugate ? backend_type::op_c : backend_type::op_n;
+                            break;
+                        };
+                        case (backend_type::op_t):
+                        {
+                            m_opB = conjugate ? backend_type::op_h : backend_type::op_t;
+                            break;
+                        };
+                        case (backend_type::op_c):
+                        {
+                            m_opB = conjugate ? backend_type::op_n : backend_type::op_c;
+                            break;
+                        };
+                        case (backend_type::op_h):
+                        {
+                            m_opB = conjugate ? backend_type::op_t : backend_type::op_h;
+                            break;
+                        };
                     };
                 }
             }
@@ -270,12 +267,7 @@ namespace linalg
                 static_assert(std::is_same<typename traits<T3>::value_type, value_type>::value, "Failed to construct evaluate operator for matrix_matrix_product object.  The result_type must have a compatible value_type.");
                 static_assert(std::is_same<typename traits<T3>::backend_type, backend_type>::value, "Failed to construct evaluate operator for matrix_matrix_product object.  The result_type must have a compatible backend type.");
                 static_assert(is_dense_matrix<T3>::value, "Failed to construct evaluate operator for matrix_matrix_product object.  The result type must be a dense matrix.");
-                // Note the asymmetry with addition_applicative above: a subtraction is
-                // beta = +1 with the prefactor negated, not beta = -1.  res -= expr must
-                // leave the destination holding res - expr, and the backends form
-                // coeff*op(A)op(B) + beta*res, so beta is what multiplies the destination
-                // and it is the prefactor that has to carry the minus sign.  Passing
-                // beta = -1 here evaluates expr - res instead.
+
                 CALL_AND_RETHROW(static_cast<impl *>(this)->applicative_impl(res, device_value_type(value_type(1.0)), device_value_type(value_type(-1.0) * coeff_scale)));
             }
         }; // matrix_matrix_product_base

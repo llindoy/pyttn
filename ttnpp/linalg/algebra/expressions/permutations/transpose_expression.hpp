@@ -60,12 +60,7 @@ namespace linalg
             matrix_type matrix() const { return m_arr; }
             value_type coeff() const { return m_alpha; }
 
-            // function for evaluating the transpose_expression.  This function can only be applied to rank 2 dense tensors
-            //
-            // beta scales whatever the destination already holds and coeff_scale scales the
-            // expression's own prefactor m_alpha, exactly as they do for the matrix product
-            // this maps onto.  The defaults overwrite the destination with the unscaled
-            // transpose.
+            // function for evaluating the transpose_expression. 
             template <typename array_type>
             typename std::enable_if<is_dense_matrix<array_type>::value && compatible_traits<_mat_type, array_type>::value, void>::type applicative(array_type &res, value_type beta = value_type(0.0), value_type coeff_scale = value_type(1.0)) const
             {
@@ -90,12 +85,6 @@ namespace linalg
                 CALL_AND_RETHROW(applicative(res, value_type(1.0), coeff_scale));
             }
 
-            // Note the asymmetry with addition_applicative above: a subtraction is beta = +1
-            // with the prefactor negated, not beta = -1.  res -= expr must leave the
-            // destination holding res - expr, and the backends form alpha*op(A) + beta*res,
-            // so beta is what multiplies the destination and it is the prefactor that has to
-            // carry the minus sign.  Passing beta = -1 evaluates expr - res instead.  The
-            // contraction bases follow the same convention.
             template <typename array_type>
             typename std::enable_if<is_dense_matrix<array_type>::value && compatible_traits<_mat_type, array_type>::value, void>::type subtraction_applicative(array_type &res, value_type coeff_scale = value_type(1.0)) const
             {
@@ -191,7 +180,7 @@ namespace linalg
             matrix_type matrix() const { return m_arr; }
             value_type coeff() const { return m_alpha; }
 
-            // function for evaluating the transpose_expression.  This function can only be applied to rank 2 dense tensors
+            // function for evaluating the transpose_expression.  
             template <typename array_type>
             typename std::enable_if<is_symtridiag_matrix_type<array_type>::value && compatible_traits<_mat_type, array_type>::value, void>::type applicative(array_type &res) const
             {
@@ -253,7 +242,7 @@ namespace linalg
             matrix_type matrix() const { return m_arr; }
             value_type coeff() const { return m_alpha; }
 
-            // function for evaluating the transpose_expression.  This function can only be applied to csr matrices
+            // function for evaluating the transpose_expression. 
             template <typename array_type>
             typename std::enable_if<is_csr_matrix_type<_mat_type>::value && compatible_traits<_mat_type, array_type>::value, void>::type applicative(array_type &res) const
             {

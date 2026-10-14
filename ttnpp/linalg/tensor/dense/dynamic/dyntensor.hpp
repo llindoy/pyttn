@@ -22,7 +22,7 @@
 #include "../tensor.hpp"
 
 #include "../../../utils/serialisation.hpp"
-#include "../../../utils/memory_helper.hpp"
+#include "../../../backends/blas/memory_helper.hpp"
 
 #include <vector>
 

@@ -17,7 +17,7 @@
 
 #include "../../../utils/serialisation.cuh"
 #include "../../../backends/cuda/cuda_backend.hpp"
-#include "../../../utils/memory_helper.cuh"
+#include "../../../backends/cuda/memory_helper.cuh"
 #include "../diagonal_matrix.hpp"
 #include "../../../backends/cuda/host_access.cuh"
 

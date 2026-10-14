@@ -21,7 +21,7 @@
 #include "../../backends/cuda/cuda_backend.cuh"
 #include "../../backends/cuda/cusolver_wrapper.cuh"
 #include "../../backends/cuda/host_dispatch.cuh"
-#include "../../utils/memory_helper.cuh"
+#include "../../backends/cuda/memory_helper.cuh"
 
 #include <algorithm>
 #include <limits>
