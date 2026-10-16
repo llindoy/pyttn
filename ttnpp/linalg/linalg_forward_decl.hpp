@@ -113,6 +113,10 @@ namespace linalg
     /////////////////////////////////////////////////////////////////////////////////////////////////
     //                        forward declaration of dense tensor types                            //
     /////////////////////////////////////////////////////////////////////////////////////////////////
+    template <typename T, typename backend>
+    class buffer;
+    template <typename T, typename backend>
+    class buffer_view;
     template <typename ArrRef>
     class tensor_base;
     template <typename T, size_t D, typename backend = blas_backend>

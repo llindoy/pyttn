@@ -42,10 +42,9 @@ namespace linalg
     public:
         cuda_environment() ;
         cuda_environment(int device_id, int nstreams, bool non_blocking_streams = false) ;
-        cuda_environment(cuda_environment &&other);
-        ~cuda_environment();
-
+        cuda_environment(cuda_environment &&other) noexcept;
         cuda_environment &operator=(cuda_environment &&other) noexcept;
+        ~cuda_environment() noexcept;
 
         /*
          * functions for updating the state of the cuda_environment
@@ -53,8 +52,8 @@ namespace linalg
         void init(int device_id, int nstreams = 1, bool non_blocking_streams = false);
         void destroy();
 
-        bool is_initialised() const;
-        bool non_blocking_streams() const;
+        bool is_initialised() const noexcept;
+        bool non_blocking_streams() const noexcept;
 
         void* current_stream() const;
         void* stream(size_type i) const;
@@ -62,7 +61,7 @@ namespace linalg
         void reset_stream_id();
         void set_stream_id(size_type id);
         size_type stream_id() const;
-        size_type nstreams() const;
+        size_type nstreams() const noexcept;
 
         // stream synchronisation
         void stream_synchronise() const;
@@ -82,8 +81,8 @@ namespace linalg
         const void* cutensor_handle() const;
 
         //memory pool valid with stream access
-        void* memory_pool() const;
-        bool memory_pool_supported() const;
+        void* memory_pool() const noexcept;
+        bool memory_pool_supported() const noexcept;
 
         // Deallocate some memory from the pool ensuring keep_bytes is remained
         void trim_memory_pool(size_type keep_bytes = 0) const;

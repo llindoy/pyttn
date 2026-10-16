@@ -1,0 +1,130 @@
+/**
+ * This file is part of the pyTTN package.
+ * (C) Copyright 2026 NPL Management Limited
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License
+ */
+
+#ifndef PYTTN_LINALG_BACKENDS_BUFFER_VIEW_HPP_
+#define PYTTN_LINALG_BACKENDS_BUFFER_VIEW_HPP_
+
+#include <cstddef>
+#include <utility>
+
+#include "../linalg_forward_decl.hpp"
+#include "buffer_types.hpp"
+#include "compute_scope.hpp"
+#include <common/exception_handling.hpp>
+
+namespace linalg
+{
+    //A non-owning view of a contiguous range [offset, offset+size) of a buffer.  The view refers to the parent buffer
+    //object rather than its memory, so the parent may be reallocated while the view exists provided the range stays
+    //within the parent's size, which is checked on every access.  Moving or destroying the parent invalidates the view.
+    //
+    //Coherence is tracked by the parent.  A write through a view that does not cover the whole parent is performed as
+    //a read_write on the parent so that the elements outside the view are kept valid.
+    template <typename T, typename backend>
+    class buffer_view
+    {
+    public:
+        using value_type = T;
+        using backend_type = backend;
+        using buffer_type = buffer<T, backend>;
+
+    private:
+        buffer_type *m_parent = nullptr;
+        std::size_t m_offset = 0;
+        std::size_t m_size = 0;
+
+    public:
+        buffer_view() noexcept = default;
+        buffer_view(buffer_type &parent) noexcept : m_parent(&parent), m_offset(0), m_size(parent.size()) {}
+        buffer_view(buffer_type &parent, std::size_t offset, std::size_t size) : m_parent(&parent), m_offset(offset), m_size(size)
+        {
+            ASSERT(offset + size <= parent.size(), "Buffer view exceeds the size of its parent buffer.");
+        }
+
+        //a view of a view refers directly to the root buffer
+        buffer_view(const buffer_view &view, std::size_t offset, std::size_t size) : m_parent(view.m_parent), m_offset(view.m_offset + offset), m_size(size)
+        {
+            ASSERT(offset + size <= view.m_size, "Buffer view exceeds the size of the view it was taken from.");
+        }
+
+        buffer_view(const buffer_view &) noexcept = default;
+        buffer_view(buffer_view &&) noexcept = default;
+        buffer_view &operator=(const buffer_view &) noexcept = default;
+        buffer_view &operator=(buffer_view &&) noexcept = default;
+        ~buffer_view() = default;
+
+        std::size_t size() const noexcept { return m_size; }
+        std::size_t offset() const noexcept { return m_offset; }
+        bool empty() const noexcept { return m_size == 0; }
+        bool is_bound() const noexcept { return m_parent != nullptr; }
+        buffer_type *parent() const noexcept { return m_parent; }
+
+        //whether the view spans the entire parent buffer
+        bool covers_parent() const noexcept { return m_parent != nullptr && m_offset == 0 && m_size == m_parent->size(); }
+
+        bool valid_on(compute_side side) const noexcept { return m_parent != nullptr && m_parent->valid_on(side); }
+
+        void reset() noexcept
+        {
+            m_parent = nullptr;
+            m_offset = 0;
+            m_size = 0;
+        }
+
+        void swap(buffer_view &other) noexcept
+        {
+            std::swap(m_parent, other.m_parent);
+            std::swap(m_offset, other.m_offset);
+            std::swap(m_size, other.m_size);
+        }
+
+        const T *read() const { return read(computeScope::active_compute_side()); }
+        T *write() { return write(computeScope::active_compute_side()); }
+        T *read_write() { return read_write(computeScope::active_compute_side()); }
+
+        const T *read(compute_side side) const
+        {
+            CALL_AND_RETHROW(check_bounds());
+            return offset_pointer(m_parent->read(side));
+        }
+
+        T *write(compute_side side)
+        {
+            CALL_AND_RETHROW(check_bounds());
+            if (covers_parent()){return offset_pointer(m_parent->write(side));}
+            return offset_pointer(m_parent->read_write(side));
+        }
+
+        T *read_write(compute_side side)
+        {
+            CALL_AND_RETHROW(check_bounds());
+            return offset_pointer(m_parent->read_write(side));
+        }
+
+    private:
+        void check_bounds() const
+        {
+            ASSERT(m_parent != nullptr, "Cannot access an unbound buffer view.");
+            ASSERT(m_offset + m_size <= m_parent->size(), "Buffer view exceeds the size of its parent buffer.");
+        }
+
+        template <typename P>
+        P *offset_pointer(P *ptr) const noexcept { return ptr == nullptr ? ptr : ptr + m_offset; }
+    };
+
+    template <typename T, typename backend>
+    void swap(buffer_view<T, backend> &lhs, buffer_view<T, backend> &rhs) noexcept { lhs.swap(rhs); }
+}
+
+#endif

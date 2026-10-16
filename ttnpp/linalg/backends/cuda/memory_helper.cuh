@@ -21,7 +21,7 @@
 #include "cuda_algebra.cuh"
 #include "cuda_utils.cuh"
 
-#include "../linalg_forward_decl.hpp"
+#include "../../linalg_forward_decl.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -55,10 +55,16 @@ namespace linalg
             static inline void free_block(void *p)
             {
                 if (p == nullptr){return;}
+                ASSERT(cuda_backend::is_initialised(), "The cuda_backend has not been initialised.  Please call cuda_backend::initialise() before deallocating memory.");
+
 #if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
-                if (cuda_device_pool_in_use())
+                auto &environment = cuda_backend::environment();
+                if (environment.memory_pool_supported())
                 {
-                    CALL_AND_HANDLE(cuda_safe_call(cudaFreeAsync(p, cudaStream_t(0))), "Failed to deallocate memory buffer.");
+                    void *pool_handle = environment.memory_pool();
+                    ASSERT(pool_handle != nullptr, "The cuda_environment memory pool is not available.  Please ensure that the cuda_environment has been initialised with a valid memory pool.");
+                    const cudaStream_t stream = static_cast<cudaStream_t>(environment.current_stream());
+                    CALL_AND_HANDLE(cuda_safe_call(cudaFreeAsync(p, stream)), "Failed to deallocate memory buffer.");
                     return;
                 }
 #endif
@@ -67,13 +73,19 @@ namespace linalg
 
             static inline void *allocate_raw(std::size_t nbytes)
             {
+                ASSERT(cuda_backend::is_initialised(), "The cuda_backend has not been initialised.  Please call cuda_backend::initialise() before allocating memory.");
+                if(nbytes == 0){return nullptr;}
                 void *res = nullptr;
 #if defined(CUDART_VERSION) && CUDART_VERSION >= 11020
-                void *pool = cuda_backend::environment().memory_pool();
-                if (pool != nullptr)
+                auto &environment = cuda_backend::environment();
+                if (environment.memory_pool_supported())
                 {
-                    cuda_device_pool_in_use() = true;
-                    CALL_AND_HANDLE(cuda_safe_call(cudaMallocFromPoolAsync(&res, nbytes, static_cast<cudaMemPool_t>(pool), cudaStream_t(0))), "Failed to allocate memory buffer from the device memory pool.");
+                    void *pool_handle = environment.memory_pool();
+                    ASSERT(pool_handle != nullptr, "The cuda_environment memory pool is not available.  Please ensure that the cuda_environment has been initialised with a valid memory pool.");
+                    const cudaMemPool_t pool = static_cast<cudaMemPool_t>(pool_handle);
+                    const cudaStream_t stream = static_cast<cudaStream_t>(environment.current_stream());
+                    
+                    CALL_AND_HANDLE(cuda_safe_call(cudaMallocFromPoolAsync(&res, nbytes, pool, stream)), "Failed to allocate memory buffer from the device memory pool.");
                     return res;
                 }
 #endif

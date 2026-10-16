@@ -58,20 +58,17 @@ namespace linalg
     // the initialisation routines for the cuda_backend are not thread safe.
     void cuda_backend::initialise(cuda_environment &&env)
     {
-        CALL_AND_HANDLE(memory::allocator_cache::clear(), "Failed to initialise cuda_backend.  Error when clearing the device allocation recycling cache.");
         cuda_backend::initialise_empty_ones_buffers();
         environment() = std::move(env);
     }
     void cuda_backend::initialise(size_type device_id, size_type nstreams, bool non_blocking_streams)
     {
-        CALL_AND_HANDLE(memory::allocator_cache::clear(), "Failed to initialise cuda_backend.  Error when clearing the device allocation recycling cache.");
         cuda_backend::initialise_empty_ones_buffers();
         CALL_AND_HANDLE(environment().init(device_id, nstreams, non_blocking_streams), "Failed to initialise cuda_backend.  Error when initialising the cuda environment object.");
     }
 
     void cuda_backend::destroy()
     {
-        CALL_AND_HANDLE(memory::allocator_cache::clear(), "Failed to destroy cuda_backend.  Error when clearing the device allocation recycling cache.");
         CALL_AND_HANDLE(cuda_backend::clean_up_ones(), "Failed to destroy cuda_backend.  Error when clearing the allocated ones vectors.");
         CALL_AND_HANDLE(environment().destroy(), "Failed to destroy cuda_backend.  Error when destroying the cuda environment object.");
     }

@@ -165,21 +165,8 @@ namespace linalg
             m_owned_buffer_size = 0;
         }
 
-        // Point the mirror at the registry's host copy of the device buffer,
-        // paging it in if needed.  Goes through the same cached lookup as the
-        // backend operations, so repeated element access is a few compares.
-        // Returns false if the buffer is not a registered device allocation.
         bool bind_registry_mirror(device_pointer buffer, size_t totsize) const
         {
-            // Element access runs outside any node scope, where the device is the
-            // authority.  The registry's mirror is used only when the host copy is
-            // already valid (the buffer was last written inside a host scope), in
-            // which case the read is free.  Otherwise the data is pulled with a
-            // plain copy into this object's own buffer: a device read-back never
-            // creates a registry mirror, so a pure device run (threshold 0) leaves
-            // the registry untouched even in a process that has already run
-            // heterogeneous work, and a process that never has skips the registry
-            // entirely.
             if (!residency::detail::heterogeneous_enabled().load(std::memory_order_relaxed)){return false;}
             if (residency::registry::host_mirror_if_valid(static_cast<const void *>(buffer), totsize * sizeof(T)) == nullptr){return false;}
             residency::handle h;
