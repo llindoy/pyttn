@@ -16,6 +16,7 @@
 #define PYTTN_TTNS_LIB_OBSERVABLES_RDM_HPP_
 
 #include <linalg/linalg.hpp>
+#include <linalg/backends/compute_scope.hpp>
 #include "../ttn/ttn.hpp"
 
 #include <common/tmp_funcs.hpp>
@@ -36,18 +37,17 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
         using ancestor_index = typename ttn<T, backend>::ancestor_index;
 
-        // The placement of a node's work.  The state owns the policy, this engine only opens the
-        // scope it asks for.  With the policy off every placement is preference::none and no scope
-        // is ever opened.
-        using side_scope = linalg::residency::current_side_scope<backend>;
+        // The side of a node's work.  The state owns the policy, this engine only opens the
+        // scope it asks for.  With the policy off no node has a side and the work runs on the device.
+        using side_scope = linalg::side_scope<backend>;
 
         // A contraction that touches two nodes runs on the side of the larger of the two, ties
         // going to the first.
         template <typename state_type>
-        static inline linalg::residency::preference pair_placement(const state_type &psi, size_type ind, size_type other)
+        static inline std::optional<linalg::compute_side> pair_side(const state_type &psi, size_type ind, size_type other)
         {
-            if (psi.node_element_count(other) > psi.node_element_count(ind)){return psi.node_placement(other);}
-            return psi.node_placement(ind);
+            if (psi.node_element_count(other) > psi.node_element_count(ind)){return psi.node_side(other);}
+            return psi.node_side(ind);
         }
 
     protected:
@@ -113,7 +113,7 @@ namespace ttns
 
             //now we can set the value of ret.  This is very easy to do, it is just a simple matrix multiplication
             {
-                side_scope _side(psi.node_placement(lid));
+                side_scope _side(psi.node_side(lid));
                 CALL_AND_HANDLE(ret = psi[lid]().as_matrix()*linalg::adjoint(psi[lid]().as_matrix()), "Failed to compute RDM contraction");
             }
 
@@ -133,7 +133,7 @@ namespace ttns
             
             while(next_node != root)
             {
-                side_scope _side(pair_placement(psi, next_node, cur_node));
+                side_scope _side(pair_side(psi, next_node, cur_node));
                 size_type cid = psi[cur_node].child_id();
                 auto Pt = psi[next_node]().as_rank_4(cid);
 
@@ -191,7 +191,7 @@ namespace ttns
         void _two_body_density_root(const state_type& psi, size_type mode1, size_type node1, size_type mode2, size_type node2, size_type root, linalg::tensor<T, 4, backend>& temp1, linalg::tensor<T, 4, backend>& temp2, matrix_type& ret)
         {
             //the whole root contraction runs on the side the common root is placed on
-            side_scope _side(psi.node_placement(root));
+            side_scope _side(psi.node_side(root));
 
             //get the node index of the required leaf node
             size_type lid1 = psi.get_leaf_index(mode1);

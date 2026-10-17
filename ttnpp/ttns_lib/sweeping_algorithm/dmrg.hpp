@@ -20,7 +20,6 @@
 #include "environment/sum_of_product_operator_env.hpp"
 #include "update/gso_engine.hpp"
 #include "subspace_expansion/variance_subspace_expansion_engine.hpp"
-#include "subspace_expansion/variance_subspace_expansion_engine_multiset.hpp"
 
 #include <optional>
 

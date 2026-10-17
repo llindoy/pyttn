@@ -155,9 +155,9 @@ namespace linalg
                     int_type ldz = 1;
                     value_type work;
 
-                    CALL_AND_HANDLE(mem_trans::copy(mat.D(), mat.shape(0), eigs.buffer()), "Failed to copy the diagonal component to a temporary buffer.");
-                    CALL_AND_HANDLE(mem_trans::copy(mat.E(), mat.shape(0) - 1, m_E.buffer()), "Failed to copy the off-diagonal component to a temporary buffer.");
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::stev(JOBZ, n, eigs.buffer(), m_E.buffer(), &Z, ldz, &work), "Failed when making lapack call.");
+                    CALL_AND_HANDLE(copy_from_host_pointer(eigs.storage(), mat.D(), mat.shape(0)), "Failed to copy the diagonal component to a temporary buffer.");
+                    CALL_AND_HANDLE(copy_from_host_pointer(m_E.storage(), mat.E(), mat.shape(0) - 1), "Failed to copy the off-diagonal component to a temporary buffer.");
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::stev(JOBZ, n, eigs.read_write(), m_E.read_write(), &Z, ldz, &work), "Failed when making lapack call.");
                 }
                 catch (const common::invalid_value &ex)
                 {
@@ -182,15 +182,15 @@ namespace linalg
                     int_type ldz = 1;
                     value_type work;
 
-                    CALL_AND_HANDLE(mem_trans::copy(mat.D(), mat.shape(0), eigs.buffer()), "Failed to copy the diagonal component to a temporary buffer.");
+                    CALL_AND_HANDLE(copy_from_host_pointer(eigs.storage(), mat.D(), mat.shape(0)), "Failed to copy the diagonal component to a temporary buffer.");
                     if (keep_inputs)
                     {
-                        CALL_AND_HANDLE(mem_trans::copy(mat.E(), mat.shape(0) - 1, m_E.buffer()), "Failed to copy the off-diagonal component to a temporary buffer.");
-                        CALL_AND_HANDLE(backend_algebra<blas_backend>::stev(JOBZ, n, eigs.buffer(), m_E.buffer(), &Z, ldz, &work), "Failed when making lapack call.");
+                        CALL_AND_HANDLE(copy_from_host_pointer(m_E.storage(), mat.E(), mat.shape(0) - 1), "Failed to copy the off-diagonal component to a temporary buffer.");
+                        CALL_AND_HANDLE(backend_algebra<blas_backend>::stev(JOBZ, n, eigs.read_write(), m_E.read_write(), &Z, ldz, &work), "Failed when making lapack call.");
                     }
                     else
                     {
-                        CALL_AND_HANDLE(backend_algebra<blas_backend>::stev(JOBZ, n, eigs.buffer(), mat.E(), &Z, ldz, &work), "Failed when making lapack call.");
+                        CALL_AND_HANDLE(backend_algebra<blas_backend>::stev(JOBZ, n, eigs.read_write(), mat.E(), &Z, ldz, &work), "Failed when making lapack call.");
                     }
                 }
                 catch (const common::invalid_value &ex)
@@ -215,9 +215,9 @@ namespace linalg
                     int_type n = mat.shape(0);
                     int_type ldz = vecs.shape(1);
 
-                    CALL_AND_HANDLE(mem_trans::copy(mat.D(), mat.shape(0), eigs.buffer()), "Failed to copy the diagonal component to a temporary buffer.");
-                    CALL_AND_HANDLE(mem_trans::copy(mat.E(), mat.shape(0) - 1, m_E.buffer()), "Failed to copy the off-diagonal component to a temporary buffer.");
-                    CALL_AND_HANDLE(backend_algebra<blas_backend>::stev(JOBZ, n, eigs.buffer(), m_E.buffer(), vecs.buffer(), ldz, m_work.buffer()), "Failed when making lapack call.");
+                    CALL_AND_HANDLE(copy_from_host_pointer(eigs.storage(), mat.D(), mat.shape(0)), "Failed to copy the diagonal component to a temporary buffer.");
+                    CALL_AND_HANDLE(copy_from_host_pointer(m_E.storage(), mat.E(), mat.shape(0) - 1), "Failed to copy the off-diagonal component to a temporary buffer.");
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::stev(JOBZ, n, eigs.read_write(), m_E.read_write(), vecs.write(), ldz, m_work.write()), "Failed when making lapack call.");
                     CALL_AND_HANDLE(vecs = trans(vecs), "Failed when transposing the resulting vecs array to get the correct eigenvectors.");
                 }
                 catch (const common::invalid_value &ex)
@@ -237,20 +237,20 @@ namespace linalg
                 try
                 {
                     CALL_AND_HANDLE(validate(mat, eigs, vecs, keep_inputs), "Invalid inputs.");
-                    CALL_AND_HANDLE(mem_trans::copy(mat.D(), mat.shape(0), eigs.buffer()), "Failed to copy the diagonal component to a temporary buffer.");
+                    CALL_AND_HANDLE(copy_from_host_pointer(eigs.storage(), mat.D(), mat.shape(0)), "Failed to copy the diagonal component to a temporary buffer.");
                     char JOBZ = 'V';
                     int_type n = mat.shape(0);
                     int_type ldz = vecs.shape(1);
 
                     if (keep_inputs)
                     {
-                        CALL_AND_HANDLE(mem_trans::copy(mat.E(), mat.shape(0) - 1, m_E.buffer()), "FFailed to copy the off-diagonal component to a temporary buffer.");
-                        CALL_AND_HANDLE(backend_algebra<blas_backend>::stev(JOBZ, n, eigs.buffer(), m_E.buffer(), vecs.buffer(), ldz, m_work.buffer()), "Failed when making lapack call.");
+                        CALL_AND_HANDLE(copy_from_host_pointer(m_E.storage(), mat.E(), mat.shape(0) - 1), "FFailed to copy the off-diagonal component to a temporary buffer.");
+                        CALL_AND_HANDLE(backend_algebra<blas_backend>::stev(JOBZ, n, eigs.read_write(), m_E.read_write(), vecs.write(), ldz, m_work.write()), "Failed when making lapack call.");
                         CALL_AND_HANDLE(vecs = trans(vecs), "Failed when transposing the resulting vecs array to get the correct eigenvectors.");
                     }
                     else
                     {
-                        CALL_AND_HANDLE(backend_algebra<blas_backend>::stev(JOBZ, n, eigs.buffer(), mat.E(), vecs.buffer(), ldz, m_work.buffer()), "Failed when making lapack call.");
+                        CALL_AND_HANDLE(backend_algebra<blas_backend>::stev(JOBZ, n, eigs.read_write(), mat.E(), vecs.write(), ldz, m_work.write()), "Failed when making lapack call.");
                         CALL_AND_HANDLE(vecs = trans(vecs), "Failed when transposing the resulting vecs array to get the correct eigenvectors.");
                     }
                 }

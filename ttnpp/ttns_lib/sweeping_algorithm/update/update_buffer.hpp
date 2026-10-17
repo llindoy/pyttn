@@ -22,7 +22,6 @@
 
 #ifdef CEREAL_LIBRARY_FOUND
 #include <cereal/types/vector.hpp>
-#include <linalg/backends/residency_types.hpp>
 #endif
 
 namespace ttns
@@ -41,7 +40,7 @@ protected:
     size_type m_maxcapacity = 0;
     std::vector<size_t> m_set_capacity;
 
-    // f(block, size, offset) for each stretch of updated sets: one set, or a run of them when the sets are packed in one buffer
+    // f(block, size, offset), with block a storage view of the stretch, for each stretch of updated sets: one set, or a run of them when the sets are packed in one buffer
     template <typename sets_type, typename F>
     static void for_each_updated(sets_type &sets, const multiset_action_selection *selection, bool packed, F &&f)
     {
@@ -50,10 +49,12 @@ protected:
         for (size_t i = 0; i < sets.size();)
         {
             if (!updated(i)){++i; continue;}
-            auto block = sets[i].buffer();
+            auto block = sets[i].storage();
+            using view_type = decltype(block);
             size_t size = 0;
             do{size += sets[i++].size();} while (packed && i < sets.size() && updated(i));
-            if (size != 0){f(block, size, offset);}
+            // a packed run of sets is one view of the buffer they share, starting at the first of them
+            if (size != 0){f(size == block.size() ? block : view_type(*block.parent(), block.offset(), size), size, offset);}
             offset += size;
         }
     }
@@ -67,8 +68,8 @@ protected:
         size_t size = extra;
         for_each_updated(sets, selection, packed, [&](auto, size_t n, size_t) { size += n; });
         CALL_AND_HANDLE(m_Abuf.resize(size), "Failed to resize the multiset update buffer.");
-        linalg::residency::mark_scratch<backend>(m_Abuf);
-        for_each_updated(sets, selection, packed, [&](auto block, size_t n, size_t offset) { linalg::backend_algebra<backend>::copy(block, n, m_Abuf.buffer() + offset); });
+        m_Abuf.set_scratch();
+        for_each_updated(sets, selection, packed, [&](auto block, size_t n, size_t offset) { CALL_AND_HANDLE(linalg::copy_storage(linalg::subview(m_Abuf.storage(), offset, n), block, n), "Failed to gather the updated sets."); });
         return m_Abuf;
     }
 
@@ -76,7 +77,7 @@ protected:
     template <typename sets_type>
     void scatter(sets_type &sets, const multiset_action_selection *selection, bool packed = false)
     {
-        for_each_updated(sets, selection, packed, [&](auto block, size_t n, size_t offset) { linalg::backend_algebra<backend>::copy(m_Abuf.buffer() + offset, n, block); });
+        for_each_updated(sets, selection, packed, [&](auto block, size_t n, size_t offset) { CALL_AND_HANDLE(linalg::copy_storage(block, linalg::subview(m_Abuf.storage(), offset, n), n), "Failed to scatter the updated sets."); });
     }
 
     void initialise(const ms_ttn<T, backend> &A, bool allocate_full = true)

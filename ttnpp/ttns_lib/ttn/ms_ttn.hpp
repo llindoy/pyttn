@@ -21,7 +21,6 @@
 
 #include "ttn_nodes/ms_ttn_node.hpp"
 #include "ttn_nodes/ttn_node.hpp"
-#include "multiset_helpers/multiset_flat_layout.hpp"
 #include "multiset_helpers/multiset_action_selection.hpp"
 #include "multiset_helpers/multiset_execution_context.hpp"
 
@@ -203,13 +202,13 @@ namespace ttns
         std::shared_ptr<multiset_execution_context> execution_context() const { return m_execution_context; }
         void clear_execution_context() const noexcept { if (m_execution_context) m_execution_context->clear(); }
         void invalidate_execution_context() const noexcept { if (m_execution_context) m_execution_context->invalidate(); }
-        void begin_execution_selection(const multiset_flat_layout &layout, const multiset_action_selection &selection, size_type id = 0)
+        void begin_execution_selection(const block_layout &layout, const multiset_action_selection &selection, size_type id = 0)
         {
             ASSERT(this->has_orthogonality_centre(), "Cannot bind a multiset selection without an orthogonality centre.");
             rebind_execution_context();
             m_execution_context->begin(layout, selection, this->generation(), this->orthogonality_centre(), id);
         }
-        multiset_execution_context::scope scoped_execution_selection(const multiset_flat_layout &layout, const multiset_action_selection &selection, size_type id = 0)
+        multiset_execution_context::scope scoped_execution_selection(const block_layout &layout, const multiset_action_selection &selection, size_type id = 0)
         {
             begin_execution_selection(layout, selection, id);
             return multiset_execution_context::scope(m_execution_context);
@@ -282,7 +281,7 @@ namespace ttns
             for (size_type id = 0; id < this->size(); ++id)
             {
                 // the set tensor is written on the side its node has been placed on
-                linalg::residency::current_side_scope<backend> _side(m_nodes[id].residency_preference());
+                linalg::side_scope<backend> _side(m_nodes[id].compute_side());
                 m_nodes[id]()[set] = other[id]();
                 m_nodes[id].compact();
             }
@@ -309,7 +308,7 @@ namespace ttns
 
             for (size_type id = 0; id < this->size(); ++id)
             {
-                linalg::residency::current_side_scope<backend> _side(m_nodes[id].residency_preference());
+                linalg::side_scope<backend> _side(m_nodes[id].compute_side());
                 CALL_AND_HANDLE(m_nodes[id]()[sind] = o[id](), "Failed when assigning slice index.");
                 m_nodes[id].compact();
             }
@@ -346,7 +345,7 @@ namespace ttns
 
             for (size_type id = 0; id < this->size(); ++id)
             {
-                linalg::residency::current_side_scope<backend> _side(m_nodes[id].residency_preference());
+                linalg::side_scope<backend> _side(m_nodes[id].compute_side());
                 CALL_AND_HANDLE(m_nodes[id]()[sind] = o.obj()[id]()[o.slice_index()], "Failed when assigning slice index.");
                 m_nodes[id].compact();
             }

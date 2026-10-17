@@ -18,6 +18,7 @@
 #include <algorithm>
 
 #include <linalg/linalg.hpp>
+#include <linalg/backends/dispatch.hpp>
 #include <common/work_dispatcher.hpp>
 
 #include "ttn.hpp"
@@ -40,15 +41,15 @@ namespace ttns
     //      dest[offset + l] += coeff Z[l]
     //
     // The zip closes the legs whose factors shrink them most (r_i k_i / b_i) first: its running tensor is the result widened by
-    // that ratio of every leg still to close, which is the square of the bond product for a Hadamard product.
-    template <typename T, typename backend, typename Optype, typename Atype, typename ptr_type>
+    // that ratio of every leg still to close, which is the square of the bond product for a Hadamard product.  dest is the storage
+    // view (linalg::buffer_view) of the destination tensor.
+    template <typename T, typename backend, typename Optype, typename Atype, typename dest_view>
     void add_dense_section(const Optype &op, const Atype &a, const T &coeff, const std::vector<const linalg::matrix<T, backend> *> &factors,
-                           const std::vector<typename backend::size_type> &offset, const std::vector<typename backend::size_type> &dest_dims, ptr_type dest,
+                           const std::vector<typename backend::size_type> &offset, const std::vector<typename backend::size_type> &dest_dims, dest_view dest,
                            dense_core_workspace<T, backend> &ws)
     {
         using size_type = typename backend::size_type;
         using engine = dense_core_engine<T, backend>;
-        using ops = linalg::backend_algebra<backend>;
         const size_type n = a.nmodes();
         ASSERT(op.dense_child_dims().size() == n, "Failed to apply a dense section.  Its child dimensions do not match the node's number of children.");
 
@@ -73,19 +74,19 @@ namespace ttns
             {
                 // the columns [b, (r k)] of the block, then S[r, b, k]
                 CALL_AND_HANDLE(ws.y.resize(b, r * k), "Failed to resize the dense core scratch buffer.");
-                ops::copy_matrix_subblock(b, r * k, F.buffer() + offset[i], F.shape(1), ws.y.buffer(), r * k);
-                CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(ws.y.buffer(), {b, r, k}, {1, 0, 2}, ws.stacks[i].buffer()), "Failed to gather a carried factor as an operator stack.");
+                linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(b, r * k, F.read() + offset[i], F.shape(1), ws.y.write(), r * k); });
+                CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(ws.y.storage(), {b, r, k}, {1, 0, 2}, ws.stacks[i].storage()), "Failed to gather a carried factor as an operator stack.");
             }
             else
             {
                 // the rows [(r k), b] of the block are contiguous
-                CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(F.buffer() + offset[n] * b, {r, k, b}, {0, 2, 1}, ws.stacks[n].buffer()), "Failed to gather the parent factor as an operator stack.");
+                CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(linalg::subview_from(F.storage(), offset[n] * b), {r, k, b}, {0, 2, 1}, ws.stacks[n].storage()), "Failed to gather the parent factor as an operator stack.");
             }
             ws.b[i] = b;
             closed.push_back(i);
         }
         std::stable_sort(closed.begin(), closed.end(), [&ws](size_type i, size_type j){return ws.b[i] * ws.r[j] * ws.k[j] < ws.b[j] * ws.r[i] * ws.k[i];});
-        CALL_AND_HANDLE(engine::zip(a.as_matrix().buffer(), op.dense_tensor(), closed, ws), "Failed to contract the dense core with the node tensor.");
+        CALL_AND_HANDLE(engine::zip(a.as_matrix().storage(), op.dense_tensor(), closed, ws), "Failed to contract the dense core with the node tensor.");
 
         // X[r_o.. | k_o.. | b_c..] -> Z[l_0..l_n], and the position of the operator's block in dest
         const size_type nopen = n + 1 - closed.size();
@@ -113,8 +114,8 @@ namespace ttns
             }
         }
         CALL_AND_HANDLE(ws.y.resize(1, ws.x.size()), "Failed to resize the dense core scratch buffer.");
-        CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(ws.x.buffer(), xdims, perm, ws.y.buffer()), "Failed to order the axes of a dense section's action.");
-        CALL_AND_HANDLE(ops::scatter_accumulate_block(typename linalg::device_type<T, backend>::type(coeff), start, ws.y.buffer(), ws.y.size() / ws.b[n], ws.b[n], dest, ws.b, stride),
+        CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(ws.x.storage(), xdims, perm, ws.y.storage()), "Failed to order the axes of a dense section's action.");
+        CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.scatter_accumulate_block(typename linalg::device_type<T, backend>::type(coeff), start, ws.y.read(), ws.y.size() / ws.b[n], ws.b[n], dest.read_write(), ws.b, stride); }),
                         "Failed to accumulate the action of a dense section.");
     }
 
@@ -274,7 +275,7 @@ namespace ttns
 
             dispatch_work_items<backend>(A.size(), backend::get_internal_dispatch_num_threads(), 0, [&](size_type i, size_type)
             {
-                linalg::residency::current_side_scope<backend> _side(B.node_placement(i));
+                linalg::side_scope<backend> _side(B.node_side(i));
 
                 const auto &op = cinf[i];
                 const auto &a = A[i]();
@@ -308,7 +309,7 @@ namespace ttns
 
             for (size_type i = 0; i < A.size(); ++i)
             {
-                linalg::residency::current_side_scope<backend> _side(B.node_placement(i));
+                linalg::side_scope<backend> _side(B.node_side(i));
 
                 const auto &op = cinf[i];
                 const auto &a = A[i]();
@@ -473,14 +474,15 @@ namespace ttns
             // get the matrix representation of A
             const auto &Ai = a.as_matrix();
 
-            auto *Bv = b.buffer();
+            // the blas engine accumulates into the host elements directly
+            auto *Bv = b.read_write();
 
             // the dense section, by direct contraction with its core
             const size_type dw = op.dense_width();
             if (dw > 0 && dense)
             {
                 dense_core_workspace<T, backend> ws;
-                CALL_AND_HANDLE(add_dense_section(op, a, cinf.is_root() ? coeff : T(1.0), std::vector<const linalg::matrix<T, backend> *>(), offset, dest_dims, Bv, ws),
+                CALL_AND_HANDLE(add_dense_section(op, a, cinf.is_root() ? coeff : T(1.0), std::vector<const linalg::matrix<T, backend> *>(), offset, dest_dims, b.storage(), ws),
                                 "Failed to apply the dense section of the operator node.");
             }
 
@@ -776,7 +778,7 @@ namespace ttns
             const auto &cinf = Op.contraction_info();
             for (size_type i = 0; i < A.size(); ++i)
             {
-                linalg::residency::current_side_scope<backend> _side(B.node_placement(i));
+                linalg::side_scope<backend> _side(B.node_side(i));
 
                 const auto &op = cinf[i];
                 const auto &a = A[i]();
@@ -804,7 +806,7 @@ namespace ttns
             const auto &cinf = Op.contraction_info();
             for (size_type i = 0; i < A.size(); ++i)
             {
-                linalg::residency::current_side_scope<backend> _side(B.node_placement(i));
+                linalg::side_scope<backend> _side(B.node_side(i));
 
                 const auto &op = cinf[i];
                 const auto &a = A[i]();
@@ -950,7 +952,7 @@ namespace ttns
             std::vector<size_type> opind(N + 1);
 
             const auto &Ai = a.as_matrix();
-            auto *Bv = b.buffer();
+            auto Bv = b.storage();
 
             // the dense section, by direct contraction with its core
             const size_type dw = op.dense_width();
@@ -1021,13 +1023,13 @@ namespace ttns
             }
         }
 
-        template <typename BackendT, typename A1type, typename BvPtrType>
-        static inline void add_block(const T &lcoeff, size_type coeff_index, const A1type &Ai, BvPtrType *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &dest_stride)
+        template <typename BackendT, typename A1type, typename BvViewType>
+        static inline void add_block(const T &lcoeff, size_type coeff_index, const A1type &Ai, BvViewType &Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &dest_stride)
         {
             using device_T = typename linalg::device_type<T, BackendT>::type;
             device_T dlcoeff(lcoeff);
             CALL_AND_HANDLE(
-                (linalg::backend_algebra<BackendT>::scatter_accumulate_block(dlcoeff, coeff_index, Ai.buffer(), Ai.shape(0), Ai.shape(1), Bv, Adims, dest_stride)),
+                linalg::dispatch<BackendT>([&](auto ops){ ops.scatter_accumulate_block(dlcoeff, coeff_index, Ai.read(), Ai.shape(0), Ai.shape(1), Bv.read_write(), Adims, dest_stride); }),
                 "Failed to scatter-accumulate block on cuda backend.");
         }
 

@@ -15,6 +15,7 @@
 #include "backend.hpp"
 #include "host_svd_cost_dict.hpp"
 #include <linalg/linalg.hpp>
+#include <linalg/backends/compute_scope.hpp>
 #include <common/omp.hpp>
 #include <linalg/decompositions/singular_value_decomposition/singular_value_decomposition.hpp>
 #include <utils/iterative_linear_algebra/expmv.hpp>
@@ -28,7 +29,10 @@
 #include <sstream>
 #include <cstdint>
 #include <stdexcept>
+#include <optional>
 #include <string>
+#include <thread>
+#include <vector>
 
 void initialise_blas_backend(py::module &m)
 {
@@ -348,4 +352,101 @@ void initialise_host_svd_controls(py::module &m)
     m.def("_host_svd_state_address", []()
           { return reinterpret_cast<std::uintptr_t>(linalg::host_svd_state_address()); },
           "The address of this module's host svd settings, for another module built from the same headers to adopt.  Not public API.");
+}
+
+namespace
+{
+    linalg::compute_side parse_compute_side(const std::string &side)
+    {
+        if (side == "host"){return linalg::compute_side::host;}
+        if (side == "device"){return linalg::compute_side::device;}
+        throw std::invalid_argument("Invalid compute side \"" + side + "\".  Expected one of \"host\" or \"device\".");
+    }
+
+    std::string compute_side_label(linalg::compute_side side)
+    {
+        return side == linalg::compute_side::host ? std::string("host") : std::string("device");
+    }
+
+    //A python context manager that opens a linalg::computeScope for the duration of a with block.  computeScope is
+    //thread local and must be closed in LIFO order on the thread that opened it, so the scopes entered from python on
+    //each thread are tracked and exiting anything but the innermost one, or exiting from another thread, is an error.
+    class python_compute_scope
+    {
+    public:
+        explicit python_compute_scope(linalg::compute_side side) : m_side(side) {}
+        python_compute_scope(const python_compute_scope &) = delete;
+        python_compute_scope &operator=(const python_compute_scope &) = delete;
+
+        void enter()
+        {
+            if (m_scope.has_value()){throw std::runtime_error("Failed to enter a compute_scope.  It has already been entered.");}
+            m_scope.emplace(m_side);
+            m_thread = std::this_thread::get_id();
+            open_scopes().push_back(this);
+        }
+
+        void exit()
+        {
+            if (!m_scope.has_value()){throw std::runtime_error("Failed to exit a compute_scope.  It has not been entered.");}
+            if (m_thread != std::this_thread::get_id()){throw std::runtime_error("Failed to exit a compute_scope.  It must be exited on the thread that entered it.");}
+            auto &open = open_scopes();
+            if (open.empty() || open.back() != this){throw std::runtime_error("Failed to exit a compute_scope.  Scopes must be exited in the reverse of the order they were entered.");}
+            open.pop_back();
+            m_scope.reset();
+        }
+
+        linalg::compute_side side() const { return m_side; }
+        bool active() const { return m_scope.has_value(); }
+
+    private:
+        static std::vector<python_compute_scope *> &open_scopes()
+        {
+            thread_local std::vector<python_compute_scope *> scopes;
+            return scopes;
+        }
+
+        linalg::compute_side m_side;
+        std::optional<linalg::computeScope> m_scope;
+        std::thread::id m_thread;
+    };
+} // namespace
+
+void initialise_compute_scope(py::module &m)
+{
+    py::enum_<linalg::compute_side>(m, "compute_side", "The side, host or device, on which tensor operations are performed.")
+        .value("host", linalg::compute_side::host)
+        .value("device", linalg::compute_side::device);
+
+    py::class_<python_compute_scope>(m, "compute_scope", R"mydelim(
+        A context manager selecting the side on which every tensor operation inside the with block runs.
+
+        Data held by a cuda tensor moves to the selected side when it is accessed there.  Outside of any scope
+        operations run on the device.  Scopes nest, the innermost one deciding the side.  The scope is thread local,
+        so it must be used in a with statement on a single thread, and nested scopes must be exited in reverse order.
+        Operations on a ttn or ms_ttn open their own scope for each node from its placement (see gpu_threshold), which
+        takes precedence over this one inside them.  Backends without a device (blas) ignore it.
+
+        :param side: The side to run on, "host" or "device"
+        :type side: str | compute_side
+        )mydelim")
+        .def(py::init([](const std::string &side)
+                      { return new python_compute_scope(parse_compute_side(side)); }),
+             py::arg("side"))
+        .def(py::init<linalg::compute_side>(), py::arg("side"))
+        .def_property_readonly("side", [](const python_compute_scope &s)
+                               { return compute_side_label(s.side()); }, "The side this scope selects, as \"host\" or \"device\".")
+        .def("active", &python_compute_scope::active, "Whether the scope is currently entered.")
+        .def("__enter__", [](python_compute_scope &s) -> python_compute_scope &
+             { s.enter(); return s; }, py::return_value_policy::reference)
+        .def("__exit__", [](python_compute_scope &s, const py::object &, const py::object &, const py::object &)
+             { s.exit(); return false; });
+
+    m.def("active_compute_side", []()
+          { return compute_side_label(linalg::computeScope::active_compute_side()); }, R"mydelim(
+        The side selected by the innermost open compute_scope on this thread.
+
+        :returns: "host" or "device" ("device" outside of any scope)
+        :rtype: str
+        )mydelim");
 }

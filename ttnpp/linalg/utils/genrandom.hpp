@@ -181,13 +181,13 @@ namespace linalg
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, blas_backend>::value, void>::type>
         void fill_normal(ArrType &arr)
         {
-            fill_normal(arr.buffer(), arr.size());
+            fill_normal(arr.write(), arr.size());
         }
 
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, blas_backend>::value, void>::type>
         void fill_normal(ArrType &&arr)
         {
-            fill_normal(arr.buffer(), arr.size());
+            fill_normal(arr.write(), arr.size());
         }
 
         const std::mt19937 &rng() const { return m_rng; }

@@ -67,30 +67,34 @@ namespace linalg
                 static inline void apply(res &_res, const expr &_expr)
                 {
                     static_assert(std::is_base_of<type, res>::value, "Failed to instantiate expression applicative object.  The input type is not derived from the result type.");
-                    typename res::pointer buffer = _res.buffer();
+                    // the leaves are bound before the result is accessed, as the result may also be an operand
+                    const expr e = _expr.rebound();
+                    typename res::pointer buffer = _res.write();
                     for (size_type i = 0; i < _res.nelems(); ++i)
                     {
-                        buffer[i] = _expr[i];
+                        buffer[i] = e[i];
                     }
                 }
                 template <typename res>
                 static inline void addition_assign(res &_res, const expr &_expr)
                 {
                     static_assert(std::is_base_of<type, res>::value, "Failed to instantiate expression applicative object.  The input type is not derived from the result type.");
-                    typename res::pointer buffer = _res.buffer();
+                    const expr e = _expr.rebound();
+                    typename res::pointer buffer = _res.read_write();
                     for (size_type i = 0; i < _res.nelems(); ++i)
                     {
-                        buffer[i] += _expr[i];
+                        buffer[i] += e[i];
                     }
                 }
                 template <typename res>
                 static inline void subtraction_assign(res &_res, const expr &_expr)
                 {
                     static_assert(std::is_base_of<type, res>::value, "Failed to instantiate expression applicative object.  The input type is not derived from the result type.");
-                    typename res::pointer buffer = _res.buffer();
+                    const expr e = _expr.rebound();
+                    typename res::pointer buffer = _res.read_write();
                     for (size_type i = 0; i < _res.nelems(); ++i)
                     {
-                        buffer[i] -= _expr[i];
+                        buffer[i] -= e[i];
                     }
                 }
             };
@@ -104,33 +108,37 @@ namespace linalg
                 static inline void apply(res &_res, const expr &_expr)
                 {
                     static_assert(std::is_base_of<diagonal_matrix_type, res>::value, "Failed to instantiate expression applicative object.  The input type is not derived from the result type.");
-                    typename res::pointer buffer = _res.buffer();
+                    // the leaves are bound before the result is accessed, as the result may also be an operand
+                    const expr e = _expr.rebound();
+                    typename res::pointer buffer = _res.write();
                     size_type incx = _res.incx();
                     for (size_type i = 0; i < _res.nelems(); ++i)
                     {
-                        buffer[i * incx] = _expr[i];
+                        buffer[i * incx] = e[i];
                     }
                 }
                 template <typename res>
                 static inline void addition_assign(res &_res, const expr &_expr)
                 {
                     static_assert(std::is_base_of<diagonal_matrix_type, res>::value, "Failed to instantiate expression applicative object.  The input type is not derived from the result type.");
-                    typename res::pointer buffer = _res.buffer();
+                    const expr e = _expr.rebound();
+                    typename res::pointer buffer = _res.read_write();
                     size_type incx = _res.incx();
                     for (size_type i = 0; i < _res.nelems(); ++i)
                     {
-                        buffer[i * incx] += _expr[i];
+                        buffer[i * incx] += e[i];
                     }
                 }
                 template <typename res>
                 static inline void subtraction_assign(res &_res, const expr &_expr)
                 {
                     static_assert(std::is_base_of<diagonal_matrix_type, res>::value, "Failed to instantiate expression applicative object.  The input type is not derived from the result type.");
-                    typename res::pointer buffer = _res.buffer();
+                    const expr e = _expr.rebound();
+                    typename res::pointer buffer = _res.read_write();
                     size_type incx = _res.incx();
                     for (size_type i = 0; i < _res.nelems(); ++i)
                     {
-                        buffer[i * incx] -= _expr[i];
+                        buffer[i * incx] -= e[i];
                     }
                 }
             };
@@ -156,8 +164,12 @@ namespace linalg
             using result_type = typename result_type<self_type>::type;
             using eval_type = internal::expression_applicative<result_type, self_type, backend_type>;
 
-            unary_expression(typename vtraits::type v) : m_val(v), m_eval(vtraits::data(m_val)) {}
+            unary_expression(typename vtraits::type v) : m_val(v), m_eval(unbound_leaf<vtype>(m_val)) {}
+            unary_expression(typename vtraits::type v, typename vtraits::eval_type e) : m_val(v), m_eval(e) {}
             auto obj() const -> decltype(m_val) { return m_val; }
+
+            // a copy of the expression with its leaves bound to the side the active computeScope selects
+            self_type rebound() const { return self_type(m_val, bound_leaf<vtype>(m_val)); }
 
             template <typename array_type>
             void operator()(array_type &res) const { CALL_AND_HANDLE(eval_type::apply(res, *this), "Failed to evaluate unary expression."); }
@@ -191,7 +203,11 @@ namespace linalg
             using result_type = typename result_type<self_type>::type;
             using eval_type = internal::expression_applicative<result_type, self_type, backend_type>;
 
-            binary_expression(typename ltraits::type l, typename rtraits::type r) : m_lstore(l), m_rstore(r), m_left(ltraits::data(l)), m_right(rtraits::data(r)) {}
+            binary_expression(typename ltraits::type l, typename rtraits::type r) : m_lstore(l), m_rstore(r), m_left(unbound_leaf<ltype>(m_lstore)), m_right(unbound_leaf<rtype>(m_rstore)) {}
+            binary_expression(typename ltraits::type l, typename rtraits::type r, typename ltraits::eval_type le, typename rtraits::eval_type re) : m_lstore(l), m_rstore(r), m_left(le), m_right(re) {}
+
+            // a copy of the expression with its leaves bound to the side the active computeScope selects
+            self_type rebound() const { return self_type(m_lstore, m_rstore, bound_leaf<ltype>(m_lstore), bound_leaf<rtype>(m_rstore)); }
 
             auto left() const -> decltype(m_lstore) { return m_lstore; }
             auto right() const -> decltype(m_rstore) { return m_rstore; }

@@ -139,9 +139,9 @@ def _device_only(A):
 
     The residency policy is a property of the STATE and is opt in
     (``gpu_threshold`` defaults to 0), so this is currently what a fresh state
-    already does.  It is pinned anyway: ``gpu_threshold = 0`` is the ONE setting whose
-    contract is bit-for-bit identity with the pre-residency cuda path, so the cases say
-    so rather than inheriting it from a default that could move.  Any non-zero threshold places nodes
+    already does.  It is pinned anyway: ``gpu_threshold = 0`` is the one setting that
+    places every node on the device, so the cases say so rather than inheriting it from a
+    default that could move.  Any non-zero threshold places nodes
     smaller than the return threshold on the host - for cases as small as these,
     the whole state - which is a deliberate change of WHERE the arithmetic
     happens, and so of its rounding.  A no-op on the blas backend, which has a

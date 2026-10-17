@@ -127,11 +127,11 @@ TEST_CASE("ttn", "[ttn]")
 
 TEST_CASE("multiset action selections retain stable masked rows", "[multiset][selection]")
 {
-    ttns::multiset_flat_layout layout;
+    ttns::block_layout layout;
     layout.blocks.resize(4);
     for (std::size_t id = 0; id < layout.blocks.size(); ++id)
     {
-        layout.blocks[id].global_set_id = id;
+        layout.blocks[id].key = id;
         layout.blocks[id].offset = id * 2;
         layout.blocks[id].size = 2;
         layout.blocks[id].shape = {2, 1};

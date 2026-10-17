@@ -18,6 +18,7 @@
 // Small matrix fast path of the blas backend's gemm
 #include <algorithm>
 #include <atomic>
+#include <common/force_inline.hpp>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -177,7 +178,7 @@ namespace linalg
                 static constexpr std::size_t nsightings = 16384; // power of two
                 static constexpr std::uint8_t admit = 32;
 
-                static kernel_cache &local()
+                static PYTTN_FORCE_INLINE kernel_cache &local()
                 {
                     static thread_local kernel_cache cache;
                     return cache;
@@ -189,7 +190,7 @@ namespace linalg
                 kernel_cache &operator=(const kernel_cache &) = delete;
 
                 // Returns false, with C untouched, when the product is left to the standard gemm.
-                inline bool run(char TRANSA, char TRANSB, MKL_INT M, MKL_INT N, MKL_INT K, const T &ALPHA, const T *A, MKL_INT LDA, const T *B, MKL_INT LDB, const T &BETA, T *C, MKL_INT LDC)
+                PYTTN_FORCE_INLINE bool run(char TRANSA, char TRANSB, MKL_INT M, MKL_INT N, MKL_INT K, const T &ALPHA, const T *A, MKL_INT LDA, const T *B, MKL_INT LDB, const T &BETA, T *C, MKL_INT LDC)
                 {
                     unsigned opa = op_code(TRANSA), opb = op_code(TRANSB);
                     if (!jit_traits<T>::is_complex)
@@ -337,7 +338,7 @@ namespace linalg
         // Evaluate C = ALPHA op(A) op(B) + BETA C with a JIT kernel when the product is inside the
         // gate.  Returns false, with C untouched, when the caller must make the standard call.
         template <typename T>
-        inline bool try_gemm(char TRANSA, char TRANSB, MKL_INT M, MKL_INT N, MKL_INT K, const T &ALPHA, const T *A, MKL_INT LDA, const T *B, MKL_INT LDB, const T &BETA, T *C, MKL_INT LDC)
+        PYTTN_FORCE_INLINE bool try_gemm(char TRANSA, char TRANSB, MKL_INT M, MKL_INT N, MKL_INT K, const T &ALPHA, const T *A, MKL_INT LDA, const T *B, MKL_INT LDB, const T &BETA, T *C, MKL_INT LDC)
         {
             // an empty product wraps to the largest value, a closed gate is zero: both go to the standard call
             const std::size_t work = static_cast<std::size_t>(M) * static_cast<std::size_t>(N) * static_cast<std::size_t>(K);
@@ -346,6 +347,26 @@ namespace linalg
                 return false;
             }
             return detail::kernel_cache<T>::local().run(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
+        }
+
+        // A strided batch of products of the same shape.  The gate is checked and the per thread cache is looked up once
+        // for the batch; each product is then offered to the cache exactly as try_gemm would, and fallback(i) evaluates the
+        // products it declines.  Returns false, touching nothing, when the batch is outside the gate.
+        template <typename T, typename F>
+        PYTTN_FORCE_INLINE bool try_gemm_batched(char TRANSA, char TRANSB, MKL_INT M, MKL_INT N, MKL_INT K, const T &ALPHA, const T *A, MKL_INT LDA, std::size_t strideA,
+                                                 const T *B, MKL_INT LDB, std::size_t strideB, const T &BETA, T *C, MKL_INT LDC, std::size_t strideC, std::size_t count, F &&fallback)
+        {
+            const std::size_t work = static_cast<std::size_t>(M) * static_cast<std::size_t>(N) * static_cast<std::size_t>(K);
+            if (work - 1 >= detail::state().gate.load(std::memory_order_relaxed))
+            {
+                return false;
+            }
+            auto &cache = detail::kernel_cache<T>::local();
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                if (!cache.run(TRANSA, TRANSB, M, N, K, ALPHA, A + i * strideA, LDA, B + i * strideB, LDB, BETA, C + i * strideC, LDC)){fallback(i);}
+            }
+            return true;
         }
 #endif // USE_MKL
 

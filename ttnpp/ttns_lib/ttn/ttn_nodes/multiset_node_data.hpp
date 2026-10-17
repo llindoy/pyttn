@@ -17,6 +17,8 @@
 
 // included by ttn_node.hpp once ttn_node_data is complete
 
+#include "blocked_buffer.hpp"
+
 namespace ttns
 {
     // The data of one node of a multiset TTN: one tensor per set, packed into a single contiguous buffer.
@@ -41,10 +43,9 @@ namespace ttns
         friend class multiset_node_data;
 
     protected:
-        tensor_type m_buffer;                  // the storage of every set; its size is the end of the last block
-        std::vector<set_type> m_sets;          // set i borrows [m_offset[i], m_offset[i + 1]) of the buffer
-        std::vector<size_type> m_offset{0};    // nset + 1 block boundaries
-        mutable multiset_flat_layout m_layout; // the sets as blocks of one flat vector, as last asked for (see layout)
+        blocked_buffer<T, backend> m_storage;  // the storage of every set, one block per set
+        std::vector<set_type> m_sets;          // set i borrows block i of the storage
+        mutable block_layout m_layout; // the sets as blocks of one flat vector, as last asked for (see layout)
         std::weak_ptr<multiset_execution_context> m_execution_context; // that of the state the node belongs to
 
     public:
@@ -65,9 +66,8 @@ namespace ttns
 
         void swap(multiset_node_data &o) noexcept
         {
-            m_buffer.swap(o.m_buffer);
+            m_storage.swap(o.m_storage);
             m_sets.swap(o.m_sets);
-            m_offset.swap(o.m_offset);
             m_execution_context.swap(o.m_execution_context);
             rebind();
             o.rebind();
@@ -92,9 +92,8 @@ namespace ttns
         {
             m_execution_context.reset();
             m_sets.resize(o.size());
-            CALL_AND_RETHROW(reserve_copy_of(o, o.m_buffer.size()));
-            CALL_AND_HANDLE(m_buffer = o.m_buffer, "Failed to copy the buffer of a multiset node.");
-            m_offset.assign(o.m_offset.begin(), o.m_offset.end());
+            CALL_AND_RETHROW(reserve_copy_of(o, o.m_storage.size()));
+            CALL_AND_HANDLE(m_storage.assign(o.m_storage), "Failed to copy the buffer of a multiset node.");
             rebind();
             for (size_type i = 0; i < m_sets.size(); ++i)
             {
@@ -125,24 +124,21 @@ namespace ttns
         const std::vector<set_type> &sets() const { return m_sets; }
 
         // the number of elements the buffer holds without reallocating
-        size_type buffer_capacity() const { return m_buffer.capacity(); }
+        size_type buffer_capacity() const { return m_storage.capacity(); }
 
         // Change the number of sets.  New sets are empty.
         void resize(size_type n)
         {
             if (n == m_sets.size()){return;}
-            const size_type end = m_offset[std::min<size_type>(n, m_sets.size())];
             m_sets.resize(n);
-            m_offset.resize(n + 1, end);
-            m_buffer.resize(end);
+            m_storage.resize(n);
             rebind();
         }
 
         void clear()
         {
             m_sets.clear();
-            m_offset.assign(1, 0);
-            m_buffer.clear();
+            m_storage.clear();
             m_execution_context.reset();
         }
 
@@ -153,16 +149,7 @@ namespace ttns
         }
 
         // whether the sets tile the front of the buffer with no gaps
-        bool packed() const
-        {
-            size_type offset = 0;
-            for (size_type i = 0; i < m_sets.size(); ++i)
-            {
-                if (m_offset[i] != offset){return false;}
-                offset += m_sets[i].size();
-            }
-            return m_offset.back() == offset;
-        }
+        bool packed() const { return m_storage.packed([this](size_type i){return m_sets[i].size();}); }
 
         // Close the gaps left by sets that have shrunk inside their blocks.
         void compact()
@@ -174,46 +161,43 @@ namespace ttns
         linalg::reinterpreted_tensor<T, 1, backend> flat()
         {
             CALL_AND_RETHROW(compact());
-            return m_buffer.reinterpret_shape(m_buffer.size());
+            return m_storage.elements();
         }
 
         // The storage of every set as one vector, gaps included, for elementwise operations over the whole node.
-        linalg::reinterpreted_tensor<T, 1, backend> elements() { return m_buffer.reinterpret_shape(m_buffer.size()); }
-        linalg::reinterpreted_tensor<const T, 1, backend> elements() const { return m_buffer.reinterpret_shape(m_buffer.size()); }
+        PYTTN_FORCE_INLINE linalg::reinterpreted_tensor<T, 1, backend> elements() { return m_storage.elements(); }
+        PYTTN_FORCE_INLINE linalg::reinterpreted_tensor<const T, 1, backend> elements() const { return m_storage.elements(); }
         // where set i starts in elements()
-        size_type offset(size_type i) const { return m_offset[i]; }
+        PYTTN_FORCE_INLINE size_type offset(size_type i) const { return m_storage.offset(i); }
 
         // How flat() is laid out: one block per set, in set order.  The node owns the description and gives it a new generation
         // whenever a set has changed shape or moved since it was last asked for, so a generation that has not changed means every
         // offset and view derived from the layout still holds.  Not for use inside a parallel loop, nor on a node with gaps.
-        const multiset_flat_layout &layout() const
+        const block_layout &layout() const
         {
+            if (!packed()){RAISE_EXCEPTION("The layout of a multiset node was requested while its buffer has gaps.");}
             bool current = m_layout.blocks.size() == m_sets.size();
-            size_type offset = 0;
-            for (size_type i = 0; i < m_sets.size(); ++i)
+            for (size_type i = 0; i < m_sets.size() && current; ++i)
             {
-                if (m_offset[i] != offset){RAISE_EXCEPTION("The layout of a multiset node was requested while its buffer has gaps.");}
-                current = current && m_layout.blocks[i].shape[0] == m_sets[i].shape(0) && m_layout.blocks[i].shape[1] == m_sets[i].shape(1);
-                offset += m_sets[i].size();
+                current = m_layout.blocks[i].shape[0] == m_sets[i].shape(0) && m_layout.blocks[i].shape[1] == m_sets[i].shape(1);
             }
-            if (m_offset.back() != offset){RAISE_EXCEPTION("The layout of a multiset node was requested while its buffer has gaps.");}
             if (!current)
             {
                 m_layout.blocks.resize(m_sets.size());
                 for (size_type i = 0; i < m_sets.size(); ++i)
                 {
                     auto &block = m_layout.blocks[i];
-                    block.global_set_id = i;
-                    block.offset = m_offset[i];
+                    block.key = i;
+                    block.offset = m_storage.offset(i);
                     block.size = m_sets[i].size();
                     block.shape = {m_sets[i].shape(0), m_sets[i].shape(1)};
                 }
-                m_layout.total_size = offset;
+                m_layout.total_size = m_storage.offset(m_sets.size());
                 ++m_layout.generation;
             }
             return m_layout;
         }
-        const multiset_flat_layout &layout()
+        const block_layout &layout()
         {
             CALL_AND_RETHROW(compact());
             return static_cast<const multiset_node_data &>(*this).layout();
@@ -248,13 +232,12 @@ namespace ttns
         // Point every set at its block of the buffer.  A set's matrix view is rebuilt in place, so references to it stay valid.
         void rebind()
         {
-            for (size_type i = 0; i < m_sets.size(); ++i)
+            m_storage.for_each_block([this](size_type i, auto block)
             {
-                m_sets[i].m_tensor.borrow(m_buffer.buffer() + m_offset[i], m_offset[i + 1] - m_offset[i]);
+                m_sets[i].m_tensor.borrow(block);
                 m_sets[i].m_owner = this;
                 m_sets[i].refresh_views();
-            }
-            linalg::residency::policy<backend>::mark_partitioned(static_cast<const void *>(m_buffer.buffer()), m_buffer.size() * sizeof(typename set_type::device_value_type));
+            });
         }
 
         // Reserve what a copy of each set of o would allocate for itself, and at least total elements.
@@ -263,46 +246,25 @@ namespace ttns
         {
             size_type n = 0;
             for (size_type i = 0; i < o.size(); ++i){n += set_type::copy_allocation_of(o[i]);}
-            CALL_AND_HANDLE(m_buffer.reserve(std::max(n, total)), "Failed to reserve the buffer of a multiset node.");
+            CALL_AND_HANDLE(m_storage.reserve(std::max(n, total)), "Failed to reserve the buffer of a multiset node.");
         }
 
         // Make sure the buffer holds total elements, growing it by the capacity policy of the sets.
         void reserve(size_type total)
         {
-            if (total <= m_buffer.capacity()){return;}
+            if (total <= m_storage.capacity()){return;}
             size_type logical = 0;
             for (const auto &s : m_sets){logical += s.logical_capacity();}
             const double growth = m_sets.empty() ? 1.0 : m_sets[0].growth_factor();
             const size_type target = allocate_full() ? std::max(total, logical)
-                                                     : static_cast<size_type>(capacity_policy::grow_target(m_buffer.capacity(), total, logical, growth));
-            CALL_AND_HANDLE(m_buffer.reserve(target), "Failed to grow the buffer of a multiset node.");
+                                                     : static_cast<size_type>(capacity_policy::grow_target(m_storage.capacity(), total, logical, growth));
+            CALL_AND_HANDLE(m_storage.reserve(target), "Failed to grow the buffer of a multiset node.");
         }
 
         // Repack the sets in set order with no gaps, leaving set `grow` (if it is one) a block of at least need elements.
         void relayout(size_type grow, size_type need)
         {
-#ifdef USE_OPENMP
-            if (omp_in_parallel()){RAISE_EXCEPTION("The sets of a multiset node cannot be moved inside a parallel loop.  A set may only shrink there.");}
-#endif
-            using memtransfer = linalg::memory::transfer<backend, backend>;
-            const size_type n = m_sets.size();
-            std::vector<size_type> to(n + 1, 0);
-            for (size_type i = 0; i < n; ++i){to[i + 1] = to[i] + (i == grow ? std::max(need, m_sets[i].size()) : m_sets[i].size());}
-            CALL_AND_RETHROW(reserve(to[n]));
-
-            // blocks moving towards the front are moved first to last and those moving towards the back last to first, so that no
-            // block is written over before it has been moved
-            auto *base = m_buffer.buffer();
-            for (size_type i = 0; i < n; ++i)
-            {
-                if (to[i] < m_offset[i]){CALL_AND_HANDLE(memtransfer::move(base + m_offset[i], m_sets[i].size(), base + to[i]), "Failed to move a set of a multiset node.");}
-            }
-            for (size_type i = n; i-- > 0;)
-            {
-                if (to[i] > m_offset[i]){CALL_AND_HANDLE(memtransfer::move(base + m_offset[i], m_sets[i].size(), base + to[i]), "Failed to move a set of a multiset node.");}
-            }
-            m_offset.swap(to);
-            m_buffer.resize(m_offset[n]);
+            CALL_AND_RETHROW(m_storage.relayout([this](size_type i){return m_sets[i].size();}, grow, need, [this](size_type total){this->reserve(total);}));
             rebind();
         }
     };

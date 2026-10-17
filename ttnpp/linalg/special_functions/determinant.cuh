@@ -16,6 +16,7 @@
 #define PYTTN_LINALG_SPECIAL_FUNCTIONS_DETERMINANT_CUH_
 
 #include "../decompositions/lu_decomposition/lu_decomposition.hpp"
+#include "../backends/dispatch.hpp"
 
 namespace linalg
 {
@@ -134,14 +135,17 @@ namespace linalg
         value_type compute_determinant(mat_type &m)
         {
             size_type N = m.size(1);
-            m_tred.fill(
-                [] __host__ __device__(size_type i, value_type * mbuf, int *ipiv,
-                                       size_type n)
-                {
-                    return mbuf[i * (n + 1)] * ((ipiv[i] != i + 1) ? -1.0 : 1.0);
-                },
-                m.buffer(), m_ipiv.buffer(), N);
-            return backend_algebra<backend_type>::determinant_reduction(m_tred.buffer, N);
+            return dispatch<backend_type>([&](auto ops)
+            {
+                ops.func_fill_1(m_tred.write(), N,
+                    [] __host__ __device__(size_type i, const auto * mbuf, const int *ipiv,
+                                           size_type n)
+                    {
+                        return mbuf[i * (n + 1)] * ((ipiv[i] != i + 1) ? -1.0 : 1.0);
+                    },
+                    m.read(), m_ipiv.read(), N);
+                return ops.determinant_reduction(m_tred.read_write(), N);
+            });
         }
 
     }; // class determinant

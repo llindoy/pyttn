@@ -19,12 +19,12 @@
 #include "../../../backends/cuda/cuda_backend.hpp"
 #include "../../../backends/cuda/memory_helper.cuh"
 #include "../diagonal_matrix.hpp"
-#include "../../../backends/cuda/host_access.cuh"
+#include "../../../backends/cuda/buffer.cuh"
 
 namespace linalg
 {
     template <typename T>
-    class diagonal_matrix<T, cuda_backend> : public diagonal_matrix_base<diagonal_matrix<T, cuda_backend>>, public host_access<T>
+    class diagonal_matrix<T, cuda_backend> : public diagonal_matrix_base<diagonal_matrix<T, cuda_backend>>
     {
     public:
         using self_type = diagonal_matrix<T, cuda_backend>;
@@ -49,36 +49,32 @@ namespace linalg
             return *this;
         }
 
-        void from_host() const
-        {
-            this->pull_from_device(base_type::m_vals, base_type::m_nnz);
-        }
+        //element access reads the host side of the buffer, transferring from the device if required
+        void from_host() const {}
+        void clear_host() const {}
+        const T *host_data() const { return reinterpret_cast<const T *>(this->host_elements()); }
 
         inline const_reference at(size_t i) const
         {
             ASSERT(internal::compare_bounds(i, base_type::m_nnz), "Failed to access element of diagonal matrix.  Index out of bounds.");
-            if(!this->m_copied_from_host){this->from_host();}
-            return this->m_host_buffer[i];
+            return host_data()[i];
         }
 
         inline const_reference at(size_t i, size_t j) const
         {
             ASSERT(internal::compare_bounds(i, base_type::m_shape[0]) && internal::compare_bounds(j, base_type::m_shape[1]), "Failed to access element of diagonal matrix.  Index out of bounds.");
-            if(!this->m_copied_from_host){this->from_host();}
-            return this->m_host_buffer[i];
+            return host_data()[i];
         }
 
         inline const_reference operator()(size_t i, size_t /* j */) const
         {
-            if(!this->m_copied_from_host){this->from_host();}
-            return this->m_host_buffer[i];
+            return host_data()[i];
         }
 
         inline const_reference operator[](size_t i) const
         {
             ASSERT(internal::compare_bounds(i, base_type::m_nnz), "Failed to access element of diagonal matrix.  Index out of bounds.");
-            if(!this->m_copied_from_host){this->from_host();}
-            return this->m_host_buffer[i];
+            return host_data()[i];
         }
 
         tensor<T, 2, blas_backend> todense() const

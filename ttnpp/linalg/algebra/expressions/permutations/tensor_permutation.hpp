@@ -82,19 +82,19 @@ namespace linalg
             typename std::enable_if<array_type::rank == 3 && is_dense<array_type>::value, void>::type
             applicative(array_type &res) const
             {
-                ASSERT(res.buffer() != m_arr.buffer(),"Inplace rank 3 tensor reordering is not supported.");
+                ASSERT(!res.storage().overlaps(m_arr.storage()), "Inplace rank 3 tensor reordering is not supported.");
                 switch (m_perm_ind)
                 {
                     // perform the reordering as a matrix transpose
                     case (0):
                     {
-                        CALL_AND_HANDLE(backend_algebra<backend_type>::transpose(_conj, m_arr.shape(0), m_arr.shape(1) * m_arr.shape(2), m_alpha, m_arr.buffer(), res.buffer()),
+                        CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.transpose(_conj, m_arr.shape(0), m_arr.shape(1) * m_arr.shape(2), m_alpha, m_arr.read(), res.write()); }),
                                         "Failed to evaluate rank 3 tensor reordering.  Error when evaluating reordering as transpose.");
                         break;
                     }
                     case (1):
                     {
-                        CALL_AND_HANDLE(backend_algebra<backend_type>::batched_transpose(_conj, m_arr.shape(1), m_arr.shape(2), m_alpha, m_arr.buffer(), res.buffer(), m_arr.shape(0)),
+                        CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.batched_transpose(_conj, m_arr.shape(1), m_arr.shape(2), m_alpha, m_arr.read(), res.write(), m_arr.shape(0)); }),
                                     "Failed to evaluate rank 3 tensor reordering.  Error when evaluating reordering as batched transpose.");
                         break;
                     }
@@ -105,7 +105,7 @@ namespace linalg
                         {
                             if (m_alpha == value_type(1.0))
                             {
-                                CALL_AND_HANDLE(backend_algebra<backend_type>::complex_conjugate(m_arr.shape(0) * m_arr.shape(1) * m_arr.shape(2), m_arr.buffer(), res.buffer()),
+                                CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.complex_conjugate(m_arr.shape(0) * m_arr.shape(1) * m_arr.shape(2), m_arr.read(), res.write()); }),
                                             "Failed to evaluate rank 3 tensor reordering error when evaluating it using conjugate call.");
                             }
                             else
@@ -117,7 +117,7 @@ namespace linalg
                         {
                             if (m_alpha == value_type(1.0))
                             {
-                                CALL_AND_HANDLE(backend_algebra<backend_type>::copy(m_arr.buffer(), m_arr.shape(0) * m_arr.shape(1) * m_arr.shape(2),res.buffer()),
+                                CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.copy(m_arr.read(), m_arr.shape(0) * m_arr.shape(1) * m_arr.shape(2), res.write()); }),
                                     "Failed to evaluate rank 3 tensor reordering.  Error when evaluating reordering as scalar multiplication call.");
                             }
                             else

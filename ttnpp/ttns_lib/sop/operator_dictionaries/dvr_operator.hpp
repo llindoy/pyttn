@@ -148,7 +148,7 @@ namespace ttns
                     mat.resize(n, n, n);
                     auto rowptr = mat.rowptr();
                     auto colind = mat.colind();
-                    auto buffer = mat.buffer();
+                    auto buffer = mat.write();
                     rowptr[0] = 0;
                     for (size_t i = 0; i < n; ++i)
                     {

@@ -22,46 +22,36 @@
 #include "msttnExpression.hpp"
 #include "../../operators/sop_operator.hpp"
 #include "../../operators/multiset_sop_operator.hpp"
+#include "../node_policy.hpp"
 
 namespace ttns
 {
     namespace krylov_initialise_detail
     {
+        // the node policy of the state, with the expression types krylov_initialise builds
         template <typename ttn_type>
         struct traits;
 
         template <typename T, typename backend>
-        struct traits<ttn<T, backend>>
+        struct traits<ttn<T, backend>> : node_policy<ttn<T, backend>>
         {
             using ttn_type = ttn<T, backend>;
-            using value_type = T;
             using op_type = sop_operator<T, backend>;
             using expr_type = ttnExpression<T, backend>;
-            using size_type = typename backend::size_type;
 
             static void add_apply(expr_type &e, const op_type &H, const ttn_type &psi) { e += sop_ttn_contraction<ttn_type>(H, psi); }
             static void add_scaled(expr_type &e, const ttn_type &psi, T c) { e += ttn_scal_op<ttn_type>(psi, c); }
-            static size_type nset(const ttn_type &) { return 1; }
-            static ttn_type lazy(const ttn_type &, const ntree<std::size_t> &topo, const ntree<std::size_t> &capacity) { return ttn_type(topo, capacity, true, false, false, false); }
-            static ttn_node_data<T, backend> &data(ttn_type &A, size_type ni, size_type) { return A[ni](); }
-            static const ttn_node_data<T, backend> &data(const ttn_type &A, size_type ni, size_type) { return A[ni](); }
         };
 
         template <typename T, typename backend>
-        struct traits<ms_ttn<T, backend>>
+        struct traits<ms_ttn<T, backend>> : node_policy<ms_ttn<T, backend>>
         {
             using ttn_type = ms_ttn<T, backend>;
-            using value_type = T;
             using op_type = multiset_sop_operator<T, backend>;
             using expr_type = msttnExpression<T, backend>;
-            using size_type = typename backend::size_type;
 
             static void add_apply(expr_type &e, const op_type &H, const ttn_type &psi) { e += ms_sop_ttn_contraction_term<T, backend>(H, psi); }
             static void add_scaled(expr_type &e, const ttn_type &psi, T c) { e += ms_ttn_scal_op<T, backend>(psi, c); }
-            static size_type nset(const ttn_type &A) { return A.nset(); }
-            static ttn_type lazy(const ttn_type &A, const ntree<std::size_t> &topo, const ntree<std::size_t> &capacity) { return ttn_type(A.nset(), topo, capacity, true, false, false); }
-            static ttn_node_data<T, backend> &data(ttn_type &A, size_type ni, size_type s) { return A[ni].dataview(s); }
-            static const ttn_node_data<T, backend> &data(const ttn_type &A, size_type ni, size_type s) { return A[ni].dataview(s); }
         };
 
         template <typename T>

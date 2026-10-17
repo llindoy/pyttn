@@ -103,6 +103,8 @@ namespace linalg
         host_memory_policy host_policy() const noexcept { return host_memory_policy::pageable; }
 
         bool valid_on(compute_side side) const noexcept { return side == compute_side::host; }
+        bool initialised() const noexcept { return true; }
+        void discard() noexcept {}
         bool allocated_on(compute_side side) const noexcept { return side == compute_side::host && m_ptr != nullptr; }
 
         void reserve(std::size_t nelems)

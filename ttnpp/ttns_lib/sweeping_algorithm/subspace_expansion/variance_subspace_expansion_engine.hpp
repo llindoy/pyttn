@@ -20,6 +20,8 @@
 #include <utils/iterative_linear_algebra/arnoldi.hpp>
 #include "two_site_energy_variations.hpp"
 #include "subspace_expansion.hpp"
+#include "multiset_subspace_expansion.hpp"
+#include "../../ttn/node_policy.hpp"
 #include "../sweeping_forward_decl.hpp"
 #include "../environment/sum_of_product_operator_env.hpp"
 #include "../../core/capacity_basis.hpp"
@@ -27,20 +29,24 @@
 namespace ttns
 {
 
-    template <typename T, typename backend>
-    class variance_subspace_expansion<T, backend, ttn, sop_environment>
+    // The expansion of a multiset state is decided and applied set by set (ms_subspace_expansion); that of a single set state on
+    // the whole node (subspace_expansion).
+    template <typename T, typename backend, template <typename, typename> class ttn_class>
+    class variance_subspace_expansion<T, backend, ttn_class, sop_environment>
     {
     public:
         using size_type = typename linalg::traits<backend>::size_type;
         using real_type = typename linalg::get_real_type<T>::type;
-        using environment_type = sop_environment<T, backend, ttn>;
+        using environment_type = sop_environment<T, backend, ttn_class>;
 
         using env_container_type = typename environment_type::container_type;
         using env_node_type = typename env_container_type::node_type;
         using env_type = typename environment_type::environment_type;
 
-        using ttn_type = ttn<T, backend>;
+        using ttn_type = ttn_class<T, backend>;
         using hnode = typename ttn_type::node_type;
+        static constexpr bool has_selection = node_policy<ttn_type>::has_selection;
+        using expander_type = std::conditional_t<has_selection, ms_subspace_expansion<T, backend>, subspace_expansion<T, backend>>;
 
         using bond_matrix_type = typename ttn_type::bond_matrix_type;
         using population_matrix_type = typename ttn_type::population_matrix_type;
@@ -51,7 +57,6 @@ namespace ttns
 
         using buffer_type = typename environment_type::buffer_type;
 
-        using twosite = two_site_variations<T, backend>;
         using eigensolver_type = utils::arnoldi<T, backend>;
         static constexpr std::string_view class_info{"subspace:"};
 
@@ -70,7 +75,7 @@ namespace ttns
         };
 
     protected:
-        subspace_expansion<T, backend> m_ss_expand;
+        expander_type m_ss_expand;
         // the krylov subspace engine
         eigensolver_type m_eigensolver;
         real_type m_subspace_weighting_factor = real_type(1.0);
@@ -112,7 +117,9 @@ namespace ttns
                 size_type maxcapacity = 0;
                 for (const auto &a : A)
                 {
-                    size_type capacity = capacity_basis::node_capacity(a, m_sizing_full);
+                    size_type capacity;
+                    if constexpr (has_selection){capacity = capacity_basis::buffer_capacity(a, m_sizing_full);}
+                    else{capacity = capacity_basis::node_capacity(a, m_sizing_full);}
                     if (capacity > maxcapacity)
                     {
                         maxcapacity = capacity;
@@ -135,12 +142,12 @@ namespace ttns
         void initialise(const ttn_type &A, const env_type &ham, const parameter_list &o) { CALL_AND_RETHROW(initialise(A, ham, o.krylov_dim, o.neigenvalues)); }
         void initialise(const ttn_type &A, const env_type &ham, parameter_list &&o) { CALL_AND_RETHROW(initialise(A, ham, o.krylov_dim, o.neigenvalues)); }
 
-        // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
         void grow_to_fit(const capacity_summary &s)
         {
-            if (s.maxcapacity > m_reserved_capacity)
+            const size_type maxcapacity = has_selection ? s.buffer_maxcapacity : s.maxcapacity;
+            if (maxcapacity > m_reserved_capacity)
             {
-                m_reserved_capacity = s.maxcapacity;
+                m_reserved_capacity = maxcapacity;
                 CALL_AND_HANDLE(m_eigensolver.resize(m_eigensolver.krylov_dim(), m_reserved_capacity), "Failed to grow the krylov subspace engine object.");
             }
             CALL_AND_HANDLE(m_ss_expand.grow_to_fit(s), "Failed to grow the subspace expansion engine's buffers to fit the state.");
@@ -154,7 +161,8 @@ namespace ttns
                 CALL_AND_HANDLE(m_eigensolver.clear(), "Failed to clear the krylov subspace engine.");
                 m_eigensolver.mode() = utils::eigenvalue_target::largest_magnitude;
                 configure_expansion_krylov(m_eigensolver);
-                m_reserved_capacity = 0;
+                // a multiset engine keeps the capacity, which set_revival_neigenvalues reads
+                if constexpr (!has_selection){m_reserved_capacity = 0;}
             }
             catch (const std::exception &ex)
             {
@@ -166,6 +174,7 @@ namespace ttns
         void set_expansion_nthreads(size_type opsum_nthreads, size_type set_var_nthreads)
         {
             m_ss_expand.set_expansion_nthreads(opsum_nthreads, set_var_nthreads);
+            if constexpr (has_selection){m_ss_expand.set_worker_eigensolver(m_eigensolver);}
         }
 
         bool &eval_but_dont_apply() { return m_ss_expand.eval_but_dont_apply(); }
@@ -197,6 +206,29 @@ namespace ttns
 
         const size_type &neigenvalues() const { return m_ss_expand.neigenvalues(); }
 
+        // the eigenpair budget of the first expansion of a set after it is revived (multiset only)
+        template <bool sets = has_selection, typename = std::enable_if_t<sets>>
+        void set_revival_neigenvalues(size_type k)
+        {
+            m_ss_expand.revival_neigenvalues() = k;
+            if (k > 0 && 2 * k > m_eigensolver.krylov_dim() && m_reserved_capacity > 0)
+            {
+                CALL_AND_HANDLE(m_eigensolver.resize(2 * k, m_reserved_capacity), "Failed to enlarge the krylov subspace engine for revival expansion.");
+                m_eigensolver.mode() = utils::eigenvalue_target::largest_magnitude;
+                configure_expansion_krylov(m_eigensolver);
+                m_ss_expand.set_worker_eigensolver(m_eigensolver);
+            }
+        }
+        template <bool sets = has_selection, typename = std::enable_if_t<sets>>
+        const size_type &revival_neigenvalues() const { return m_ss_expand.revival_neigenvalues(); }
+        template <bool sets = has_selection, typename = std::enable_if_t<sets>>
+        void set_revived_sets(const std::vector<std::uint8_t> &mask) { m_ss_expand.set_revived_mask(mask); }
+        template <bool sets = has_selection, typename = std::enable_if_t<sets>>
+        void clear_revived_sets() { m_ss_expand.clear_revived_mask(); }
+        // restricts the upward expansion to the sets with a nonzero entry (nullptr: all sets)
+        template <bool sets = has_selection, typename = std::enable_if_t<sets>>
+        void set_up_expansion_set_mask(const std::vector<char> *mask) { m_ss_expand.set_up_expansion_set_mask(mask); }
+
         const eigensolver_type &subspace_eigensolver() const { return m_eigensolver; }
         eigensolver_type &subspace_eigensolver() { return m_eigensolver; }
 
@@ -215,7 +247,7 @@ namespace ttns
         orthogonality::truncation_mode &truncation_mode() { return m_ss_expand.truncation_mode(); }
         const orthogonality::truncation_mode &truncation_mode() const { return m_ss_expand.truncation_mode(); }
 
-        const subspace_expansion<T, backend> &subspace_expander() const { return m_ss_expand; }
+        const expander_type &subspace_expander() const { return m_ss_expand; }
 
     public:
         // perform the subspace expansion as we are moving down a tree.  This requires us to evaluate the optimal functions to add

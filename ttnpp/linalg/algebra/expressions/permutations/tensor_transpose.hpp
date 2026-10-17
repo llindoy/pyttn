@@ -88,8 +88,8 @@ namespace linalg
             template <typename array_type>
             typename std::enable_if<is_dense<array_type>::value, void>::type applicative(array_type &res) const
             {
-                ASSERT(res.buffer() != m_arr.buffer(), "Inplace generic tensor reordering is not supported.");
-                CALL_AND_HANDLE(backend_algebra<backend_type>::tensor_transpose(m_arr.buffer(), m_arr.shape(), m_arr.stride(), res.buffer(), res.shape(), res.stride(), m_order), "Failed to compute tensor transpose.");
+                ASSERT(!res.storage().overlaps(m_arr.storage()), "Inplace generic tensor reordering is not supported.");
+                CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.tensor_transpose(m_arr.read(), m_arr.shape(), m_arr.stride(), res.write(), res.shape(), res.stride(), m_order); }), "Failed to compute tensor transpose.");
             }
         };
 

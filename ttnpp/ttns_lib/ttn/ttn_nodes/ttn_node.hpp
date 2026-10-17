@@ -18,6 +18,7 @@
 #include <common/exception_handling.hpp>
 #include <common/work_dispatcher.hpp>
 #include <linalg/linalg.hpp>
+#include <linalg/backends/dispatch.hpp>
 #include "../tree/tree.hpp"
 #include "../tree/tree_node.hpp"
 #include "../tree/ntree.hpp"
@@ -61,7 +62,6 @@ namespace ttns
         using matrix_view_type = linalg::reinterpreted_tensor<T, 2, backend>;
         using const_matrix_view_type = matrix_view_type;
 
-        using view_device_pointer = typename linalg::device_type<T, backend>::type *;
 
     protected:
         tensor_type m_tensor;
@@ -76,7 +76,7 @@ namespace ttns
 
         capacity_policy m_policy{};
         shape_type m_matshape{{size_type(0), size_type(0)}};
-        matrix_view_type m_matview{size_type(0), false, static_cast<view_device_pointer>(nullptr), size_type(0), size_type(0)};
+        matrix_view_type m_matview{typename matrix_view_type::storage_type(), false, size_type(0), size_type(0)};
 
         friend tree_node<tree_base<ttn_node_data<T, backend>>>;
         friend tree_node<tree_base<multiset_node_data<T, backend>>>;
@@ -127,11 +127,8 @@ namespace ttns
             m_matshape[0] = d;
             m_matshape[1] = h;
 
-            const size_type n = d * h;
-            view_device_pointer buf = m_tensor.buffer();
-
             m_matview.~matrix_view_type();
-            ::new (static_cast<void *>(&m_matview)) matrix_view_type(n, false, buf, d, h);        
+            ::new (static_cast<void *>(&m_matview)) matrix_view_type(m_tensor.storage(), false, d, h);
         }
 
         void resync_mode_shape()
@@ -326,10 +323,12 @@ namespace ttns
         typename std::enable_if<std::is_same<U, linalg::blas_backend>::value, value_type &>::type
         operator()(size_type i, size_type j) { return m_tensor(i * m_matshape[1] + j); }
 
-        device_pointer buffer() { return m_tensor.buffer(); }
-        const_device_pointer buffer() const { return m_tensor.buffer(); }
-        device_pointer data() { return m_tensor.data(); }
-        const_device_pointer data() const { return m_tensor.data(); }
+        decltype(auto) storage() { return m_tensor.storage(); }
+        decltype(auto) storage() const { return m_tensor.storage(); }
+        // pointers to the elements on the side the active computeScope selects
+        const_device_pointer read() const { return m_tensor.read(); }
+        device_pointer write() { return m_tensor.write(); }
+        device_pointer read_write() { return m_tensor.read_write(); }
 
         const mode_shape_type &mode_shape() const { return m_tensor.shape(); }
         tensor_type &tensor() { return m_tensor; }
@@ -384,8 +383,17 @@ namespace ttns
         ttn_node_data &set_buffer(const U *src, size_type n)
         {
             ASSERT(m_tensor.size() == n, "Failed to copy buffer from input buffer.  The two objects do not have the same size.");
-            using memtransfer = linalg::memory::transfer<linalg::blas_backend, backend>;
-            CALL_AND_HANDLE(memtransfer::copy(reinterpret_cast<const_device_pointer>(src), n, m_tensor.buffer()), "Failed to set the buffer of a ttn_node_data object.");
+            CALL_AND_HANDLE(linalg::copy_from_host_pointer(m_tensor.storage(), reinterpret_cast<const_device_pointer>(src), n), "Failed to set the buffer of a ttn_node_data object.");
+            refresh_views();
+            return *this;
+        }
+
+        // copy the first n elements of the storage view src into the node
+        template <typename U, typename be>
+        ttn_node_data &set_buffer(linalg::buffer_view<U, be> src, size_type n)
+        {
+            ASSERT(m_tensor.size() == n, "Failed to copy buffer from input buffer.  The two objects do not have the same size.");
+            CALL_AND_HANDLE(linalg::copy_storage(m_tensor.storage(), src, n), "Failed to set the buffer of a ttn_node_data object.");
             refresh_views();
             return *this;
         }
@@ -725,7 +733,8 @@ namespace ttns
                     this->resize(this->hrank(), dims);
                 }
                 this->as_matrix().fill_zeros();
-                linalg::backend_algebra<backend>::rank_3_strided_copy(temp.buffer(), _shape[0], _shape[1], _shape[2], this->as_matrix().buffer(), _shape[1] + iadd);
+                auto &dest = this->as_matrix();
+                linalg::dispatch<backend>([&](auto ops){ ops.rank_3_strided_copy(temp.read(), _shape[0], _shape[1], _shape[2], dest.read_write(), _shape[1] + iadd); });
                 return _shape;
             }
             catch (const std::exception &ex)
@@ -808,7 +817,7 @@ namespace ttns
             ASSERT(pad.shape(1) == old_shape[0] * old_shape[2], "Padding vector dimension is incorrect.");
             std::array<size_type, 3> shape;
             CALL_AND_RETHROW(shape = this->expand_bond(mode, iadd, temp));
-            linalg::backend_algebra<backend>::rank_3_strided_append(pad.buffer(), shape[0], shape[1], shape[2], iadd, this->m_tensor.buffer(), shape[1] + iadd);
+            linalg::dispatch<backend>([&](auto ops){ ops.rank_3_strided_append(pad.read(), shape[0], shape[1], shape[2], iadd, this->m_tensor.read_write(), shape[1] + iadd); });
         }
 
 #ifdef CEREAL_LIBRARY_FOUND
@@ -818,15 +827,14 @@ namespace ttns
         // Save buffer helper
         struct matrix_base_serialisation_buffer
         {
-            device_pointer buf;
-            size_type sz;
+            linalg::buffer_view<const device_value_type, backend> data;
             size_type cap;
             const shape_type *shp;
 
             template <typename archive>
             void save(archive &ar) const
             {
-                auto bwriter = buffer_writer_type{buf, sz, cap};
+                auto bwriter = buffer_writer_type{data, cap};
                 CALL_AND_HANDLE(ar(cereal::make_nvp("buffer", bwriter)), "Failed to serialise ttn_node_data object.  Error when serialising the data buffer.");
                 CALL_AND_HANDLE(ar(cereal::make_nvp("shape", *shp)), "Failed to serialise ttn_node_data object.  Error when serialising the matricised shape.");
             }
@@ -838,7 +846,7 @@ namespace ttns
         template <typename archive>
         void save(archive &ar) const
         {
-            matrix_base_serialisation_buffer serialisation_buffer{const_cast<device_pointer>(m_tensor.buffer()), m_tensor.size(), capacity(), &m_matshape};
+            matrix_base_serialisation_buffer serialisation_buffer{m_tensor.storage(), capacity(), &m_matshape};
             CALL_AND_HANDLE(ar(serialisation_buffer), "Failed to serialise ttn_node_data object.  Error when serialising the matrix contents.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("dims", m_mode_dims)), "Failed to serialise ttn_node_object object.  Error when serialising mode dimensions.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("capacity", m_mode_capacity)), "Failed to serialise ttn_node_object object.  Error when serialising mode dimensions.");
@@ -873,8 +881,7 @@ namespace ttns
             CALL_AND_HANDLE(m_tensor.resize(mshape), "Failed to shape the storage of a deserialised ttn_node_data object.");
             if (tmp.size() != 0)
             {
-                using memtransfer = linalg::memory::transfer<backend, backend>;
-                CALL_AND_HANDLE(memtransfer::copy(static_cast<const_device_pointer>(tmp.buffer()), tmp.size(), m_tensor.buffer()), "Failed to copy the deserialised buffer into the storage of a ttn_node_data object.");
+                CALL_AND_HANDLE(linalg::copy_storage(m_tensor.storage(), tmp.storage(), tmp.size()), "Failed to copy the deserialised buffer into the storage of a ttn_node_data object.");
             }
         }
 
@@ -1175,7 +1182,7 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
         using matrix_view_type = linalg::reinterpreted_tensor<const T, 2, backend>;
         using device_value_type = typename linalg::device_type<T, backend>::type;
-        using buffer_type = const device_value_type *;
+        using buffer_type = linalg::buffer_view<const device_value_type, backend>;
 
     private:
         buffer_type m_buffer;
@@ -1184,7 +1191,7 @@ namespace ttns
         const std::vector<size_type> *m_mode_dims;
 
     public:
-        ttn_node_data_view() : m_buffer(nullptr), m_dimen(0), m_hrank(0), m_mode_dims(nullptr) {}
+        ttn_node_data_view() : m_buffer(), m_dimen(0), m_hrank(0), m_mode_dims(nullptr) {}
 
         ttn_node_data_view(buffer_type buffer, size_type dimen, size_type hrank,const std::vector<size_type> &mode_dims) : ttn_node_data_view()
         {
@@ -1205,17 +1212,21 @@ namespace ttns
             m_dimen = dimen;
             m_hrank = hrank;
             m_mode_dims = &mode_dims;
-            m_buffer = nullptr;
+            m_buffer.reset();
         }
 
+        //bind the view to storage holding the dimen x hrank elements of the node
         void rebind(buffer_type buffer)
         {
             ASSERT(m_mode_dims != nullptr, "A node data view requires bound metadata before rebinding storage.");
-            ASSERT(m_dimen == 0 || m_hrank == 0 || buffer != nullptr,"A non-empty node data view requires a non-null buffer.");
-            m_buffer = buffer;
+            ASSERT(m_dimen == 0 || m_hrank == 0 || buffer.is_bound(),"A non-empty node data view requires bound storage.");
+            //a set with no block in the layout (for example a frozen set) leaves the view unbound, so any use of it fails
+            if (buffer.size() == 0){m_buffer.reset(); return;}
+            if (buffer.size() < m_dimen * m_hrank){RAISE_EXCEPTION_STR("A node data view of " + std::to_string(m_dimen) + "x" + std::to_string(m_hrank) + " was bound to storage of size " + std::to_string(buffer.size()) + ".");}
+            m_buffer = linalg::subview(buffer, 0, m_dimen * m_hrank);
         }
 
-        ttn_node_data_view(const ttn_node_data<T, backend> &node) : ttn_node_data_view(node.buffer(), node.dimen(), node.hrank(), node.dims()) {}
+        ttn_node_data_view(const ttn_node_data<T, backend> &node) : ttn_node_data_view(node.storage(), node.dimen(), node.hrank(), node.dims()) {}
 
         size_type nmodes() const { return m_mode_dims->size(); }
         size_type dimen(bool = false) const { return m_dimen; }
@@ -1230,18 +1241,18 @@ namespace ttns
         size_type size() const { return m_dimen * m_hrank; }
         size_type nelems() const { return size(); }
 
-        matrix_view_type as_matrix() const{return matrix_view_type(m_dimen * m_hrank, true, m_buffer, m_dimen, m_hrank);}
+        matrix_view_type as_matrix() const{return matrix_view_type(m_buffer, true, m_dimen, m_hrank);}
 
         linalg::reinterpreted_tensor<const T, 3, backend> as_rank_3(size_type mode, bool = false) const
         {
             ASSERT(mode <= nmodes(), "Failed to interpret node data view as rank 3 tensor. The mode index is out of bounds.");
-            if (mode == nmodes()){return linalg::reinterpreted_tensor<const T, 3, backend>(m_dimen * m_hrank, true, m_buffer, m_dimen, m_hrank, 1);}
+            if (mode == nmodes()){return linalg::reinterpreted_tensor<const T, 3, backend>(m_buffer, true, m_dimen, m_hrank, 1);}
 
             size_type left = 1;
             size_type right = 1;
             for (size_type i = 0; i < mode; ++i){left *= dim(i);}
             for (size_type i = mode + 1; i < nmodes(); ++i){right *= dim(i);}
-            return linalg::reinterpreted_tensor<const T, 3, backend>(m_dimen * m_hrank, true, m_buffer, left, dim(mode), right * m_hrank);
+            return linalg::reinterpreted_tensor<const T, 3, backend>(m_buffer, true, left, dim(mode), right * m_hrank);
         }
     };
 
@@ -1255,7 +1266,7 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
         using matrix_view_type = linalg::reinterpreted_tensor<T, 2, backend>;
         using device_value_type = typename linalg::device_type<T, backend>::type;
-        using buffer_type = device_value_type *;
+        using buffer_type = linalg::buffer_view<device_value_type, backend>;
 
     private:
         buffer_type m_buffer;
@@ -1264,7 +1275,7 @@ namespace ttns
         const std::vector<size_type> *m_mode_dims;
 
     public:
-        ttn_node_data_mutable_view() : m_buffer(nullptr), m_dimen(0), m_hrank(0), m_mode_dims(nullptr) {}
+        ttn_node_data_mutable_view() : m_buffer(), m_dimen(0), m_hrank(0), m_mode_dims(nullptr) {}
 
         ttn_node_data_mutable_view(buffer_type buffer, size_type dimen, size_type hrank, const std::vector<size_type> &mode_dims) : ttn_node_data_mutable_view()
         {
@@ -1285,14 +1296,18 @@ namespace ttns
             m_dimen = dimen;
             m_hrank = hrank;
             m_mode_dims = &mode_dims;
-            m_buffer = nullptr;
+            m_buffer.reset();
         }
 
+        //bind the view to storage holding the dimen x hrank elements of the node
         void rebind(buffer_type buffer)
         {
             ASSERT(m_mode_dims != nullptr, "A mutable node data view requires bound metadata before rebinding storage.");
-            ASSERT(m_dimen == 0 || m_hrank == 0 || buffer != nullptr, "A non-empty mutable node data view requires a non-null buffer.");
-            m_buffer = buffer;
+            ASSERT(m_dimen == 0 || m_hrank == 0 || buffer.is_bound(), "A non-empty mutable node data view requires bound storage.");
+            //a set with no block in the layout (for example a frozen set) leaves the view unbound, so any use of it fails
+            if (buffer.size() == 0){m_buffer.reset(); return;}
+            if (buffer.size() < m_dimen * m_hrank){RAISE_EXCEPTION_STR("A mutable node data view of " + std::to_string(m_dimen) + "x" + std::to_string(m_hrank) + " was bound to storage of size " + std::to_string(buffer.size()) + ".");}
+            m_buffer = linalg::subview(buffer, 0, m_dimen * m_hrank);
         }
 
         size_type nmodes() const { return m_mode_dims->size(); }
@@ -1308,7 +1323,7 @@ namespace ttns
         size_type size() const { return m_dimen * m_hrank; }
         size_type nelems() const { return size(); }
 
-        matrix_view_type as_matrix() const{return matrix_view_type(m_dimen * m_hrank, true, m_buffer, m_dimen, m_hrank);}
+        matrix_view_type as_matrix() const{return matrix_view_type(m_buffer, true, m_dimen, m_hrank);}
 
         void fill_zeros() { as_matrix().fill_zeros(); }
 
@@ -1357,6 +1372,203 @@ namespace ttns
 namespace ttns
 {
 
+    // The workspace of the decompositions of a tree's nodes: for each bond block (a set of a multiset node, the whole of a dense
+    // node) the factors U, R and S and a work matrix, and a decomposition engine for each thread.  A dense node keeps them in a
+    // one element array, so that its accesses are direct member accesses.
+    template <typename T, typename backend, bool blocked>
+    class node_orthogonality
+    {
+    public:
+        using matrix_type = linalg::matrix<T, backend>;
+        using size_type = typename linalg::traits<backend>::size_type;
+        using real_type = typename linalg::get_real_type<T>::type;
+        using dmat_type = linalg::diagonal_matrix<real_type, backend>;
+        using engine_type = orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>;
+        using r2l_core = orthogonality::root_to_leaf_decomposition_engine<T, backend>;
+        template <typename X>
+        using store = typename std::conditional<blocked, std::vector<X>, std::array<X, 1>>::type;
+        // the bond and population matrices of a whole bond: one matrix for a dense node, one per set for a multiset node
+        using bond_matrix_type = typename std::conditional<blocked, std::vector<matrix_type>, matrix_type>::type;
+        using population_matrix_type = typename std::conditional<blocked, std::vector<dmat_type>, dmat_type>::type;
+
+        bool is_initialised() const { return m_initialised; }
+
+        // Size every workspace for the whole tree.
+        template <typename tree>
+        void init(tree &nodes)
+        {
+            clear();
+            const bool use_capacity = nodes.allocate_full();
+            const size_type nblocks = nodes.nset();
+            if (m_nthreads < 1){m_nthreads = 1;}
+            if (m_nthreads > nblocks){m_nthreads = nblocks;}
+            if constexpr (blocked)
+            {
+                m_workspace.resize(nblocks); m_U.resize(nblocks); m_R.resize(nblocks); m_S.resize(nblocks);
+                m_maxsize.resize(nblocks); m_maxcapacity.resize(nblocks);
+                m_ortho_engine.resize(m_nthreads);
+            }
+            for (size_type i = 0; i < nblocks; ++i)
+            {
+                std::array<size_type, 3> sizes{{0, 0, 0}};
+                for (const auto &a : nodes){ttn_node_data<T, backend>::query_node_sizes(a.dataview(i), sizes, a.is_leaf());}
+                m_maxsize[i] = sizes[0];
+                m_maxcapacity[i] = (sizes[1] > sizes[2] ? sizes[1] : sizes[2]);
+
+                m_workspace[i].reallocate(m_maxcapacity[i]);
+                m_U[i].reallocate(m_maxcapacity[i]);
+                m_U[i].resize(1, m_maxsize[i]);
+                for (const auto &a : nodes)
+                {
+                    CALL_AND_HANDLE(r2l_core::resize_r_matrix(a.dataview(i), m_R[i], use_capacity), "Failed to resize elements of the r tensor.");
+                    m_S[i].resize(m_R[i].shape(0), m_R[i].shape(1));
+                }
+            }
+            for (auto &e : m_ortho_engine)
+            {
+                try
+                {
+                    if constexpr (blocked){e.template resize<r2l_core>(nodes, m_U, m_R, use_capacity);}
+                    else{e.template resize<r2l_core>(nodes, m_U[0], m_R[0], use_capacity);}
+                }
+                catch (const std::exception &ex)
+                {
+                    logging::error(ex.what());
+                    RAISE_EXCEPTION("Failed to resize the decomposition engine object.");
+                }
+                e.minimum_truncated_bond() = m_min_bond;
+            }
+            m_initialised = true;
+        }
+
+        // Point the U and workspace matrices at the node about to be decomposed.
+        template <typename node_type>
+        void resize_data(const node_type &a)
+        {
+            ASSERT(a.nset() == m_U.size(), "The node has a different number of bond blocks to the orthogonality workspace.");
+            for (size_type i = 0; i < m_U.size(); ++i)
+            {
+                const auto &d = a.dataview(i);
+                if (!d.allocate_full())
+                {
+                    const size_type need = d.shape(0) * d.shape(1);
+                    grow_workspace(m_U[i], need, d.growth_factor());
+                    grow_workspace(m_workspace[i], need, d.growth_factor());
+                }
+                m_U[i].resize(d.shape(0), d.shape(1));
+                m_workspace[i].resize(d.shape(0), d.shape(1));
+            }
+        }
+
+        // Grow a scratch matrix so that it can hold the required number of elements
+        static void grow_workspace(matrix_type &m, size_type need, double growth_factor)
+        {
+            if (m.capacity() < need)
+            {
+                const size_type target = static_cast<size_type>(capacity_policy::grow_target(static_cast<std::size_t>(m.capacity()), static_cast<std::size_t>(need), 0, growth_factor));
+                CALL_AND_HANDLE(m.reallocate(target), "Failed to grow an orthogonality workspace matrix.");
+            }
+        }
+
+        void clear()
+        {
+            for (auto &e : m_ortho_engine){e.clear();}
+            for (size_type i = 0; i < m_U.size(); ++i)
+            {
+                m_U[i].clear();
+                m_R[i].clear();
+                m_S[i].clear();
+                m_workspace[i].clear();
+            }
+            if constexpr (blocked)
+            {
+                m_ortho_engine.clear(); m_U.clear(); m_R.clear(); m_S.clear(); m_workspace.clear();
+                m_maxcapacity.clear(); m_maxsize.clear();
+            }
+            m_most_recent_node = 0;
+            m_initialised = false;
+        }
+
+        orthogonality::truncation_mode &truncation_mode() { return m_truncation_mode; }
+        const orthogonality::truncation_mode &truncation_mode() const { return m_truncation_mode; }
+        // how the sweep's site decompositions are factorised
+        orthogonality::decomposition_mode &decomposition_mode() { return m_decomposition_mode; }
+        const orthogonality::decomposition_mode &decomposition_mode() const { return m_decomposition_mode; }
+
+        // Accept/decline/retry/skip counts of the randomised decomposition summed over the operator applications made on this state, kept here because init() rebuilds the engines
+        const typename engine_type::randomised_statistics &randomised_stats() const { return m_rsvd_stats; }
+        typename engine_type::randomised_statistics &randomised_stats() { return m_rsvd_stats; }
+        void reset_randomised_stats() { m_rsvd_stats = typename engine_type::randomised_statistics(); }
+        void accumulate_randomised_stats(const std::array<size_type, 4> &o)
+        {
+            m_rsvd_stats.accepted += o[0]; m_rsvd_stats.declined += o[1]; m_rsvd_stats.retries += o[2]; m_rsvd_stats.skipped += o[3];
+        }
+
+        // The narrowest bond a truncation may leave, kept here because init() rebuilds the engines
+        size_type minimum_truncated_bond() const { return m_min_bond; }
+        void set_minimum_truncated_bond(size_type n)
+        {
+            m_min_bond = (n < 1 ? 1 : n);
+            for (auto &e : m_ortho_engine){e.minimum_truncated_bond() = m_min_bond;}
+        }
+
+        // the threads the bond blocks of a node are decomposed over; changing it requires a new init
+        size_type nthreads() const { return m_nthreads; }
+        size_type &nthreads()
+        {
+            m_initialised = false;
+            return m_nthreads;
+        }
+        bool parallelise() const { return m_nthreads > 1; }
+
+        size_type most_recent_node() const { return m_most_recent_node; }
+        size_type &most_recent_node() { return m_most_recent_node; }
+
+        bond_matrix_type &bond_matrix() { if constexpr (blocked){return m_R;} else{return m_R[0];} }
+        const bond_matrix_type &bond_matrix() const { if constexpr (blocked){return m_R;} else{return m_R[0];} }
+        population_matrix_type &population_matrix() { if constexpr (blocked){return m_S;} else{return m_S[0];} }
+        const population_matrix_type &population_matrix() const { if constexpr (blocked){return m_S;} else{return m_S[0];} }
+        engine_type &eng() { return m_ortho_engine[0]; }
+        const engine_type &eng() const { return m_ortho_engine[0]; }
+
+        // the engine of thread t, and the workspace of bond block i
+        PYTTN_FORCE_INLINE engine_type &eng(size_type t)
+        {
+            ASSERT(t < m_ortho_engine.size(), "Cannot access engine object index out of bounds.");
+            return m_ortho_engine[t];
+        }
+        PYTTN_FORCE_INLINE const engine_type &eng(size_type t) const
+        {
+            ASSERT(t < m_ortho_engine.size(), "Cannot access engine object index out of bounds.");
+            return m_ortho_engine[t];
+        }
+        PYTTN_FORCE_INLINE matrix_type &work(size_type i) { return m_workspace[i]; }
+        PYTTN_FORCE_INLINE matrix_type &R(size_type i) { return m_R[i]; }
+        PYTTN_FORCE_INLINE matrix_type &U(size_type i) { return m_U[i]; }
+        PYTTN_FORCE_INLINE dmat_type &S(size_type i) { return m_S[i]; }
+        PYTTN_FORCE_INLINE const matrix_type &work(size_type i) const { return m_workspace[i]; }
+        PYTTN_FORCE_INLINE const matrix_type &R(size_type i) const { return m_R[i]; }
+        PYTTN_FORCE_INLINE const matrix_type &U(size_type i) const { return m_U[i]; }
+        PYTTN_FORCE_INLINE const dmat_type &S(size_type i) const { return m_S[i]; }
+
+    protected:
+        store<engine_type> m_ortho_engine;
+        typename engine_type::randomised_statistics m_rsvd_stats;
+        store<matrix_type> m_U;
+        store<matrix_type> m_R;
+        store<dmat_type> m_S;
+        store<matrix_type> m_workspace;
+        store<size_type> m_maxsize{};
+        store<size_type> m_maxcapacity{};
+        size_type m_most_recent_node = 0;
+        size_type m_nthreads = 1;
+        bool m_initialised = false;
+
+        orthogonality::truncation_mode m_truncation_mode = orthogonality::truncation_mode::singular_values_truncation;
+        orthogonality::decomposition_mode m_decomposition_mode = orthogonality::decomposition_mode::qr_first;
+        size_type m_min_bond = 2;
+    };
+
     template <template <typename, typename> class node_data_type, typename T, typename backend>
     class ttn_node_helper
     {
@@ -1374,9 +1586,10 @@ namespace ttns
         using r2l_core = orthogonality::root_to_leaf_decomposition_engine<T, backend>;
         using l2r_core = orthogonality::leaf_to_root_decomposition_engine<T, backend>;
 
-        // f(set, thread) for every set of the node, or for the sets a selection updates
+        // f(block, thread) for every block of the node's bond mode (its parent bond when mode is empty), or for the blocks a
+        // selection updates.  The blocks of a dense or multiset node are its stored sets, whichever the bond.
         template <typename Function>
-        static void for_each_set(node_type &A, orthogonality_type &orth, const multiset_action_selection *selection, Function &&f)
+        static PYTTN_FORCE_INLINE void for_each_bond_block(node_type &A, orthogonality_type &orth, std::optional<size_type> /*mode*/, const multiset_action_selection *selection, Function &&f)
         {
             size_type requested_nthreads = orth.parallelise() ? orth.nthreads() : 1;
             if (selection == nullptr){dispatch_work_items<backend>(A.nset(), requested_nthreads, 0, std::forward<Function>(f)); return;}
@@ -1389,15 +1602,36 @@ namespace ttns
             });
         }
 
+        // Decompose each set of A across its child bond mode, or its parent bond when mode is empty, and then finish(i) it, all in
+        // one decomposition scope.  needs, when given, is reduced to a QR at bonds at capacity (spectrum_needed).
+        template <typename Finish>
+        static void decompose_sets(node_type &A, orthogonality_type &orth, std::optional<size_type> mode, real_type tol, size_type nchi, bool save_svd, std::optional<orthogonality::spectrum> needs, bool resize, const multiset_action_selection *selection, Finish &&finish)
+        {
+            decomposition_scope side(A, orth, mode);
+            if (resize){orth.resize_data(A);}
+            for_each_bond_block(A, orth, mode, selection, [&](size_type i, size_type tid)
+            {
+                if (mode)
+                {
+                    const auto sp = needs ? spectrum_needed(*needs, bond_at_capacity_down(A, *mode, i)) : orthogonality::spectrum::values;
+                    CALL_AND_HANDLE(r2l_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), orth.work(i), *mode, tol, nchi, true, orth.truncation_mode(), save_svd, false, orth.decomposition_mode(), sp),
+                        "Failed to compute the root to leaf decomposition for a node.");
+                }
+                else
+                {
+                    const auto sp = needs ? spectrum_needed(*needs, bond_at_capacity_up(A, i)) : orthogonality::spectrum::values;
+                    CALL_AND_HANDLE(l2r_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), tol, nchi, true, orth.truncation_mode(), save_svd, orth.decomposition_mode(), sp),
+                        "Failed to evaluate the leaf_to_root_decomposition for a given node.");
+                }
+                finish(i);
+            });
+            orth.most_recent_node() = A.id();
+        }
+
     public:
         static void decompose_down(node_type &A, orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, const multiset_action_selection *selection = nullptr)
         {
-            orth.resize_data(A);
-            for_each_set(A, orth, selection, [&](size_type i, size_type tid)
-            {
-                CALL_AND_HANDLE( r2l_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), orth.work(i), mode, tol, nchi, true, orth.truncation_mode(), save_svd, false, orth.decomposition_mode()), "Failed to compute the root to leaf decomposition for a node.");
-            });
-            orth.most_recent_node() = A.id();
+            decompose_sets(A, orth, mode, tol, nchi, save_svd, std::nullopt, true, selection, [](size_type){});
         }
 
         //Determine if bond is saturated to capacity, in which case use QR instead of SVD
@@ -1423,66 +1657,85 @@ namespace ttns
             return needs == orthogonality::spectrum::unused ? orthogonality::spectrum::unused : orthogonality::spectrum::norm_only;
         }
 
-        // The side the decompositions of a node run on.  A small node of a device backend goes to the host for them
-        // (host_svd_costs().node_host_elements): all of its sets cross in one transfer, the residency of its buffer.
+        // The side a decomposition step of a node runs on: the decompositions of its sets, their truncation and the application of
+        // the factors to the node.  A device node stays on the device unless the node is small (host_svd_costs().node_host_elements)
+        // or the host decomposition cost model has the host faster for the matrices of the step.  The decision is made once for the
+        // node, from its largest set, so that all of its sets cross to the host in one transfer of its buffer.  A step already inside
+        // a host scope stays on the host.
         struct decomposition_scope
         {
-            std::optional<linalg::residency::current_side_scope<backend>> host;
-            explicit decomposition_scope(const node_type &A)
+            std::optional<linalg::computeScope> host;
+
+            //mode is the child bond a downward decomposition is taken across, or none for the parent bond
+            decomposition_scope(const node_type &A, const orthogonality_type &orth, std::optional<size_type> mode)
             {
                 if constexpr (!std::is_same<backend, linalg::blas_backend>::value)
                 {
+                    if (linalg::computeScope::on_host()){return;}
+                    std::size_t elements = 0;
+                    std::size_t largest = 0;
+                    size_type largest_set = 0;
+                    for (size_type i = 0; i < A.nset(); ++i)
+                    {
+                        const std::size_t ni = static_cast<std::size_t>(A.dataview(i).size());
+                        elements += ni;
+                        if (ni > largest){largest = ni; largest_set = i;}
+                    }
+                    if (largest == 0){return;}
+
                     const double limit = linalg::host_svd_costs().node_host_elements;
-                    if (limit <= 0.0 || linalg::residency::policy<backend>::current_scope().side == linalg::residency::preference::host){return;}
-                    double elements = 0.0;
-                    for (size_type i = 0; i < A.nset(); ++i){elements += static_cast<double>(A.dataview(i).size());}
-                    if (elements <= limit){host.emplace(linalg::residency::preference::host);}
+                    if (limit > 0.0 && static_cast<double>(elements) <= limit){host.emplace(linalg::compute_side::host); return;}
+
+                    const auto &data = A.dataview(largest_set);
+                    const std::size_t cols = static_cast<std::size_t>((mode && *mode < data.nmodes()) ? data.dim(*mode) : data.hrank());
+                    if (cols == 0){return;}
+                    const std::size_t rows = largest / cols;
+                    const std::size_t k = std::min(rows, cols);
+                    using value_type = typename node_type::value_type;
+                    bool prefer_host = false;
+                    auto &counters = linalg::detail::host_svd_counter_data();
+                    if (orth.decomposition_mode() == orthogonality::decomposition_mode::gram)
+                    {
+                        prefer_host = linalg::host_eig_preferred(k, sizeof(value_type), sizeof(real_type));
+                        (prefer_host ? counters.host_eig : counters.device_eig).fetch_add(1, std::memory_order_relaxed);
+                    }
+                    else
+                    {
+                        const std::size_t m = std::max(rows, cols);
+                        const bool tall = static_cast<double>(m) >= 1.5 * static_cast<double>(k);
+                        prefer_host = linalg::host_svd_preferred(m, k, k, tall, sizeof(value_type), sizeof(real_type));
+                        //the route is enabled but the model kept the decomposition on the device
+                        if (!prefer_host && linalg::host_svd_costs().enabled){counters.declined.fetch_add(1, std::memory_order_relaxed);}
+                    }
+                    if (prefer_host){host.emplace(linalg::compute_side::host);}
                 }
-                else{(void)A;}
+                else{(void)A; (void)orth; (void)mode;}
             }
         };
 
         // decompose_down + apply_to_node
         static void decompose_down_and_apply_to_node(node_type &A, orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, orthogonality::spectrum needs = orthogonality::spectrum::values, const multiset_action_selection *selection = nullptr)
         {
-            decomposition_scope side(A);
-            orth.resize_data(A);
-            for_each_set(A, orth, selection, [&](size_type i, size_type tid)
+            decompose_sets(A, orth, mode, tol, nchi, save_svd, needs, true, selection, [&](size_type i)
             {
-                CALL_AND_HANDLE(r2l_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), orth.work(i), mode, tol, nchi, true, orth.truncation_mode(), save_svd, false, orth.decomposition_mode(), spectrum_needed(needs, bond_at_capacity_down(A, mode, i))),
-                    "Failed to compute the root to leaf decomposition for a node.");
-                CALL_AND_HANDLE(r2l_core::apply_to_node(A.dataview(i), orth.U(i), mode),
-                    "Failed to apply result of decomposition to node.");
+                CALL_AND_HANDLE(r2l_core::apply_to_node(A.dataview(i), orth.U(i), mode), "Failed to apply result of decomposition to node.");
             });
             A.compact();
-            orth.most_recent_node() = A.id();
         }
 
         static void decompose_up(node_type &A, orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, const multiset_action_selection *selection = nullptr)
         {
-            orth.resize_data(A);
-            for_each_set(A, orth, selection, [&](size_type i, size_type tid)
-            {
-                CALL_AND_HANDLE(l2r_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), tol, nchi, true, orth.truncation_mode(), save_svd, orth.decomposition_mode()),
-                    "Failed to evaluate the leaf_to_root_decomposition for a given node.");
-            });
-            orth.most_recent_node() = A.id();
+            decompose_sets(A, orth, std::nullopt, tol, nchi, save_svd, std::nullopt, true, selection, [](size_type){});
         }
 
         // decompose_up + apply_to_node
         static void decompose_up_and_apply_to_node(node_type &A, orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, orthogonality::spectrum needs = orthogonality::spectrum::values, const multiset_action_selection *selection = nullptr)
         {
-            decomposition_scope side(A);
-            orth.resize_data(A);
-            for_each_set(A, orth, selection, [&](size_type i, size_type tid)
+            decompose_sets(A, orth, std::nullopt, tol, nchi, save_svd, needs, true, selection, [&](size_type i)
             {
-                CALL_AND_HANDLE(l2r_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), tol, nchi, true, orth.truncation_mode(), save_svd, orth.decomposition_mode(), spectrum_needed(needs, bond_at_capacity_up(A, i))),
-                    "Failed to evaluate the leaf_to_root_decomposition for a given node.");
-                CALL_AND_HANDLE(r2l_core::apply_to_node(A.dataview(i), orth.U(i)),
-                    "Failed to apply result of decomposition to node.");
+                CALL_AND_HANDLE(r2l_core::apply_to_node(A.dataview(i), orth.U(i)), "Failed to apply result of decomposition to node.");
             });
             A.compact();
-            orth.most_recent_node() = A.id();
         }
 
         /*
@@ -1490,7 +1743,7 @@ namespace ttns
          */
         static void apply_to_node(node_type &A, orthogonality_type &orth, const multiset_action_selection *selection = nullptr)
         {
-            for_each_set(A, orth, selection, [&](size_type i, size_type)
+            for_each_bond_block(A, orth, std::nullopt, selection, [&](size_type i, size_type)
             {
                 CALL_AND_HANDLE(
                     r2l_core::apply_to_node(A.dataview(i), orth.U(i)),
@@ -1508,7 +1761,7 @@ namespace ttns
         {
             ASSERT(orth.most_recent_node() == A.id(), "Cannot apply bond matrix to parent.  The most recently decomposed node is not this node.");
             // apply the action of the current bond matrix to the node.  Here this applies the matrix along the bond pointing down into the node
-            for_each_set(A, orth, selection, [&](size_type i, size_type)
+            for_each_bond_block(A, orth, std::nullopt, selection, [&](size_type i, size_type)
             {
                 CALL_AND_HANDLE(
                     l2r_core::apply_bond_matrix(A.dataview(i), A.parent().dataview(i), A.child_id(), orth.R(i), orth.work(i)),
@@ -1521,7 +1774,7 @@ namespace ttns
         static void apply_bond_matrix_from_parent(node_type &A, orthogonality_type &orth, const multiset_action_selection *selection = nullptr)
         {
             ASSERT(orth.most_recent_node() == A.parent().id(), "Cannot apply bond matrix from parent.  The most recently decomposed node is not the parent of this node.");
-            for_each_set(A, orth, selection, [&](size_type i, size_type)
+            for_each_bond_block(A, orth, std::nullopt, selection, [&](size_type i, size_type)
             {
                 CALL_AND_HANDLE(
                     r2l_core::apply_bond_matrix(A.dataview(i), orth.R(i), orth.work(i)),
@@ -1534,7 +1787,7 @@ namespace ttns
         {
             ASSERT(orth.most_recent_node() == A.id(), "Cannot apply bond matrix to child.  The most recently decomposed node is not this node.");
             // apply the action of the current bond matrix to the node.  Here this applies the matrix along the bond pointing down into the node
-            for_each_set(A, orth, selection, [&](size_type i, size_type)
+            for_each_bond_block(A, orth, mode, selection, [&](size_type i, size_type)
             {
                 CALL_AND_HANDLE(
                     r2l_core::apply_bond_matrix(A[mode].dataview(i), orth.R(i), orth.work(i)),
@@ -1547,7 +1800,7 @@ namespace ttns
         {
             ASSERT(orth.most_recent_node() == A[mode].id(), "Cannot apply bond matrix from child.  The most recently decomposed node is not the expected child of this node.");
             // apply the action of the current bond matrix to the node.  Here this applies the matrix along the bond pointing down into the node
-            for_each_set(A, orth, selection, [&](size_type i, size_type)
+            for_each_bond_block(A, orth, mode, selection, [&](size_type i, size_type)
             {
                 CALL_AND_HANDLE(
                     l2r_core::apply_bond_matrix(A[mode].dataview(i), A.dataview(i), mode, orth.R(i), orth.work(i)),
@@ -1561,36 +1814,22 @@ namespace ttns
          */
         static void shift_orthogonality_down(node_type &A, orthogonality_type &orth, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, const multiset_action_selection *selection = nullptr)
         {
-            for_each_set(A, orth, selection, [&](size_type i, size_type tid)
+            decompose_sets(A, orth, mode, tol, nchi, save_svd, std::nullopt, false, selection, [&](size_type i)
             {
-                CALL_AND_HANDLE(
-                    r2l_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), orth.work(i), mode, tol, nchi, true, orth.truncation_mode(), save_svd, false, orth.decomposition_mode()),
-                    "Failed to compute the root to leaf decomposition for a node.");
-
-                // now we need to apply to node and apply the bond matrix enforcing truncation
-                CALL_AND_HANDLE(
-                    r2l_core::apply_with_truncation(A.dataview(i), A[mode].dataview(i), mode, orth.R(i), orth.U(i)),
+                CALL_AND_HANDLE(r2l_core::apply_with_truncation(A.dataview(i), A[mode].dataview(i), mode, orth.R(i), orth.U(i)),
                     "Failed to apply the result of the root to leaf decomposition imposing the correct truncation.");
             });
             A.compact(); A[mode].compact();
-            orth.most_recent_node() = A.id();
         }
 
         static void shift_orthogonality_up(node_type &A, orthogonality_type &orth, real_type tol = real_type(0), size_type nchi = 0, bool save_svd = false, const multiset_action_selection *selection = nullptr)
         {
-            for_each_set(A, orth, selection, [&](size_type i, size_type tid)
+            decompose_sets(A, orth, std::nullopt, tol, nchi, save_svd, std::nullopt, false, selection, [&](size_type i)
             {
-                CALL_AND_HANDLE(
-                    l2r_core::evaluate(orth.eng(tid), A.dataview(i), orth.U(i), orth.R(i), orth.S(i), tol, nchi, true, orth.truncation_mode(), save_svd, orth.decomposition_mode()),
-                    "Failed to evaluate the leaf_to_root_decomposition for a given node.");
-
-                // now we need to apply to node and to parent making use of truncation
-                CALL_AND_HANDLE(
-                    l2r_core::apply_with_truncation(A.dataview(i), A.parent().dataview(i), A.child_id(), orth.R(i), orth.U(i)),
+                CALL_AND_HANDLE(l2r_core::apply_with_truncation(A.dataview(i), A.parent().dataview(i), A.child_id(), orth.R(i), orth.U(i)),
                     "Failed when applying the result of the leaf_to_root_decomposition imposing the correct truncation.");
             });
             A.compact(); A.parent().compact();
-            orth.most_recent_node() = A.id();
         }
 
     };
@@ -1611,8 +1850,9 @@ namespace ttns
         using self_type = node_type;
         using node_helper = ttn_node_helper<ttn_node_data, T, backend>;
 
-        using bond_matrix_type = matrix_type;
-        using population_matrix_type = linalg::diagonal_matrix<real_type, backend>;
+        using orthogonality_type = node_orthogonality<T, backend, false>;
+        using bond_matrix_type = typename orthogonality_type::bond_matrix_type;
+        using population_matrix_type = typename orthogonality_type::population_matrix_type;
 
         using engine_type = orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>;
         using hrank_type = size_type;
@@ -1623,208 +1863,9 @@ namespace ttns
         template <template <typename, typename> class nt, typename U, typename be>
         friend class ttn_base;
 
-        mutable linalg::residency::preference m_preference = linalg::residency::preference::none;
+        //the side this node's work runs on, or none if no side has been assigned
+        mutable std::optional<linalg::compute_side> m_compute_side;
 
-
-        class orthogonality_type
-        {
-        public:
-            using r2l_core = orthogonality::root_to_leaf_decomposition_engine<T, backend>;
-
-            orthogonality_type() {}
-            orthogonality_type(const orthogonality_type &o) = default;
-            orthogonality_type(orthogonality_type &&o) = default;
-
-            orthogonality_type &operator=(const orthogonality_type &o) = default;
-            orthogonality_type &operator=(orthogonality_type &&o) = default;
-
-            bool is_initialised() const { return m_initialised; }
-
-        public:
-            //some functions added for handling decompositions of a general matrix
-            template <typename mat_type>
-            void resize(const mat_type& mat)
-            {
-                try
-                {
-                    size_type maxcapacity = mat.capacity();
-                    if(m_U.capacity() < maxcapacity){m_U.reallocate(maxcapacity);}
-                    if(m_workspace.capacity() < maxcapacity){m_workspace.reallocate(maxcapacity);}
-                    if(m_R.capacity() < maxcapacity){m_R.reallocate(maxcapacity);}
-                    if(m_S.capacity() < maxcapacity){m_S.reallocate(maxcapacity);}
-                    m_ortho_engine.resize(mat);
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to resize the decomposition engine object to handle matrix.");
-                }
-            }
-
-            template <typename mat_type>
-            size_type decompose(mat_type& mat, real_type tol = real_type(-1), size_type nchi = 0, bool rel_truncate = false, orthogonality::truncation_mode trunc_mode = orthogonality::truncation_mode::singular_values_truncation)
-            {
-                CALL_AND_RETHROW(this->resize(mat));
-                CALL_AND_HANDLE(return m_ortho_engine(mat, m_U, m_R, m_S, tol, nchi, rel_truncate, trunc_mode, false), "Failed to compute decomposition of tensor.");
-            }
-        public:
-            // Size every workspace this engine owns for the whole tree.
-            template <typename tree>
-            void init(tree &nodes)
-            {
-                clear();
-                query_sizes(nodes);
-                const bool use_capacity = nodes.allocate_full();
-                size_type maxcapacity = m_maxcapacity;
-                size_type maxsize = m_maxsize;
-                m_workspace.reallocate(maxcapacity);
-                m_U.reallocate(maxcapacity);
-                m_U.resize(1, maxsize);
-
-                for (const auto &a : nodes)
-                {
-                    CALL_AND_HANDLE(r2l_core::resize_r_matrix(a(), m_R, use_capacity), "Failed to resize elements of the r tensor.");
-                    m_S.resize(m_R.shape(0), m_R.shape(1));
-                }
-                try{m_ortho_engine.template resize<r2l_core>(nodes, m_U, m_R, use_capacity);}
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to resize the decomposition engine object.");
-                }
-                m_ortho_engine.minimum_truncated_bond() = m_min_bond;
-                m_initialised = true;
-            }
-
-            // Point the U and workspace matrices at the node about to be decomposed.
-            void resize_data(const self_type &a)
-            {
-                if (!a().allocate_full())
-                {
-                    const size_type need = a().shape(0) * a().shape(1);
-                    grow_workspace(m_U, need, a().growth_factor());
-                    grow_workspace(m_workspace, need, a().growth_factor());
-                }
-                m_U.resize(a().shape(0), a().shape(1));
-                m_workspace.resize(a().shape(0), a().shape(1));
-            }
-
-            // Grow a scratch matrix so that it can hold the sequired number of elements
-            static void grow_workspace(matrix_type &m, size_type need, double growth_factor)
-            {
-                if (m.capacity() < need)
-                {
-                    const size_type target = static_cast<size_type>(capacity_policy::grow_target(static_cast<std::size_t>(m.capacity()), static_cast<std::size_t>(need), 0, growth_factor));
-                    CALL_AND_HANDLE(m.reallocate(target), "Failed to grow an orthogonality workspace matrix.");
-                }
-            }
-            void clear()
-            {
-                m_ortho_engine.clear();
-                m_U.clear();
-                m_R.clear();
-                m_S.clear();
-                m_workspace.clear();
-                m_most_recent_node = 0;
-                m_maxsize = 0;
-                m_maxcapacity = 0;
-                m_initialised = false;
-            }
-
-            template <typename tree>
-            void query_sizes(tree &nodes)
-            {
-                std::array<size_type, 3> sizes{{0, 0, 0}};
-                for (const auto &a : nodes){ttn_node_data<T, backend>::query_node_sizes(a(), sizes, a.is_leaf());}
-                m_maxsize = sizes[0];
-                m_maxcapacity = (sizes[1] > sizes[2] ? sizes[1] : sizes[2]);
-            }
-
-            orthogonality::truncation_mode &truncation_mode() { return m_truncation_mode; }
-            const orthogonality::truncation_mode &truncation_mode() const { return m_truncation_mode; }
-            // unit G-svd: how the sweep's site decompositions are factorised
-            orthogonality::decomposition_mode &decomposition_mode() { return m_decomposition_mode; }
-            const orthogonality::decomposition_mode &decomposition_mode() const { return m_decomposition_mode; }
-
-            // Accept/decline/retry/skip counts of the randomised decomposition summed over the operator applications made on this state, kept here because init() rebuilds the engines
-            const typename engine_type::randomised_statistics &randomised_stats() const { return m_rsvd_stats; }
-            typename engine_type::randomised_statistics &randomised_stats() { return m_rsvd_stats; }
-            void reset_randomised_stats() { m_rsvd_stats = typename engine_type::randomised_statistics(); }
-            void accumulate_randomised_stats(const std::array<size_type, 4> &o)
-            {
-                m_rsvd_stats.accepted += o[0]; m_rsvd_stats.declined += o[1]; m_rsvd_stats.retries += o[2]; m_rsvd_stats.skipped += o[3];
-            }
-
-            // The narrowest bond a truncation may leave, kept here because init() rebuilds the engines
-            size_type minimum_truncated_bond() const { return m_min_bond; }
-            void set_minimum_truncated_bond(size_type n)
-            {
-                m_min_bond = (n < 1 ? 1 : n);
-                m_ortho_engine.minimum_truncated_bond() = m_min_bond;
-            }
-
-            size_type most_recent_node() const { return m_most_recent_node; }
-            size_type &most_recent_node() { return m_most_recent_node; }
-
-            linalg::diagonal_matrix<real_type, backend> &population_matrix() { return m_S; }
-            matrix_type &bond_matrix() { return m_R; }
-            engine_type &eng() { return m_ortho_engine; }
-            matrix_type &work() { return m_workspace; }
-            matrix_type &R() { return m_R; }
-            matrix_type &U() { return m_U; }
-            linalg::diagonal_matrix<real_type, backend> &S() { return m_S; }
-
-            const linalg::diagonal_matrix<real_type, backend> &population_matrix() const { return m_S; }
-            const matrix_type &bond_matrix() const { return m_R; }
-            const engine_type &eng() const { return m_ortho_engine; }
-            const matrix_type &work() const { return m_workspace; }
-            const matrix_type &R() const { return m_R; }
-            const matrix_type &U() const { return m_U; }
-            const linalg::diagonal_matrix<real_type, backend> &S() const { return m_S; }
-
-            linalg::diagonal_matrix<real_type, backend> &population_matrix(size_type) { return m_S; }
-            matrix_type &bond_matrix(size_type) { return m_R; }
-            engine_type &eng(size_type i)
-            {
-                ASSERT(i == 0, "Cannot access engine object index out of bounds.");
-                return m_ortho_engine;
-            }
-            matrix_type &work(size_type) { return m_workspace; }
-            matrix_type &R(size_type) { return m_R; }
-            matrix_type &U(size_type) { return m_U; }
-            linalg::diagonal_matrix<real_type, backend> &S(size_type) { return m_S; }
-
-            const linalg::diagonal_matrix<real_type, backend> &population_matrix(size_type) const { return m_S; }
-            const matrix_type &bond_matrix(size_type) const { return m_R; }
-            const engine_type &eng(size_type i) const
-            {
-                ASSERT(i == 0, "Cannot access engine object index out of bounds.");
-                return m_ortho_engine;
-            }
-            const matrix_type &work(size_type) const { return m_workspace; }
-            const matrix_type &R(size_type) const { return m_R; }
-            const matrix_type &U(size_type) const { return m_U; }
-            const linalg::diagonal_matrix<real_type, backend> &S(size_type) const { return m_S; }
-
-            size_type nthreads() const { return 1; }
-            bool parallelise() const { return false; }
-
-        protected:
-            engine_type m_ortho_engine;
-            typename engine_type::randomised_statistics m_rsvd_stats;
-            matrix_type m_U;
-            matrix_type m_R;
-            linalg::diagonal_matrix<real_type, backend> m_S;
-            matrix_type m_workspace;
-            size_type m_most_recent_node = 0;
-            size_type m_maxsize = 0;
-            size_type m_maxcapacity = 0;
-            bool m_initialised = false;
-
-            orthogonality::truncation_mode m_truncation_mode = orthogonality::truncation_mode::singular_values_truncation;
-            orthogonality::decomposition_mode m_decomposition_mode = orthogonality::decomposition_mode::qr_first;
-            size_type m_min_bond = 2;
-        };
 
     protected:
         using base_type::m_children;
@@ -2036,12 +2077,12 @@ namespace ttns
 #endif
         }
 
-        void set_preference( linalg::residency::preference p) const
+        void set_compute_side(std::optional<linalg::compute_side> side) const
         {
-            if constexpr (residency_backend()){m_preference = p;}
+            if constexpr (residency_backend()){m_compute_side = side;}
         }
 
-        linalg::residency::preference residency_preference() const{return m_preference;}
+        std::optional<linalg::compute_side> compute_side() const{return m_compute_side;}
     public:
         void set_node_identity(size_type /*  set_index */ = 0) { m_data.set_identity(); }
         void set_interior_identity_random(size_type /*  set_index */, linalg::random_engine<backend> &rng)

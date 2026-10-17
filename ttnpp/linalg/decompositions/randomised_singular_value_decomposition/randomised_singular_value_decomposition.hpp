@@ -7,6 +7,7 @@
 
 #include "../qr/qr.hpp"
 #include "../singular_value_decomposition/singular_value_decomposition.hpp"
+#include "../../backends/dispatch.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -88,8 +89,7 @@ public:
         static_assert(std::is_same<typename traits<S>::value_type, real_type>::value,
                       "Singular values must use the matching real scalar type");
         if (static_cast<const void *>(&u) == static_cast<const void *>(&vh) ||
-            (a.buffer() && (static_cast<const void *>(a.buffer()) == static_cast<const void *>(u.buffer()) ||
-                            static_cast<const void *>(a.buffer()) == static_cast<const void *>(vh.buffer()))))
+            (a.size() != 0 && (a.storage().overlaps(u.storage()) || a.storage().overlaps(vh.storage()))))
             throw std::invalid_argument("Randomised SVD input and outputs must not alias");
         const auto m = a.shape(0), n = a.shape(1);
         resize(m, n, rank, oversampling);
@@ -123,14 +123,14 @@ public:
         else m_b = adjoint(m_q) * a;
         m_ops.svd(m_b, m_s, m_ub, m_vhb);
         // Extract leading columns/rows from row-major factors.
-        backend_algebra<backend_type>::copy_matrix_subblock(ell, rank,
-            m_ub.buffer(), m_ub.shape(1), m_uk.buffer(), rank);
+        dispatch<backend_type>([&](auto ops){ ops.copy_matrix_subblock(ell, rank,
+            m_ub.read(), m_ub.shape(1), m_uk.write(), rank); });
         u.resize(m, rank); vh.resize(rank, n);
         if (wide)
         {
             m_vk.resize(rank, m);
-            backend_algebra<backend_type>::copy_matrix_subblock(rank, m,
-                m_vhb.buffer(), m, m_vk.buffer(), m);
+            dispatch<backend_type>([&](auto ops){ ops.copy_matrix_subblock(rank, m,
+                m_vhb.read(), m, m_vk.write(), m); });
             u = adjoint(m_vk);
             m_product.resize(n, rank); m_product = m_q * m_uk;
             vh = adjoint(m_product);
@@ -138,12 +138,12 @@ public:
         else
         {
             u = m_q * m_uk;
-            backend_algebra<backend_type>::copy_matrix_subblock(rank, n,
-                m_vhb.buffer(), n, vh.buffer(), n);
+            dispatch<backend_type>([&](auto ops){ ops.copy_matrix_subblock(rank, n,
+                m_vhb.read(), n, vh.write(), n); });
         }
         s.resize(rank);
-        backend_algebra<backend_type>::copy_matrix_subblock(1, rank,
-            m_s.buffer(), rank, s.buffer(), rank);
+        dispatch<backend_type>([&](auto ops){ ops.copy_matrix_subblock(1, rank,
+            m_s.read(), rank, s.write(), rank); });
     }
 
     // keep_inputs=false permits overwriting, but this range finder needs A throughout the

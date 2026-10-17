@@ -18,6 +18,8 @@
 #include "../../../linalg_forward_decl.hpp"
 #include "../../../linalg_type_traits.hpp"
 
+#include <type_traits>
+
 namespace linalg
 {
 
@@ -45,7 +47,7 @@ namespace linalg
             using type = const tensor<T, D, backend> &;
             using eval_type = const typename device_type<T, backend>::type *;
 
-            static inline eval_type data(type a) { return static_cast<eval_type>(a.buffer()); }
+            static inline eval_type data(type a) { return static_cast<eval_type>(a.read()); }
         };
 
         // traits for the dynamic rank tensor objects
@@ -56,7 +58,7 @@ namespace linalg
             using type = const dynTensor<T, backend> &;
             using eval_type = const typename device_type<T, backend>::type *;
 
-            static inline eval_type data(type a) { return static_cast<eval_type>(a.buffer()); }
+            static inline eval_type data(type a) { return static_cast<eval_type>(a.read()); }
         };
 
         template <typename T, size_t D, typename backend>
@@ -66,7 +68,7 @@ namespace linalg
             using type = const reinterpreted_tensor<T, D, backend> &;
             using eval_type = const typename device_type<T, backend>::type *;
 
-            static inline eval_type data(type a) { return static_cast<eval_type>(a.buffer()); }
+            static inline eval_type data(type a) { return static_cast<eval_type>(a.read()); }
         };
 
         template <template <typename, size_t, typename> class arrtype, typename T1, size_t D1, typename backend, typename T, size_t D>
@@ -76,7 +78,7 @@ namespace linalg
             using type = const tensor_slice<arrtype<T1, D1, backend>, T, D> &;
             using eval_type = const typename device_type<T, backend>::type *;
 
-            static inline eval_type data(type a) { return static_cast<eval_type>(a.buffer()); }
+            static inline eval_type data(type a) { return static_cast<eval_type>(a.read()); }
         };
 
         template <typename T, typename backend>
@@ -86,7 +88,7 @@ namespace linalg
             using type = const hermitian_matrix<T, backend> &;
             using eval_type = const typename device_type<T, backend>::type *;
 
-            static inline eval_type data(type a) { return static_cast<eval_type>(a.buffer()); }
+            static inline eval_type data(type a) { return static_cast<eval_type>(a.read()); }
         };
 
         template <typename T, typename backend>
@@ -96,7 +98,7 @@ namespace linalg
             using type = const upper_hessenberg_matrix<T, backend> &;
             using eval_type = const typename device_type<T, backend>::type *;
 
-            static inline eval_type data(type a) { return static_cast<eval_type>(a.buffer()); }
+            static inline eval_type data(type a) { return static_cast<eval_type>(a.read()); }
         };
 
         // traits for the different expression objects
@@ -115,7 +117,7 @@ namespace linalg
         {
             using type = const csr_matrix<T, backend> &;
             using eval_type = const typename device_type<T, backend>::type *;
-            static inline eval_type data(type a) { return static_cast<eval_type>(a.buffer()); }
+            static inline eval_type data(type a) { return static_cast<eval_type>(a.read()); }
         };
 
         namespace internal
@@ -136,7 +138,7 @@ namespace linalg
         {
             using type = const diagonal_matrix<T, backend> &;
             using eval_type = const typename device_type<T, backend>::type *;
-            static inline eval_type data(type a) { return static_cast<eval_type>(a.buffer()); }
+            static inline eval_type data(type a) { return static_cast<eval_type>(a.read()); }
         };
 
         // traits for the tensor objects
@@ -145,8 +147,37 @@ namespace linalg
         {
             using type = const symmetric_tridiagonal_matrix<T, backend> &;
             using eval_type = const typename device_type<T, backend>::type *;
-            static inline eval_type data(type a) { return static_cast<eval_type>(a.buffer()); }
+            static inline eval_type data(type a) { return static_cast<eval_type>(a.read()); }
         };
+
+        ///////////////////////////////////////////////////////////////////////////////////////////////////
+        //  Binding the leaves of an expression.  Pointers to the elements of the tensors in an expression //
+        //  are only taken when the expression is evaluated, on the side the active computeScope selects.  //
+        ///////////////////////////////////////////////////////////////////////////////////////////////////
+        // whether a leaf of an expression is itself an expression
+        template <typename T>
+        struct is_expression_tree_store : std::false_type {};
+
+        template <typename expr, size_t rank, typename backend>
+        struct is_expression_tree_store<expression_tree<expr, rank, backend>> : std::true_type {};
+
+        // the evaluation data of a leaf when an expression is constructed.  Pointers to tensor elements are left null.
+        template <typename vtype, typename store_type>
+        inline typename storage_traits<vtype>::eval_type unbound_leaf(const store_type &s)
+        {
+            using eval_type = typename storage_traits<vtype>::eval_type;
+            if constexpr (is_expression_tree_store<vtype>::value){return s.expression();}
+            else if constexpr (std::is_pointer<eval_type>::value){return nullptr;}
+            else{return storage_traits<vtype>::data(s);}
+        }
+
+        // the evaluation data of a leaf on the side the active computeScope selects.  Nested expressions are rebound.
+        template <typename vtype, typename store_type>
+        inline typename storage_traits<vtype>::eval_type bound_leaf(const store_type &s)
+        {
+            if constexpr (is_expression_tree_store<vtype>::value){return s.expression().rebound();}
+            else{return storage_traits<vtype>::data(s);}
+        }
 
     } // namespace expression_templates
 } // namespace linalg

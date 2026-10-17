@@ -20,7 +20,7 @@
 #include <stdexcept>
 #include <string>
 
-#include <linalg/backends/residency_types.hpp>
+#include <linalg/backends/compute_scope.hpp>
 
 namespace py = pybind11;
 
@@ -32,8 +32,7 @@ namespace py = pybind11;
  * the device, one with fewer than gpu_return_threshold on the host, and every
  * engine that touches the state opens that node's scope around the work it
  * does there.  A threshold of zero, the default, stamps no placement at all,
- * which is the registry-free pure-device run the cuda backend had before the
- * policy existed.
+ * so every node runs on the device.
  *
  * These are bound for both backends rather than for cuda alone so that user
  * code and tests do not have to branch on the backend to read them: on blas
@@ -60,7 +59,7 @@ void bind_residency_policy(Cls &cls)
                 }
             }
             o.gpu_threshold(v); },
-        "The number of tensor elements at or above which a node of this state is placed on the GPU.  Zero disables the policy entirely, so that every node is placed on the device, and is the default: heterogeneous placement is opt in.  (The decompositions of a small device node are still done on the host, see node_host_elements of pyttn.set_host_svd_costs; with that set to 0 a zero threshold runs every operation on the device exactly as before the policy existed.)  Lowering it below the return threshold lowers that too, so setting 32768 on a fresh state gives the (32768, 16384) band.  On a backend with a single memory space this reads 0 and only 0 may be assigned. (Default: 0)");
+        "The number of tensor elements at or above which a node of this state is placed on the GPU.  Zero disables the policy entirely, so that every node is placed on the device, and is the default: heterogeneous placement is opt in.  (The decompositions of a small device node are still done on the host, see node_host_elements of pyttn.set_host_svd_costs; with that set to 0 a zero threshold runs every operation on the device.)  Lowering it below the return threshold lowers that too, so setting 32768 on a fresh state gives the (32768, 16384) band.  On a backend with a single memory space this reads 0 and only 0 may be assigned. (Default: 0)");
 
     cls.def_property(
         "gpu_return_threshold", [](const obj_type &o)
@@ -90,11 +89,11 @@ void bind_residency_policy(Cls &cls)
         "The number of parent/child bonds of this state whose two ends currently sit on different sides.");
 
     cls.def(
-        "node_preference", [](const obj_type &o, size_type id)
+        "node_side", [](const obj_type &o, size_type id)
         {
-            const auto p = o.node_preference(id);
-            if (p == linalg::residency::preference::host) { return std::string("host"); }
-            if (p == linalg::residency::preference::device) { return std::string("device"); }
+            const auto side = o.stored_node_side(id);
+            if (side == linalg::compute_side::host) { return std::string("host"); }
+            if (side == linalg::compute_side::device) { return std::string("device"); }
             return std::string("none"); },
         py::arg(), "The side node `id` of this state has been placed on, as one of \"host\", \"device\" or \"none\" (no placement decision, so it runs on the device).");
 }
@@ -141,11 +140,11 @@ void bind_residency_policy_readonly(Cls &cls)
         "The number of parent/child bonds of the parent state whose two ends currently sit on different sides.");
 
     cls.def(
-        "node_preference", [](const obj_type &o, size_type id)
+        "node_side", [](const obj_type &o, size_type id)
         {
-            const auto p = o.node_preference(id);
-            if (p == linalg::residency::preference::host) { return std::string("host"); }
-            if (p == linalg::residency::preference::device) { return std::string("device"); }
+            const auto side = o.stored_node_side(id);
+            if (side == linalg::compute_side::host) { return std::string("host"); }
+            if (side == linalg::compute_side::device) { return std::string("device"); }
             return std::string("none"); },
         py::arg(), "The side node `id` of the parent state has been placed on, as one of \"host\", \"device\" or \"none\".");
 }

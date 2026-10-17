@@ -49,32 +49,32 @@ namespace linalg
             return *this;
         }
 
-        T &operator[](size_type i) { return base_type::m_vals[i]; }
-        const T &operator[](size_type i) const { return base_type::m_vals[i]; }
+        T &operator[](size_type i) { return this->host_elements()[i]; }
+        const T &operator[](size_type i) const { return this->host_elements()[i]; }
         T &at(size_type i)
         {
             ASSERT(internal::compare_bounds(i, base_type::m_nnz), "Failed to access element of symmetric tridiagonal matrix.  Index out of bounds.");
-            return base_type::m_vals[i];
+            return this->host_elements()[i];
         }
         T at(size_type i) const
         {
             ASSERT(internal::compare_bounds(i, base_type::m_nnz), "Failed to access element of symmetric tridiagonal matrix.  Index out of bounds.");
-            return base_type::m_vals[i];
+            return this->host_elements()[i];
         }
 
         T &operator()(size_type i, size_type j)
         {
             if (i == j)
             {
-                return base_type::m_vals[i];
+                return this->host_elements()[i];
             }
             else if (i + 1 == j)
             {
-                return base_type::m_vals[base_type::m_shape[0] + i];
+                return this->host_elements()[base_type::m_shape[0] + i];
             }
             else if (i == j + 1)
             {
-                return base_type::m_vals[base_type::m_shape[0] + j];
+                return this->host_elements()[base_type::m_shape[0] + j];
             }
             else
             {
@@ -86,15 +86,15 @@ namespace linalg
         {
             if (i == j)
             {
-                return base_type::m_vals[i];
+                return this->host_elements()[i];
             }
             else if (i + 1 == j)
             {
-                return base_type::m_vals[base_type::m_shape[0] + i];
+                return this->host_elements()[base_type::m_shape[0] + i];
             }
             else if (i == j + 1)
             {
-                return conj(base_type::m_vals[base_type::m_shape[0] + j]);
+                return conj(this->host_elements()[base_type::m_shape[0] + j]);
             }
             else
             {
@@ -125,12 +125,12 @@ namespace linalg
         {
             if (i > 0)
             {
-                out << i << " " << i - 1 << " " << mat.m_vals[mat.nrows() + i - 1] << std::endl;
+                out << i << " " << i - 1 << " " << mat.host_elements()[mat.nrows() + i - 1] << std::endl;
             }
-            out << i << " " << i << " " << mat.m_vals[i] << std::endl;
+            out << i << " " << i << " " << mat.host_elements()[i] << std::endl;
             if (i + 1 < mat.nrows())
             {
-                out << i << " " << i + 1 << " " << mat.m_vals[mat.nrows() + i] << std::endl;
+                out << i << " " << i + 1 << " " << mat.host_elements()[mat.nrows() + i] << std::endl;
             }
         }
         return out;

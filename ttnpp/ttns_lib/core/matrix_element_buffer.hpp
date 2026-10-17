@@ -28,7 +28,7 @@
 
 #include <common/logging.hpp>
 #include <linalg/linalg.hpp>
-#include <linalg/backends/residency_types.hpp>
+#include <linalg/backends/dispatch.hpp>
 
 #include "dense_core_engine.hpp"
 
@@ -69,7 +69,7 @@ namespace ttns
         // expression templates (dense_dense_matrix_multiplication.hpp).
         using device_value_type = typename linalg::device_type<typename Y_type::value_type, backend_type>::type;
         ASSERT(X.size() == Y.size(), "Failed to accumulate coeff*X into Y via axpy.  X and Y have different sizes.");
-        CALL_AND_HANDLE(linalg::backend_algebra<backend_type>::axpy(Y.size(), device_value_type(coeff), X.buffer(), 1, Y.buffer(), 1),
+        CALL_AND_HANDLE(linalg::dispatch<backend_type>([&](auto ops){ ops.axpy(Y.size(), device_value_type(coeff), X.read(), 1, Y.read_write(), 1); }),
                         "Failed to accumulate coeff*X into Y via axpy.");
     }
 
@@ -227,14 +227,13 @@ namespace ttns
 
         void mark_buffers_scratch() const
         {
-            using namespace linalg::residency;
-            mark_scratch_each<backend>(HA);
-            mark_scratch_each<backend>(temp);
-            mark_scratch_each<backend>(temp2);
-            mark_scratch_each<backend>(res);
-            mark_scratch_each<backend>(term_results);
-            mark_scratch_each<backend>(term_scratch);
-            mark_scratch_each<backend>(term_stack);
+            for (const auto &t : HA){t.set_scratch();}
+            for (const auto &t : temp){t.set_scratch();}
+            for (const auto &t : temp2){t.set_scratch();}
+            for (const auto &t : res){t.set_scratch();}
+            for (const auto &t : term_results){t.set_scratch();}
+            for (const auto &t : term_scratch){t.set_scratch();}
+            for (const auto &t : term_stack){t.set_scratch();}
         }
 
         void resize(size_t s1, size_t s2)
@@ -256,7 +255,7 @@ namespace ttns
             {
                 CALL_AND_HANDLE(res[i+tid*nthread].resize(s1, s2), "Failed to reszie temporary matrix.");
                 res[i+tid*nthread].fill_zeros();
-                linalg::residency::mark_scratch<backend>(res[i+tid*nthread]);
+                res[i+tid*nthread].set_scratch();
             }
         }
 
@@ -267,8 +266,8 @@ namespace ttns
             {
                 CALL_AND_HANDLE(temp[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
                 CALL_AND_HANDLE(temp2[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
-                linalg::residency::mark_scratch<backend>(temp[i+tid*nthread]);
-                linalg::residency::mark_scratch<backend>(temp2[i+tid*nthread]);
+                temp[i+tid*nthread].set_scratch();
+                temp2[i+tid*nthread].set_scratch();
             }
         }
 
@@ -280,9 +279,9 @@ namespace ttns
                 CALL_AND_HANDLE(HA[i+tid*nthread].resize(s1, s2), "Failed to resize working matrix.");
                 CALL_AND_HANDLE(temp[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
                 CALL_AND_HANDLE(temp2[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
-                linalg::residency::mark_scratch<backend>(HA[i+tid*nthread]);
-                linalg::residency::mark_scratch<backend>(temp[i+tid*nthread]);
-                linalg::residency::mark_scratch<backend>(temp2[i+tid*nthread]);
+                HA[i+tid*nthread].set_scratch();
+                temp[i+tid*nthread].set_scratch();
+                temp2[i+tid*nthread].set_scratch();
             }
         }
         void clear()
@@ -372,8 +371,8 @@ namespace ttns
                     {
                         for (const auto &s : shapes)
                         {
-                            linalg::reinterpreted_tensor<T, 3, backend> av(s[0] * s[1] * s[2], true, abuf.buffer() + offset, s[0], s[1], s[2]);
-                            linalg::reinterpreted_tensor<T, 3, backend> bv(s[0] * s[2], true, bbuf.buffer() + offset, s[0], 1, s[2]);
+                            linalg::reinterpreted_tensor<T, 3, backend> av(linalg::subview(abuf.storage(), offset, s[0] * s[1] * s[2]), true, s[0], s[1], s[2]);
+                            linalg::reinterpreted_tensor<T, 3, backend> bv(linalg::subview(bbuf.storage(), offset, s[0] * s[2]), true, s[0], 1, s[2]);
                             auto expr = linalg::tensordot(av, bv, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                             const std::size_t w = static_cast<std::size_t>(expr.working_size());
                             if (w > reserve)

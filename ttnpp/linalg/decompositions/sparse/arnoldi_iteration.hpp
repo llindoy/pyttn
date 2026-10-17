@@ -22,7 +22,7 @@
 #include "../../linalg_forward_decl.hpp"
 #include "../../algebra/algebra.hpp"
 #include <common/omp.hpp>
-#include <linalg/backends/residency_types.hpp>
+#include <linalg/backends/dispatch.hpp>
 
 namespace linalg
 {
@@ -114,8 +114,9 @@ namespace linalg
                            });
         }
 
-        value_type *row(size_type i) { return m_Q.buffer() + i * m_Q.shape(1); }
-        const value_type *row(size_type i) const { return m_Q.buffer() + i * m_Q.shape(1); }
+        // host pointers to the rows of the basis, only used by the chunked passes of the blas backend
+        value_type *row(size_type i) { return m_Q.read_write() + i * m_Q.shape(1); }
+        const value_type *row(size_type i) const { return m_Q.read() + i * m_Q.shape(1); }
         size_type flat_dim() const { return m_Q.shape(1); }
 
         real_type chunked_orthogonalise_w(size_type i, real_type scale)
@@ -126,7 +127,7 @@ namespace linalg
                 using std::abs;
                 const size_type n = flat_dim();
                 const size_type nt = std::min(m_nthreads, n);
-                value_type *w = m_w.buffer();
+                value_type *w = m_w.read_write();
                 std::vector<value_type> partial(nt, value_type(0.0));
                 value_type h(0.0);
                 real_type norm(0.0);
@@ -178,7 +179,7 @@ namespace linalg
         // q_i = w / norm
         void chunked_set_row_from_w(size_type i, real_type norm)
         {
-            if constexpr (chunked_blas1_available()) { chunked_divided_copy(flat_dim(), m_w.buffer(), norm, row(i)); }
+            if constexpr (chunked_blas1_available()) { chunked_divided_copy(flat_dim(), m_w.read(), norm, row(i)); }
         }
         // beta = ||v||, q_0 = v / beta for a dense input vector v
         template <typename vec_type>
@@ -187,8 +188,9 @@ namespace linalg
             if constexpr (chunked_blas1_available())
             {
                 using std::sqrt;
-                m_beta = sqrt(real(chunked_conj_dot(flat_dim(), vec.buffer(), vec.buffer())));
-                chunked_divided_copy(flat_dim(), vec.buffer(), m_beta, row(0));
+                const value_type *v = vec.read();
+                m_beta = sqrt(real(chunked_conj_dot(flat_dim(), v, v)));
+                chunked_divided_copy(flat_dim(), v, m_beta, row(0));
             }
         }
 
@@ -197,14 +199,17 @@ namespace linalg
         size_type nthreads() const { return m_nthreads; }
         void set_nthreads(size_type n) { m_nthreads = (n < 1 ? 1 : n); }
 
-        template <typename P1, typename P2>
-        bool chunked_combine(P1 y, P2 out) const
+        // out = Q^T y over the chunks of the basis.  Returns false, without touching either vector, when the chunked passes are not used.
+        template <typename Y, typename O>
+        bool chunked_combine(const Y &yv, O &outv) const
         {
             if constexpr (chunked_blas1_available())
             {
                 if (!chunked()) { return false; }
                 const size_type n = flat_dim();
                 const size_type k = m_Q.shape(0);
+                const value_type *y = yv.read();
+                value_type *out = outv.write();
                 for_each_chunk(n, [&](size_type, size_type s, size_type m)
                                {
                                    for (size_type j = s; j < s + m; ++j) { out[j] = value_type(0.0); }
@@ -306,10 +311,9 @@ namespace linalg
         //make it so that krylov basis and eigenvalues are not transferred between host and device
         void mark_buffers_scratch() const
         {
-            using namespace linalg::residency;
-            mark_scratch<backend_type>(m_Q);
-            mark_scratch<backend_type>(m_w);
-            mark_scratch<backend_type>(m_hov);
+            m_Q.set_scratch();
+            m_w.set_scratch();
+            m_hov.set_scratch();
         }
 
         void reset_zeros()
@@ -460,7 +464,6 @@ namespace linalg
             if constexpr (!std::is_same<backend_type, blas_backend>::value){CALL_AND_RETHROW(return device_orthogonalise_w(i, update_hessenberg));}
             using std::sqrt;
             using std::abs;
-            using ops = backend_algebra<backend_type>;
             using dv = typename linalg::device_type<value_type, backend_type>::type;
             const size_type n = flat_dim();
             auto real_part = [](const dv &z) -> real_type
@@ -468,7 +471,7 @@ namespace linalg
                 if constexpr (std::is_arithmetic<dv>::value){return real_type(z);}
                 else{return real_type(z.real());}
             };
-            auto wnorm = [&]() -> real_type { return sqrt(abs(real_part(ops::dot(true, n, m_w.buffer(), 1, m_w.buffer(), 1)))); };
+            auto wnorm = [&]() -> real_type { return sqrt(abs(real_part(dispatch<backend_type>([&](auto ops){ return ops.dot(true, n, m_w.read(), 1, m_w.read(), 1); })))); };
 
             real_type norm = wnorm();
             if (i == 0){return norm;}
@@ -477,16 +480,19 @@ namespace linalg
             for (size_type pass = 0; pass < 2; ++pass)
             {
                 const real_type before = norm;
-                ops::gemv(backend_type::op_h, n, i, dv(1), m_Q.buffer(), n, m_w.buffer(), 1, dv(0), m_hov.buffer(), 1);
-                ops::gemv(backend_type::op_n, n, i, dv(-1), m_Q.buffer(), n, m_hov.buffer(), 1, dv(1), m_w.buffer(), 1);
+                dispatch<backend_type>([&](auto ops)
+                {
+                    ops.gemv(backend_type::op_h, n, i, dv(1), m_Q.read(), n, m_w.read(), 1, dv(0), m_hov.read_write(), 1);
+                    ops.gemv(backend_type::op_n, n, i, dv(-1), m_Q.read(), n, m_hov.read(), 1, dv(1), m_w.read_write(), 1);
+                });
                 if (update_hessenberg)
                 {
                     const value_type *h = nullptr;
-                    if constexpr (std::is_same<backend_type, blas_backend>::value){h = m_hov.buffer();}
+                    if constexpr (std::is_same<backend_type, blas_backend>::value){h = m_hov.read();}
                     else
                     {
                         CALL_AND_HANDLE(m_hov_host = m_hov, "Failed to copy the arnoldi overlaps to the host.");
-                        h = m_hov_host.buffer();
+                        h = m_hov_host.read();
                     }
                     for (size_type j = 0; j < i; ++j){m_Hv(i - 1, j) += h[j];}
                 }
@@ -509,12 +515,9 @@ namespace linalg
         {
             using std::sqrt;
             using std::abs;
-            using ops = backend_algebra<backend_type>;
             using dv = typename linalg::device_type<value_type, backend_type>::type;
             const size_type n = flat_dim();
-            auto *w = m_w.buffer();
-            auto *hov = m_hov.buffer();
-            auto norm2_to = [&](size_type slot) { ops::gemv(backend_type::op_h, n, 1, dv(1), w, n, w, 1, dv(0), hov + slot, 1); };
+            auto norm2_to = [&](size_type slot) { dispatch<backend_type>([&](auto ops){ ops.gemv(backend_type::op_h, n, 1, dv(1), m_w.read(), n, m_w.read(), 1, dv(0), m_hov.read_write() + slot, 1); }); };
             auto read_norm = [&](size_type slot) -> real_type { return sqrt(abs(std::real(m_hov_host[slot]))); };
 
             norm2_to(0);
@@ -528,8 +531,11 @@ namespace linalg
             real_type norm = 0;
             for (size_type pass = 0; pass < 2; ++pass)
             {
-                ops::gemv(backend_type::op_h, n, i, dv(1), m_Q.buffer(), n, w, 1, dv(0), hov + 1, 1);
-                ops::gemv(backend_type::op_n, n, i, dv(-1), m_Q.buffer(), n, hov + 1, 1, dv(1), w, 1);
+                dispatch<backend_type>([&](auto ops)
+                {
+                    ops.gemv(backend_type::op_h, n, i, dv(1), m_Q.read(), n, m_w.read(), 1, dv(0), m_hov.read_write() + 1, 1);
+                    ops.gemv(backend_type::op_n, n, i, dv(-1), m_Q.read(), n, m_hov.read() + 1, 1, dv(1), m_w.read_write(), 1);
+                });
                 norm2_to(i + 1);
                 CALL_AND_HANDLE(m_hov_host = m_hov, "Failed to copy the arnoldi overlaps to the host.");
                 const real_type before = (pass == 0 ? read_norm(0) : norm);
@@ -554,7 +560,6 @@ namespace linalg
         {
             using std::sqrt;
             using std::abs;
-            using ops = backend_algebra<backend_type>;
             using dv = typename linalg::device_type<value_type, backend_type>::type;
             const size_type n = flat_dim();
             const real_type accept = real_type(0.5) / sqrt(real_type(n));
@@ -566,7 +571,6 @@ namespace linalg
                 CALL_AND_HANDLE(m_restart_ones.resize(batch), "Failed to resize the krylov restart scratch.");
                 CALL_AND_HANDLE(m_restart_ones.fill_ones(), "Failed to fill the krylov restart scratch.");
             }
-            auto *q = m_Q.buffer();
             auto qi = m_Q[i];
             for (size_type k0 = 0; k0 < n; k0 += batch)
             {
@@ -575,27 +579,28 @@ namespace linalg
                 CALL_AND_HANDLE(m_restart_w2.resize(m, n), "Failed to resize the krylov restart scratch.");
                 CALL_AND_HANDLE(m_restart_c.resize(i * m), "Failed to resize the krylov restart scratch.");
                 CALL_AND_HANDLE(m_restart_g.resize(2 * m * m), "Failed to resize the krylov restart scratch.");
-                linalg::residency::mark_scratch<backend_type>(m_restart_w1);
-                linalg::residency::mark_scratch<backend_type>(m_restart_w2);
-                linalg::residency::mark_scratch<backend_type>(m_restart_c);
-                linalg::residency::mark_scratch<backend_type>(m_restart_g);
-                auto *w1 = m_restart_w1.buffer();
-                auto *w2 = m_restart_w2.buffer();
-                auto *c = m_restart_c.buffer();
-                auto *g = m_restart_g.buffer();
-
+                m_restart_w1.set_scratch();
+                m_restart_w2.set_scratch();
+                m_restart_c.set_scratch();
+                m_restart_g.set_scratch();
                 // row t of w1 is the unit vector k0 + t
                 CALL_AND_HANDLE(m_restart_w1.fill_zeros(), "Failed to zero the krylov restart directions.");
-                ops::axpy(m, dv(1), m_restart_ones.buffer(), 1, w1 + k0, n + 1);
-                // first pass, and the squared norms it leaves on the diagonal of the Gram matrix
-                ops::gemm(backend_type::op_h, backend_type::op_n, i, m, n, dv(1), q, n, w1, n, dv(0), c, i);
-                ops::gemm(backend_type::op_n, backend_type::op_n, n, m, i, dv(-1), q, n, c, i, dv(1), w1, n);
-                ops::gemm(backend_type::op_h, backend_type::op_n, m, m, n, dv(1), w1, n, w1, n, dv(0), g, m);
+                dispatch<backend_type>([&](auto ops)
+                {
+                    ops.axpy(m, dv(1), m_restart_ones.read(), 1, m_restart_w1.read_write() + k0, n + 1);
+                    // first pass, and the squared norms it leaves on the diagonal of the Gram matrix
+                    ops.gemm(backend_type::op_h, backend_type::op_n, i, m, n, dv(1), m_Q.read(), n, m_restart_w1.read(), n, dv(0), m_restart_c.write(), i);
+                    ops.gemm(backend_type::op_n, backend_type::op_n, n, m, i, dv(-1), m_Q.read(), n, m_restart_c.read(), i, dv(1), m_restart_w1.read_write(), n);
+                    ops.gemm(backend_type::op_h, backend_type::op_n, m, m, n, dv(1), m_restart_w1.read(), n, m_restart_w1.read(), n, dv(0), m_restart_g.read_write(), m);
+                });
                 // second pass
                 CALL_AND_HANDLE(m_restart_w2 = m_restart_w1, "Failed to copy the krylov restart directions.");
-                ops::gemm(backend_type::op_h, backend_type::op_n, i, m, n, dv(1), q, n, w2, n, dv(0), c, i);
-                ops::gemm(backend_type::op_n, backend_type::op_n, n, m, i, dv(-1), q, n, c, i, dv(1), w2, n);
-                ops::gemm(backend_type::op_h, backend_type::op_n, m, m, n, dv(1), w2, n, w2, n, dv(0), g + m * m, m);
+                dispatch<backend_type>([&](auto ops)
+                {
+                    ops.gemm(backend_type::op_h, backend_type::op_n, i, m, n, dv(1), m_Q.read(), n, m_restart_w2.read(), n, dv(0), m_restart_c.write(), i);
+                    ops.gemm(backend_type::op_n, backend_type::op_n, n, m, i, dv(-1), m_Q.read(), n, m_restart_c.read(), i, dv(1), m_restart_w2.read_write(), n);
+                    ops.gemm(backend_type::op_h, backend_type::op_n, m, m, n, dv(1), m_restart_w2.read(), n, m_restart_w2.read(), n, dv(0), m_restart_g.read_write() + m * m, m);
+                });
                 CALL_AND_HANDLE(m_restart_g_host = m_restart_g, "Failed to copy the norms of the krylov restart directions to the host.");
 
                 for (size_type t = 0; t < m; ++t)
@@ -770,7 +775,7 @@ namespace linalg
     protected:
         void reset_krylov_subspace_dimension(size_type maxsize)
         {
-            CALL_AND_HANDLE(m_Q.resize(m_krylov_dim, maxsize), "Failed to compute the krylov subspace.  Failed to resize the arnoldi vectors.");
+            CALL_AND_HANDLE(m_Q.resize(m_krylov_dim + 1, maxsize), "Failed to compute the krylov subspace.  Failed to resize the arnoldi vectors.");
             mark_buffers_scratch();
         }
 

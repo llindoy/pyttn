@@ -44,13 +44,14 @@ py::object node_data_to_python(py::object owner, node_data_type &nd)
         const py::ssize_t d0 = static_cast<py::ssize_t>(mv.shape(0));
         const py::ssize_t d1 = static_cast<py::ssize_t>(mv.shape(1));
         const py::ssize_t es = static_cast<py::ssize_t>(sizeof(numpy_type));
-        if (mv.buffer() == nullptr || d0 == 0 || d1 == 0)
+        numpy_type *ptr = (d0 == 0 || d1 == 0) ? nullptr : reinterpret_cast<numpy_type *>(mv.read_write());
+        if (ptr == nullptr)
         {
             return py::array_t<numpy_type>(std::vector<py::ssize_t>{d0, d1});
         }
         return py::array_t<numpy_type>(std::vector<py::ssize_t>{d0, d1},
                                        std::vector<py::ssize_t>{d1 * es, es},
-                                       reinterpret_cast<numpy_type *>(mv.buffer()), owner);
+                                       ptr, owner);
     }
     else
     {
@@ -168,6 +169,18 @@ void init_ttn(py::module &m, const std::string &label)
              { _ttn_node_data &i = self.cast<_ttn_node_data &>();
                return node_data_to_python<T, backend>(self, i); }, R"mydelim(
             :returns: The node's (dimen, hrank) tensor.  
+            )mydelim")
+         .def("is_valid_on", [](const _ttn_node_data &i, const std::string &side)
+              {
+                  if (side == "host"){return i.as_matrix().valid_on(linalg::compute_side::host);}
+                  if (side == "device"){return i.as_matrix().valid_on(linalg::compute_side::device);}
+                  throw std::invalid_argument("Invalid compute side \"" + side + "\".  Expected one of \"host\" or \"device\"."); },
+              py::arg("side"), R"mydelim(
+            Whether the node's tensor data is currently valid on a side.  On the blas backend the data is only ever on the host.
+
+            :param side: The side to query, "host" or "device"
+            :type side: str
+            :rtype: bool
             )mydelim")
          .def("backend", [](const _ttn_node_data &)
               { return linalg::traits<backend>::label(); });

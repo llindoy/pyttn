@@ -22,7 +22,7 @@ namespace ttns
 {
     struct multiset_execution_context
     {
-        using size_type = multiset_flat_layout::size_type;
+        using size_type = block_layout::size_type;
         multiset_action_selection selection;
         size_type generation = 0;
         size_type centre = multiset_step_selection::invalid_index;
@@ -31,7 +31,7 @@ namespace ttns
         size_type step_id = 0;
         bool active = false;
 
-        void begin(const multiset_flat_layout &layout, const multiset_action_selection &s,
+        void begin(const block_layout &layout, const multiset_action_selection &s,
                    size_type state_generation, size_type state_centre, size_type id)
         {
             s.validate(layout);

@@ -64,7 +64,15 @@ namespace ttns
         void expand_buffer(size_type size)
         {
             ASSERT(m_data.size() > 0, "Failed to expand buffers as the buffer has not been allocated.");
-            m_data.resize(size, m_data[0]);
+            //the new matrices take the capacity and shape of the existing ones; their contents are not copied
+            const size_type nold = m_data.size();
+            if (size <= nold){return;}
+            m_data.resize(size);
+            for (size_type i = nold; i < size; ++i)
+            {
+                if (m_capacity != 0){CALL_AND_HANDLE(m_data[i].reallocate(m_capacity), "Failed to allocate an observable node matrix.");}
+                CALL_AND_HANDLE(m_data[i].resize(m_data[0].shape(0), m_data[0].shape(1)), "Failed to shape an observable node matrix.");
+            }
         }
 
         template <typename be>
@@ -104,15 +112,16 @@ namespace ttns
                 for (size_type i = 0; i < m_data.size(); ++i){CALL_AND_HANDLE(old[i] = m_data[i], "Failed to copy a matrix of an observable node.");}
                 if (m_has_identity){CALL_AND_HANDLE(old[m_data.size()] = m_id, "Failed to copy the identity buffer.");}
                 CALL_AND_RETHROW(resize_matrices(n, m, false));
+                //a matrix that was never computed has no values to keep, so it is left zero
                 for (size_type i = 0; i < m_data.size(); ++i)
                 {
                     CALL_AND_HANDLE(m_data[i].fill_zeros(), "Failed to zero a resized matrix of an observable node.");
-                    CALL_AND_HANDLE(m_data[i].set_subblock(old[i]), "Failed to restore a matrix of an observable node.");
+                    if (old[i].storage().initialised()){CALL_AND_HANDLE(m_data[i].set_subblock(old[i]), "Failed to restore a matrix of an observable node.");}
                 }
                 if (m_has_identity)
                 {
                     CALL_AND_HANDLE(m_id.fill_zeros(), "Failed to zero the resized identity buffer.");
-                    CALL_AND_HANDLE(m_id.set_subblock(old[m_data.size()]), "Failed to restore the identity buffer.");
+                    if (old[m_data.size()].storage().initialised()){CALL_AND_HANDLE(m_id.set_subblock(old[m_data.size()]), "Failed to restore the identity buffer.");}
                 }
                 return;
             }

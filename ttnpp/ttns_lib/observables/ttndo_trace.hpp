@@ -22,7 +22,7 @@
 #include "../operators/site_operators/site_operator.hpp"
 #include "../ttn/ttn.hpp"
 
-#include <linalg/backends/residency_types.hpp>
+#include <linalg/backends/compute_scope.hpp>
 
 namespace ttns
 {
@@ -41,10 +41,9 @@ namespace ttns
         using op_base = ops::primitive<T, backend>;
         using state_type = ttn<T, backend>;
 
-        // The placement of a node's work.  The state owns the policy, this engine only opens the
-        // scope it asks for.  With the policy off every placement is preference::none and no scope
-        // is ever opened.
-        using side_scope = linalg::residency::current_side_scope<backend>;
+        // The side of a node's work.  The state owns the policy, this engine only opens the
+        // scope it asks for.  With the policy off no node has a side and the work runs on the device.
+        using side_scope = linalg::side_scope<backend>;
 
         static inline size_type thread_slot(const triad_type &buffers)
         {
@@ -53,10 +52,10 @@ namespace ttns
 
         // A contraction that touches a node of the standard branch and its tilde partner runs on
         // the side of the larger of the two, ties going to the standard branch node.
-        static inline linalg::residency::preference pair_placement(const state_type &A, size_type ind, size_type tind)
+        static inline std::optional<linalg::compute_side> pair_side(const state_type &A, size_type ind, size_type tind)
         {
-            if (A.node_element_count(tind) > A.node_element_count(ind)){return A.node_placement(tind);}
-            return A.node_placement(ind);
+            if (A.node_element_count(tind) > A.node_element_count(ind)){return A.node_side(tind);}
+            return A.node_side(ind);
         }
 
     protected:
@@ -180,7 +179,7 @@ namespace ttns
                 {
                     size_t ind = m_subtree_size - i; // walk the standard branch bottom-up: S, S-1, ..., 1
                     size_t tind = ind + m_subtree_size;
-                    side_scope _side(pair_placement(A, ind, tind));
+                    side_scope _side(pair_side(A, ind, tind));
                     const auto &s = A[ind];
                     const auto &t = A[tind];
 
@@ -193,7 +192,7 @@ namespace ttns
 
                 T retval;
                 {
-                    side_scope _side(A.node_placement(0));
+                    side_scope _side(A.node_side(0));
                     const auto &root = A[0](0);
                     size_type d1 = A[1](0).hrank();
                     size_type d2 = A[1 + m_subtree_size](0).hrank();

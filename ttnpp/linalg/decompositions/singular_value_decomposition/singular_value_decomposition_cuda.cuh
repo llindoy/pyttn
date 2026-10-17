@@ -20,8 +20,8 @@
 
 #include "../../backends/cuda/cuda_backend.cuh"
 #include "../../backends/cuda/cusolver_wrapper.cuh"
-#include "../../backends/cuda/host_dispatch.cuh"
 #include "../../backends/cuda/memory_helper.cuh"
+#include "../../backends/dispatch.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -59,7 +59,7 @@ namespace linalg
             static inline void call(bool compute_vectors, const int_type M, const int_type N, value_type *A, const int_type LDA, real_type *S, value_type *U, const int_type LDU, value_type *VT, const int_type LDVT, value_type *WORK, const int_type LWORK, additional_working &working)
             {
                 char JOBZ = (compute_vectors ? 'A' : 'N');
-                CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd(JOBZ, JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, WORK, LWORK, working.m_rwork.buffer(), working.m_gpu_info.buffer()));
+                CALL_AND_RETHROW(dispatch<backend_type>([&](auto ops){ ops.gesvd(JOBZ, JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, WORK, LWORK, working.m_rwork.write(), working.m_gpu_info.write()); }));
                 CALL_AND_HANDLE(working.m_cpu_info = working.m_gpu_info, "Failed to copy status of cusolver gesvd call from device to host.");
                 CALL_AND_HANDLE(cusolver::gesvd_error_handling(working.m_cpu_info(0), 'a'), "Cusolver gesvd call failed.");
             }
@@ -69,7 +69,7 @@ namespace linalg
                 value_type worksize;
                 int_type lwork = -1;
                 char JOBZ = (compute_vectors ? 'A' : 'N');
-                CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd(JOBZ, JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, &worksize, lwork, working.m_rwork.buffer(), working.m_gpu_info.buffer()));
+                CALL_AND_RETHROW(dispatch<backend_type>([&](auto ops){ ops.gesvd(JOBZ, JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, &worksize, lwork, working.m_rwork.write(), working.m_gpu_info.write()); }));
 
                 CALL_AND_HANDLE(working.m_cpu_info = working.m_gpu_info, "Failed to copy status of cusolver gesvd call from device to host.");
                 CALL_AND_HANDLE(cusolver::gesvd_error_handling(working.m_cpu_info(0), 'a'), "Cusolver gesvd call failed.");
@@ -84,12 +84,12 @@ namespace linalg
                 // if MM < NN then the second possible result argument (U^T) is not referenced so R must store (VT^T) and A will store U^T on exit
                 if (MM < NN)
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd('A', 'O', MM, NN, A, LDA, S, R, LDR, &nref, 1, WORK, LWORK, working.m_rwork.buffer(), working.m_gpu_info.buffer()));
+                    CALL_AND_RETHROW(dispatch<backend_type>([&](auto ops){ ops.gesvd('A', 'O', MM, NN, A, LDA, S, R, LDR, &nref, 1, WORK, LWORK, working.m_rwork.write(), working.m_gpu_info.write()); }));
                 }
                 // otherwise the first result argument (VT^T) is not referenced
                 else
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd('O', 'A', MM, NN, A, LDA, S, &nref, 1, R, LDR, WORK, LWORK, working.m_rwork.buffer(), working.m_gpu_info.buffer()));
+                    CALL_AND_RETHROW(dispatch<backend_type>([&](auto ops){ ops.gesvd('O', 'A', MM, NN, A, LDA, S, &nref, 1, R, LDR, WORK, LWORK, working.m_rwork.write(), working.m_gpu_info.write()); }));
                 }
                 CALL_AND_HANDLE(working.m_cpu_info = working.m_gpu_info, "Failed to copy status of cusolver gesvd call from device to host.");
                 CALL_AND_HANDLE(cusolver::gesvd_error_handling(working.m_cpu_info(0), 'a'), "Cusolver gesvd call failed.");
@@ -104,71 +104,17 @@ namespace linalg
                 // if MM < NN then the second possible result argument (U^T) is not referenced so R must store (VT^T) and A will store U^T on exit
                 if (MM < NN)
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd('A', 'O', MM, NN, A, LDA, S, R, LDR, &nref, 1, &worksize, lwork, working.m_rwork.buffer(), working.m_gpu_info.buffer()));
+                    CALL_AND_RETHROW(dispatch<backend_type>([&](auto ops){ ops.gesvd('A', 'O', MM, NN, A, LDA, S, R, LDR, &nref, 1, &worksize, lwork, working.m_rwork.write(), working.m_gpu_info.write()); }));
                 }
                 // otherwise the first result argument (VT^T) is not referenced
                 else
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd('O', 'A', MM, NN, A, LDA, S, &nref, 1, R, LDR, &worksize, lwork, working.m_rwork.buffer(), working.m_gpu_info.buffer()));
+                    CALL_AND_RETHROW(dispatch<backend_type>([&](auto ops){ ops.gesvd('O', 'A', MM, NN, A, LDA, S, &nref, 1, R, LDR, &worksize, lwork, working.m_rwork.write(), working.m_gpu_info.write()); }));
                 }
 
                 CALL_AND_HANDLE(working.m_cpu_info = working.m_gpu_info, "Failed to copy status of cusolver gesvd call from device to host.");
                 CALL_AND_HANDLE(cusolver::gesvd_error_handling(working.m_cpu_info(0), 'a'), "Cusolver gesvd call failed.");
                 CALL_AND_RETHROW(return internal::worksize_as_integer(worksize));
-            }
-        };
-
-        template <typename P>
-        struct svd_pinned_buffer
-        {
-            using allocator = memory::pinned_host_allocator<P>;
-            P *ptr = nullptr;
-            std::size_t size = 0;
-
-            svd_pinned_buffer() = default;
-            svd_pinned_buffer(const svd_pinned_buffer &) : ptr(nullptr), size(0) {}
-            svd_pinned_buffer &operator=(const svd_pinned_buffer &) { return *this; }
-            svd_pinned_buffer(svd_pinned_buffer &&o) noexcept : ptr(o.ptr), size(o.size)
-            {
-                o.ptr = nullptr;
-                o.size = 0;
-            }
-            svd_pinned_buffer &operator=(svd_pinned_buffer &&o) noexcept
-            {
-                if (this != &o)
-                {
-                    release();
-                    ptr = o.ptr;
-                    size = o.size;
-                    o.ptr = nullptr;
-                    o.size = 0;
-                }
-                return *this;
-            }
-            ~svd_pinned_buffer()
-            {
-                try
-                {
-                    release();
-                }
-                catch (...)
-                {
-                }
-            }
-
-            void resize(std::size_t n)
-            {
-                if (n <= size){return;}
-                CALL_AND_HANDLE(release(), "Failed to free a singular value decomposition staging buffer.");
-                CALL_AND_HANDLE(ptr = allocator::allocate(n), "Failed to allocate a page locked singular value decomposition staging buffer.");
-                size = n;
-            }
-
-            void release()
-            {
-                if (ptr != nullptr){CALL_AND_HANDLE(allocator::deallocate(ptr), "Failed to free a page locked singular value decomposition staging buffer.");}
-                ptr = nullptr;
-                size = 0;
             }
         };
 
@@ -197,20 +143,6 @@ namespace linalg
             tensor<value_type, 2, backend_type> m_r;
             tensor<value_type, 2, backend_type> m_ur;
 
-            // ---- the host route ----------------------------------------------------------
-            // the page locked staging of the input and of the three results
-            svd_pinned_buffer<value_type> m_pin_a;
-            svd_pinned_buffer<value_type> m_pin_u;
-            svd_pinned_buffer<value_type> m_pin_v;
-            svd_pinned_buffer<real_type> m_pin_s;
-            // the host worker: the blas engine, unmodified, with its own buffers
-            using host_matrix_type = matrix<value_type, blas_backend>;
-            using host_engine_type = dense_matrix_singular_value_decomposition<host_matrix_type, true>;
-            host_engine_type m_host_svd;
-            host_matrix_type m_hin, m_hu, m_hvh;
-            diagonal_matrix<real_type, blas_backend> m_hs;
-            size_type m_host_s = 0;
-
         public:
             static constexpr double qr_first_aspect() { return 1.5; }
 
@@ -219,14 +151,6 @@ namespace linalg
                 if (n == 0){return false;}
                 return static_cast<double>(m) >= qr_first_aspect() * static_cast<double>(n);
             }
-            static bool host_svd_route(size_type m, size_type n, size_type ku, bool tall)
-            {
-                return host_svd_preferred(static_cast<std::size_t>(m), static_cast<std::size_t>(n), static_cast<std::size_t>(ku), tall, sizeof(value_type), sizeof(real_type));
-            }
-
-            size_type host_singular_values() const { return m_host_s; }
-            const real_type *host_singular_value_data() const { return m_pin_s.ptr; }
-
         protected:
             void resize_qr_buffers(size_type m, size_type n)
             {
@@ -332,17 +256,6 @@ namespace linalg
                     CALL_AND_HANDLE(m_tau.clear(), "Failed to clear the tau array.");
                     CALL_AND_HANDLE(m_r.clear(), "Failed to clear the R buffer.");
                     CALL_AND_HANDLE(m_ur.clear(), "Failed to clear the U_R buffer.");
-                    // the host route's staging and worker
-                    CALL_AND_HANDLE(m_pin_a.release(), "Failed to free the host route's input staging buffer.");
-                    CALL_AND_HANDLE(m_pin_u.release(), "Failed to free the host route's left vector staging buffer.");
-                    CALL_AND_HANDLE(m_pin_v.release(), "Failed to free the host route's right vector staging buffer.");
-                    CALL_AND_HANDLE(m_pin_s.release(), "Failed to free the host route's singular value staging buffer.");
-                    CALL_AND_HANDLE(m_hin.clear(), "Failed to clear the host route's input matrix.");
-                    CALL_AND_HANDLE(m_hu.clear(), "Failed to clear the host route's left vector matrix.");
-                    CALL_AND_HANDLE(m_hvh.clear(), "Failed to clear the host route's right vector matrix.");
-                    CALL_AND_HANDLE(m_hs.clear(), "Failed to clear the host route's singular value matrix.");
-                    CALL_AND_HANDLE(m_host_svd.clear(), "Failed to clear the host singular value decomposition engine.");
-                    m_host_s = 0;
                 }
                 catch (const std::exception &ex)
                 {
@@ -360,8 +273,6 @@ namespace linalg
                 try
                 {
                     CALL_AND_HANDLE(validate(mat, S), "The input matrices are invalid.");
-                    // a singular values only decomposition is never served by the host route
-                    m_host_s = 0;
 
                     size_type M = mat.shape(0);
                     size_type N = mat.shape(1);
@@ -385,7 +296,7 @@ namespace linalg
                     value_type U;
                     value_type VT;
                     CALL_AND_HANDLE(
-                        backend_algebra<backend_type>::gesvd(jobu, jobvt, N, M, m_mat.buffer(), m_mat.shape(1), S.buffer(), &VT, 1, &U, 1, m_work.buffer(), worksize, m_rwork.buffer(), m_gpu_info.buffer()),
+                        dispatch<backend_type>([&](auto ops){ ops.gesvd(jobu, jobvt, N, M, m_mat.read_write(), m_mat.shape(1), S.write(), &VT, 1, &U, 1, m_work.write(), worksize, m_rwork.write(), m_gpu_info.write()); }),
                         "Failed to evaluate cuda_backend gesvd call.");
 
                     CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy status of cusolver gesvd call from device to host.");
@@ -459,52 +370,36 @@ namespace linalg
                     const int_type cm = static_cast<int_type>(N);
                     const int_type cn = static_cast<int_type>(M);
                     const bool economy_job = (jobu == 'S');
-                    auto *Uslot = (NN < MM) ? U.buffer() : Vh.buffer();
+                    auto Uslot = (NN < MM) ? U.storage() : Vh.storage();
                     const int_type ldu = static_cast<int_type>((NN < MM) ? U.shape(0) : Vh.shape(1));
-                    auto *VTslot = (NN < MM) ? Vh.buffer() : U.buffer();
+                    auto VTslot = (NN < MM) ? Vh.storage() : U.storage();
                     const int_type ldvt = static_cast<int_type>((NN < MM) ? Vh.shape(0) : U.shape(1));
 
                     bool done = false;
-                    m_host_s = 0;
 
                     // svd_mode::gesvd asks for the whole matrix bidiagonalisation outright.
                     const bool tall_route = economy_job && (mode != svd_mode::gesvd) && qr_first_eligible(N, M);
-                    // The host route comes first because when it is taken nothing else here runs,
-                    // not even the workspace query; qr_only is excluded and stays bit identical.
                     const bool qr_mode = (mode == svd_mode::qr_only || mode == svd_mode::qr_no_values);
-                    if (!qr_mode && host_svd_costs().enabled)
-                    {
-                        const size_type ku = economy_job ? M : N;
-                        if (host_svd_route(N, M, ku, tall_route))
-                        {
-                            CALL_AND_HANDLE(done = host_svd(cm, cn, m_mat.buffer(), static_cast<int_type>(m_mat.shape(1)), S.buffer(), Uslot, ldu, VTslot, ldvt, economy_job), "Failed to evaluate the host singular value decomposition.");
-                            if (done)
-                            {
-                                s_valid = true;
-                                detail::host_svd_counter_data().host.fetch_add(1, std::memory_order_relaxed);
-                            }
-                            else{detail::host_svd_counter_data().declined.fetch_add(1, std::memory_order_relaxed);}
-                        }
-                    }
 
-                    if (!done)
                     {
-                        detail::host_svd_counter_data().device.fetch_add(1, std::memory_order_relaxed);
+                        //count the decomposition on the side it runs on
+                        auto &counters = detail::host_svd_counter_data();
+                        (computeScope::on_host() ? counters.host : counters.device).fetch_add(1, std::memory_order_relaxed);
                         size_type worksize;
                         CALL_AND_HANDLE(worksize = query_work_space(m_mat, S), "Failed to query the optimal worksize of the input array.");
                         CALL_AND_HANDLE(resize_work_space(worksize), "Failed tor resize workspace buffer.");
                     }
 
-                    if (!done && tall_route)
+                    if (tall_route)
                     {
                         const bool qr_only = qr_mode && (NN < MM);
-                        CALL_AND_HANDLE(done = qr_first_svd(cm, cn, m_mat.buffer(), static_cast<int_type>(m_mat.shape(1)), S.buffer(), Uslot, ldu, VTslot, ldvt, qr_only, mode == svd_mode::qr_only, s_valid), "Failed to evaluate the QR-first singular value decomposition.");
+                        CALL_AND_HANDLE(done = qr_first_svd(cm, cn, static_cast<int_type>(m_mat.shape(1)), S.storage(), Uslot, ldu, VTslot, ldvt, qr_only, mode == svd_mode::qr_only, s_valid), "Failed to evaluate the QR-first singular value decomposition.");
                     }
                     if (!done)
                     {
                         s_valid = true;
                         CALL_AND_HANDLE(
-                            backend_algebra<backend_type>::gesvd(jobu, jobvt, cm, cn, m_mat.buffer(), m_mat.shape(1), S.buffer(), Uslot, ldu, VTslot, ldvt, m_work.buffer(), m_work.size(), m_rwork.buffer(), m_gpu_info.buffer()),
+                            dispatch<backend_type>([&](auto ops){ ops.gesvd(jobu, jobvt, cm, cn, m_mat.read_write(), m_mat.shape(1), S.write(), Uslot.read_write(), ldu, VTslot.read_write(), ldvt, m_work.write(), m_work.size(), m_rwork.write(), m_gpu_info.write()); }),
                             "Failed to evaluate cuda_backend gesvd call.");
                         CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy status of cusolver gesvd call from device to host.");
                         CALL_AND_HANDLE(cusolver::gesvd_error_handling(m_cpu_info(0), 'a'), "Cusolver gesvd call failed.");
@@ -536,66 +431,19 @@ namespace linalg
             }
 
         protected:
-            template <typename Tp, typename Rp>
-            bool host_svd(int_type m, int_type n, Tp *A, int_type lda, Rp *S, Tp *Uslot, int_type ldu, Tp *VTslot, int_type ldvt, bool economy)
-            {
-                {
-                    const void *terms[4] = {static_cast<const void *>(A), static_cast<const void *>(S), static_cast<const void *>(Uslot), static_cast<const void *>(VTslot)};
-                    if (heterogeneous::choose_list(terms, 4) == heterogeneous::side::host){return false;}
-                }
-                ASSERT(lda == m && ldu == m && ldvt == n, "The host singular value decomposition route was handed buffers whose leading dimensions are not the packed ones it assumes.");
-
-                using d2h = memory::transfer<cuda_backend, blas_backend>;
-                using h2d = memory::transfer<blas_backend, cuda_backend>;
-
-                const size_type sm = static_cast<size_type>(m);
-                const size_type sn = static_cast<size_type>(n);
-                const size_type ku = economy ? sn : sm;
-
-                CALL_AND_HANDLE(m_pin_a.resize(sm * sn), "Failed to size the host route's input staging buffer.");
-                CALL_AND_HANDLE(m_pin_u.resize(sm * ku), "Failed to size the host route's left vector staging buffer.");
-                CALL_AND_HANDLE(m_pin_v.resize(sn * sn), "Failed to size the host route's right vector staging buffer.");
-                CALL_AND_HANDLE(m_pin_s.resize(sn), "Failed to size the host route's singular value staging buffer.");
-
-                CALL_AND_HANDLE(d2h::copy(A, sm * sn, m_pin_a.ptr), "Failed to stage the input matrix on the host.");
-
-                CALL_AND_HANDLE(m_hin.resize(sn, sm), "Failed to resize the host route's input matrix.");
-                CALL_AND_HANDLE(std::copy_n(m_pin_a.ptr, sm * sn, m_hin.buffer()), "Failed to fill the host route's input matrix.");
-
-                const host_matrix_type &hin = m_hin;
-                CALL_AND_HANDLE(m_host_svd(hin, m_hs, m_hu, m_hvh, !economy), "Failed to evaluate the host singular value decomposition.");
-
-                ASSERT(m_hvh.shape(0) * m_hvh.shape(1) == sm * ku && m_hu.shape(0) == sn && m_hu.shape(1) == sn, "The host singular value decomposition returned factors of an unexpected shape.");
-                CALL_AND_HANDLE(std::copy_n(m_hvh.buffer(), sm * ku, m_pin_u.ptr), "Failed to stage the left singular vectors.");
-                CALL_AND_HANDLE(std::copy_n(m_hu.buffer(), sn * sn, m_pin_v.ptr), "Failed to stage the right singular vectors.");
-                for (size_type i = 0; i < sn; ++i){m_pin_s.ptr[i] = m_hs(i, i);}
-
-                CALL_AND_HANDLE(h2d::copy(m_pin_u.ptr, sm * ku, Uslot), "Failed to return the left singular vectors to the device.");
-                CALL_AND_HANDLE(h2d::copy(m_pin_v.ptr, sn * sn, VTslot), "Failed to return the right singular vectors to the device.");
-                CALL_AND_HANDLE(h2d::copy(m_pin_s.ptr, sn, S), "Failed to return the singular values to the device.");
-
-                m_host_s = sn;
-                return true;
-            }
-
-            //QR first factorisation of column major A matrix
-            template <typename Tp, typename Rp>
-            bool qr_first_svd(int_type m, int_type n, Tp *A, int_type lda, Rp *S, Tp *Uslot, int_type ldu, Tp *VTslot, int_type ldvt, bool qr_only, bool placeholder, bool &s_valid)
+            //QR first factorisation of column major A matrix (held in m_mat).  geqrf/orgqr/ormqr have no host implementation, so
+            //this path runs on the device only and returns false on the host, where the caller falls back to the full gesvd.
+            template <typename SV, typename UV>
+            bool qr_first_svd(int_type m, int_type n, int_type lda, SV Sv, UV Uslot, int_type ldu, UV VTslot, int_type ldvt, bool qr_only, bool placeholder, bool &s_valid)
             {
                 using alg = backend_algebra<backend_type>;
-                {
-                    const void *terms[5] = {static_cast<const void *>(A), static_cast<const void *>(S), static_cast<const void *>(Uslot), static_cast<const void *>(VTslot), static_cast<const void *>(m_gpu_info.buffer())};
-                    if (heterogeneous::choose_list(terms, 5) == heterogeneous::side::host)
-                    {
-                        return false;
-                    }
-                }
+                using Tp = typename UV::element_type;
+                using Rp = typename SV::element_type;
+                if (computeScope::on_host()){return false;}
                 CALL_AND_HANDLE(resize_qr_buffers(m, n), "Failed to size the QR-first buffers.");
                 const int_type lwork = static_cast<int_type>(m_work.size());
-                auto *tau = m_tau.buffer();
-                auto *R = m_r.buffer();
 
-                CALL_AND_HANDLE(alg::geqrf(m, n, A, lda, tau, m_work.buffer(), lwork, m_gpu_info.buffer()), "geqrf failed.");
+                CALL_AND_HANDLE(alg::geqrf(m, n, m_mat.read_write(), lda, m_tau.read_write(), m_work.write(), lwork, m_gpu_info.read_write()), "geqrf failed.");
                 // the QR-only route reads this status back with that of orgqr: every read back is a stream synchronisation
                 if (!qr_only)
                 {
@@ -603,40 +451,39 @@ namespace linalg
                     CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(0), "geqrf"), "Cusolver geqrf call failed.");
                 }
 
-                CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, A, lda, R, n), "Failed to extract R.");
-                CALL_AND_HANDLE(alg::zero_strict_lower_col_major(n, R, n), "Failed to clear the lower triangle of R.");
+                CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, m_mat.read(), lda, m_r.read_write(), n), "Failed to extract R.");
+                CALL_AND_HANDLE(alg::zero_strict_lower_col_major(n, m_r.read_write(), n), "Failed to clear the lower triangle of R.");
 
                 if (qr_only)
                 {
-                    CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, R, n, VTslot, ldvt), "Failed to store R.");
+                    CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, m_r.read(), n, VTslot.read_write(), ldvt), "Failed to store R.");
 
                     if (placeholder)
                     {
-                        auto rr = alg::dot(true, static_cast<int_type>(n) * static_cast<int_type>(n), R, 1, R, 1);
+                        auto rr = alg::dot(true, static_cast<int_type>(n) * static_cast<int_type>(n), m_r.read(), 1, m_r.read(), 1);
                         const real_type fro = std::sqrt(static_cast<real_type>(real_part(rr)));
-                        CALL_AND_HANDLE(alg::fill_n(S, static_cast<size_type>(n), static_cast<Rp>(fro / std::sqrt(static_cast<real_type>(n)))), "Failed to fill the placeholder singular values.");
+                        CALL_AND_HANDLE(alg::fill_n(Sv.read_write(), static_cast<size_type>(n), static_cast<Rp>(fro / std::sqrt(static_cast<real_type>(n)))), "Failed to fill the placeholder singular values.");
                     }
-                    else{CALL_AND_HANDLE(alg::fill_n(S, static_cast<size_type>(n), Rp(0.0)), "Failed to zero the unused singular values.");}
+                    else{CALL_AND_HANDLE(alg::fill_n(Sv.read_write(), static_cast<size_type>(n), Rp(0.0)), "Failed to zero the unused singular values.");}
 
-                    CALL_AND_HANDLE(alg::orgqr(m, n, n, A, lda, tau, m_work.buffer(), lwork, m_gpu_info.buffer() + 1), "orgqr failed.");
+                    CALL_AND_HANDLE(alg::orgqr(m, n, n, m_mat.read_write(), lda, m_tau.read(), m_work.write(), lwork, m_gpu_info.read_write() + 1), "orgqr failed.");
                     CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy the geqrf and orgqr status to host.");
                     CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(0), "geqrf"), "Cusolver geqrf call failed.");
                     CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(1), "orgqr"), "Cusolver orgqr call failed.");
-                    CALL_AND_HANDLE(alg::copy_matrix_subblock(n, m, A, lda, Uslot, ldu), "Failed to store Q.");
+                    CALL_AND_HANDLE(alg::copy_matrix_subblock(n, m, m_mat.read(), lda, Uslot.read_write(), ldu), "Failed to store Q.");
                     s_valid = false;
                     return true;
                 }
 
                 // small SVD of R
-                auto *UR = m_ur.buffer();
-                CALL_AND_HANDLE(alg::gesvd('S', 'S', n, n, R, n, S, UR, n, VTslot, ldvt, m_work.buffer(), lwork, m_rwork.buffer(), m_gpu_info.buffer()), "Small gesvd failed.");
+                CALL_AND_HANDLE(alg::gesvd('S', 'S', n, n, m_r.read_write(), n, Sv.read_write(), m_ur.read_write(), n, VTslot.read_write(), ldvt, m_work.write(), lwork, m_rwork.write(), m_gpu_info.read_write()), "Small gesvd failed.");
                 CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy gesvd status to host.");
                 CALL_AND_HANDLE(cusolver::gesvd_error_handling(m_cpu_info(0), 'a'), "Cusolver gesvd call failed.");
 
                 // U <- Q [U_R; 0]
-                CALL_AND_HANDLE(alg::fill_n(Uslot, static_cast<size_type>(ldu) * static_cast<size_type>(n), Tp(0.0)), "Failed to zero the U slot.");
-                CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, UR, n, Uslot, ldu), "Failed to place U_R.");
-                CALL_AND_HANDLE(alg::ormqr_left(m, n, n, A, lda, tau, Uslot, ldu, m_work.buffer(), lwork, m_gpu_info.buffer()), "ormqr failed.");
+                CALL_AND_HANDLE(alg::fill_n(Uslot.read_write(), static_cast<size_type>(ldu) * static_cast<size_type>(n), Tp(0.0)), "Failed to zero the U slot.");
+                CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, m_ur.read(), n, Uslot.read_write(), ldu), "Failed to place U_R.");
+                CALL_AND_HANDLE(alg::ormqr_left(m, n, n, m_mat.read(), lda, m_tau.read(), Uslot.read_write(), ldu, m_work.write(), lwork, m_gpu_info.read_write()), "ormqr failed.");
                 CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy ormqr status to host.");
                 CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(0), "ormqr"), "Cusolver ormqr call failed.");
                 s_valid = true;
@@ -656,6 +503,8 @@ namespace linalg
             valid_decomp_func<matrix_type, mat_type, size_type, validate_vals_type, vals_type> query_work_space(const mat_type &mat, vals_type &S)
             {
                 using device_value_type = typename device_type<value_type, backend_type>::type;
+                // the host implementation of gesvd allocates its own workspace, so the device workspace is not needed there
+                if (computeScope::on_host()){return size_type(1);}
                 int_type worksize;
                 int_type M = mat.shape(0);
                 int_type N = mat.shape(1);
@@ -666,7 +515,7 @@ namespace linalg
                 CALL_AND_HANDLE(gesvd_buff::eval(cm, cn, worksize), "Failed to determine optimal buffer size for cusolver gesvd call.");
 
                 using alg = backend_algebra<backend_type>;
-                device_value_type *p = reinterpret_cast<device_value_type *>(m_mat.buffer());
+                device_value_type *p = reinterpret_cast<device_value_type *>(m_mat.read_write());
                 if (qr_first_eligible(static_cast<size_type>(cm), static_cast<size_type>(cn)))
                 {
                     int_type w = 0;

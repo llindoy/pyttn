@@ -16,6 +16,8 @@
 #define PYTTN_LINALG_ALGEBRA_EXPRESSIONS_CONTRACTIONS_MATRIX_MULTIPLICATION_BASE_HPP_
 
 #include "../../../linalg_forward_decl.hpp"
+#include "../../../backends/buffer_view.hpp"
+#include "../../../backends/dispatch.hpp"
 
 namespace linalg
 {
@@ -36,12 +38,14 @@ namespace linalg
             using size_type = typename traits<backend_type>::size_type;
             using shape_type = std::array<size_type, 2>;
             using ttype = typename backend_type::transform_type;
+            using storage_type = buffer_view<device_value_type, backend_type>;
+            using const_storage_type = buffer_view<const device_value_type, backend_type>;
 
         protected:
             value_type m_coeff;
 
             // working buffer
-            device_value_type *m_working;
+            storage_type m_working_storage;
             size_type m_working_size;
 
             ttype m_opA, m_opB;
@@ -85,14 +89,14 @@ namespace linalg
 
         public:
             matrix_matrix_product_base(const value_type &coeff, const shape_type &As, const shape_type &Bs, bool transA = false, bool transB = false, bool conjA = false, bool conjB = false)
-                : base_type(shape_type{{0, 0}}), m_coeff(coeff), m_working(nullptr), m_working_size(0)
+                : base_type(shape_type{{0, 0}}), m_coeff(coeff), m_working_storage(), m_working_size(0)
             {
                 CALL_AND_HANDLE(initialise_state(As, Bs, transA, transB, conjA, conjB), "Failed to construct matrix_matrix_product object.  Failed to correctly initialise the matrix state.");
             }
 
             template <typename wbuff>
             matrix_matrix_product_base(const value_type &coeff, const shape_type &As, const shape_type &Bs, wbuff &working, bool transA = false, bool transB = false, bool conjA = false, bool conjB = false)
-                : base_type(shape_type{{0, 0}}), m_coeff(coeff), m_working(nullptr), m_working_size(0)
+                : base_type(shape_type{{0, 0}}), m_coeff(coeff), m_working_storage(), m_working_size(0)
             {
                 CALL_AND_HANDLE(initialise_state(As, Bs, transA, transB, conjA, conjB), "Failed to construct matrix_matrix_product object.  Failed to correctly initialise the matrix state.");
                 CALL_AND_HANDLE(bind_conjugate_workspace(working), "Failed to bind working buffer.");
@@ -100,9 +104,9 @@ namespace linalg
 
             template <typename V, typename = typename std::enable_if<std::is_convertible<V, value_type>::value, void>::type>
             matrix_matrix_product_base(const matrix_matrix_product_base &o, const V &factor)
-                : base_type(o.shape()), m_coeff(o.m_coeff * factor), m_working(o.m_working), m_working_size(o.m_working_size), m_opA(o.m_opA), m_opB(o.m_opB), m_m(o.m_m), m_n(o.m_n), m_k(o.m_k) {}
+                : base_type(o.shape()), m_coeff(o.m_coeff * factor), m_working_storage(o.m_working_storage), m_working_size(o.m_working_size), m_opA(o.m_opA), m_opB(o.m_opB), m_m(o.m_m), m_n(o.m_n), m_k(o.m_k) {}
 
-            matrix_matrix_product_base(const matrix_matrix_product_base &o, bool make_transpose = false, bool conjugate = false) : base_type(shape_type{{0, 0}}), m_working(o.m_working), m_working_size(o.m_working_size)
+            matrix_matrix_product_base(const matrix_matrix_product_base &o, bool make_transpose = false, bool conjugate = false) : base_type(shape_type{{0, 0}}), m_working_storage(o.m_working_storage), m_working_size(o.m_working_size)
             {
                 if (make_transpose)
                 {
@@ -225,8 +229,8 @@ namespace linalg
                 static_assert(std::is_same<backend_type, typename conj_type::backend_type>::value, "Failed to construct contraction_332 object.  The conj_type tensor must have the same backend_type as the input tensors.");
                 try
                 {
-                    ASSERT(m_working == nullptr, "A working buffer has already been bound.");
-                    m_working = conj.buffer();
+                    ASSERT(!m_working_storage.is_bound(), "A working buffer has already been bound.");
+                    m_working_storage = storage_type(conj.storage());
                     m_working_size = conj.size();
                     return *(static_cast<impl *>(this));
                 }
@@ -239,9 +243,19 @@ namespace linalg
 
             void unbind_conjugate_workspace()
             {
-                m_working = nullptr;
+                m_working_storage.reset();
                 m_working_size = 0;
             }
+
+        protected:
+            // pointer to the first n elements of the working buffer on the side the active computeScope selects
+            device_value_type *working_pointer(size_type n) { return subview(m_working_storage, 0, n).write(); }
+
+            // pointer to the result of a product that is fully overwritten if beta is zero and accumulated into otherwise
+            template <typename T3>
+            static device_value_type *result_pointer(T3 &res, const value_type &beta) { return beta == value_type(0.0) ? res.write() : res.read_write(); }
+
+        public:
 
             template <typename T3>
             void applicative(T3 &res, value_type beta = 0.0, value_type coeff_scale = 1.0)

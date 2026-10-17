@@ -755,7 +755,7 @@ public:
 
                 ret.resize(nnz, size, ncols);
     
-                auto* buffer = ret.buffer();
+                auto* buffer = ret.read_write();
                 auto* colind = ret.colind();
                 auto* rowptr = ret.rowptr();
 

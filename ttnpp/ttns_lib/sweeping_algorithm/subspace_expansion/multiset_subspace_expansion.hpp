@@ -16,6 +16,7 @@
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SUBSPACE_EXPANSION_MULTISET_SUBSPACE_EXPANSION_HPP_
 
 #include "multiset_two_site_energy_variations.hpp"
+#include "subspace_expansion_common.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
 #include "../../ttn/multiset_helpers/multiset_action_selection.hpp"
 #include "../../core/capacity_basis.hpp"
@@ -23,31 +24,27 @@
 #include <common/work_dispatcher.hpp>
 #include <memory>
 #include <utils/iterative_linear_algebra/arnoldi.hpp>
-#include <linalg/backends/residency_types.hpp>
 #include <limits>
 
 namespace ttns
 {
     // Multiset generalisation of subspace_expansion
     template <typename T, typename backend>
-    class ms_subspace_expansion
+    class ms_subspace_expansion : public subspace_expansion_common<T, backend>
     {
     public:
-        using twosite = two_site_variations<T, backend>;
+        using base_type = subspace_expansion_common<T, backend>;
+        using typename base_type::twosite;
+        using typename base_type::mat_type;
+        using typename base_type::size_type;
+        using typename base_type::real_type;
         using ms_twosite = ms_two_site_variations<T, backend>;
-
-        using vec_type = linalg::vector<T, backend>;
-        using mat_type = linalg::matrix<T, backend>;
-        using triad_type = std::vector<mat_type>;
 
         using environment_type = sop_environment<T, backend, ms_ttn>;
         using env_container_type = typename environment_type::container_type;
         using env_node_type = typename env_container_type::node_type;
         using env_type = typename environment_type::environment_type;
         using sop_node_type = typename environment_type::sop_node_type;
-
-        using size_type = typename linalg::traits<backend>::size_type;
-        using real_type = typename linalg::get_real_type<T>::type;
 
         using dmat_type = linalg::diagonal_matrix<real_type, backend>;
         using ms_dmat_type = std::vector<dmat_type>;
@@ -57,20 +54,18 @@ namespace ttns
         using bond_matrix_type = typename ms_ttn<T, backend>::bond_matrix_type;
 
     protected:
-        two_site_variations<T, backend> m_twosite;
+        using base_type::m_twosite; using base_type::m_rvec; using base_type::m_inds; using base_type::m_coeffs;
+        using base_type::m_2s_1; using base_type::m_2s_2; using base_type::m_U; using base_type::m_V; using base_type::m_S;
+        using base_type::m_max_two_site_energy_terms; using base_type::m_spawning_threshold; using base_type::m_unoccupied_threshold;
+        using base_type::m_minimum_unoccupied; using base_type::m_neigenvalues; using base_type::m_allocated_neigenvalues;
+        using base_type::m_onesite_expansions; using base_type::m_twosite_expansions; using base_type::m_max_dim; using base_type::m_trunc_mode;
+        using base_type::m_only_apply_when_no_unoccupied; using base_type::m_eval_but_dont_apply; using base_type::m_energy_variance_expansion_enabled;
+        using base_type::m_sizing_full; using base_type::m_maxcapacity; using base_type::m_set_var_nthreads; using base_type::m_opsum_nthreads;
+        using base_type::m_adaptive_spawn_rank; using base_type::m_max_spawn_growth_rounds; using base_type::m_max_spawn_krylov_dim;
+        using base_type::mark_rvec_scratch; using base_type::reserve_buffers; using base_type::bound_rules_out_spawn;
+        using base_type::solve_variance_eigenpairs; using base_type::twosite_workers; using base_type::resize_two_site_energy_buffers;
 
-        vec_type m_rvec;
-        mat_type m_trvec;
-        mat_type m_trvec2;
-
-        void mark_rvec_scratch() const
-        {
-            linalg::residency::mark_scratch<backend>(m_rvec);
-        }
-
-        linalg::vector<size_type> m_inds;
         linalg::vector<size_type> m_cis;
-        linalg::vector<T> m_coeffs;
         std::vector<real_type> m_src_amp;
         std::vector<uint8_t> m_src_r_valid;
         // downward expansion only: the sets whose bond to the child was narrowed by the decomposition (empty when there is none)
@@ -79,39 +74,8 @@ namespace ttns
         bool m_preserve_child_spf = false;
         // upward expansion only: when set, the sets with a zero entry are not expanded (they remain sources of cross-set terms)
         const std::vector<char> *m_up_set_mask = nullptr;
-        triad_type m_2s_1;
-        std::vector<linalg::tensor<T, 3, backend>> m_2s_2;
-
-        size_type m_max_two_site_energy_terms = 0;
-        real_type m_spawning_threshold = -1.0;
-        real_type m_unoccupied_threshold = -1.0;
-        size_type m_minimum_unoccupied = 0;
-        size_type m_neigenvalues = 2;
         size_type m_revival_neigenvalues = 0;
-        size_type m_allocated_neigenvalues = 0;
         std::vector<std::uint8_t> m_revived_mask;
-        size_type m_onesite_expansions = 0;
-        size_type m_twosite_expansions = 0;
-        size_type m_maxcapacity = 0;
-        size_type m_max_dim = 0;
-
-        orthogonality::truncation_mode m_trunc_mode = orthogonality::truncation_mode::singular_values_truncation;
-
-        mat_type m_U;
-        linalg::diagonal_matrix<T, linalg::blas_backend> m_S;
-
-        mat_type m_V;
-        bool m_only_apply_when_no_unoccupied = false;
-        bool m_eval_but_dont_apply = false;
-        bool m_energy_variance_expansion_enabled = true;
-        bool m_adaptive_spawn_rank = true;
-        linalg::vector<T, backend> m_bound_norms;
-        linalg::vector<T, linalg::blas_backend> m_bound_norms_host;
-        size_type m_max_spawn_growth_rounds = 6;
-        size_type m_max_spawn_krylov_dim = 64;
-        size_type m_set_var_nthreads = 1;
-        size_type m_opsum_nthreads = 1;
-        bool m_sizing_full = true;
 
         using eigensolver_type = utils::arnoldi<T, backend>;
         using buffer_type = typename environment_type::buffer_type;
@@ -166,27 +130,9 @@ namespace ttns
         }
         set_stream stream(size_type alpha) { return set_stream{m_stream_parent, &m_set_rngs[alpha], &m_set_rng_ready[alpha], m_stream_base + alpha}; }
 
-        void reserve_buffers(size_type maxcapacity)
-        {
-            for (size_type i = 0; i < m_2s_1.size(); ++i)
-            {
-                CALL_AND_HANDLE(m_2s_1[i].reallocate(maxcapacity), "Failed to reallocate two site spf buffer.");
-                CALL_AND_HANDLE(m_2s_2[i].reallocate(maxcapacity), "Failed to reallocate two site mf buffer.");
-            }
-            CALL_AND_HANDLE(m_U.reallocate(m_allocated_neigenvalues * maxcapacity), "Failed to reallocate U buffer.");
-            CALL_AND_HANDLE(m_V.reallocate(m_allocated_neigenvalues * maxcapacity), "Failed to reallocate V buffer.");
-            CALL_AND_HANDLE(m_rvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
-            CALL_AND_HANDLE(m_trvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
-            CALL_AND_HANDLE(m_trvec2.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
-
-            CALL_AND_HANDLE(m_twosite.set_worker_reserve(maxcapacity, matrix_element_buffer<T, backend>::workspace_size(maxcapacity)),
-                            "Failed to reserve the two site variance object's per-worker scratch.");
-            m_maxcapacity = maxcapacity;
-        }
-
     public:
-        ms_subspace_expansion() : m_twosite() {}
-        ms_subspace_expansion(const ms_ttn<T, backend> &A, const env_type &ham, size_type neigs) : m_twosite()
+        ms_subspace_expansion() {}
+        ms_subspace_expansion(const ms_ttn<T, backend> &A, const env_type &ham, size_type neigs)
         {
             CALL_AND_HANDLE(initialise(A, ham, neigs), "Failed to construct ms_subspace_expansion.");
         }
@@ -195,8 +141,6 @@ namespace ttns
 
         ms_subspace_expansion &operator=(const ms_subspace_expansion &o) = default;
         ms_subspace_expansion &operator=(ms_subspace_expansion &&o) = default;
-
-        void set_sizing_full(bool full) { m_sizing_full = full; }
 
         void initialise(const ms_ttn<T, backend> &A, const env_type &sop, size_type neigs)
         {
@@ -274,22 +218,8 @@ namespace ttns
         {
             try
             {
-                for (size_type i = 0; i < m_2s_1.size(); ++i)
-                {
-                    CALL_AND_HANDLE(m_2s_1[i].clear(), "Failed to clear the rvec object.");
-                    CALL_AND_HANDLE(m_2s_2[i].clear(), "Failed to clear the rvec object.");
-                }
-                CALL_AND_HANDLE(m_inds.clear(), "Failed to clear temporary inds array.");
+                this->clear_common();
                 CALL_AND_HANDLE(m_cis.clear(), "Failed to clear temporary ci array.");
-                CALL_AND_HANDLE(m_coeffs.clear(), "Failed to clear temporary coefficients array.");
-                CALL_AND_HANDLE(m_rvec.clear(), "Failed to clear the rvec object.");
-                CALL_AND_HANDLE(m_trvec.clear(), "Failed to clear the rvec object.");
-                CALL_AND_HANDLE(m_trvec2.clear(), "Failed to clear the rvec object.");
-                CALL_AND_HANDLE(m_2s_1.clear(), "Failed to clear the rvec object.");
-                CALL_AND_HANDLE(m_2s_2.clear(), "Failed to clear the rvec object.");
-                m_onesite_expansions = 0;
-                m_twosite_expansions = 0;
-                m_maxcapacity = 0;
                 m_worker_eigensolvers.clear();
                 m_worker_buffers.clear();
                 m_worker_expansions.clear();
@@ -311,9 +241,7 @@ namespace ttns
         //set up parallelism for the multiset expansion
         void set_expansion_nthreads(size_type opsum_nthreads, size_type set_var_nthreads)
         {
-            m_opsum_nthreads = opsum_nthreads < 1 ? 1 : opsum_nthreads;
-            m_set_var_nthreads = set_var_nthreads < 1 ? 1 : set_var_nthreads;
-            m_twosite.set_nthreads(static_cast<size_type>(ttns::total_worker_count(0, m_opsum_nthreads, m_set_var_nthreads)));
+            base_type::set_expansion_nthreads(opsum_nthreads, set_var_nthreads);
             const size_type nworkers = m_set_var_nthreads;
 
             bool set_axis_serial = (nworkers <= 1);
@@ -507,37 +435,6 @@ namespace ttns
 
     public:
 
-        // accessor functions for the subspace expansion object 
-        bool &only_apply_when_no_unoccupied() { return m_only_apply_when_no_unoccupied; }
-        const bool &only_apply_when_no_unoccupied() const { return m_only_apply_when_no_unoccupied; }
-
-        bool &eval_but_dont_apply() { return m_eval_but_dont_apply; }
-        const bool &eval_but_dont_apply() const { return m_eval_but_dont_apply; }
-
-
-        real_type &spawning_threshold() { return m_spawning_threshold; }
-        const real_type &spawning_threshold() const { return m_spawning_threshold; }
-
-        bool &energy_variance_expansion_enabled() { return m_energy_variance_expansion_enabled; }
-        const bool &energy_variance_expansion_enabled() const { return m_energy_variance_expansion_enabled; }
-
-        bool &adaptive_spawn_rank() { return m_adaptive_spawn_rank; }
-        const bool &adaptive_spawn_rank() const { return m_adaptive_spawn_rank; }
-
-        size_type &max_spawn_growth_rounds() { return m_max_spawn_growth_rounds; }
-        const size_type &max_spawn_growth_rounds() const { return m_max_spawn_growth_rounds; }
-
-        size_type &max_spawn_krylov_dim() { return m_max_spawn_krylov_dim; }
-        const size_type &max_spawn_krylov_dim() const { return m_max_spawn_krylov_dim; }
-
-        real_type &unoccupied_threshold() { return m_unoccupied_threshold; }
-        const real_type &unoccupied_threshold() const { return m_unoccupied_threshold; }
-
-        size_type &minimum_unoccupied() { return m_minimum_unoccupied; }
-        const size_type &minimum_unoccupied() const { return m_minimum_unoccupied; }
-
-        const size_type &neigenvalues() const { return m_neigenvalues; }
-
         size_type &revival_neigenvalues() { return m_revival_neigenvalues; }
         const size_type &revival_neigenvalues() const { return m_revival_neigenvalues; }
         void set_revived_mask(const std::vector<std::uint8_t> &mask) { m_revived_mask = mask; }
@@ -549,108 +446,6 @@ namespace ttns
             const bool revived = alpha < m_revived_mask.size() && m_revived_mask[alpha] != 0;
             return (revived && m_revival_neigenvalues > m_neigenvalues) ? m_revival_neigenvalues : m_neigenvalues;
         }
-
-        void ensure_eigenpair_capacity(size_type req)
-        {
-            if (req <= m_allocated_neigenvalues)
-            {
-                return;
-            }
-            CALL_AND_HANDLE(m_S.resize(req), "Failed to resize singular value buffer for revival expansion.");
-            CALL_AND_HANDLE(m_U.reallocate(req * m_maxcapacity), "Failed to reallocate U buffer for revival expansion.");
-            CALL_AND_HANDLE(m_V.reallocate(req * m_maxcapacity), "Failed to reallocate V buffer for revival expansion.");
-            m_allocated_neigenvalues = req;
-        }
-
-        size_type grown_eigenpair_request(size_type request, size_type nadd, size_type neigs_evaluated, size_type max_request, size_type round) const
-        {
-            if (!m_adaptive_spawn_rank || round >= m_max_spawn_growth_rounds)
-            {
-                return 0;
-            }
-            if (neigs_evaluated == 0 || nadd != neigs_evaluated || request >= max_request)
-            {
-                return 0;
-            }
-            size_type grown = request + (request < 2 ? 2 : request);
-            return grown > max_request ? max_request : grown;
-        }
-
-        // true when the norms of the two site terms rule out a spawn, whatever the eigensolver would return
-        bool bound_rules_out_spawn(size_type nterms, real_type local_svd_scale)
-        {
-            return twosite::bound_rules_out_spawn(m_coeffs, m_2s_1, m_2s_2, nterms, m_bound_norms, m_bound_norms_host, m_trunc_mode, local_svd_scale, m_spawning_threshold);
-        }
-
-        template <typename IntegType, typename BufType>
-        size_type solve_variance_eigenpairs(mat_type &vecs, size_type neigs_request, size_type max_add, bool mconjm, size_type nterms, IntegType &eigensolver, BufType &buf, real_type local_svd_scale)
-        {
-            const size_type solver_dim = eigensolver.dim();
-            const size_type initial_krylov_dim = eigensolver.krylov_dim();
-
-            const size_type max_request = m_rvec.size() < max_add ? m_rvec.size() : max_add;
-            if (neigs_request > initial_krylov_dim)
-            {
-                neigs_request = initial_krylov_dim;
-            }
-
-            size_type nadd = 0;
-            for (size_type round = 0;; ++round)
-            {
-                ensure_eigenpair_capacity(neigs_request);
-                eigensolver.neigs() = neigs_request;
-                CALL_AND_HANDLE(vecs.resize(neigs_request, m_rvec.size()), "Failed to resize eigenvector array.");
-
-
-                for (size_type i = 0; i < neigs_request; ++i)
-                {
-                    CALL_AND_HANDLE(vecs[i] = m_rvec, "Failed to copy rvec.");
-                }
-
-                size_type neigs_evaluated = 0;
-                CALL_AND_HANDLE(neigs_evaluated = eigensolver(vecs, m_S, m_twosite, m_coeffs, m_2s_1, m_2s_2, nterms, m_trvec, m_trvec2, buf.temp[0], buf.temp2[0], mconjm), "Failed to compute sparse svd.");
-                if (neigs_evaluated > m_S.shape(0))
-                {
-                    neigs_evaluated = m_S.shape(0);
-                }
-                nadd = twosite::count_truncation_survivors(m_S, neigs_evaluated, m_trunc_mode, local_svd_scale, m_spawning_threshold);
-
-                size_type grown = grown_eigenpair_request(neigs_request, nadd, neigs_evaluated, max_request, round);
-                if (grown == 0){break;}
-
-                // The krylov subspace must hold at least as many vectors as eigenpairs requested
-                size_type krylov_dim = grown + 2;
-                if (krylov_dim > m_rvec.size()){krylov_dim = m_rvec.size();}
-
-                if (krylov_dim > m_max_spawn_krylov_dim){krylov_dim = m_max_spawn_krylov_dim;}
-                if (krylov_dim < eigensolver.krylov_dim()){krylov_dim = eigensolver.krylov_dim();}
-                if (grown > krylov_dim){grown = krylov_dim;}
-                if (grown <= neigs_request){break;}
-                if (krylov_dim != eigensolver.krylov_dim()){CALL_AND_HANDLE(eigensolver.resize(krylov_dim, solver_dim), "Failed to enlarge the subspace eigensolver krylov subspace.");}
-                neigs_request = grown;
-            }
-
-            if (eigensolver.krylov_dim() != initial_krylov_dim)
-            {
-                CALL_AND_HANDLE(eigensolver.resize(initial_krylov_dim, solver_dim), "Failed to restore the subspace eigensolver krylov subspace.");
-            }
-            // The eigensolver applies M^dagger M (mconjm) or conj(M M^dagger), with M the (lower, upper) two-site energy variation, so its
-            // vectors are the complex conjugates of the functions the state would occupy on the upper (down spawn) or lower (up spawn)
-            // tensor.  Both are conjugated here, once, so every caller receives the directions to append.
-            if (nadd != 0){CALL_AND_HANDLE(vecs = linalg::conj(vecs), "Failed to conjugate the variance directions.");}
-            return nadd;
-        }
-
-    public:
-
-        size_type &maximum_bond_dimension() { return m_max_dim; }
-        const size_type &maximum_bond_dimension() const { return m_max_dim; }
-
-        orthogonality::truncation_mode &truncation_mode() { return m_trunc_mode; }
-        const orthogonality::truncation_mode &truncation_mode() const { return m_trunc_mode; }
-
-        const size_type &Nonesite() const { return m_onesite_expansions; }
-        const size_type &Ntwosite() const { return m_twosite_expansions; }
 
     protected:
         // The tensor that receives the new functions ("grown": A2 along mode on the move down, A1 along its bond to the parent on
@@ -800,16 +595,6 @@ namespace ttns
             return subspace_expanded;
         }
 
-        template <typename BufType>
-        size_type twosite_workers(const BufType &buf) const
-        {
-            return static_cast<size_type>(ttns::total_worker_count(buf.HA.size(), m_opsum_nthreads, m_set_var_nthreads));
-        }
-
-        void resize_two_site_energy_buffers(size_type n, const ttn_node_data<T, backend> &a1, const ttn_node_data<T, backend> &a2, size_type mode)
-        {
-            CALL_AND_RETHROW(twosite::resize_two_site_buffers(m_2s_1, m_2s_2, n, a1, a2, mode));
-        }
         // preserve_spf: the blocks' single particle matrices keep their values, zero padded
         void resize_env_node_for_set(env_node_type &h, const sop_node_type &hinf_node, hnode &A, size_type alpha, bool preserve_spf = false)
         {
@@ -866,19 +651,7 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("saving multiset subspace expansion engine.");
 #endif
-            CALL_AND_HANDLE(ar(cereal::make_nvp("maxmodes", m_inds.size())), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("maxtwosite", m_max_two_site_energy_terms)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("spawning_threshold", m_spawning_threshold)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("unoccupied_threshold", m_unoccupied_threshold)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("min_unoccupied", m_minimum_unoccupied)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("neigs", m_neigenvalues)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("onesite", m_onesite_expansions)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("twosite", m_twosite_expansions)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("max_capacity", m_maxcapacity)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("max_dim", m_max_dim)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("trunc_mode", m_trunc_mode)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("apply_when_no_unoccupied", m_only_apply_when_no_unoccupied)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("eval_but_dont_apply", m_eval_but_dont_apply)), "Failed to serialise multiset subspace expansions engine.");
+            this->save_common(ar);
         }
 
         template <typename archive>
@@ -887,20 +660,7 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("loading multiset subspace expansion engine.");
 #endif
-            size_type maxnmodes;
-            CALL_AND_HANDLE(ar(cereal::make_nvp("maxmodes", maxnmodes)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("maxtwosite", m_max_two_site_energy_terms)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("spawning_threshold", m_spawning_threshold)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("unoccupied_threshold", m_unoccupied_threshold)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("min_unoccupied", m_minimum_unoccupied)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("neigs", m_neigenvalues)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("onesite", m_onesite_expansions)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("twosite", m_twosite_expansions)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("max_capacity", m_maxcapacity)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("max_dim", m_max_dim)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("trunc_mode", m_trunc_mode)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("apply_when_no_unoccupied", m_only_apply_when_no_unoccupied)), "Failed to serialise multiset subspace expansions engine.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("eval_but_dont_apply", m_eval_but_dont_apply)), "Failed to serialise multiset subspace expansions engine.");
+            const size_type maxnmodes = this->load_common(ar);
 
             m_twosite = twosite();
 

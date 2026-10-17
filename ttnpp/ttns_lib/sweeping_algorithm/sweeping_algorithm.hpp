@@ -27,10 +27,11 @@
 #include <numeric>
 #include <type_traits>
 
-#include <linalg/backends/residency_types.hpp>
+#include <linalg/backends/compute_scope.hpp>
 
 #include "../ttn/ttn.hpp"
 #include "../ttn/ms_ttn.hpp"
+#include "../ttn/node_policy.hpp"
 #include "multiset_set_freezing.hpp"
 
 /* Information about sweeping algorithms */
@@ -50,13 +51,13 @@ namespace ttns
               template <typename, typename, template <typename, typename> class> class Environment = empty_environment,
               template <typename, typename, template <typename, typename> class, template <typename, typename, template <typename, typename> class> class> class SubspaceExpansion = single_site>
     class sweeping_algorithm : public Update<T, backend, ttn_class, Environment>, public SubspaceExpansion<T, backend, ttn_class, Environment>,
-                               public std::conditional_t<std::is_same<ttn_class<T, backend>, ms_ttn<T, backend>>::value, set_freezing<T, backend, ttn_class>, no_set_freezing<T, backend, ttn_class>>   //conditionally inherit set freezing
+                               public node_policy<ttn_class<T, backend>>::freezing_type
     {
     public:
         using update_type = Update<T, backend, ttn_class, Environment>;
         using subspace_type = SubspaceExpansion<T, backend, ttn_class, Environment>;
         using environment_type = Environment<T, backend, ttn_class>;
-        using set_freezing_base = std::conditional_t<std::is_same<ttn_class<T, backend>, ms_ttn<T, backend>>::value, set_freezing<T, backend, ttn_class>, no_set_freezing<T, backend, ttn_class>>;
+        using set_freezing_base = typename node_policy<ttn_class<T, backend>>::freezing_type;
 
         using update_params = typename update_type::parameter_list;
         using subspace_params = typename subspace_type::parameter_list;
@@ -127,23 +128,6 @@ namespace ttns
         bool m_trusted_canonical = false;
         bool m_frozen_gauge_stale = false;
 
-        template <typename U, typename State, typename Env, typename HNode, typename Op, typename... Adaptive>
-        static auto estimate_update(int, U *u, State &A, const Env &env, HNode &h, Op &op, size_type k, std::vector<real_type> &p, Adaptive &&...adaptive) -> decltype(u->estimate_population_growth(A, env, h, op, k, p, std::forward<Adaptive>(adaptive)...), size_type())
-        { 
-            return u->estimate_population_growth(A, env, h, op, k, p, std::forward<Adaptive>(adaptive)...); 
-        }
-        template <typename U, typename State, typename Env, typename HNode, typename Op, typename... Adaptive>
-        static size_type estimate_update(long, U *, State &, const Env &, HNode &, Op &, size_type, std::vector<real_type> &, Adaptive &&...) { return 0; }
-        template <typename U>
-        static auto update_bond_selection(U *u, bond_matrix_type &r, const environment_type &env, env_node_type &h, env_type &op, const multiset_action_selection *selection, int) -> decltype(u->update_bond_tensor(r, env, h, op, selection), void())
-        { 
-            u->update_bond_tensor(r, env, h, op, selection); 
-        }
-        template <typename U>
-        static auto update_bond_selection(U *u, bond_matrix_type &r, const environment_type &env, env_node_type &h, env_type &op, const multiset_action_selection *, long) -> decltype(u->update_bond_tensor(r, env, h, op), void())
-        { 
-            u->update_bond_tensor(r, env, h, op); 
-        }
         template <typename U>
         static auto forward_revived_sets(U *u, const std::vector<std::uint8_t> &mask, int) -> decltype(u->set_revived_sets(mask), void())
         { 
@@ -151,22 +135,6 @@ namespace ttns
         }
         template <typename U>
         static void forward_revived_sets(U *, const std::vector<std::uint8_t> &, long) {}
-
-        template <typename U, typename S>
-        static auto forward_grow_to_fit(U *u, const S &s, int) -> decltype(u->grow_to_fit(s), void())
-        {
-            u->grow_to_fit(s);
-        }
-        template <typename U, typename S>
-        static void forward_grow_to_fit(U *, const S &, long) {}
-
-        template <typename U>
-        static auto forward_set_sizing_full(U *u, bool full, int) -> decltype(u->set_sizing_full(full), void())
-        {
-            u->set_sizing_full(full);
-        }
-        template <typename U>
-        static void forward_set_sizing_full(U *, bool, long) {}
 
         template <typename U, typename Op>
         static auto capture_set_adjacency(U *u, const Op &op, int) -> decltype(op.set_coupling_adjacency(), void())
@@ -198,8 +166,16 @@ namespace ttns
         {
             auto estimate = [this, &A, &op](size_type k, std::vector<real_type> &predicted, std::size_t max_actions, const multiset_action_selection::mask_type &candidates, real_type tolerance) -> size_type
             {
-                auto &centre_h = m_ham[A.orthogonality_centre()];
-                return estimate_update(0, static_cast<update_type *>(this), A, m_env, centre_h, op, k, predicted, max_actions, candidates, tolerance);
+                if constexpr (has_population_estimate<update_type>::value)
+                {
+                    auto &centre_h = m_ham[A.orthogonality_centre()];
+                    return static_cast<update_type *>(this)->estimate_population_growth(A, m_env, centre_h, op, k, predicted, max_actions, candidates, tolerance);
+                }
+                else
+                {
+                    (void)k; (void)predicted; (void)max_actions; (void)candidates; (void)tolerance;
+                    return 0;
+                }
             };
             if (this->freeze_sets_enabled())
             {
@@ -221,9 +197,7 @@ namespace ttns
 
         bool is_node_frozen(const hnode &n) const { return m_freeze_saturated_nodes && n.is_frozen(); }
 
-        using residency_policy = linalg::residency::policy<backend>;
-
-        using side_scope = linalg::residency::current_side_scope<backend>;
+        using side_scope = linalg::side_scope<backend>;
         // The singular values a decomposition of the sweep leaves behind are read by the subspace expansion only (their norm also
         // later, as the amplitude of a set that has since been deselected).  Without an expansion policy nothing reads them, and a
         // decomposition that is a QR anyway (a bond at capacity) need not produce their placeholder.
@@ -267,15 +241,22 @@ namespace ttns
         template <typename U>
         struct has_set_krylov_nthreads<U, std::void_t<decltype(std::declval<U &>().set_krylov_nthreads(size_type(1)))>> : std::true_type{ };
 
+        // whether the update engine predicts the weight of each set after a step, for the set freezing
+        template <typename U, typename = void>
+        struct has_population_estimate : std::false_type{ };
+        template <typename U>
+        struct has_population_estimate<U, std::void_t<decltype(std::declval<U &>().estimate_population_growth(std::declval<ttn_type &>(), std::declval<const environment_type &>(), std::declval<env_node_type &>(), std::declval<env_type &>(), size_type(1), std::declval<std::vector<real_type> &>(), std::size_t(0), std::declval<const multiset_action_selection::mask_type &>(), real_type(0)))>> : std::true_type{ };
+
+        // the multiset tdvp engine must be seen to provide both, or the sweep would silently skip them
+        static_assert(!(node_policy<ttn_type>::has_selection && std::is_same<update_type, tdvp_engine<T, backend, ttn_class, Environment>>::value) || (has_population_estimate<update_type>::value && has_set_krylov_nthreads<update_type>::value),
+                      "The multiset tdvp engine does not provide the population estimate or the Krylov thread count the sweep looks for.");
+
         void configure_update_parallelism()
         {
             if constexpr (has_set_krylov_nthreads<update_type>::value){update_type::set_krylov_nthreads(m_set_var_nthreads);}
         }
 
-        void configure_set_parallel_orthogonality(const ttn_type &A, size_type set_var_nthreads)
-        {
-            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value){A.set_nthreads(set_var_nthreads);}
-        }
+        void configure_set_parallel_orthogonality(const ttn_type &A, size_type set_var_nthreads){node_policy<ttn_type>::set_nthreads(A, set_var_nthreads);}
 
         // the node where the orthogonality centre must currently rest 
         size_type frozen_boundary_target(const ttn_type &A) const { return m_freeze_saturated_nodes ? A.highest_unfrozen_node_id() : 0; }
@@ -344,8 +325,8 @@ namespace ttns
                 if (s.maxcapacity <= m_synced_maxcapacity && s.buffer_maxcapacity <= m_synced_buffer_maxcapacity && s.max_term <= m_synced_max_term){return;}
 
                 CALL_AND_HANDLE(m_env.grow_to_fit(A, s), "Failed to grow the environment buffers to fit the state.");
-                CALL_AND_HANDLE(forward_grow_to_fit(static_cast<subspace_type *>(this), s, 0), "Failed to grow the subspace expansion buffers to fit the state.");
-                CALL_AND_HANDLE(forward_grow_to_fit(static_cast<update_type *>(this), s, 0), "Failed to grow the update engine buffers to fit the state.");
+                CALL_AND_HANDLE(subspace_type::grow_to_fit(s), "Failed to grow the subspace expansion buffers to fit the state.");
+                CALL_AND_HANDLE(update_type::grow_to_fit(s), "Failed to grow the update engine buffers to fit the state.");
 
                 if (s.maxcapacity > m_synced_maxcapacity){m_synced_maxcapacity = s.maxcapacity;}
                 if (s.buffer_maxcapacity > m_synced_buffer_maxcapacity){m_synced_buffer_maxcapacity = s.buffer_maxcapacity;}
@@ -401,8 +382,8 @@ namespace ttns
                 m_opsum_nthreads = opsum_nthreads < 1 ? 1 : opsum_nthreads;
                 configure_set_parallel_orthogonality(A, set_var_nthreads);
 
-                CALL_AND_HANDLE(forward_set_sizing_full(static_cast<subspace_type *>(this), sizing_full, 0), "Failed to set the subspace expansion engine's sizing basis.");
-                CALL_AND_HANDLE(forward_set_sizing_full(static_cast<update_type *>(this), sizing_full, 0), "Failed to set the update engine's sizing basis.");
+                CALL_AND_HANDLE(subspace_type::set_sizing_full(sizing_full), "Failed to set the subspace expansion engine's sizing basis.");
+                CALL_AND_HANDLE(update_type::set_sizing_full(sizing_full), "Failed to set the update engine's sizing basis.");
                 CALL_AND_HANDLE(env_init(set_var_nthreads), "Failed to initialise environment object.");
                 CALL_AND_HANDLE(sub_init(), "Failed to initialise subspace expansion object.");
                 CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to configure subspace-expansion parallelism.");
@@ -511,9 +492,7 @@ namespace ttns
                     auto node_update = [this](hnode &_A, const environment_type &_env, env_node_type &_h, env_type &_op){CALL_AND_RETHROW(static_cast<update_type *>(this)->update_site_tensor(_A, _env, _h, _op));};
                     auto bond_update = [this, &A](bond_matrix_type &_r, const environment_type &_env, env_node_type &_h, env_type &_op)
                     {
-                        const multiset_action_selection *selection = nullptr;
-                        if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value){selection = this->set_bond_selection().bound() ? &this->set_bond_selection() : A.active_selection();}
-                        CALL_AND_RETHROW(update_bond_selection(static_cast<update_type *>(this), _r, _env, _h, _op, selection, 0));
+                        CALL_AND_RETHROW(update_type::update_bond_tensor(_r, _env, _h, _op, set_freezing_base::bond_selection(A)));
                     };
                     auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng, bool _root_bond = false) -> bool
                     {
@@ -583,7 +562,9 @@ namespace ttns
                 generation_pause_guard guard(A);
 
                 if (op.is_time_dependent()){CALL_AND_HANDLE(update_type::advance_hamiltonian(A, m_env, m_ham, op), "Failed to update time dependent Hamiltonian.")}
-                CALL_AND_HANDLE(refresh_frozen_environment(A, op), "Failed to refresh the environment of frozen nodes.");
+
+                // Every node, frozen or not, is refreshed by the full sweeps below.  A separate refresh of the frozen nodes here would
+                // read the single particle operators of their unfrozen children before those have been computed.
 
                 // first iterate through the tree computing the single particle Hamiltonians.  Here we do not attempt to do any bond dimension adaptation
                 // as as we are not time-evolving all information about the optimal unoccupied SHFs will be destroyed before it could be used.
@@ -591,7 +572,7 @@ namespace ttns
                 {
                     const auto &a = std::get<0>(z);
                     auto &hspf = std::get<1>(z);
-                    side_scope _side(a.residency_preference());
+                    side_scope _side(a.compute_side());
                     CALL_AND_HANDLE(m_env.update_env_up(op, a, hspf), "Failed to update the environment tensor.");
                 }
 
@@ -601,7 +582,7 @@ namespace ttns
                     auto &hmf = std::get<1>(z);
                     if (!a.is_root())
                     {
-                        side_scope _side(a.parent().residency_preference());
+                        side_scope _side(a.parent().compute_side());
                         CALL_AND_HANDLE(m_env.update_env_down(op, a.parent(), hmf), "Failed to update the mean field environment tensor.");
                     }
                 }
@@ -678,12 +659,12 @@ namespace ttns
                 size_type after = A.orthogonality_centre();
                 if (!A[after].is_root() && A[after].parent().id() == before)
                 {
-                    side_scope _side(A[before].residency_preference());
+                    side_scope _side(A[before].compute_side());
                     CALL_AND_HANDLE(m_env.update_env_down(op, A[before], m_ham[after]), "Failed to refresh the environment tensor while shifting to the frozen boundary.");
                 }
                 else
                 {
-                    side_scope _side(A[before].residency_preference());
+                    side_scope _side(A[before].compute_side());
                     CALL_AND_HANDLE(m_env.update_env_up(op, A[before], m_ham[before]), "Failed to refresh the environment tensor while shifting to the frozen boundary.");
                 }
 
@@ -702,7 +683,7 @@ namespace ttns
                 auto &hspf = std::get<1>(z);
                 if (is_node_frozen(a))
                 {
-                    side_scope _side(a.residency_preference());
+                    side_scope _side(a.compute_side());
                     CALL_AND_HANDLE(m_env.update_env_up(op, a, hspf), "Failed to refresh the environment tensor for a frozen node.");
                 }
             }
@@ -713,7 +694,7 @@ namespace ttns
                 // refresh MF for every node whose parent is frozen
                 if (!a.is_root() && is_node_frozen(a.parent()))
                 {
-                    side_scope _side(a.parent().residency_preference());
+                    side_scope _side(a.parent().compute_side());
                     CALL_AND_HANDLE(m_env.update_env_down(op, a.parent(), hmf), "Failed to refresh the environment tensor for a node below a frozen parent.");
                 }
             }
@@ -798,7 +779,7 @@ namespace ttns
                 psi.euler_tour().visit(id);
                 
                 //set the host device scope based on where A is located
-                side_scope node_scope(A.residency_preference());
+                side_scope node_scope(A.compute_side());
 
                 // If this isn't our last time visiting we will need to apply a root to leaf node decomposition to
                 // it so that we can propagate factors down the tree structure to its children.
@@ -918,7 +899,7 @@ namespace ttns
                 psi.euler_tour().visit(id);
 
                 //set the host device scope based on where A is located
-                side_scope node_scope(A.residency_preference());
+                side_scope node_scope(A.compute_side());
 
                 // if it is not our last time visiting the node we only need to update the single hole decomposition and mean field Hamiltonian
                 if (!psi.euler_tour().last_visit(id))
@@ -1057,8 +1038,6 @@ namespace ttns
         bool &freeze_saturated_nodes() { return m_freeze_saturated_nodes; }
         const bool &freeze_saturated_nodes() const { return m_freeze_saturated_nodes; }
 
-        linalg::residency::transfer_stats residency_stats() const { return residency_policy::stats(); }
-        void reset_residency_stats() { residency_policy::reset_stats(); }
 
 #ifdef CEREAL_LIBRARY_FOUND
     template <typename archive>

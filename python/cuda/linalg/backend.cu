@@ -15,6 +15,7 @@
 #include <linalg/linalg.cuh>
 #include "../../linalg/backend.hpp"
 #include "../../linalg/host_svd_cost_dict.hpp"
+#include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -151,11 +152,10 @@ void initialise_cuda_backend(py::module &m)
                 removes the implicit ordering that the backend's remaining null stream cudaMemcpy
                 calls rely on, so it is opt in. (Default: False)
             :type non_blocking_streams: bool, optional
-            :param mixed_residency_decompositions: Whether a dense singular value decomposition
-                small enough for LAPACK to beat cuSOLVER may be served on the host, the input
-                staged into a page locked buffer and U, S and V^H copied back into the caller's
-                device buffers - the route of :func:`pyttn.set_host_svd`, which moves no node
-                tensor and changes no residency.  ``None``, the default, leaves the route exactly
+            :param mixed_residency_decompositions: Whether the decomposition step of a device
+                node may run on the host when the cost model predicts LAPACK beats cuSOLVER for
+                it, the node's data moving to the host for that step - the route of
+                :func:`pyttn.set_host_svd`.  ``None``, the default, leaves the route exactly
                 as it is (its own default being disabled); ``False`` forces it off; ``True``
                 enables it and, if ``decomposition_costs`` is not given, spends about a second
                 refitting the machine dependent constants of the cost model on this device, a fit
@@ -239,3 +239,67 @@ void initialise_cuda_backend(py::module &m)
             )mydelim");
 }
 
+// controls and counters of the cuTENSOR plan cache
+void initialise_plan_cache_cuda(py::module &m)
+{
+    m.def(
+        "plan_cache_stats", []()
+        {
+            auto s = linalg::cuda_backend::environment().plan_cache_statistics();
+            std::map<std::string, std::uint64_t> r;
+            r["hits"] = s.hits;
+            r["misses"] = s.misses;
+            r["evictions"] = s.evictions;
+            r["size"] = s.size;
+            r["bytes_workspace_limit"] = s.bytes_workspace_limit;
+            return r; },
+        R"mydelim(
+        :returns: The cumulative counters of the cuTENSOR plan cache, as a dict with the
+            keys "hits", "misses", "evictions", "size" (live cached plans) and
+            "bytes_workspace_limit" (the workspaceSizeLimit new plans are currently built
+            under).
+        :rtype: dict
+        )mydelim");
+
+    m.def(
+        "reset_plan_cache_stats", []()
+        { linalg::cuda_backend::environment().reset_plan_cache_statistics(); }, R"mydelim(
+        Zero the plan cache's hit/miss/eviction counters, leaving the cached plans
+        themselves alone.
+        )mydelim");
+
+    m.def(
+        "set_plan_cache_capacity", [](std::size_t entries)
+        { linalg::cuda_backend::environment().set_plan_cache_capacity(entries); },
+        py::arg("entries"), R"mydelim(
+        Set the plan cache's LRU capacity, evicting the least recently used plans if it
+        now holds more than requested.
+
+        :param entries: The maximum number of distinct plans to keep cached.  Clamped to
+            at least 1.  The process default is 4096.
+        :type entries: int
+        )mydelim");
+
+    m.def(
+        "set_plan_workspace_limit", [](std::size_t bytes)
+        { linalg::cuda_backend::environment().set_plan_workspace_limit(bytes); },
+        py::arg("bytes"), R"mydelim(
+        Set the workspaceSizeLimit that subsequently built plans are created under.
+
+        This limit is part of the plan cache key, so raising or lowering it does not hand
+        back plans built under the old limit: existing entries stay cached and reachable,
+        and the new limit only takes effect for shapes not already resident in the cache.
+
+        :param bytes: The workspace limit, in bytes.  0 (the process default) reproduces
+            the historical behaviour, under which the permutation path hard coded 0.
+        :type bytes: int
+        )mydelim");
+
+    m.def(
+        "clear_plan_cache", []()
+        { linalg::cuda_backend::environment().clear_plans(); }, R"mydelim(
+        Destroy every cached cuTENSOR plan, and the descriptors each one owns.  Does not
+        touch the hit/miss/eviction counters - see :func:`reset_plan_cache_stats` for
+        those.
+        )mydelim");
+}

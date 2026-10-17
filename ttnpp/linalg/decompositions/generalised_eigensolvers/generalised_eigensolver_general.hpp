@@ -399,9 +399,9 @@ namespace linalg
                     value_type worksize;
                     int_type LWORK = -1;
                     int_type LDB = B.shape(1);
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::ggev(JOBVL, JOBVR, N, A.buffer(), LDA,
-                                                       B.buffer(), LDB, m_alpha_r.buffer(),
-                                                       m_alpha_i.buffer(), beta.buffer(), &VL,
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::ggev(JOBVL, JOBVR, N, A.read_write(), LDA,
+                                                       B.read_write(), LDB, m_alpha_r.read_write(),
+                                                       m_alpha_i.read_write(), beta.write(), &VL,
                                                        LDVL, &VR, LDVR, &worksize, LWORK),
                                     "Failed to query the optimal worksize for ggev call.");
                     size_type iworksize;
@@ -423,7 +423,7 @@ namespace linalg
             {
                 try
                 {
-                    value_type *rvecs = reinterpret_cast<value_type *>(vecs.buffer());
+                    value_type *rvecs = reinterpret_cast<value_type *>(vecs.read_write());
                     ;
                     char JOBVL = 'N';
                     char JOBVR = 'V';
@@ -435,9 +435,9 @@ namespace linalg
                     value_type worksize;
                     int_type LWORK = -1;
                     int_type LDB = B.shape(1);
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::ggev(JOBVL, JOBVR, N, A.buffer(), LDA,
-                                                       B.buffer(), LDB, m_alpha_r.buffer(),
-                                                       m_alpha_i.buffer(), beta.buffer(), &VL,
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::ggev(JOBVL, JOBVR, N, A.read_write(), LDA,
+                                                       B.read_write(), LDB, m_alpha_r.read_write(),
+                                                       m_alpha_i.read_write(), beta.write(), &VL,
                                                        LDVL, rvecs, LDVR, &worksize, LWORK),
                                     "Failed to query the optimal worksize for ggev call.");
                     size_type iworksize;
@@ -460,8 +460,8 @@ namespace linalg
             {
                 try
                 {
-                    value_type *rvecsr = reinterpret_cast<value_type *>(vecs_r.buffer());
-                    value_type *rvecsl = reinterpret_cast<value_type *>(vecs_l.buffer());
+                    value_type *rvecsr = reinterpret_cast<value_type *>(vecs_r.read_write());
+                    value_type *rvecsl = reinterpret_cast<value_type *>(vecs_l.read_write());
                     char JOBVL = 'V';
                     char JOBVR = 'V';
                     int_type N = A.shape(0);
@@ -471,9 +471,9 @@ namespace linalg
                     value_type worksize;
                     int_type LWORK = -1;
                     int_type LDB = B.shape(1);
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::ggev(
-                                        JOBVL, JOBVR, N, A.buffer(), LDA, B.buffer(), LDB,
-                                        m_alpha_r.buffer(), m_alpha_i.buffer(), beta.buffer(),
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::ggev(
+                                        JOBVL, JOBVR, N, A.read_write(), LDA, B.read_write(), LDB,
+                                        m_alpha_r.read_write(), m_alpha_i.read_write(), beta.write(),
                                         rvecsl, LDVL, rvecsr, LDVR, &worksize, LWORK),
                                     "Failed to query the optimal worksize for ggev call.");
                     size_type iworksize;
@@ -515,15 +515,15 @@ namespace linalg
                 int_type LDVR = 1;
                 int_type LWORK = m_work.size();
                 int_type LDB = B.shape(1);
-                CALL_AND_HANDLE(backend_algebra<backend_type>::ggev(JOBVL, JOBVR, N, A.buffer(), LDA,
-                                                   B.buffer(), LDB, m_alpha_r.buffer(),
-                                                   m_alpha_i.buffer(), beta.buffer(), &VL,
-                                                   LDVL, &VR, LDVR, m_work.buffer(), LWORK),
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::ggev(JOBVL, JOBVR, N, A.read_write(), LDA,
+                                                   B.read_write(), LDB, m_alpha_r.read_write(),
+                                                   m_alpha_i.read_write(), beta.write(), &VL,
+                                                   LDVL, &VR, LDVR, m_work.write(), LWORK),
                                 "Failed to compute eigenvalues of general matrix.  Failed "
                                 "when calling ggev.");
                 CALL_AND_HANDLE(
-                    internal::interleave_eigenvalues(N, m_alpha_r.buffer(), 1,
-                                                     m_alpha_i.buffer(), 1, alpha.buffer(),
+                    internal::interleave_eigenvalues(N, m_alpha_r.read(), 1,
+                                                     m_alpha_i.read(), 1, alpha.write(),
                                                      alpha.incx()),
                     "Failed to compute eigenvalues of general matrix.  Failed to "
                     "interleave real and imaginary part arrays to form complex array.");
@@ -542,7 +542,7 @@ namespace linalg
                                 "Failed to compute eigendecomposition of general matrix. "
                                 "Failed to resize the optimal workspace array.");
 
-                value_type *rvecs = reinterpret_cast<value_type *>(vecs.buffer());
+                value_type *rvecs = reinterpret_cast<value_type *>(vecs.read_write());
                 char JOBVL = 'N';
                 char JOBVR = 'V';
                 int_type N = A.shape(0);
@@ -552,24 +552,24 @@ namespace linalg
                 int_type LDVR = vecs.shape(1);
                 int_type LWORK = m_work.size();
                 int_type LDB = B.shape(1);
-                CALL_AND_HANDLE(backend_algebra<backend_type>::ggev(
-                                    JOBVL, JOBVR, N, A.buffer(), LDA, B.buffer(), LDB,
-                                    m_alpha_r.buffer(), m_alpha_i.buffer(), beta.buffer(),
-                                    &VL, LDVL, rvecs, LDVR, m_work.buffer(), LWORK),
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::ggev(
+                                    JOBVL, JOBVR, N, A.read_write(), LDA, B.read_write(), LDB,
+                                    m_alpha_r.read_write(), m_alpha_i.read_write(), beta.write(),
+                                    &VL, LDVL, rvecs, LDVR, m_work.write(), LWORK),
                                 "Failed to compute eigendecomposition of general matrix.  "
                                 "Failed when calling ggev.");
                 CALL_AND_HANDLE(
-                    internal::interleave_eigenvalues(N, m_alpha_r.buffer(), 1,
-                                                     m_alpha_i.buffer(), 1, alpha.buffer(),
+                    internal::interleave_eigenvalues(N, m_alpha_r.read(), 1,
+                                                     m_alpha_i.read(), 1, alpha.write(),
                                                      alpha.incx()),
                     "Failed to compute eigendecomposition of general matrix.  Failed to "
                     "interleave real and imaginary part arrays to form complex array.");
 
                 CALL_AND_HANDLE(
-                    mem_trans::copy(rvecs, N * N, A.buffer()),
+                    copy_from_host_pointer(A.storage(), rvecs, N * N),
                     "Failed to copy the packed eigenvector buffer to the A buffer.");
-                CALL_AND_HANDLE(internal::unpack_eigenvectors(N, m_alpha_i.buffer(),
-                                                              A.buffer(), vecs.buffer()),
+                CALL_AND_HANDLE(internal::unpack_eigenvectors(N, m_alpha_i.read_write(),
+                                                              A.read_write(), vecs.read_write()),
                                 "Failed to unpack eigenvectors buffer to complex forA.");
                 CALL_AND_HANDLE(
                     vecs = trans(vecs),
@@ -590,8 +590,8 @@ namespace linalg
                                 "Failed to compute eigendecomposition of general matrix. "
                                 "Failed to resize the optimal workspace array.");
 
-                value_type *rvecsr = reinterpret_cast<value_type *>(vecs_r.buffer());
-                value_type *rvecsl = reinterpret_cast<value_type *>(vecs_l.buffer());
+                value_type *rvecsr = reinterpret_cast<value_type *>(vecs_r.read_write());
+                value_type *rvecsl = reinterpret_cast<value_type *>(vecs_l.read_write());
                 char JOBVL = 'V';
                 char JOBVR = 'V';
                 int_type N = A.shape(0);
@@ -601,31 +601,31 @@ namespace linalg
                 int_type LDVR = vecs_r.shape(1);
                 int_type LWORK = m_work.size();
                 int_type LDB = B.shape(1);
-                CALL_AND_HANDLE(backend_algebra<backend_type>::ggev(
-                                    JOBVL, JOBVR, N, A.buffer(), LDA, B.buffer(), LDB,
-                                    m_alpha_r.buffer(), m_alpha_i.buffer(), beta.buffer(),
-                                    rvecsl, LDVL, rvecsr, LDVR, m_work.buffer(), LWORK),
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::ggev(
+                                    JOBVL, JOBVR, N, A.read_write(), LDA, B.read_write(), LDB,
+                                    m_alpha_r.read_write(), m_alpha_i.read_write(), beta.write(),
+                                    rvecsl, LDVL, rvecsr, LDVR, m_work.write(), LWORK),
                                 "Failed to compute eigendecomposition of general matrix.  "
                                 "Failed when calling ggev.");
                 CALL_AND_HANDLE(
-                    internal::interleave_eigenvalues(N, m_alpha_r.buffer(), 1,
-                                                     m_alpha_i.buffer(), 1, alpha.buffer(),
+                    internal::interleave_eigenvalues(N, m_alpha_r.read(), 1,
+                                                     m_alpha_i.read(), 1, alpha.write(),
                                                      alpha.incx()),
                     "Failed to compute eigendecomposition of general matrix.  Failed to "
                     "interleave real and imaginary part arrays to form complex array.");
 
                 CALL_AND_HANDLE(
-                    mem_trans::copy(rvecsr, N * N, A.buffer()),
+                    copy_from_host_pointer(A.storage(), rvecsr, N * N),
                     "Failed to copy the packed eigenvector buffer to the A buffer.");
-                CALL_AND_HANDLE(internal::unpack_eigenvectors(N, m_alpha_i.buffer(),
-                                                              A.buffer(), vecs_r.buffer()),
+                CALL_AND_HANDLE(internal::unpack_eigenvectors(N, m_alpha_i.read_write(),
+                                                              A.read_write(), vecs_r.read_write()),
                                 "Failed to unpack eigenvectors buffer to complex forA.");
 
                 CALL_AND_HANDLE(
-                    mem_trans::copy(rvecsl, N * N, A.buffer()),
+                    copy_from_host_pointer(A.storage(), rvecsl, N * N),
                     "Failed to copy the packed eigenvector buffer to the A buffer.");
-                CALL_AND_HANDLE(internal::unpack_eigenvectors(N, m_alpha_i.buffer(),
-                                                              A.buffer(), vecs_l.buffer()),
+                CALL_AND_HANDLE(internal::unpack_eigenvectors(N, m_alpha_i.read_write(),
+                                                              A.read_write(), vecs_l.read_write()),
                                 "Failed to unpack eigenvectors buffer to complex forA.");
                 // take the inner product of the left and right eigenvectors to allow for a
                 // sensible normalisation
@@ -1085,10 +1085,10 @@ namespace linalg
                     value_type worksize;
                     int_type LWORK = -1;
                     int_type LDB = B.shape(1);
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::ggev(JOBVL, JOBVR, N, A.buffer(), LDA,
-                                                       B.buffer(), LDB, alpha.buffer(),
-                                                       beta.buffer(), &VL, LDVL, &VR, LDVR,
-                                                       &worksize, LWORK, m_rwork.buffer()),
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::ggev(JOBVL, JOBVR, N, A.read_write(), LDA,
+                                                       B.read_write(), LDB, alpha.write(),
+                                                       beta.write(), &VL, LDVL, &VR, LDVR,
+                                                       &worksize, LWORK, m_rwork.write()),
                                     "Failed to query the optimal worksize for ggev call.");
                     size_type iworksize;
                     CALL_AND_RETHROW(iworksize = internal::worksize_as_integer(worksize));
@@ -1120,11 +1120,11 @@ namespace linalg
                     value_type worksize;
                     int_type LWORK = -1;
                     int_type LDB = B.shape(1);
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::ggev(JOBVL, JOBVR, N, A.buffer(), LDA,
-                                                       B.buffer(), LDB, alpha.buffer(),
-                                                       beta.buffer(), &VL, LDVL,
-                                                       vecs.buffer(), LDVR, &worksize, LWORK,
-                                                       m_rwork.buffer()),
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::ggev(JOBVL, JOBVR, N, A.read_write(), LDA,
+                                                       B.read_write(), LDB, alpha.write(),
+                                                       beta.write(), &VL, LDVL,
+                                                       vecs.read_write(), LDVR, &worksize, LWORK,
+                                                       m_rwork.write()),
                                     "Failed to query the optimal worksize for ggev call.");
                     size_type iworksize;
                     CALL_AND_RETHROW(iworksize = internal::worksize_as_integer(worksize));
@@ -1156,11 +1156,11 @@ namespace linalg
                     value_type worksize;
                     int_type LWORK = -1;
                     int_type LDB = B.shape(1);
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::ggev(JOBVL, JOBVR, N, A.buffer(), LDA,
-                                                       B.buffer(), LDB, alpha.buffer(),
-                                                       beta.buffer(), vecs_l.buffer(), LDVL,
-                                                       vecs_r.buffer(), LDVR, &worksize,
-                                                       LWORK, m_rwork.buffer()),
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::ggev(JOBVL, JOBVR, N, A.read_write(), LDA,
+                                                       B.read_write(), LDB, alpha.write(),
+                                                       beta.write(), vecs_l.read_write(), LDVL,
+                                                       vecs_r.read_write(), LDVR, &worksize,
+                                                       LWORK, m_rwork.write()),
                                     "Failed to query the optimal worksize for ggev call.");
                     size_type iworksize;
                     CALL_AND_RETHROW(iworksize = internal::worksize_as_integer(worksize));
@@ -1204,9 +1204,9 @@ namespace linalg
                 int_type LWORK = m_work.size();
                 int_type LDB = B.shape(1);
                 CALL_AND_HANDLE(
-                    backend_algebra<backend_type>::ggev(JOBVL, JOBVR, N, A.buffer(), LDA, B.buffer(), LDB,
-                                       alpha.buffer(), beta.buffer(), &VL, LDVL, &VR, LDVR,
-                                       m_work.buffer(), LWORK, m_rwork.buffer()),
+                    backend_algebra<blas_backend>::ggev(JOBVL, JOBVR, N, A.read_write(), LDA, B.read_write(), LDB,
+                                       alpha.write(), beta.write(), &VL, LDVL, &VR, LDVR,
+                                       m_work.write(), LWORK, m_rwork.write()),
                     "Failed to compute eigenvalues of general matrix.  Failed when calling "
                     "ggev.");
             }
@@ -1236,10 +1236,10 @@ namespace linalg
                 int_type LDVR = vecs.shape(1);
                 int_type LWORK = m_work.size();
                 int_type LDB = B.shape(1);
-                CALL_AND_HANDLE(backend_algebra<backend_type>::ggev(
-                                    JOBVL, JOBVR, N, A.buffer(), LDA, B.buffer(), LDB,
-                                    alpha.buffer(), beta.buffer(), &VL, LDVL, vecs.buffer(),
-                                    LDVR, m_work.buffer(), LWORK, m_rwork.buffer()),
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::ggev(
+                                    JOBVL, JOBVR, N, A.read_write(), LDA, B.read_write(), LDB,
+                                    alpha.write(), beta.write(), &VL, LDVL, vecs.read_write(),
+                                    LDVR, m_work.write(), LWORK, m_rwork.write()),
                                 "Failed to compute eigenvalues of general matrix.  Failed "
                                 "when calling ggev.");
 
@@ -1274,11 +1274,11 @@ namespace linalg
                 int_type LDVR = vecs_r.shape(1);
                 int_type LWORK = m_work.size();
                 int_type LDB = B.shape(1);
-                CALL_AND_HANDLE(backend_algebra<backend_type>::ggev(JOBVL, JOBVR, N, A.buffer(), LDA,
-                                                   B.buffer(), LDB, alpha.buffer(),
-                                                   beta.buffer(), vecs_l.buffer(), LDVL,
-                                                   vecs_r.buffer(), LDVR, m_work.buffer(),
-                                                   LWORK, m_rwork.buffer()),
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::ggev(JOBVL, JOBVR, N, A.read_write(), LDA,
+                                                   B.read_write(), LDB, alpha.write(),
+                                                   beta.write(), vecs_l.read_write(), LDVL,
+                                                   vecs_r.read_write(), LDVR, m_work.write(),
+                                                   LWORK, m_rwork.write()),
                                 "Failed to compute eigenvalues of general matrix.  Failed "
                                 "when calling ggev.");
 

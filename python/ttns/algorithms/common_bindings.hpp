@@ -154,43 +154,6 @@ namespace python_bindings
 
         bind_lazy_allocation_diagnostics(cls);
 
-#ifdef PYTTN_BUILD_CUDA
-        /*
-         * The residency registry's process-wide counters, cuda only.  The
-         * placement policy itself lives on the state (ttn/ms_ttn) rather than
-         * here - a sweep only applies whatever policy the state it is handed
-         * carries - but the counters are process wide, so a sweep is as good a
-         * place as any to read them from.
-         */
-        if constexpr (std::is_same<backend, linalg::cuda_backend>::value)
-        {
-            cls.def(
-                "residency_stats", [](const Alg &o)
-                {
-                    const auto s = o.residency_stats();
-                    std::map<std::string, std::uint64_t> r;
-                    r["bytes_host_to_device"] = s.bytes_host_to_device;
-                    r["bytes_device_to_host"] = s.bytes_device_to_host;
-                    r["n_syncs"] = s.n_syncs;
-                    r["scratch_crossings"] = s.scratch_crossings;
-                    r["slow_resolutions"] = s.slow_resolutions;
-                    r["cache_hits"] = s.cache_hits;
-                    //short names, as read by the benchmark drivers
-                    r["bytes_h2d"] = s.bytes_host_to_device;
-                    r["bytes_d2h"] = s.bytes_device_to_host;
-                    //retained so that drivers written against the previous counters keep working
-                    r["scoped_fast"] = s.cache_hits;
-                    r["host_fast"] = 0;
-                    return r; },
-                "The residency registry's cumulative transfer and lookup counters (process wide, not per object), as a dict with the keys \"bytes_h2d\"/\"bytes_host_to_device\", \"bytes_d2h\"/\"bytes_device_to_host\", \"n_syncs\" (host <-> device transfers, each of which synchronises the device), \"scratch_crossings\" (cross side reads of scratch buffers), \"slow_resolutions\" (lookups that took the registry lock) and \"cache_hits\" (lookups answered from the thread local cache).  \"scoped_fast\" (= \"cache_hits\") and \"host_fast\" (= 0) are kept for backwards compatibility.");
-
-            cls.def(
-                "reset_residency_stats", [](Alg &o)
-                { o.reset_residency_stats(); },
-                "Zero the residency registry's transfer counters.");
-        }
-#endif
-
         cls.doc() = docs::class_doc(alg_name).c_str();
     }
 

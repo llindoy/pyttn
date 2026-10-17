@@ -21,7 +21,32 @@
 #include "../../linalg/tensor.hpp"
 #include "../../linalg/tensor.tpp"
 
+#include <stdexcept>
+#include <string>
+
 namespace py = pybind11;
+
+//bind is_valid_on, reporting whether a cuda tensor's data is currently valid on the host or the device
+template <typename Cls>
+void bind_valid_on(Cls &cls)
+{
+    using ttype = typename Cls::type;
+    cls.def("is_valid_on", [](const ttype &o, linalg::compute_side side)
+            { return o.valid_on(side); }, py::arg("side"), R"mydelim(
+            Whether this tensor's data is currently valid on a side.
+
+            :param side: The side to query, "host" or "device"
+            :type side: str | compute_side
+            :returns: Whether the data on that side is up to date
+            :rtype: bool
+            )mydelim")
+        .def("is_valid_on", [](const ttype &o, const std::string &side)
+             {
+                if (side == "host"){return o.valid_on(linalg::compute_side::host);}
+                if (side == "device"){return o.valid_on(linalg::compute_side::device);}
+                throw std::invalid_argument("Invalid compute side \"" + side + "\".  Expected one of \"host\" or \"device\"."); },
+             py::arg("side"));
+}
 
 template <typename T>
 void init_matrix_gpu(py::module &m, const std::string &label)
@@ -33,8 +58,9 @@ void init_matrix_gpu(py::module &m, const std::string &label)
 
     using conv = pybuffer_converter<backend>;
     // expose the ttn node class.  This is our core tensor network object.
-    py::class_<ttype>(m, (label).c_str())
-        .def(py::init([](py::buffer &b)
+    auto cls = py::class_<ttype>(m, (label).c_str());
+    bind_valid_on(cls);
+    cls.def(py::init([](py::buffer &b)
                       {
                 ttype tens;
                 CALL_AND_RETHROW(conv::copy_to_tensor(b, tens));
@@ -116,8 +142,9 @@ void init_tensor_gpu(py::module &m, const std::string &label)
 
     using conv = pybuffer_converter<backend>;
     // expose the ttn node class.  This is our core tensor network object.
-    py::class_<ttype>(m, (label).c_str())
-        .def(py::init([](py::buffer &b)
+    auto cls = py::class_<ttype>(m, (label).c_str());
+    bind_valid_on(cls);
+    cls.def(py::init([](py::buffer &b)
                       {
                 ttype tens;
                 CALL_AND_RETHROW(conv::copy_to_tensor(b, tens));

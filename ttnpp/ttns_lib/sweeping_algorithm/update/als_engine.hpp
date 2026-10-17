@@ -78,6 +78,8 @@ namespace ttns
         void initialise(const ttn_type &A, parameter_list &&p) { CALL_AND_RETHROW(initialise(A, p.damping)); }
 
         void clear() {}
+        void grow_to_fit(const capacity_summary &) {}
+        void set_sizing_full(bool) {}
         void advance_half_step() {}
 
         real_type &damping() { return m_damping; }
@@ -113,7 +115,7 @@ namespace ttns
             return 0;
         }
 
-        void update_bond_tensor(bond_matrix_type & /* r */, const environment_type & /* env */, env_node_type & /* h */, const env_type & /* op */) {}
+        void update_bond_tensor(bond_matrix_type & /* r */, const environment_type & /* env */, env_node_type & /* h */, const env_type & /* op */, const multiset_action_selection * = nullptr) {}
         void advance_hamiltonian(ttn_type &, environment_type &, env_container_type &, env_type &) {}
 
 #ifdef CEREAL_LIBRARY_FOUND

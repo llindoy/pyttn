@@ -342,12 +342,12 @@ int main(int argc, char* argv[])
 
             for(size_t i = 0; i < Am.size(); ++i)
             {
-                Am.buffer()[i] = i;
+                Am.read_write()[i] = i;
             }
 
             for(size_t i = 0; i < Bm.size(); ++i)
             {
-                Bm.buffer()[i] = i;
+                Bm.read_write()[i] = i;
             }
             std::cout << Am  << std::endl;
             std::cout << Bm  << std::endl;

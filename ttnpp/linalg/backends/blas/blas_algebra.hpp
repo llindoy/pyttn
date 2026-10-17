@@ -28,6 +28,7 @@
 
 #include "extended_blas_functions.hpp"
 #include "blas_wrapper.hpp"
+#include <common/force_inline.hpp>
 #include "mkl_wrapper.hpp"
 #include "lapack_wrapper.hpp"
 #include "blas_backend.hpp"
@@ -119,7 +120,7 @@ namespace linalg
         static inline typename std::enable_if<is_valid_value_type<T>::value, T>::type trace(int_type N, const T *X, int_type INCX) { return eblas_kernels::trace(N, X, INCX); }
 
         template <typename T>
-        static inline typename std::enable_if<is_valid_value_type<T>::value, void>::type
+        static PYTTN_FORCE_INLINE typename std::enable_if<is_valid_value_type<T>::value, void>::type
         gemv(transform_type TRANSA, int_type M, int_type N, T ALPHA, const T *A, int_type LDA, const T *X, int_type INCX, T BETA, T *Y, int_type INCY)
         {
             blas::gemv(&TRANSA, &M, &N, &ALPHA, A, &LDA, X, &INCX, &BETA, Y, &INCY);
@@ -127,7 +128,7 @@ namespace linalg
 
     protected:
         template <typename T>
-        static inline typename std::enable_if<is_valid_value_type<T>::value, void>::type
+        static PYTTN_FORCE_INLINE typename std::enable_if<is_valid_value_type<T>::value, void>::type
         default_gemm(transform_type TRANSA, transform_type TRANSB, int_type M, int_type N, int_type K, T ALPHA, const T *A, int_type LDA, const T *B, int_type LDB, T BETA, T *C, int_type LDC)
         {
 #if defined(USE_MKL) && defined(USE_GEMM3M)
@@ -137,9 +138,23 @@ namespace linalg
 #endif
         }
 
+#ifdef USE_MKL
+        // default_gemm without the small matrix path, for products the small matrix path has already declined
+        template <typename T>
+        static PYTTN_FORCE_INLINE typename std::enable_if<is_valid_value_type<T>::value, void>::type
+        default_gemm_no_small(transform_type TRANSA, transform_type TRANSB, int_type M, int_type N, int_type K, T ALPHA, const T *A, int_type LDA, const T *B, int_type LDB, T BETA, T *C, int_type LDC)
+        {
+#if defined(USE_GEMM3M)
+            mkl_extensions::gemm3m(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
+#else
+            blas::gemm_no_small(&TRANSA, &TRANSB, &M, &N, &K, &ALPHA, A, &LDA, B, &LDB, &BETA, C, &LDC);
+#endif
+        }
+#endif
+
     public:
         template <typename T>
-        static inline typename std::enable_if<is_valid_value_type<T>::value, void>::type
+        static PYTTN_FORCE_INLINE typename std::enable_if<is_valid_value_type<T>::value, void>::type
         gemm(transform_type TRANSA, transform_type TRANSB, int_type M, int_type N, int_type K, T ALPHA, const T *A, int_type LDA, const T *B, int_type LDB, T BETA, T *C, int_type LDC)
         {
             default_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
@@ -171,6 +186,16 @@ namespace linalg
             else
 #endif
             {
+#ifdef USE_MKL
+                // small products look up the per thread kernel cache once for the whole batch
+                if (small_gemm::try_gemm_batched(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount, [&](size_t i)
+                {
+                    default_gemm_no_small(TRANSA, TRANSB, M, N, K, ALPHA, A + i * strideA, LDA, B + i * strideB, LDB, BETA, C + i * strideC, LDC);
+                }))
+                {
+                    return;
+                }
+#endif
                 for (size_t i = 0; i < batchCount; ++i)
                 {
                     gemm(TRANSA, TRANSB, M, N, K, ALPHA, A + i * strideA, LDA, B + i * strideB, LDB, BETA, C + i * strideC, LDC);
@@ -309,6 +334,9 @@ namespace linalg
         {
             for (size_type i = 0; i < n; ++i){dest[i] -= std::complex<T>(src[i], 0.0);}
         }
+        template <typename T>
+        static inline void fill_n(T *dest, size_type n, const T &val) { std::fill_n(dest, n, val); }
+
         template <typename T, typename Func, typename... Args>
         static void func_fill_1(T *res, size_type m, Func &&f, Args &&...args)
         {

@@ -58,7 +58,7 @@ namespace ttns
                     auto rowptr = mat.rowptr();
                     rowptr[0] = 0;
                     auto colind = mat.colind();
-                    auto buffer = mat.buffer();
+                    auto buffer = mat.write();
 
                     size_t counter = 0;
                     for (size_t i = 0; i < op->nstates(); ++i)
@@ -143,7 +143,7 @@ namespace ttns
                     auto rowptr = mat.rowptr();
                     rowptr[0] = 0;
                     auto colind = mat.colind();
-                    auto buffer = mat.buffer();
+                    auto buffer = mat.write();
 
                     size_t counter = 0;
                     for (size_t i = 0; i < op->nstates(); ++i)
@@ -232,7 +232,7 @@ namespace ttns
                     auto rowptr = mat.rowptr();
                     rowptr[0] = 0;
                     auto colind = mat.colind();
-                    auto buffer = mat.buffer();
+                    auto buffer = mat.write();
 
                     size_t counter = 0;
                     for (size_t i = 0; i < op->nstates(); ++i)
@@ -367,7 +367,7 @@ namespace ttns
                     auto rowptr = mat.rowptr();
                     rowptr[0] = 0;
                     auto colind = mat.colind();
-                    auto buffer = mat.buffer();
+                    auto buffer = mat.write();
 
                     size_t counter = 0;
                     for (size_t i = 0; i < op->nstates(); ++i)
@@ -470,7 +470,7 @@ namespace ttns
                     auto rowptr = mat.rowptr();
                     rowptr[0] = 0;
                     auto colind = mat.colind();
-                    auto buffer = mat.buffer();
+                    auto buffer = mat.write();
 
                     size_t counter = 0;
                     for (size_t i = 0; i < op->nstates(); ++i)

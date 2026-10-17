@@ -18,9 +18,11 @@
 #include <common/exception_handling.hpp>
 #include "../../linalg_forward_decl.hpp"
 #include "blas_backend.hpp"
-#include "../residency_types.hpp"
 
 #include <cstring>
+#include <memory>
+#include <new>
+#include <type_traits>
 
 
 namespace linalg
@@ -61,23 +63,30 @@ namespace linalg
         };
 
 
+        // Host allocations are aligned to a cache line (64 bytes), which the vectorised kernels of the blas library and
+        // the AVX-512 paths of our own kernels prefer, and which keeps the library's choice of kernel independent of where
+        // the allocation lands.  The elements are trivially destructible, so the storage is released without destructors.
         template <typename T>
         class allocator<T, blas_backend>
         {
             using size_type = typename traits<blas_backend>::size_type;
+            static_assert(std::is_trivially_destructible<T>::value, "The blas backend allocator only stores trivially destructible types.");
 
         public:
+            static constexpr std::size_t alignment = 64;
+
             static inline T *allocate(size_type n)
             {
                 T *res;
-                CALL_AND_RETHROW(res = new T[n]);
+                CALL_AND_RETHROW(res = static_cast<T *>(::operator new[](static_cast<std::size_t>(n) * sizeof(T), std::align_val_t{alignment})));
+                CALL_AND_RETHROW(std::uninitialized_default_construct_n(res, n));
                 return res;
             }
             static inline void deallocate(T *&v)
             {
                 if (v != nullptr)
                 {
-                    delete[] v;
+                    ::operator delete[](static_cast<void *>(v), std::align_val_t{alignment});
                 }
                 v = nullptr;
             }

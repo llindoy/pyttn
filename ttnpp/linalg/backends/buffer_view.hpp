@@ -17,11 +17,14 @@
 
 #include <cstddef>
 #include <utility>
+#include <string>
+#include <type_traits>
 
 #include "../linalg_forward_decl.hpp"
 #include "buffer_types.hpp"
 #include "compute_scope.hpp"
 #include <common/exception_handling.hpp>
+#include <common/force_inline.hpp>
 
 namespace linalg
 {
@@ -31,13 +34,22 @@ namespace linalg
     //
     //Coherence is tracked by the parent.  A write through a view that does not cover the whole parent is performed as
     //a read_write on the parent so that the elements outside the view are kept valid.
+    //
+    //A view with a const element type refers to a const parent and only provides read access.  A mutable view converts
+    //to a const view.
     template <typename T, typename backend>
     class buffer_view
     {
     public:
         using value_type = T;
+        using element_type = std::remove_const_t<T>;
         using backend_type = backend;
-        using buffer_type = buffer<T, backend>;
+        static constexpr bool is_const = std::is_const_v<T>;
+        using buffer_type = std::conditional_t<is_const, const buffer<element_type, backend>, buffer<element_type, backend>>;
+        static constexpr bool host_only = std::is_same_v<backend, blas_backend>;
+
+        template <typename U, typename B>
+        friend class buffer_view;
 
     private:
         buffer_type *m_parent = nullptr;
@@ -47,16 +59,20 @@ namespace linalg
     public:
         buffer_view() noexcept = default;
         buffer_view(buffer_type &parent) noexcept : m_parent(&parent), m_offset(0), m_size(parent.size()) {}
-        buffer_view(buffer_type &parent, std::size_t offset, std::size_t size) : m_parent(&parent), m_offset(offset), m_size(size)
+        PYTTN_FORCE_INLINE buffer_view(buffer_type &parent, std::size_t offset, std::size_t size) : m_parent(&parent), m_offset(offset), m_size(size)
         {
             ASSERT(offset + size <= parent.size(), "Buffer view exceeds the size of its parent buffer.");
         }
 
         //a view of a view refers directly to the root buffer
-        buffer_view(const buffer_view &view, std::size_t offset, std::size_t size) : m_parent(view.m_parent), m_offset(view.m_offset + offset), m_size(size)
+        PYTTN_FORCE_INLINE buffer_view(const buffer_view &view, std::size_t offset, std::size_t size) : m_parent(view.m_parent), m_offset(view.m_offset + offset), m_size(size)
         {
             ASSERT(offset + size <= view.m_size, "Buffer view exceeds the size of the view it was taken from.");
         }
+
+        //conversion from a mutable view to a const view
+        template <typename U, typename = std::enable_if_t<is_const && std::is_same_v<U, element_type>>>
+        buffer_view(const buffer_view<U, backend> &view) noexcept : m_parent(view.m_parent), m_offset(view.m_offset), m_size(view.m_size) {}
 
         buffer_view(const buffer_view &) noexcept = default;
         buffer_view(buffer_view &&) noexcept = default;
@@ -74,6 +90,17 @@ namespace linalg
         bool covers_parent() const noexcept { return m_parent != nullptr && m_offset == 0 && m_size == m_parent->size(); }
 
         bool valid_on(compute_side side) const noexcept { return m_parent != nullptr && m_parent->valid_on(side); }
+        bool initialised() const noexcept { return m_parent == nullptr || m_parent->initialised(); }
+
+        //whether this view and another view of the same buffer share any elements
+        template <typename U, typename B>
+        bool overlaps(const buffer_view<U, B> &other) const noexcept
+        {
+            if constexpr (!std::is_same_v<B, backend>){return false;}
+            if (m_parent == nullptr || other.m_parent == nullptr || m_size == 0 || other.m_size == 0){return false;}
+            if (static_cast<const void *>(m_parent) != static_cast<const void *>(other.m_parent)){return false;}
+            return m_offset < other.m_offset + other.m_size && other.m_offset < m_offset + m_size;
+        }
 
         void reset() noexcept
         {
@@ -89,9 +116,24 @@ namespace linalg
             std::swap(m_size, other.m_size);
         }
 
-        const T *read() const { return read(computeScope::active_compute_side()); }
-        T *write() { return write(computeScope::active_compute_side()); }
-        T *read_write() { return read_write(computeScope::active_compute_side()); }
+        //a host only backend has a single side, so its accesses skip the computeScope lookup
+        PYTTN_FORCE_INLINE const T *read() const
+        {
+            if constexpr (host_only){CALL_AND_RETHROW(check_bounds()); return offset_pointer(m_parent->read());}
+            else{return read(computeScope::active_compute_side());}
+        }
+        template <bool C = is_const, typename = std::enable_if_t<!C>>
+        PYTTN_FORCE_INLINE T *write()
+        {
+            if constexpr (host_only){CALL_AND_RETHROW(check_bounds()); return offset_pointer(m_parent->write());}
+            else{return write(computeScope::active_compute_side());}
+        }
+        template <bool C = is_const, typename = std::enable_if_t<!C>>
+        PYTTN_FORCE_INLINE T *read_write()
+        {
+            if constexpr (host_only){CALL_AND_RETHROW(check_bounds()); return offset_pointer(m_parent->read_write());}
+            else{return read_write(computeScope::active_compute_side());}
+        }
 
         const T *read(compute_side side) const
         {
@@ -99,6 +141,7 @@ namespace linalg
             return offset_pointer(m_parent->read(side));
         }
 
+        template <bool C = is_const, typename = std::enable_if_t<!C>>
         T *write(compute_side side)
         {
             CALL_AND_RETHROW(check_bounds());
@@ -106,6 +149,7 @@ namespace linalg
             return offset_pointer(m_parent->read_write(side));
         }
 
+        template <bool C = is_const, typename = std::enable_if_t<!C>>
         T *read_write(compute_side side)
         {
             CALL_AND_RETHROW(check_bounds());
@@ -125,6 +169,18 @@ namespace linalg
 
     template <typename T, typename backend>
     void swap(buffer_view<T, backend> &lhs, buffer_view<T, backend> &rhs) noexcept { lhs.swap(rhs); }
+
+    //a view of the elements of a view from offset onwards
+    template <typename T, typename backend>
+    buffer_view<T, backend> subview_from(const buffer_view<T, backend> &view, std::size_t offset)
+    {
+        ASSERT(offset <= view.size(), "Buffer view offset exceeds the size of the view.");
+        return buffer_view<T, backend>(view, offset, view.size() - offset);
+    }
+
+    //a view of n elements starting at offset within a view
+    template <typename T, typename backend>
+    buffer_view<T, backend> subview(const buffer_view<T, backend> &view, std::size_t offset, std::size_t n) { return buffer_view<T, backend>(view, offset, n); }
 }
 
 #endif

@@ -6,6 +6,7 @@
 #define PYTTN_LINALG_RANDOMISED_SINGULAR_VALUE_DECOMPOSITION_CUH_
 #include "randomised_singular_value_decomposition.hpp"
 #include "../../backends/cuda/cuda_algebra.cuh"
+#include "../../backends/dispatch.hpp"
 #include <limits>
 #include <string>
 
@@ -45,14 +46,18 @@ struct randomised_svd_operations<T, cuda_backend>
         const int m = a.shape(0), n = a.shape(1);
         qr_storage.resize(n,m); qr_storage = trans(a);
         tau.resize(n); info.resize(1);
-        int w1=0, w2=0;
-        alg::geqrf_buffersize(m,n,qr_storage.buffer(),m,w1);
-        alg::orgqr_buffersize(m,n,n,qr_storage.buffer(),m,tau.buffer(),w2);
-        workspace(std::max(w1,w2));
-        alg::geqrf(m,n,qr_storage.buffer(),m,tau.buffer(),work.buffer(),work.size(),info.buffer());
-        status("geqrf");
-        alg::orgqr(m,n,n,qr_storage.buffer(),m,tau.buffer(),work.buffer(),work.size(),info.buffer());
-        status("orgqr");
+        {
+            // geqrf and orgqr have no host implementation, so the QR always runs on the device
+            computeScope dev(compute_side::device);
+            int w1=0, w2=0;
+            alg::geqrf_buffersize(m,n,qr_storage.read_write(),m,w1);
+            alg::orgqr_buffersize(m,n,n,qr_storage.read(),m,tau.read_write(),w2);
+            workspace(std::max(w1,w2));
+            alg::geqrf(m,n,qr_storage.read_write(),m,tau.write(),work.write(),work.size(),info.write());
+            status("geqrf");
+            alg::orgqr(m,n,n,qr_storage.read_write(),m,tau.read(),work.write(),work.size(),info.write());
+            status("orgqr");
+        }
         q.resize(m,n); q = trans(qr_storage);
     }
 
@@ -74,12 +79,16 @@ struct randomised_svd_operations<T, cuda_backend>
         if (wide) svd_storage = conj(a);
         else svd_storage = trans(a);
         left.resize(n,m); right.resize(n,n); s.resize(n); info.resize(1);
-        int lwork=0;
-        alg::gesvdj_buffersize(eig_mode::vectors,1,m,n,svd_storage.buffer(),m,
-            s.buffer(),left.buffer(),m,right.buffer(),n,lwork,static_cast<void *>(params));
-        workspace(lwork);
-        alg::gesvdj(eig_mode::vectors,1,m,n,svd_storage.buffer(),m,s.buffer(),
-            left.buffer(),m,right.buffer(),n,work.buffer(),work.size(),info.buffer(),static_cast<void *>(params));
+        dispatch<cuda_backend>([&](auto ops)
+        {
+            // the workspace size depends on the side gesvdj runs on, so it is queried in the same dispatch
+            int lwork=0;
+            ops.gesvdj_buffersize(eig_mode::vectors,1,m,n,svd_storage.read_write(),m,
+                s.write(),left.write(),m,right.write(),n,lwork,static_cast<void *>(params));
+            workspace(lwork);
+            ops.gesvdj(eig_mode::vectors,1,m,n,svd_storage.read_write(),m,s.write(),
+                left.write(),m,right.write(),n,work.write(),work.size(),info.write(),static_cast<void *>(params));
+        });
         status("gesvdj");
         u.resize(a.shape(0),n); vh.resize(n,a.shape(1));
         if (wide) { u = trans(right); vh = conj(left); }

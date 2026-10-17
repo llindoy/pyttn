@@ -19,10 +19,10 @@
 #include <common/tmp_funcs.hpp>
 #include <common/exception_handling.hpp>
 #include <common/logging.hpp>
+#include <linalg/backends/dispatch.hpp>
 
 #include "ttn_nodes/ms_ttn_node.hpp"
 #include "ttn_nodes/ttn_node.hpp"
-#include "multiset_helpers/multiset_flat_layout.hpp"
 #include "multiset_helpers/multiset_action_selection.hpp"
 #include "../op.hpp"
 #include "../operators/site_operators/site_operator.hpp"
@@ -118,9 +118,9 @@ namespace ttns
         template <typename U, typename be, bool CONST>
         void copy_slice_node(size_type id, const multiset_ttn_slice<U, be, CONST> &other)
         {
-            linalg::residency::current_side_scope<backend> _side(other.obj()[id].residency_preference());
+            linalg::side_scope<backend> _side(other.obj()[id].compute_side());
             CALL_AND_HANDLE(m_nodes[id]() = other.obj()[id]()[other.slice_index()], "Failed when assigning slice index.");
-            if constexpr (base_type::residency_backend()){m_nodes[id].set_preference(other.obj()[id].residency_preference());}
+            if constexpr (base_type::residency_backend()){m_nodes[id].set_compute_side(other.obj()[id].compute_side());}
         }
 
     public:
@@ -670,12 +670,15 @@ namespace ttns
                     std::array<size_type, 5> skip{{0, 0, 0, 0, 0}};
 
                     //now we go ahead and set the blocks needed in a rank 5 view of the active tensor using the set_tensor_block function provided
-                    for(size_type ind = 0; ind < chi; ++ind)   
-                    {                 
-                        skip[1] = d2[1]*ind;
-                        skip[3] = d2[3]*ind;
-                        linalg::backend_algebra<backend>::set_tensor_block(m_nodes[curr]().buffer(), d2, active_tensor.buffer(), dest_dims, skip);
-                    }
+                    linalg::dispatch<backend>([&](auto ops)
+                    {
+                        for(size_type ind = 0; ind < chi; ++ind)   
+                        {                 
+                            skip[1] = d2[1]*ind;
+                            skip[3] = d2[3]*ind;
+                            ops.set_tensor_block(m_nodes[curr]().read(), d2, active_tensor.read_write(), dest_dims, skip);
+                        }
+                    });
 
                     //now we resize the current node object so that it can fit the active tensor and copy the results
                     std::vector<size_type> dims = m_nodes[curr]().dims();
@@ -693,7 +696,7 @@ namespace ttns
                         CALL_AND_HANDLE(m_nodes[curr]().resize(m_nodes[curr]().hrank()*chi, dims), "Failed to resize node object");
                     }
                     ASSERT(active_tensor.size() == m_nodes[curr]().as_matrix().size(), "Invalid size for active tensor object.");
-                    CALL_AND_HANDLE(m_nodes[curr]().set_buffer(active_tensor.buffer(), active_tensor.size()), "Failed to set current tensor buffer");
+                    CALL_AND_HANDLE(m_nodes[curr]().set_buffer(active_tensor.storage(), active_tensor.size()), "Failed to set current tensor buffer");
                     
                     prev = curr;
                 }

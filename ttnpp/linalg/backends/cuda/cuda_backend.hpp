@@ -20,7 +20,7 @@
 #include "../../../common/exception_handling.hpp"
 #include "../../../common/omp.hpp"
 #include "../backend.hpp"
-#include "../residency_types.hpp"
+#include "../compute_scope.hpp"
 #include "../blas/blas_backend.hpp"
 #include "cuda_environment.hpp"
 
@@ -119,14 +119,15 @@ namespace linalg
         template <typename Function>
         static void parallel_for(size_type nitems, size_type requested_nthreads, size_type worker_group, size_type chunk_hint, Function &&function)
         {
-            const auto node_scope = residency::scope_storage<cuda_backend>();
-            if (node_scope.side == residency::preference::host)
+            //worker threads run on the side of the caller's computeScope
+            const compute_side side = computeScope::active_compute_side();
+            if (side == compute_side::host)
             {
                 blas_backend::parallel_for(nitems, requested_nthreads, worker_group, chunk_hint,
                     [&](size_type i, size_type worker)
                     {
                         cuda_backend::environment().ensure_worker_device();
-                        residency::inherited_side_scope<cuda_backend> inherited(node_scope);
+                        computeScope inherited(side);
                         std::invoke(function, i, worker);
                     });
                 return;
@@ -155,7 +156,7 @@ namespace linalg
                 const size_type worker = worker_group * requested + tid;
                 cuda_backend::environment().set_device();
                 stream_scope scope(worker);
-                residency::inherited_side_scope<cuda_backend> inherited(node_scope);
+                computeScope inherited(side);
 
 #pragma omp for schedule(dynamic)
                 for (size_type i = 0; i < nitems; ++i)

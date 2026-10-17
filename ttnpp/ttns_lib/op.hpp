@@ -16,6 +16,7 @@
 #define PYTTN_TTNS_LIB_OP_HPP_
 
 #include <linalg/linalg.hpp>
+#include <linalg/backends/dispatch.hpp>
 
 namespace ttns
 {
@@ -203,15 +204,15 @@ namespace ttns
             // U is (m x nsv): keep the leading chi columns.  Vh is (nsv x n): its leading chi
             // rows are already contiguous, so only the row count changes.
             linalg::matrix<T, backend> utmp(U.shape(0), chi);
-            CALL_AND_HANDLE(linalg::backend_algebra<backend>::copy_matrix_subblock(U.shape(0), chi, U.buffer(), U.shape(1), utmp.buffer(), chi),
+            CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(U.shape(0), chi, U.read(), U.shape(1), utmp.write(), chi); }),
                             "Failed to truncate the U factor.");
 
             linalg::matrix<T, backend> vtmp(chi, Vh.shape(1));
-            CALL_AND_HANDLE(linalg::backend_algebra<backend>::copy_matrix_subblock(chi, Vh.shape(1), Vh.buffer(), Vh.shape(1), vtmp.buffer(), Vh.shape(1)),
+            CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(chi, Vh.shape(1), Vh.read(), Vh.shape(1), vtmp.write(), Vh.shape(1)); }),
                             "Failed to truncate the Vh factor.");
 
             linalg::diagonal_matrix<real_type, backend> stmp(chi, chi);
-            CALL_AND_HANDLE(linalg::backend_algebra<backend>::copy_matrix_subblock(1, chi, S.buffer(), nsv, stmp.buffer(), chi),
+            CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(1, chi, S.read(), nsv, stmp.write(), chi); }),
                             "Failed to truncate the singular values.");
 
             CALL_AND_HANDLE(U = utmp, "Failed to store the truncated U factor.");

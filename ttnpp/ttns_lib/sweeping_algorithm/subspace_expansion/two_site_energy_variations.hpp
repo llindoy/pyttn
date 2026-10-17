@@ -23,6 +23,7 @@
 #include "../environment/sum_of_product_operator_env.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
 #include <common/work_dispatcher.hpp>
+#include <linalg/backends/dispatch.hpp>
 
 namespace ttns
 {
@@ -249,7 +250,7 @@ namespace ttns
                     auto _A = A().as_rank_3(mode);
                     for (size_type r = 0; r < ndense; ++r)
                     {
-                        auto x = dense_engine::view(dense_engine::slice(dense, mode, hinds[r]).buffer(), _A.shape(1), _A.shape(0), _A.shape(2));
+                        auto x = dense_engine::view(dense_engine::slice(dense, mode, hinds[r]).storage(), _A.shape(1), _A.shape(0), _A.shape(2));
                         auto rt = res[r].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
                         CALL_AND_HANDLE(rt = linalg::transpose(x, std::array<int, 3>{{1, 0, 2}}), "Failed to store the dense section's two site energy terms.");
                     }
@@ -685,17 +686,21 @@ namespace ttns
         static inline bool bound_rules_out_spawn(const linalg::vector<T> &hcoeff, const triad &op1, const rank_4 &op2, size_type nterms, linalg::vector<T, backend> &norms, linalg::vector<T, linalg::blas_backend> &norms_host,
                                                  orthogonality::truncation_mode trunc_mode, real_type scale, real_type threshold)
         {
-            using ops = linalg::backend_algebra<backend>;
             using dv = typename linalg::device_type<T, backend>::type;
             CALL_AND_HANDLE(norms.resize(2 * nterms), "Failed to resize the term norm buffer.");
-            linalg::residency::mark_scratch<backend>(norms);
-            for (size_type r = 0; r < nterms; ++r)
+            norms.set_scratch();
+            // every element of norms is written by the loop
+            linalg::dispatch<backend>([&](auto ops)
             {
-                const size_type n1 = op1[r].size();
-                const size_type n2 = op2[r].size();
-                ops::gemv(backend::op_h, n1, 1, dv(1), op1[r].buffer(), n1, op1[r].buffer(), 1, dv(0), norms.buffer() + 2 * r, 1);
-                ops::gemv(backend::op_h, n2, 1, dv(1), op2[r].buffer(), n2, op2[r].buffer(), 1, dv(0), norms.buffer() + 2 * r + 1, 1);
-            }
+                auto *pn = norms.write();
+                for (size_type r = 0; r < nterms; ++r)
+                {
+                    const size_type n1 = op1[r].size();
+                    const size_type n2 = op2[r].size();
+                    ops.gemv(backend::op_h, n1, 1, dv(1), op1[r].read(), n1, op1[r].read(), 1, dv(0), pn + 2 * r, 1);
+                    ops.gemv(backend::op_h, n2, 1, dv(1), op2[r].read(), n2, op2[r].read(), 1, dv(0), pn + 2 * r + 1, 1);
+                }
+            });
             CALL_AND_HANDLE(norms_host = norms, "Failed to copy the term norms to the host.");
             real_type bound = 0;
             for (size_type r = 0; r < nterms; ++r)

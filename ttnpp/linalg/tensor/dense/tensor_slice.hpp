@@ -18,6 +18,9 @@
 #include "../../linalg_forward_decl.hpp"
 #include "tensor_slice_traits.hpp"
 #include "tensor_details.hpp"
+#include "../../backends/buffer_view.hpp"
+#include "../../backends/buffer_transfer.hpp"
+#include "../../backends/dispatch.hpp"
 
 /**
  * @cond INTERNAL
@@ -55,18 +58,21 @@ namespace linalg
         using detail_type = tensor_details<tensor_slice_impl>;
 
     public:
-        using memfill = memory::filler<device_value_type, backend_type>;
+        using storage_type = ::linalg::buffer_view<device_value_type, backend_type>;
+        using const_storage_type = ::linalg::buffer_view<const std::remove_const_t<device_value_type>, backend_type>;
+        using memfill = memory::filler<std::remove_const_t<device_value_type>, backend_type>;
         template <typename srcbck>
         using memtransfer = memory::transfer<srcbck, backend_type>;
 
     protected:
         container_pointer m_tensor;
-        device_pointer m_buffer;
+        storage_type m_storage;
         size_type m_i; // parameters for indexing the
 
     public:
-        tensor_slice_base(container_pointer tensor, device_pointer _buffer, size_type i) : m_tensor(tensor), m_buffer(_buffer + i * tensor->stride(first_index - 1)), m_i(i) {}
-        tensor_slice_base(tensor_slice_impl &&impl) : m_tensor(std::move(impl.m_tensor)), m_buffer(std::move(impl.m_buffer)), m_i(std::move(impl.m_i)) {}
+        //construct the i-th slice of the given storage, which holds the elements of the parent tensor or slice
+        tensor_slice_base(container_pointer tensor, storage_type storage, size_type i) : m_tensor(tensor), m_storage(storage, i * tensor->stride(first_index - 1), tensor->stride(first_index - 1)), m_i(i) {}
+        tensor_slice_base(tensor_slice_impl &&impl) : m_tensor(std::move(impl.m_tensor)), m_storage(std::move(impl.m_storage)), m_i(std::move(impl.m_i)) {}
 
         tensor_slice_base(const tensor_slice_base &o) = default;
         tensor_slice_base(tensor_slice_base &&o) = default;
@@ -77,7 +83,7 @@ namespace linalg
         template <typename U, typename = typename std::enable_if<std::is_convertible<U, value_type>::value, void>::type>
         inline self_type &operator=(const U &_val)
         {
-            ASSERT(m_buffer != nullptr, "Unable to fill tensor object.  The buffer has not been allocated");
+            ASSERT(m_storage.is_bound(), "Unable to fill tensor object.  The buffer has not been allocated");
             CALL_AND_HANDLE(fill_impl(_val), "Failed to value assign each element of the array.  Failed to fill the buffer.");
             return *this;
         }
@@ -100,8 +106,7 @@ namespace linalg
         inline typename std::enable_if<is_buffer_copyable_dense<Container, self_type>::value, self_type &>::type set_buffer(const Container &src)
         {
             ASSERT(size() == src.size(), "Failed to copy buffer from input container.  The two objects do not have the same size.");
-            using srcbck = typename Container::backend_type;
-            CALL_AND_HANDLE(memtransfer<srcbck>::copy(reinterpret_cast<const_device_pointer>(src.buffer()), src.size(), m_buffer), "Copy assignment operator failed.  Error when copying the buffer.");
+            CALL_AND_HANDLE(copy_storage(m_storage, src.storage(), src.size()), "Copy assignment operator failed.  Error when copying the buffer.");
             return *this;
         }
 
@@ -143,12 +148,11 @@ namespace linalg
         inline typename std::enable_if<!is_expression<Container>::value && is_tensor<Container>::value && is_same_value<Container, self_type>::value, copy_assignable_type<Container, self_type>>::type copy_assign_impl(const Container &src)
         {
             static_assert(traits<self_type>::is_mutable, "Failed to initialise copy assignment operator for tensor_slice object.  The specified tensor slice is not mutable.");
-            using srcbck = typename traits<Container>::backend_type;
             for (size_type i = 0; i < rank; ++i)
             {
                 ASSERT(shape(i) == src.shape(i), "Failed to copy assign tensor_slice object.  The two slice object do not have the same shape.");
             }
-            CALL_AND_HANDLE(memtransfer<srcbck>::copy(reinterpret_cast<const_device_pointer>(src.buffer()), size(), m_buffer), "Failed to copy assign tensor_slice_base object.  Error when copying the buffer.");
+            CALL_AND_HANDLE(copy_storage(m_storage, src.storage(), size()), "Failed to copy assign tensor_slice_base object.  Error when copying the buffer.");
             return *this;
         }
 
@@ -161,7 +165,7 @@ namespace linalg
             {
                 ASSERT(shape(i) == src.shape(i), "Failed to copy assign tensor_slice object.  The two slice object do not have the same shape.");
             }
-            CALL_AND_HANDLE(backend_algebra<backend_type>::copy_real_to_complex(src.buffer(), size(), m_buffer), "Copy operator failed.  Error when copying the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.copy_real_to_complex(src.read(), size(), m_storage.write()); }), "Copy operator failed.  Error when copying the buffer.");
             return *this;
         }
 
@@ -204,7 +208,7 @@ namespace linalg
             {
                 ASSERT(shape(i) == src.shape(i), "Failed to addition assign tensor_slice object.  The two slice object do not have the same shape.");
             }
-            CALL_AND_HANDLE(backend_algebra<backend_type>::addition_assign(reinterpret_cast<const_device_pointer>(src.buffer()), src.size(), m_buffer), "Addition assignment operator failed.  Error when additioning the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.addition_assign(reinterpret_cast<const_device_pointer>(src.read()), src.size(), m_storage.read_write()); }), "Addition assignment operator failed.  Error when additioning the buffer.");
             return *this;
         }
 
@@ -218,7 +222,7 @@ namespace linalg
             {
                 ASSERT(shape(i) == src.shape(i), "Failed to addition assign tensor_slice object.  The two slice object do not have the same shape.");
             }
-            CALL_AND_HANDLE(backend_algebra<backend_type>::addition_assign_real_to_complex(src.buffer(), src.size(), m_buffer), "Addition assignment operator failed.  Error when copying the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.addition_assign_real_to_complex(src.read(), src.size(), m_storage.read_write()); }), "Addition assignment operator failed.  Error when copying the buffer.");
             return *this;
         }
 
@@ -262,7 +266,7 @@ namespace linalg
             {
                 ASSERT(shape(i) == src.shape(i), "Failed to subtraction assign tensor_slice object.  The two slice object do not have the same shape.");
             }
-            CALL_AND_HANDLE(backend_algebra<backend_type>::subtraction_assign(reinterpret_cast<const_device_pointer>(src.buffer()), src.size(), m_buffer), "Subtraction assignment operator failed.  Error when subtractioning the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.subtraction_assign(reinterpret_cast<const_device_pointer>(src.read()), src.size(), m_storage.read_write()); }), "Subtraction assignment operator failed.  Error when subtractioning the buffer.");
             return *this;
         }
 
@@ -276,7 +280,7 @@ namespace linalg
             {
                 ASSERT(shape(i) == src.shape(i), "Failed to subtraction assign tensor_slice object.  The two slice object do not have the same shape.");
             }
-            CALL_AND_HANDLE(backend_algebra<backend_type>::subtraction_assign_real_to_complex(src.buffer(), src.size(), m_buffer), "Subtraction assignment operator failed.  Error when subtractioning the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.subtraction_assign_real_to_complex(src.read(), src.size(), m_storage.read_write()); }), "Subtraction assignment operator failed.  Error when subtractioning the buffer.");
             return *this;
         }
 
@@ -314,8 +318,7 @@ namespace linalg
         inline typename std::enable_if<is_buffer_copyable_dense<Container, tensor_slice_impl>::value, self_type &>::type copy_buffer(const Container &src)
         {
             ASSERT(size() == src.size(), "Failed to copy buffer from input container.  The two objects do not have the same size.");
-            using srcbck = typename Container::backend_type;
-            CALL_AND_HANDLE(memtransfer<srcbck>::copy(reinterpret_cast<const_device_pointer>(src.buffer()), src.size(), m_buffer), "Copy assignment operator failed.  Error when copying the buffer.");
+            CALL_AND_HANDLE(copy_storage(m_storage, src.storage(), src.size()), "Copy assignment operator failed.  Error when copying the buffer.");
             return *this;
         }
 
@@ -352,38 +355,56 @@ namespace linalg
 
         inline bool same_shape(const shape_type &_shape) const { return _shape == shape(); }
 
-        inline device_pointer buffer() { return m_buffer; }
-        inline const_device_pointer buffer() const { return m_buffer; }
-        inline device_pointer data() { return m_buffer; }
-        inline const_device_pointer data() const { return m_buffer; }
+        //views of the storage holding the elements of the slice
+        inline storage_type storage() { return m_storage; }
+        inline const_storage_type storage() const { return const_storage_type(m_storage); }
+
+        //pointers to the elements on the side selected by the active computeScope
+        inline const_device_pointer read() const { return m_storage.read(); }
+        template <bool M = traits<tensor_slice_impl>::is_mutable, typename = std::enable_if_t<M>>
+        inline device_pointer write() { return m_storage.write(); }
+        template <bool M = traits<tensor_slice_impl>::is_mutable, typename = std::enable_if_t<M>>
+        inline device_pointer read_write() { return m_storage.read_write(); }
+
+        inline bool valid_on(compute_side side) const { return m_storage.valid_on(side); }
+
+    protected:
+        //host side element access used by the element accessors of the derived classes
+        inline const_device_pointer host_elements() const { return m_storage.read(compute_side::host); }
+        template <bool M = traits<tensor_slice_impl>::is_mutable>
+        inline std::enable_if_t<M, device_pointer> host_elements() { return m_storage.read_write(compute_side::host); }
+        template <bool M = traits<tensor_slice_impl>::is_mutable>
+        inline std::enable_if_t<!M, const_device_pointer> host_elements() { return m_storage.read(compute_side::host); }
+
+    public:
 
     public:
         template <typename... Args>
         inline reinterpreted_tensor<typename std::add_const<value_type>::type, sizeof...(Args), backend_type> reinterpret_shape(Args &&...args) const
         {
             using reinterpreted_type = reinterpreted_tensor<typename std::add_const<value_type>::type, sizeof...(Args), backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(size(), m_buffer, std::forward<Args>(args)...), "Failed to reinterpret shape of tensor_slice object.");
+            CALL_AND_HANDLE(return reinterpreted_type(m_storage, std::forward<Args>(args)...), "Failed to reinterpret shape of tensor_slice object.");
         }
 
         template <typename... Args>
         inline reinterpreted_tensor<value_type, sizeof...(Args), backend_type> reinterpret_shape(Args &&...args)
         {
             using reinterpreted_type = reinterpreted_tensor<value_type, sizeof...(Args), backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(size(), m_buffer, std::forward<Args>(args)...), "Failed to reinterpret shape of tensor_slice object.");
+            CALL_AND_HANDLE(return reinterpreted_type(m_storage, std::forward<Args>(args)...), "Failed to reinterpret shape of tensor_slice object.");
         }
 
         template <size_t vD>
         inline reinterpreted_tensor<typename std::add_const<value_type>::type, vD, backend_type> reinterpret_shape(const std::array<size_type, vD> &_size) const
         {
             using reinterpreted_type = reinterpreted_tensor<typename std::add_const<value_type>::type, vD, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(size(), m_buffer, _size), "Failed to reinterpret the shape of the tensor_slice object.");
+            CALL_AND_HANDLE(return reinterpreted_type(m_storage, _size), "Failed to reinterpret the shape of the tensor_slice object.");
         }
 
         template <size_t vD>
         inline reinterpreted_tensor<value_type, vD, backend_type> reinterpret_shape(const std::array<size_type, vD> &_size)
         {
             using reinterpreted_type = reinterpreted_tensor<value_type, vD, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(size(), m_buffer, _size), "Failed to reinterpret the shape of the tensor_slice object.");
+            CALL_AND_HANDLE(return reinterpreted_type(m_storage, _size), "Failed to reinterpret the shape of the tensor_slice object.");
         }
 
     public:
@@ -407,20 +428,20 @@ namespace linalg
     private:
         template <bool _mutable = traits<self_type>::is_mutable, typename U = value_type>
         typename std::enable_if<_mutable && std::is_convertible<U, value_type>::value, void>::type
-        fill_impl(const U &v) { CALL_AND_HANDLE(memfill::fill(m_buffer, size(), device_value_type(v)), "Failed to set buffer to value.  Error when calling the memfill object fill function."); }
+        fill_impl(const U &v) { CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.fill_n(m_storage.write(), size(), std::remove_const_t<device_value_type>(v)); }), "Failed to set buffer to value.  Error when calling the memfill object fill function."); }
 
     public:
         // Inplace scalar multiplication/division functions
         template <typename Vt>
         inline value_update_type<Vt, self_type> operator*=(const Vt &v)
         {
-            CALL_AND_HANDLE(backend_algebra<backend_type>::scal(size(), device_value_type(v), m_buffer, 1), "Failed to perform operator*= on tensor slice object.  scal call failed.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.scal(size(), device_value_type(v), m_storage.read_write(), 1); }), "Failed to perform operator*= on tensor slice object.  scal call failed.");
             return *this;
         }
         template <typename Vt>
         inline value_update_type<Vt, self_type> operator/=(const Vt &v)
         {
-            CALL_AND_HANDLE(backend_algebra<backend_type>::scal(size(), device_value_type(1.0 / v), m_buffer, 1), "Failed to perform operator/= on tensor slice object.  scal call failed.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.scal(size(), device_value_type(1.0 / v), m_storage.read_write(), 1); }), "Failed to perform operator/= on tensor slice object.  scal call failed.");
             return *this;
         }
     }; // class tensor_slice_base

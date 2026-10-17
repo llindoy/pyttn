@@ -15,6 +15,7 @@
 #ifndef PYTTN_LINALG_TENSOR_DENSE_DYNAMIC_DYNTENSOR_HPP_
 #define PYTTN_LINALG_TENSOR_DENSE_DYNAMIC_DYNTENSOR_HPP_
 
+#include <common/force_inline.hpp>
 #include "../../../linalg_forward_decl.hpp"
 #include "../../../linalg_type_traits.hpp"
 #include "../../../backends/backend.hpp"
@@ -23,6 +24,10 @@
 
 #include "../../../utils/serialisation.hpp"
 #include "../../../backends/blas/memory_helper.hpp"
+#include "../../../backends/blas/buffer.hpp"
+#include "../../../backends/buffer_view.hpp"
+#include "../../../backends/buffer_transfer.hpp"
+#include "../../../backends/dispatch.hpp"
 
 #include <vector>
 
@@ -52,8 +57,10 @@ namespace linalg
         using shape_type = std::vector<size_type>;
         using self_type = dynTensorBase<tensor_impl>;
 
-        // the classes used for memory allocation and transfer
-        using allocator = memory::allocator<device_value_type, backend_type>;
+        // the classes used for memory storage and transfer
+        using buffer_type = ::linalg::buffer<device_value_type, backend_type>;
+        using storage_type = ::linalg::buffer_view<device_value_type, backend_type>;
+        using const_storage_type = ::linalg::buffer_view<const device_value_type, backend_type>;
         using memfill = memory::filler<device_value_type, backend_type>;
         template <typename srcbck>
         using memtransfer = memory::transfer<srcbck, backend_type>;
@@ -61,23 +68,54 @@ namespace linalg
         friend class internal::tensor_buffer_swap;
 
     protected:
-        device_pointer m_buffer; ///< The 1-dimensional array used to store the tensor
+        //The tensor either owns its storage (m_owned) or borrows a view of a buffer owned elsewhere (m_borrowed_view,
+        //see borrow).  The size of an owned buffer is the size of the tensor, except that views of the capacity grow it
+        //up to the capacity.  It is mutable so that const capacity views can grow the size.
+        mutable buffer_type m_owned;
+        storage_type m_borrowed_view;
         shape_type m_shape;      ///< A vector of length tensor_rank() storing the shape of the tensor
         shape_type m_stride;     ///< A vector of length tensor_rank() storing the strides of the tensor
         size_type m_totsize;     ///< The total size of the array
-        size_type m_totcapacity; ///< The total capacity of the array
-        bool m_borrowed = false; ///< Whether m_buffer is a block of storage owned elsewhere (see borrow)
+        bool m_borrowed = false; ///< Whether the storage is borrowed (see borrow)
 
-        // Drop the buffer, freeing it unless it is borrowed.
+        // Drop the storage, freeing it unless it is borrowed.
         void release_buffer()
         {
-            if (m_buffer != nullptr && !m_borrowed){CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Failed to deallocate the buffer of a dynamic rank tensor object.");}
-            m_buffer = nullptr;
+            m_owned.deallocate();
+            m_borrowed_view.reset();
             m_borrowed = false;
         }
 
+        size_type storage_capacity() const { return m_borrowed ? m_borrowed_view.size() : m_owned.capacity(); }
+
+        //a view of the first n elements of the storage
+        storage_type storage_view(size_type n)
+        {
+            if (m_borrowed){return storage_type(m_borrowed_view, 0, n);}
+            if (m_owned.size() < n){m_owned.resize(n);}
+            return storage_type(m_owned, 0, n);
+        }
+        const_storage_type storage_view(size_type n) const
+        {
+            if (m_borrowed){return const_storage_type(storage_type(m_borrowed_view, 0, n));}
+            if (m_owned.size() < n){m_owned.resize(n);}
+            return const_storage_type(m_owned, 0, n);
+        }
+
+        //set the size of the tensor, keeping the contents if the capacity is sufficient as resize always has
+        void set_size(size_type n)
+        {
+            if (m_borrowed)
+            {
+                if (n > m_borrowed_view.size()){RAISE_EXCEPTION("Failed to resize dynamic rank tensor object.  A borrowed buffer cannot grow.");}
+            }
+            else if (n <= m_owned.capacity()){m_owned.resize(n);}
+            else{CALL_AND_RETHROW(m_owned.resize_discard(n));}
+            m_totsize = n;
+        }
+
     public:
-        dynTensorBase() : m_buffer(nullptr), m_shape(), m_stride(), m_totsize{0}, m_totcapacity{0} {}
+        dynTensorBase() : m_owned(), m_borrowed_view(), m_shape(), m_stride(), m_totsize{0} {}
 
         //Constructors setting tensor size and optionally values 
         explicit dynTensorBase(const shape_type &_shape) : dynTensorBase() { CALL_AND_HANDLE(resize(_shape), "Failed to construct dynamic rank tensor object.  Buffer allocation failed."); }
@@ -103,12 +141,11 @@ namespace linalg
         dynTensorBase(const Container &src) : dynTensorBase() { CALL_AND_HANDLE(copy_assign_impl(src), "Failed to copy construct dynamic rank tensor object."); }
         dynTensorBase(const self_type &src) : dynTensorBase() { CALL_AND_HANDLE(copy_assign_impl(src), "Failed to copy construct dynamic rank tensor object."); }
 
-        dynTensorBase(self_type &&src) noexcept : m_buffer{src.m_buffer}, m_shape(std::move(src.m_shape)), m_stride(std::move(src.m_stride)), m_totsize{src.m_totsize}, m_totcapacity{src.m_totcapacity}, m_borrowed{src.m_borrowed}
+        dynTensorBase(self_type &&src) noexcept : m_owned(std::move(src.m_owned)), m_borrowed_view(src.m_borrowed_view), m_shape(std::move(src.m_shape)), m_stride(std::move(src.m_stride)), m_totsize{src.m_totsize}, m_borrowed{src.m_borrowed}
         {
-            src.m_buffer = nullptr;
+            src.m_borrowed_view.reset();
             src.m_borrowed = false;
             src.m_totsize = 0;
-            src.m_totcapacity = 0;
             src.m_shape.clear();
             src.m_stride.clear();
         }
@@ -131,7 +168,7 @@ namespace linalg
         template <typename U>
         inline typename std::enable_if<std::is_convertible<U, device_value_type>::value, self_type &>::type operator=(const U &_val)
         {
-            ASSERT(m_buffer != nullptr, "Unable to fill dynamic rank tensor object.  The buffer has not been allocated");
+            ASSERT(storage_capacity() != 0 || m_totsize == 0, "Unable to fill dynamic rank tensor object.  The buffer has not been allocated");
             CALL_AND_HANDLE(fill_impl(_val), "Failed to value assign each element of the array.  Failed to fill the buffer.");
             return *this;
         }
@@ -151,14 +188,13 @@ namespace linalg
             if (this != &src)
             {
                 CALL_AND_HANDLE(release_buffer(), "Move assignment operator failed.  Error when deallocating the current arrays buffer.");
-                m_buffer = src.m_buffer;
+                m_owned = std::move(src.m_owned);
+                m_borrowed_view = src.m_borrowed_view;
                 m_borrowed = src.m_borrowed;
-                src.m_buffer = nullptr;
+                src.m_borrowed_view.reset();
                 src.m_borrowed = false;
                 m_totsize = src.m_totsize;
                 src.m_totsize = 0;
-                m_totcapacity = src.m_totcapacity;
-                src.m_totcapacity = 0;
 
                 m_shape = std::move(src.m_shape);
                 m_stride = std::move(src.m_stride);
@@ -177,13 +213,11 @@ namespace linalg
             if (this != &src)
             {
                 swap(m_totsize, src.m_totsize);
-                swap(m_totcapacity, src.m_totcapacity);
                 swap(m_borrowed, src.m_borrowed);
                 swap(m_shape, src.m_shape);
                 swap(m_stride, src.m_stride);
-                device_pointer temp = src.m_buffer;
-                src.m_buffer = m_buffer;
-                m_buffer = temp;
+                m_owned.swap(src.m_owned);
+                m_borrowed_view.swap(src.m_borrowed_view);
             }
             return *this;
         }
@@ -195,14 +229,15 @@ namespace linalg
             return *this;
         }
 
-        // View capacity elements of storage owned elsewhere instead of owning a buffer.  A borrowed tensor keeps its shape if it
-        // still fits, never frees the storage and cannot outgrow it: the owner of the storage is responsible for growing it.
-        inline void borrow(device_pointer p, size_type capacity)
+        // Use a view of storage owned elsewhere instead of owning a buffer.  The capacity of the tensor is the size of the
+        // view.  A borrowed tensor keeps its shape if it still fits, never frees the storage and cannot outgrow it: the
+        // owner of the storage is responsible for growing it.
+        inline void borrow(storage_type view)
         {
             CALL_AND_HANDLE(release_buffer(), "Failed to borrow storage for a dynamic rank tensor object.");
-            m_buffer = p;
+            m_borrowed_view = view;
             m_borrowed = true;
-            m_totcapacity = capacity;
+            const size_type capacity = view.size();
             if (m_totsize > capacity)
             {
                 m_totsize = 0;
@@ -217,17 +252,15 @@ namespace linalg
         {
             CALL_AND_HANDLE(release_buffer(), "Deallocate failed.  Error when deallocating buffer object.");
             m_totsize = 0;
-            m_totcapacity = 0;
             m_shape.clear();
             m_stride.clear();
         }
 
         inline void allocate(size_type capacity)
         {
-            ASSERT(m_buffer == nullptr, "Unable to allocate dynamic rank tensor object.  It has already been allocated.");
+            ASSERT(!m_borrowed && !m_owned.is_allocated(), "Unable to allocate dynamic rank tensor object.  It has already been allocated.");
             m_totsize = 0;
-            m_totcapacity = capacity;
-            CALL_AND_HANDLE(m_buffer = allocator::allocate(m_totcapacity), "Failed to allocate dynamic rank tensor object.  Error when allocating the buffer.");
+            CALL_AND_HANDLE(m_owned.reserve(capacity), "Failed to allocate dynamic rank tensor object.  Error when allocating the buffer.");
         }
 
     public:
@@ -239,33 +272,20 @@ namespace linalg
 
         inline void reserve(size_type capacity)
         {
-            if (capacity > m_totcapacity)
+            if (capacity > storage_capacity())
             {
                 if (m_borrowed){RAISE_EXCEPTION("Failed to reserve storage for the dynamic rank tensor object.  A borrowed buffer cannot grow.");}
-                device_pointer temp = nullptr;
-                CALL_AND_HANDLE(temp = allocator::allocate(capacity), "Failed to reserve storage for the dynamic rank tensor object.  Error when allocating the new storage buffer.");
-                if (m_buffer != nullptr)
-                {
-                    CALL_AND_HANDLE(memtransfer<backend_type>::copy(m_buffer, m_totsize, temp), "Failed to reserve storage for the dynamic rank tensor object.  Failed when copying the current buffer into the new storage buffer.");
-                    CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Failed to reserve storage for the dynamic rank tensor object.  Failed to deallocate the previous buffer object.");
-                }
-                m_buffer = temp;
-                temp = nullptr;
-                m_totcapacity = capacity;
+                m_owned.resize(m_totsize);
+                CALL_AND_HANDLE(m_owned.reserve(capacity), "Failed to reserve storage for the dynamic rank tensor object.");
             }
         }
 
         inline void shrink_to_fit()
         {
-            if (m_totsize < m_totcapacity && !m_borrowed)
+            if (!m_borrowed)
             {
-                device_pointer temp = nullptr;
-                CALL_AND_HANDLE(temp = allocator::allocate(m_totsize), "Failed to shrink the buffer object.  Error when allocating the new storage buffer.");
-                CALL_AND_HANDLE(memtransfer<backend_type>::copy(m_buffer, m_totsize, temp), "Failed to shrink the buffer object.  Failed when copying the current buffer into the new storage buffer.");
-                CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Failed to shrink the buffer object.  Failed to deallocate the previous buffer object.");
-                m_buffer = temp;
-                temp = nullptr;
-                m_totcapacity = m_totsize;
+                m_owned.resize(m_totsize);
+                CALL_AND_HANDLE(m_owned.shrink_to_fit(), "Failed to shrink the buffer object.");
             }
         }
 
@@ -276,19 +296,9 @@ namespace linalg
             if (m_shape != _shape)
             {
                 size_type mtotsize = tot_size(_shape);
+                CALL_AND_RETHROW(set_size(mtotsize));
                 m_shape = _shape;
                 init_stride();
-                if (m_totcapacity < mtotsize)
-                {
-                    if (m_borrowed){RAISE_EXCEPTION("Failed to resize dynamic rank tensor object.  A borrowed buffer cannot grow.");}
-                    if (m_buffer != nullptr)
-                    {
-                        CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Failed to resize dynamic rank tensor object.  Error when deallocating previous buffer.");
-                    }
-                    CALL_AND_HANDLE(m_buffer = allocator::allocate(mtotsize), "Failed to resize dynamic rank tensor object.  Error when allocating the buffer.");
-                    m_totcapacity = mtotsize;
-                }
-                m_totsize = mtotsize;
             }
         }
 
@@ -326,8 +336,8 @@ namespace linalg
         inline bool is_vector() const { return m_shape.size() == 1; }
         inline bool is_matrix() const { return m_shape.size() == 2; }
 
-        inline const size_type &capacity() const { return m_totcapacity; }
-        inline const size_type &max_size() const { return m_totcapacity; }
+        inline size_type capacity() const { return storage_capacity(); }
+        inline size_type max_size() const { return storage_capacity(); }
         inline const size_type &size() const { return m_totsize; }
         inline const size_type &nelems() const { return m_totsize; }
         inline const shape_type &shape() const { return m_shape; }
@@ -357,10 +367,46 @@ namespace linalg
 
         inline bool same_shape(const shape_type &_shape) const { return m_shape == _shape; }
 
-        inline device_pointer buffer() { return m_buffer; }
-        inline const_device_pointer buffer() const { return m_buffer; }
-        inline device_pointer data() { return m_buffer; }
-        inline const_device_pointer data() const { return m_buffer; }
+        //views of the storage holding the elements of the tensor
+        inline storage_type storage() { return storage_view(m_totsize); }
+        inline const_storage_type storage() const { return storage_view(m_totsize); }
+
+        //views of the storage holding the full capacity of the tensor
+        inline storage_type capacity_storage() { return storage_view(storage_capacity()); }
+        inline const_storage_type capacity_storage() const { return storage_view(storage_capacity()); }
+
+        //pointers to the elements on the side selected by the active computeScope
+        //a host only backend tracks no coherence, so its pointers need no view of the exact element range
+        PYTTN_FORCE_INLINE const_device_pointer read() const
+        {
+            if constexpr (std::is_same_v<backend_type, blas_backend>){return m_borrowed ? m_borrowed_view.read() : m_owned.read();}
+            else{return storage().read();}
+        }
+        PYTTN_FORCE_INLINE device_pointer write()
+        {
+            if constexpr (std::is_same_v<backend_type, blas_backend>){return m_borrowed ? m_borrowed_view.write() : m_owned.write();}
+            else{return storage().write();}
+        }
+        PYTTN_FORCE_INLINE device_pointer read_write()
+        {
+            if constexpr (std::is_same_v<backend_type, blas_backend>){return m_borrowed ? m_borrowed_view.read_write() : m_owned.read_write();}
+            else{return storage().read_write();}
+        }
+
+        inline bool valid_on(compute_side side) const { return storage().valid_on(side); }
+
+        //scratch tensors are only ever valid on the side they were last written on.  Borrowed storage keeps the mode
+        //of the buffer it belongs to.
+        inline void set_scratch() const { if (!m_borrowed){m_owned.set_scratch();} }
+
+    protected:
+        inline buffer_type &owned_buffer() { return m_owned; }
+
+        //host side element access used by the element accessors of the derived classes
+        inline device_pointer host_elements() { return m_borrowed ? m_borrowed_view.read_write(compute_side::host) : m_owned.read_write(compute_side::host); }
+        inline const_device_pointer host_elements() const { return m_borrowed ? m_borrowed_view.read(compute_side::host) : m_owned.read(compute_side::host); }
+
+    public:
 
 #ifdef CEREAL_LIBRARY_FOUND
     public:
@@ -370,7 +416,7 @@ namespace linalg
         template <typename archive>
         void save(archive &ar) const
         {
-            auto bwriter = buffer_writer_type{m_buffer, m_totsize, m_totcapacity};
+            auto bwriter = buffer_writer_type{storage(), capacity()};
             CALL_AND_HANDLE(ar(cereal::make_nvp("buffer", bwriter)), "Failed to serialise dynamic rank tensor object.  Error when serialising the data buffer.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("shape", m_shape)), "Failed to serialise dynamic rank tensor object.  Failed to serialise the tensor shape.");
         }
@@ -378,12 +424,13 @@ namespace linalg
         template <typename archive>
         void load(archive &ar)
         {
-            size_type totsize;
-            auto breader = buffer_reader_type{&m_buffer, &totsize, &m_totcapacity};
+            CALL_AND_HANDLE(release_buffer(), "Failed to deserialise dynamic rank tensor object.");
+            auto breader = buffer_reader_type{&m_owned};
             CALL_AND_HANDLE(ar(cereal::make_nvp("buffer", breader)), "Failed to deserialise dynamic rank tensor object.  Error when deserialising the data buffer.");
+            const size_type totsize = m_owned.size();
             CALL_AND_HANDLE(ar(cereal::make_nvp("shape", m_shape)), "Failed to deserialise dynamic rank tensor object.  Failed to deserialise the tensor shape.");
             m_totsize = tot_size(m_shape);
-            ASSERT(m_totsize <= m_totcapacity, "Failed to deserialise dynamic rank tensor object. The total size of the tensor is incompatible with the storage buffer size.");
+            ASSERT(m_totsize <= m_owned.capacity(), "Failed to deserialise dynamic rank tensor object. The total size of the tensor is incompatible with the storage buffer size.");
             ASSERT(m_totsize == totsize, "Failed to deserialise dynamic rank tensor object. The total size of the tensor is incompatible with the shape.");
             init_stride();
         }
@@ -395,56 +442,56 @@ namespace linalg
         inline typename std::enable_if<std::is_integral<Itype>::value, reinterpreted_tensor<typename std::add_const<value_type>::type, sizeof...(Args) + 1, backend_type>>::type reinterpret_shape(const Itype &i, Args &&...args) const
         {
             using reinterpreted_type = reinterpreted_tensor<typename std::add_const<value_type>::type, sizeof...(Args) + 1, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(m_totsize, true, m_buffer, i, std::forward<Args>(args)...), "Failed to reinterpret the shape of the tensor object.");
+            CALL_AND_HANDLE(return reinterpreted_type(storage(), true, i, std::forward<Args>(args)...), "Failed to reinterpret the shape of the tensor object.");
         }
 
         template <typename Itype, typename... Args>
         inline typename std::enable_if<std::is_integral<Itype>::value, reinterpreted_tensor<value_type, sizeof...(Args) + 1, backend_type>>::type reinterpret_shape(const Itype &i, Args &&...args)
         {
             using reinterpreted_type = reinterpreted_tensor<value_type, sizeof...(Args) + 1, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(m_totsize, true, m_buffer, i, std::forward<Args>(args)...), "Failed to reinterpret the shape of the tensor object.");
+            CALL_AND_HANDLE(return reinterpreted_type(storage(), true, i, std::forward<Args>(args)...), "Failed to reinterpret the shape of the tensor object.");
         }
 
         template <size_t vD>
         inline reinterpreted_tensor<typename std::add_const<value_type>::type, vD, backend_type> reinterpret_shape(const std::array<size_type, vD> &_size) const
         {
             using reinterpreted_type = reinterpreted_tensor<typename std::add_const<value_type>::type, vD, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(m_totsize, true, m_buffer, _size), "Failed to reinterpret the shape of the tensor object.");
+            CALL_AND_HANDLE(return reinterpreted_type(storage(), true, _size), "Failed to reinterpret the shape of the tensor object.");
         }
 
         template <size_t vD>
         inline reinterpreted_tensor<value_type, vD, backend_type> reinterpret_shape(const std::array<size_type, vD> &_size)
         {
             using reinterpreted_type = reinterpreted_tensor<value_type, vD, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(m_totsize, true, m_buffer, _size), "Failed to reinterpret the shape of the tensor object.");
+            CALL_AND_HANDLE(return reinterpreted_type(storage(), true, _size), "Failed to reinterpret the shape of the tensor object.");
         }
 
         template <typename Itype, typename... Args>
         inline typename std::enable_if<std::is_integral<Itype>::value, reinterpreted_tensor<typename std::add_const<value_type>::type, sizeof...(Args) + 1, backend_type>>::type reinterpret_capacity(const Itype &i, Args &&...args) const
         {
             using reinterpreted_type = reinterpreted_tensor<typename std::add_const<value_type>::type, sizeof...(Args) + 1, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(m_totcapacity, false, m_buffer, i, std::forward<Args>(args)...), "Failed to reinterpret the capacity of the tensor object.");
+            CALL_AND_HANDLE(return reinterpreted_type(capacity_storage(), false, i, std::forward<Args>(args)...), "Failed to reinterpret the capacity of the tensor object.");
         }
 
         template <typename Itype, typename... Args>
         inline typename std::enable_if<std::is_integral<Itype>::value, reinterpreted_tensor<value_type, sizeof...(Args) + 1, backend_type>>::type reinterpret_capacity(const Itype &i, Args &&...args)
         {
             using reinterpreted_type = reinterpreted_tensor<value_type, sizeof...(Args) + 1, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(m_totcapacity, false, m_buffer, i, std::forward<Args>(args)...), "Failed to reinterpret the capacity of the tensor object.");
+            CALL_AND_HANDLE(return reinterpreted_type(capacity_storage(), false, i, std::forward<Args>(args)...), "Failed to reinterpret the capacity of the tensor object.");
         }
 
         template <size_t vD>
         inline reinterpreted_tensor<typename std::add_const<value_type>::type, vD, backend_type> reinterpret_capacity(const std::array<size_type, vD> &_capacity) const
         {
             using reinterpreted_type = reinterpreted_tensor<typename std::add_const<value_type>::type, vD, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(m_totcapacity, false, m_buffer, _capacity), "Failed to reinterpret the capacity of the tensor object.");
+            CALL_AND_HANDLE(return reinterpreted_type(capacity_storage(), false, _capacity), "Failed to reinterpret the capacity of the tensor object.");
         }
 
         template <size_t vD>
         inline reinterpreted_tensor<value_type, vD, backend_type> reinterpret_capacity(const std::array<size_type, vD> &_capacity)
         {
             using reinterpreted_type = reinterpreted_tensor<value_type, vD, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(m_totcapacity, false, m_buffer, _capacity), "Failed to reinterpret the capacity of the tensor object.");
+            CALL_AND_HANDLE(return reinterpreted_type(capacity_storage(), false, _capacity), "Failed to reinterpret the capacity of the tensor object.");
         }
 
     public:
@@ -468,20 +515,20 @@ namespace linalg
     private:
         template <bool _mutable = traits<self_type>::is_mutable, typename U = value_type>
         typename std::enable_if<_mutable && std::is_convertible<U, value_type>::value, void>::type
-        fill_impl(const U &v) { CALL_AND_HANDLE(memfill::fill(m_buffer, size(), device_value_type(v)), "Failed to set buffer to value.  Error when calling the memfill object fill function."); }
+        fill_impl(const U &v) { CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.fill_n(storage().write(), size(), device_value_type(v)); }), "Failed to set buffer to value.  Error when calling the memfill object fill function."); }
 
     public:
         // Inplace scalar multiplication/division functions
         template <typename Vt>
         inline value_update_type<Vt, self_type> operator*=(const Vt &v)
         {
-            CALL_AND_HANDLE(backend_algebra<backend_type>::scal(m_totsize, device_value_type(v), m_buffer, 1), "Failed to perform operator*= on tensor object.  scal call failed.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.scal(m_totsize, device_value_type(v), read_write(), 1); }), "Failed to perform operator*= on tensor object.  scal call failed.");
             return *this;
         }
         template <typename Vt>
         inline value_update_type<Vt, self_type> operator/=(const Vt &v)
         {
-            CALL_AND_HANDLE(backend_algebra<backend_type>::scal(m_totsize, device_value_type(1.0 / v), m_buffer, 1), "Failed to perform operator/= on tensor object.  scal call failed.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.scal(m_totsize, device_value_type(1.0 / v), read_write(), 1); }), "Failed to perform operator/= on tensor object.  scal call failed.");
             return *this;
         }
 
@@ -556,15 +603,21 @@ namespace linalg
         template <typename Container>
         inline typename std::enable_if<is_tensor<Container>::value && is_same_value<Container, self_type>::value, copy_assignable_type<Container, self_type>>::type copy_assign_impl(const Container &src)
         {
-            if (m_totcapacity < src.size())
+            const size_type n = src.size();
+            if (!m_borrowed && src.storage().overlaps(storage_type(m_owned)))
             {
-                if (m_borrowed){RAISE_EXCEPTION("Copy assignment failed.  A borrowed buffer cannot grow.");}
-                if (m_buffer != nullptr){CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Copy assignment failed.  Error when deallocating the buffer.");}
-                CALL_AND_HANDLE(m_buffer = allocator::allocate(src.size()), "Copy assignment failed.  Error when allocating the buffer.")
-                m_totcapacity = src.size();
+                //the source is a view of this tensor, so copy through a temporary buffer
+                buffer_type temp;
+                CALL_AND_HANDLE(temp.resize_discard(n), "Copy assignment failed.  Error when allocating the buffer.");
+                CALL_AND_HANDLE(copy_storage(storage_type(temp), src.storage(), n), "Copy operator failed.  Error when copying the buffer.");
+                m_owned = std::move(temp);
             }
-            using srcbck = typename traits<Container>::backend_type;
-            CALL_AND_HANDLE(memtransfer<srcbck>::copy(reinterpret_cast<const_device_pointer>(src.buffer()), src.size(), m_buffer), "Copy operator failed.  Error when copying the buffer.");
+            else
+            {
+                if (m_borrowed){ASSERT(n <= m_borrowed_view.size(), "Copy assignment failed.  A borrowed buffer cannot grow.");}
+                else{CALL_AND_HANDLE(m_owned.resize_discard(n), "Copy assignment failed.  Error when allocating the buffer.");}
+                CALL_AND_HANDLE(copy_storage(storage_view(n), src.storage(), n), "Copy operator failed.  Error when copying the buffer.");
+            }
             assign_shape(src.shape());
             m_totsize = src.size();
             init_stride();
@@ -575,14 +628,9 @@ namespace linalg
         inline typename std::enable_if<is_tensor<Container>::value && is_real_to_complex_value<Container, self_type>::value, copy_assignable_type<Container, self_type>>::type copy_assign_impl(const Container &src)
         {
             static_assert(is_same_backend<Container, self_type>::value, "Unable to instantiate copy_assign_impl.");
-            if (m_totcapacity < src.size())
-            {
-                if (m_borrowed){RAISE_EXCEPTION("Copy assignment failed.  A borrowed buffer cannot grow.");}
-                if (m_buffer != nullptr){CALL_AND_HANDLE(allocator::deallocate(m_buffer), "Copy assignment failed.  Error when deallocating the buffer.");}
-                CALL_AND_HANDLE(m_buffer = allocator::allocate(src.size()), "Copy assignment failed.  Error when allocating the buffer.")
-                m_totcapacity = src.size();
-            }
-            CALL_AND_HANDLE(backend_algebra<backend_type>::copy_real_to_complex(src.buffer(), src.size(), m_buffer), "Copy operator failed.  Error when copying the buffer.");
+            if (m_borrowed){ASSERT(src.size() <= m_borrowed_view.size(), "Copy assignment failed.  A borrowed buffer cannot grow.");}
+            else{CALL_AND_HANDLE(m_owned.resize_discard(src.size()), "Copy assignment failed.  Error when allocating the buffer.");}
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.copy_real_to_complex(src.read(), src.size(), storage_view(src.size()).write()); }), "Copy operator failed.  Error when copying the buffer.");
             assign_shape(src.shape());
             m_totsize = src.size();
             init_stride();
@@ -616,7 +664,7 @@ namespace linalg
         {
             static_assert(is_same_backend<Container, self_type>::value, "Unable to instantiate addition_assign_impl.");
             ASSERT(shapes_equal(m_shape, src.shape()), "Addition assignment failed.  The two objects are not the same size");
-            CALL_AND_HANDLE(backend_algebra<backend_type>::addition_assign(reinterpret_cast<const_device_pointer>(src.buffer()), src.size(), m_buffer), "Addition assignment operator failed.  Error when copying the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.addition_assign(reinterpret_cast<const_device_pointer>(src.read()), src.size(), read_write()); }), "Addition assignment operator failed.  Error when copying the buffer.");
             return *this;
         }
 
@@ -626,7 +674,7 @@ namespace linalg
         {
             static_assert(is_same_backend<Container, self_type>::value, "Unable to instantiate addition_assign_impl.");
             ASSERT(shapes_equal(m_shape, src.shape()), "Addition assignment failed.  The two objects are not the same size");
-            CALL_AND_HANDLE(backend_algebra<backend_type>::addition_assign_real_to_complex(src.buffer(), src.size(), m_buffer), "Addition assignment operator failed.  Error when copying the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.addition_assign_real_to_complex(src.read(), src.size(), read_write()); }), "Addition assignment operator failed.  Error when copying the buffer.");
             return *this;
         }
 
@@ -654,7 +702,7 @@ namespace linalg
         {
             static_assert(is_same_backend<Container, self_type>::value, "Unable to instantiate subtraction_assign_impl.");
             ASSERT(shapes_equal(m_shape, src.shape()), "Subtraction assignment failed.  The two objects are not the same size");
-            CALL_AND_HANDLE(backend_algebra<backend_type>::subtraction_assign(reinterpret_cast<const_device_pointer>(src.buffer()), src.size(), m_buffer), "Subtraction assignment operator failed.  Error when copying the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.subtraction_assign(reinterpret_cast<const_device_pointer>(src.read()), src.size(), read_write()); }), "Subtraction assignment operator failed.  Error when copying the buffer.");
             return *this;
         }
 
@@ -664,7 +712,7 @@ namespace linalg
         {
             static_assert(is_same_backend<Container, self_type>::value, "Unable to instantiate subtraction_assign_impl.");
             ASSERT(shapes_equal(m_shape, src.shape()), "Subtraction assignment failed.  The two objects are not the same size");
-            CALL_AND_HANDLE(backend_algebra<backend_type>::subtraction_assign_real_to_complex(src.buffer(), src.size(), m_buffer), "Subtraction assignment operator failed.  Error when copying the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.subtraction_assign_real_to_complex(src.read(), src.size(), read_write()); }), "Subtraction assignment operator failed.  Error when copying the buffer.");
             return *this;
         }
 

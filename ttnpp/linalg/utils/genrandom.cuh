@@ -22,7 +22,7 @@
 #include <curand.h>
 #include "../backends/cuda/curand_wrapper.cuh"
 #include "../backends/cuda/cuda_backend.hpp"
-#include "../backends/cuda/residency.cuh"
+#include "../backends/compute_scope.hpp"
 
 
 namespace linalg
@@ -234,20 +234,17 @@ namespace linalg
             using HT = typename traits<ArrType>::value_type;
             static_assert(sizeof(HT) == sizeof(T), "Host and device value types of a dense tensor must be layout compatible.");
 
-            const std::size_t nbytes = array.size() * sizeof(T);
-            if (residency::current_side() == residency::side::host)
+            //the array is filled on the side the active computeScope selects
+            if (computeScope::on_host())
             {
-                void *hptr = nullptr;
-                CALL_AND_RETHROW(hptr = residency::acquire(array.buffer(), nbytes, residency::side::host, residency::access::write));
-                ASSERT(hptr != nullptr || array.size() == 0, "Failed to generate normal valued terms.  Unable to acquire the host mirror of the array.");
-                CALL_AND_HANDLE(m_host.fill_normal(static_cast<HT *>(hptr), array.size()), "Failed to generate normal valued terms");
+                HT *hptr = reinterpret_cast<HT *>(array.write());
+                ASSERT(hptr != nullptr || array.size() == 0, "Failed to generate normal valued terms.  Unable to access the host side of the array.");
+                CALL_AND_HANDLE(m_host.fill_normal(hptr, array.size()), "Failed to generate normal valued terms");
                 return;
             }
 
             initialise();
-            CALL_AND_RETHROW(residency::acquire(array.buffer(), nbytes, residency::side::device, residency::access::write));
-            CALL_AND_HANDLE(m_ngenerated += generate_norm_vec<T>::generate(m_gen, array.buffer(), array.size()), "Failed to generate normal valued terms");
-            CALL_AND_RETHROW(residency::registry::publish_device_write(array.buffer(), nbytes));
+            CALL_AND_HANDLE(m_ngenerated += generate_norm_vec<T>::generate(m_gen, array.write(), array.size()), "Failed to generate normal valued terms");
         }
 
         void assign_from(const random_engine &o)

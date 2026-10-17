@@ -66,11 +66,18 @@ namespace linalg
             {
                 try
                 {
-                    if (res.buffer() == m_arr.buffer())
+                    const bool inplace = same_storage(res, m_arr);
+                    if (inplace)
                     {
                         ASSERT(m_arr.shape(0) == m_arr.shape(1), "Inplace matrix transpose is only supported for square matrices when using the blas backend.");
                     }
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::transpose(conjugate, m_arr.shape(0), m_arr.shape(1), static_cast<device_value_type>(m_alpha * coeff_scale), m_arr.buffer(), static_cast<device_value_type>(beta), res.buffer()), "Call to transpose failed.");
+                    CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops)
+                    {
+                        const device_value_type *aptr = m_arr.read();
+                        // the result is fully overwritten unless it is accumulated into or is the input
+                        device_value_type *rptr = (inplace || beta != value_type(0.0)) ? res.read_write() : res.write();
+                        ops.transpose(conjugate, m_arr.shape(0), m_arr.shape(1), static_cast<device_value_type>(m_alpha * coeff_scale), aptr, static_cast<device_value_type>(beta), rptr);
+                    }), "Call to transpose failed.");
                 }
                 catch (const std::exception &ex)
                 {
@@ -130,15 +137,15 @@ namespace linalg
                 try
                 {
                     size_type nnz = m_arr.nnz();
-                    if (res.buffer() != m_arr.buffer())
+                    if (!same_storage(res, m_arr))
                     {
-                        CALL_AND_HANDLE(backend_algebra<backend_type>::vector_scalar_product(nnz, static_cast<device_value_type>(m_alpha), m_arr.buffer(), m_arr.incx(), res.buffer(), res.incx()), "Error when calling vector scalar product.");
+                        CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.vector_scalar_product(nnz, static_cast<device_value_type>(m_alpha), m_arr.read(), m_arr.incx(), res.write(), res.incx()); }), "Error when calling vector scalar product.");
                     }
                     else
                     {
                         if (m_alpha != value_type(1.0))
                         {
-                            CALL_AND_HANDLE(backend_algebra<backend_type>::scal(nnz, static_cast<device_value_type>(m_alpha), res.buffer(), res.incx()), "Error when calling vector scalar product.");
+                            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.scal(nnz, static_cast<device_value_type>(m_alpha), res.read_write(), res.incx()); }), "Error when calling vector scalar product.");
                         }
                     }
                 }
@@ -189,20 +196,20 @@ namespace linalg
                     size_type nnz = m_arr.nnz();
                     if (m_alpha != value_type(1.0))
                     {
-                        if (res.buffer() != m_arr.buffer())
+                        if (!same_storage(res, m_arr))
                         {
-                            CALL_AND_HANDLE(backend_algebra<backend_type>::vector_scalar_product(nnz, static_cast<device_value_type>(m_alpha), m_arr.buffer(), 1, res.buffer(), 1), "Failed to evaluate matrix transpose for symmetric tridiagonal matrices.  Error when calling vector scalar product.");
+                            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.vector_scalar_product(nnz, static_cast<device_value_type>(m_alpha), m_arr.read(), 1, res.write(), 1); }), "Failed to evaluate matrix transpose for symmetric tridiagonal matrices.  Error when calling vector scalar product.");
                         }
                         else
                         {
-                            CALL_AND_HANDLE(backend_algebra<backend_type>::scal(nnz, static_cast<device_value_type>(m_alpha), res.buffer(), 1), "Failed to evaluate matrix transpose for symmetric tridiagonal matrices.  Error when calling vector scalar product.");
+                            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.scal(nnz, static_cast<device_value_type>(m_alpha), res.read_write(), 1); }), "Failed to evaluate matrix transpose for symmetric tridiagonal matrices.  Error when calling vector scalar product.");
                         }
                     }
                     else
                     {
-                        if (res.buffer() != m_arr.buffer())
+                        if (!same_storage(res, m_arr))
                         {
-                            CALL_AND_HANDLE(backend_algebra<backend_type>::copy(m_arr.buffer(), nnz, res.buffer()), "Failed to evaluate matrix transpose for symmetric tridiagonal matrices.  Error when calling copying buffer.");
+                            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.copy(m_arr.read(), nnz, res.write()); }), "Failed to evaluate matrix transpose for symmetric tridiagonal matrices.  Error when calling copying buffer.");
                         }
                     }
                 }

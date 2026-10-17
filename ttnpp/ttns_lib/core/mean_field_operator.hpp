@@ -22,8 +22,10 @@
 #include "kronecker_product_operator_helper.hpp"
 #include "dense_core_engine.hpp"
 #include "matrix_element_buffer.hpp"
+#include <linalg/backends/dispatch.hpp>
 #include "../ttn/multiset_helpers/multiset_action_selection.hpp"
 #include <common/work_dispatcher.hpp>
+#include "block_pair_driver.hpp"
 
 namespace ttns
 {
@@ -59,29 +61,28 @@ namespace ttns
             return static_cast<size_type>(ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads));
         }
 
-        // Conjugate the n elements at bra into buffer.conj.  Every term of a mean field update contracts with the conjugated bra
-        // tensor, so this is done once per update rather than once per sub-term.
-        template <typename pointer_type>
-        static inline void conjugate_bra(pointer_type bra, size_type n, buffer_type &buffer)
+        // Conjugate the n elements of the bra storage view into buffer.conj.  Every term of a mean field update contracts with the
+        // conjugated bra tensor, so this is done once per update rather than once per sub-term.
+        template <typename view_type>
+        static inline void conjugate_bra(const view_type &bra, size_type n, buffer_type &buffer)
         {
-            using ops = linalg::backend_algebra<backend>;
             CALL_AND_HANDLE(buffer.conj.resize(1, n), "Failed to resize the conjugated bra storage.");
-            linalg::residency::mark_scratch<backend>(buffer.conj);
+            buffer.conj.set_scratch();
             // the conjugation of the backends does nothing at all for a real value type
-            if constexpr (linalg::is_complex<T>::value){CALL_AND_HANDLE(ops::complex_conjugate(n, bra, buffer.conj.buffer()), "Failed to compute conjugate of the bra tensor.");}
-            else{CALL_AND_HANDLE(ops::copy(bra, n, buffer.conj.buffer()), "Failed to copy the bra tensor.");}
+            if constexpr (linalg::is_complex<T>::value){CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.complex_conjugate(n, bra.read(), buffer.conj.write()); }), "Failed to compute conjugate of the bra tensor.");}
+            else{CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.copy(bra.read(), n, buffer.conj.write()); }), "Failed to copy the bra tensor.");}
         }
 
         // The conjugate of the bra tensor B, stored offset elements into buffer.conj, with child index mode separated.
         static inline linalg::reinterpreted_tensor<T, 3, backend> conjugated_rank_3(const hdata &B, size_type mode, buffer_type &buffer, size_type offset)
         {
             const auto _B = B.as_rank_3(mode);
-            return linalg::reinterpreted_tensor<T, 3, backend>(_B.size(), true, buffer.conj.buffer() + offset, _B.shape(0), _B.shape(1), _B.shape(2));
+            return linalg::reinterpreted_tensor<T, 3, backend>(linalg::subview(buffer.conj.storage(), offset, _B.size()), true, _B.shape(0), _B.shape(1), _B.shape(2));
         }
 
     public:
         template <typename opnode>
-        static inline void evaluate(const cinfnode &hinf, const hnode &A, buffer_type& buffer, opnode &h, size_t opsum_nthreads=1, size_t set_var_nthreads=1)
+        static inline void evaluate(const cinfnode &hinf, const hnode &A, buffer_type& buffer, opnode &h, size_t opsum_nthreads=1, size_t set_var_nthreads=1, std::nullptr_t /*selection*/ = nullptr)
         {
 #ifdef TRACE_LOG
             logging::trace("evaluating the value of a mean field operator given a site tensor and surrounding environment tensors.");
@@ -111,64 +112,32 @@ namespace ttns
             const auto &hinf_p = hinf.parent();
             const size_type nworkers = total_worker_count(buffer, opsum_nthreads, set_var_nthreads);
 
-            auto &groups = buffer.flat_groups;
-            auto &items = buffer.flat_items;
-            groups.clear();
-            items.clear();
-
-            for (size_t row = 0; row < hinf().size(); ++row)
-            {
-                for (size_t ci = 0; ci < hinf()[row].size(); ++ci)
-                {
-                    size_t col = hinf()[row][ci].col();
-                    if (selection != nullptr && !selection->output_active(col) && !selection->output_active(row)){continue;}
-                    groups.push_back({{row, ci}});
-                }
-            }
-
-            const size_type ngroups = groups.size();
-            if (ngroups == 0){return;}
-
-            for (size_type g = 0; g < ngroups; ++g)
-            {
-                const auto &cinf = hinf()[groups[g][0]][groups[g][1]];
-                const auto sparse = cinf.sparse_range();
-                for (size_type ind = sparse[0]; ind < sparse[1]; ++ind)
-                {
-                    items.push_back({{static_cast<size_t>(g), static_cast<size_t>(ind)}});
-                }
-            }
+            auto &pairs = buffer.flat_groups;
+            build_block_pairs(hinf(), hinf().size(), [selection](size_t row, size_t col){return touches_active(selection, row, col);}, pairs);
+            if (pairs.empty()){return;}
 
             {
                 const auto all = A().elements();
-                CALL_AND_HANDLE(conjugate_bra(all.buffer(), all.size(), buffer), "Failed to conjugate the sets of a multiset node.");
+                CALL_AND_HANDLE(conjugate_bra(all.storage(), all.size(), buffer), "Failed to conjugate the sets of a multiset node.");
             }
 
-            dispatch_work_items<backend>(ngroups, nworkers, 0, [&](size_type g, size_type ti)
-            {
-                const size_type row = groups[g][0];
-                const size_type ci = groups[g][1];
-                const size_type col = hinf()[row][ci].col();
-                ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                CALL_AND_HANDLE(_evaluate_term_setup(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), A(col), buffer, hslice, ti, A().offset(row)), "Failed to evaluate the mean field operator setup for a multiset block.");
-            });
+            run_block_pairs<backend>(pairs, buffer.flat_items, nworkers,
+                [&](size_t row, size_t ci){return hinf()[row][ci].sparse_range();},
+                [&](size_t row, size_t ci, size_type ti)
+                {
+                    ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                    CALL_AND_HANDLE(_evaluate_term_setup(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), A(hinf()[row][ci].col()), buffer, hslice, ti, A().offset(row)), "Failed to evaluate the mean field operator setup for a multiset block.");
+                },
+                [&](size_t row, size_t ci, size_t ind, size_type ti)
+                {
+                    ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                    CALL_AND_HANDLE(_evaluate_term_item(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), A(hinf()[row][ci].col()), buffer, hslice, ind, ti, A().offset(row)), "Failed to evaluate a mean field operator term of a multiset block.");
+                });
 
-            const size_type chunk = items.empty() ? size_type(1) : std::max<size_type>(size_type(1), size_type(items.size()) / ngroups);
-            dispatch_work_items<backend>(size_type(items.size()), nworkers, 0, chunk, [&](size_type k, size_type ti)
+            dispatch_work_items<backend>(size_type(pairs.size()), nworkers, 0, [&](size_type p, size_type ti)
             {
-                const size_type g = items[k][0];
-                const size_type ind = items[k][1];
-                const size_type row = groups[g][0];
-                const size_type ci = groups[g][1];
-                const size_type col = hinf()[row][ci].col();
-                ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                CALL_AND_HANDLE(_evaluate_term_item(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), A(col), buffer, hslice, ind, ti, A().offset(row)), "Failed to evaluate a mean field operator term of a multiset block.");
-            });
-
-            dispatch_work_items<backend>(ngroups, nworkers, 0, [&](size_type g, size_type ti)
-            {
-                const size_type row = groups[g][0];
-                const size_type ci = groups[g][1];
+                const size_type row = pairs[p][0];
+                const size_type ci = pairs[p][1];
                 const size_type col = hinf()[row][ci].col();
                 if (hinf()[row][ci].dense_mf_width() == 0)
                 {
@@ -253,7 +222,7 @@ namespace ttns
                 const auto sparse = hinf.sparse_range();
 
                 CALL_AND_HANDLE(_evaluate_term_setup(hinf, hinf_p, mode, A, buffer, h, 0), "Failed to set up the mean field operator evaluation.");
-                if (sparse[1] > sparse[0]){CALL_AND_HANDLE(conjugate_bra(A.as_matrix().buffer(), A.as_matrix().size(), buffer), "Failed to conjugate the site tensor.");}
+                if (sparse[1] > sparse[0]){CALL_AND_HANDLE(conjugate_bra(A.as_matrix().storage(), A.as_matrix().size(), buffer), "Failed to conjugate the site tensor.");}
 
                 dispatch_work_items<backend>(sparse[1] - sparse[0], nworkers, 0, [&](size_type sind, size_type ti)
                 {
@@ -431,7 +400,7 @@ namespace ttns
                 const size_type dmw = hinf.dense_mf_width();
                 const auto sparse = hinf.sparse_range();
 
-                CALL_AND_HANDLE(conjugate_bra(B.as_matrix().buffer(), B.as_matrix().size(), buffer), "Failed to conjugate the bra site tensor.");
+                CALL_AND_HANDLE(conjugate_bra(B.as_matrix().storage(), B.as_matrix().size(), buffer), "Failed to conjugate the bra site tensor.");
                 CALL_AND_HANDLE(_evaluate_term_setup(hinf, hinf_p, mode, B, A, buffer, h, 0), "Failed to set up the mean field operator evaluation.");
 
                 dispatch_work_items<backend>(sparse[1] - sparse[0], nworkers, 0, [&](size_type sind, size_type ti)

@@ -53,216 +53,12 @@ namespace ttns
         using self_type = node_type;
         using hrank_type = std::vector<size_type>;
 
-        using bond_matrix_type = std::vector<matrix_type>;
-        using population_matrix_type = std::vector<linalg::diagonal_matrix<real_type, backend>>;
+        using orthogonality_type = node_orthogonality<T, backend, true>;
+        using bond_matrix_type = typename orthogonality_type::bond_matrix_type;
+        using population_matrix_type = typename orthogonality_type::population_matrix_type;
         using node_helper = ttn_node_helper<multiset_node_data, T, backend>;
 
         using engine_type = orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>;
-
-        class orthogonality_type
-        {
-        public:
-            using r2l_core = orthogonality::root_to_leaf_decomposition_engine<T, backend>;
-            orthogonality_type() {}
-            orthogonality_type(const orthogonality_type &o) = default;
-            orthogonality_type(orthogonality_type &&o) = default;
-
-            orthogonality_type &operator=(const orthogonality_type &o) = default;
-            orthogonality_type &operator=(orthogonality_type &&o) = default;
-
-            bool is_initialised() const { return m_initialised; }
-
-
-            template <typename tree>
-            void init(tree &nodes)
-            {
-                clear();
-                query_sizes(nodes);
-                const bool use_capacity = nodes.allocate_full();
-
-                size_type nset = nodes.nset();
-
-                if (m_nthreads < 1){m_nthreads = 1;}
-                if (m_nthreads > nset){m_nthreads = nset;}
-
-                m_workspace.resize(nset);
-                m_U.resize(nset);
-                m_R.resize(nset);
-                m_S.resize(nset);
-                m_ortho_engine.resize(m_nthreads);
-
-                for (size_type i = 0; i < nset; ++i)
-                {
-                    m_workspace[i].reallocate(m_maxcapacity[i]);
-                    m_U[i].reallocate(m_maxcapacity[i]);
-                    m_U[i].resize(1, m_maxsize[i]);
-
-                    for (const auto &a : nodes)
-                    {
-                        CALL_AND_HANDLE(r2l_core::resize_r_matrix(a()[i], m_R[i], use_capacity), "Failed to resize elements of the r tensor.");
-                        m_S[i].resize(m_R[i].shape(0), m_R[i].shape(1));
-                    }
-                }
-
-                for (size_type i = 0; i < m_nthreads; ++i)
-                {
-                    try{m_ortho_engine[i].template resize<r2l_core>(nodes, m_U, m_R, use_capacity);}
-                    catch (const std::exception &ex)
-                    {
-                        logging::error(ex.what());
-                        RAISE_EXCEPTION("Failed to resize the decomposition engine object.");
-                    }
-                    m_ortho_engine[i].minimum_truncated_bond() = m_min_bond;
-                }
-                m_initialised = true;
-            }
-            void resize_data(const self_type &a)
-            {
-                ASSERT(a().size() == m_U.size(), "Cannot resize data for multiset orthogonality type.");
-                for (size_type i = 0; i < m_U.size(); ++i)
-                {
-                    if (!a()[i].allocate_full())
-                    {
-                        const size_type need = a()[i].shape(0) * a()[i].shape(1);
-                        grow_workspace(m_U[i], need, a()[i].growth_factor());
-                        grow_workspace(m_workspace[i], need, a()[i].growth_factor());
-                    }
-                    m_U[i].resize(a()[i].shape(0), a()[i].shape(1));
-                    m_workspace[i].resize(a()[i].shape(0), a()[i].shape(1));
-                }
-            }
-
-            static void grow_workspace(matrix_type &m, size_type need, double growth_factor)
-            {
-                if (m.capacity() < need)
-                {
-                    const size_type target = static_cast<size_type>(capacity_policy::grow_target(static_cast<std::size_t>(m.capacity()), static_cast<std::size_t>(need), 0, growth_factor));
-                    CALL_AND_HANDLE(m.reallocate(target), "Failed to grow an orthogonality workspace matrix.");
-                }
-            }
-
-            void clear()
-            {
-                for (size_type i = 0; i < m_ortho_engine.size(); ++i){m_ortho_engine[i].clear();}
-                m_ortho_engine.clear();
-
-                for (size_type i = 0; i < m_U.size(); ++i)
-                {
-                    m_U[i].clear();
-                    m_R[i].clear();
-                    m_S[i].clear();
-                    m_workspace[i].clear();
-                }
-                m_U.clear();
-                m_R.clear();
-                m_S.clear();
-                m_workspace.clear();
-
-                m_maxcapacity.clear();
-                m_maxsize.clear();
-
-                m_most_recent_node = 0;
-                m_initialised = false;
-            }
-
-            template <typename tree>
-            void query_sizes(tree &nodes)
-            {
-                size_type nset = nodes.nset();
-                m_maxsize.resize(nset);
-                m_maxcapacity.resize(nset);
-
-                for (size_type i = 0; i < nset; ++i)
-                {
-                    std::array<size_type, 3> sizes{{0, 0, 0}};
-                    for (const auto &a : nodes){ttn_node_data<T, backend>::query_node_sizes(a()[i], sizes, a.is_leaf());}
-                    m_maxsize[i] = sizes[0];
-                    m_maxcapacity[i] = (sizes[1] > sizes[2] ? sizes[1] : sizes[2]);
-                }
-            }
-
-            orthogonality::truncation_mode &truncation_mode() { return m_truncation_mode; }
-            const orthogonality::truncation_mode &truncation_mode() const { return m_truncation_mode; }
-            // unit G-svd: how the sweep's site decompositions are factorised
-            orthogonality::decomposition_mode &decomposition_mode() { return m_decomposition_mode; }
-            const orthogonality::decomposition_mode &decomposition_mode() const { return m_decomposition_mode; }
-
-            // The narrowest bond a truncation may leave, kept here because init() rebuilds the engines
-            size_type minimum_truncated_bond() const { return m_min_bond; }
-            void set_minimum_truncated_bond(size_type n)
-            {
-                m_min_bond = (n < 1 ? 1 : n);
-                for (auto &eng : m_ortho_engine){eng.minimum_truncated_bond() = m_min_bond;}
-            }
-
-            size_type nthreads() const { return m_nthreads; }
-            size_type &nthreads()
-            {
-                m_initialised = false;
-                return m_nthreads;
-            }
-
-            bool parallelise() const { return m_nthreads > 1; }
-
-            size_type most_recent_node() const { return m_most_recent_node; }
-            size_type &most_recent_node() { return m_most_recent_node; }
-
-            population_matrix_type &population_matrix() { return m_S; }
-            std::vector<matrix_type> &bond_matrix() { return m_R; }
-            std::vector<engine_type> &eng() { return m_ortho_engine; }
-            std::vector<matrix_type> &work() { return m_workspace; }
-            std::vector<matrix_type> &R() { return m_R; }
-            std::vector<matrix_type> &U() { return m_U; }
-            population_matrix_type &S() { return m_S; }
-
-            const population_matrix_type &population_matrix() const { return m_S; }
-            const std::vector<matrix_type> &bond_matrix() const { return m_R; }
-            const std::vector<engine_type> &eng() const { return m_ortho_engine; }
-            const std::vector<matrix_type> &work() const { return m_workspace; }
-            const std::vector<matrix_type> &R() const { return m_R; }
-            const std::vector<matrix_type> &U() const { return m_U; }
-            const population_matrix_type &S() const { return m_S; }
-
-            linalg::diagonal_matrix<real_type, backend> &population_matrix(size_type i) { return m_S[i]; }
-            matrix_type &bond_matrix(size_type i) { return m_R[i]; }
-            engine_type &eng(size_type i)
-            {
-                ASSERT(i < m_nthreads, "Cannot access engine object index out of bounds.");
-                return m_ortho_engine[i];
-            }
-            matrix_type &work(size_type i) { return m_workspace[i]; }
-            matrix_type &R(size_type i) { return m_R[i]; }
-            matrix_type &U(size_type i) { return m_U[i]; }
-            linalg::diagonal_matrix<real_type, backend> &S(size_type i) { return m_S[i]; }
-
-            const linalg::diagonal_matrix<real_type, backend> &population_matrix(size_type i) const { return m_S[i]; }
-            const matrix_type &bond_matrix(size_type i) const { return m_R[i]; }
-            const engine_type &eng(size_type i) const
-            {
-                ASSERT(i < m_nthreads, "Cannot access engine object index out of bounds.");
-                return m_ortho_engine[i];
-            }
-            const matrix_type &work(size_type i) const { return m_workspace[i]; }
-            const matrix_type &R(size_type i) const { return m_R[i]; }
-            const matrix_type &U(size_type i) const { return m_U[i]; }
-            const linalg::diagonal_matrix<real_type, backend> &S(size_type i) const { return m_S[i]; }
-
-        protected:
-            std::vector<engine_type> m_ortho_engine;
-            std::vector<matrix_type> m_U;
-            std::vector<matrix_type> m_R;
-            population_matrix_type m_S;
-            std::vector<matrix_type> m_workspace;
-            std::vector<size_type> m_maxsize;
-            std::vector<size_type> m_maxcapacity;
-            size_type m_most_recent_node = 0;
-            size_type m_nthreads = 1;
-            bool m_initialised = false;
-
-            orthogonality::truncation_mode m_truncation_mode = orthogonality::truncation_mode::singular_values_truncation;
-            orthogonality::decomposition_mode m_decomposition_mode = orthogonality::decomposition_mode::qr_first;
-            size_type m_min_bond = 2;
-        };
 
     protected:
         using base_type::m_children;
@@ -276,7 +72,8 @@ namespace ttns
         template <template <typename, typename> class nt, typename U, typename be>
         friend class ttn_base;
 
-        mutable linalg::residency::preference m_preference = linalg::residency::preference::none;
+        //the side this node's work runs on, or none if no side has been assigned
+        mutable std::optional<linalg::compute_side> m_compute_side;
 
     public:
         std::ostream &output_bond_dimensions(std::ostream &os, size_type ind)
@@ -568,12 +365,12 @@ namespace ttns
 #endif
         }
 
-        void set_preference(linalg::residency::preference p) const
+        void set_compute_side(std::optional<linalg::compute_side> side) const
         {
-            if constexpr (residency_backend()){m_preference = p;}
+            if constexpr (residency_backend()){m_compute_side = side;}
         }
 
-        linalg::residency::preference residency_preference() const{return m_preference;}
+        std::optional<linalg::compute_side> compute_side() const{return m_compute_side;}
 
     public:
     

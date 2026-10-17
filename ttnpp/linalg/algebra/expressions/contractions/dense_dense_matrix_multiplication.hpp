@@ -42,10 +42,11 @@ namespace linalg
             static constexpr size_t rank = 2;
 
             using ttype = typename base_type::ttype;
+            using const_storage_type = typename base_type::const_storage_type;
 
         protected:
-            value_ptr m_Abuffer;
-            value_ptr m_Bbuffer;
+            const_storage_type m_Astorage;
+            const_storage_type m_Bstorage;
             size_type m_Asize, m_Bsize;
             size_type m_ldA, m_ldB;
             using base_type::m_coeff;
@@ -54,12 +55,12 @@ namespace linalg
             using base_type::m_n;
             using base_type::m_opA;
             using base_type::m_opB;
-            using base_type::m_working;
+            using base_type::m_working_storage;
             using base_type::m_working_size;
 
         public:
             matrix_matrix_product(const value_type &coeff, const left_type &A, const right_type &B, bool transA = false, bool transB = false, bool conjA = false, bool conjB = false)
-            try : base_type(coeff, A.shape(), B.shape(), transA, transB, conjA, conjB), m_Abuffer(A.buffer()), m_Bbuffer(B.buffer()), m_Asize(A.size()), m_Bsize(B.size()), m_ldA(A.shape(1)), m_ldB(B.shape(1)) {}
+            try : base_type(coeff, A.shape(), B.shape(), transA, transB, conjA, conjB), m_Astorage(A.storage()), m_Bstorage(B.storage()), m_Asize(A.size()), m_Bsize(B.size()), m_ldA(A.shape(1)), m_ldB(B.shape(1)) {}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -68,7 +69,7 @@ namespace linalg
 
             template <typename wbuff>
             matrix_matrix_product(const value_type &coeff, const left_type &A, const right_type &B, wbuff &working, bool transA = false, bool transB = false, bool conjA = false, bool conjB = false)
-            try : base_type(coeff, A.shape(), B.shape(), working, transA, transB, conjA, conjB), m_Abuffer(A.buffer()), m_Bbuffer(B.buffer()), m_Asize(A.size()), m_Bsize(B.size()), m_ldA(A.shape(1)), m_ldB(B.shape(1)) {}
+            try : base_type(coeff, A.shape(), B.shape(), working, transA, transB, conjA, conjB), m_Astorage(A.storage()), m_Bstorage(B.storage()), m_Asize(A.size()), m_Bsize(B.size()), m_ldA(A.shape(1)), m_ldB(B.shape(1)) {}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -77,7 +78,7 @@ namespace linalg
 
             template <typename V, typename = typename std::enable_if<std::is_convertible<V, value_type>::value, void>::type>
             matrix_matrix_product(const matrix_matrix_product &o, const V &factor)
-            try : base_type(o, factor), m_Abuffer(o.m_Abuffer), m_Bbuffer(o.m_Bbuffer), m_Asize(o.m_Asize), m_Bsize(o.m_Bsize), m_ldA(o.m_ldA), m_ldB(o.m_ldB) {}
+            try : base_type(o, factor), m_Astorage(o.m_Astorage), m_Bstorage(o.m_Bstorage), m_Asize(o.m_Asize), m_Bsize(o.m_Bsize), m_ldA(o.m_ldA), m_ldB(o.m_ldB) {}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -89,8 +90,8 @@ namespace linalg
             {
                 if (make_transpose)
                 {
-                    m_Abuffer = o.m_Bbuffer;
-                    m_Bbuffer = o.m_Abuffer;
+                    m_Astorage = o.m_Bstorage;
+                    m_Bstorage = o.m_Astorage;
                     m_Asize = o.m_Bsize;
                     m_Bsize = o.m_Asize;
                     m_ldA = o.m_ldB;
@@ -98,8 +99,8 @@ namespace linalg
                 }
                 else
                 {
-                    m_Abuffer = o.m_Abuffer;
-                    m_Bbuffer = o.m_Bbuffer;
+                    m_Astorage = o.m_Astorage;
+                    m_Bstorage = o.m_Bstorage;
                     m_Asize = o.m_Asize;
                     m_Bsize = o.m_Bsize;
                     m_ldA = o.m_ldA;
@@ -118,7 +119,7 @@ namespace linalg
             {
                 try
                 {
-                    ASSERT(res.buffer() != m_Abuffer && res.buffer() != m_Bbuffer, "The matrix matrix product does not support inplace products.");
+                    ASSERT(!res.storage().overlaps(m_Astorage) && !res.storage().overlaps(m_Bstorage), "The matrix matrix product does not support inplace products.");
 
                     value_type _coeff(m_coeff * coeff_scale);
                     if (m_opA == backend_type::op_c && m_opB == backend_type::op_c)
@@ -126,41 +127,51 @@ namespace linalg
                         if (is_complex<value_type>::value)
                         {
                             _coeff = conj(_coeff);
+                            device_value_type coeff(_coeff);
                             if (_beta != value_type(0.0))
                             {
                                 _beta = conj(_beta);
-                                CALL_AND_HANDLE(backend_algebra<backend_type>::complex_conjugate(res.size(), res.buffer(), res.buffer()), "Failed to compute complex conjugate of result");
+                                device_value_type beta(_beta);
+                                dispatch<backend_type>([&](auto ops)
+                                {
+                                    CALL_AND_HANDLE(ops.complex_conjugate(res.size(), res.read_write(), res.read_write()), "Failed to compute complex conjugate of result");
+                                    CALL_AND_HANDLE(ops.gemm(backend_type::op_n, backend_type::op_n, m_m, m_n, m_k, coeff, m_Bstorage.read(), m_ldB, m_Astorage.read(), m_ldA, beta, res.read_write(), res.shape(1)), "Failed to compute matrix product.  Error when calling gemm.");
+                                    CALL_AND_HANDLE(ops.complex_conjugate(res.size(), res.read_write(), res.read_write()), "Failed to compute complex conjugate of result");
+                                });
                             }
-                            device_value_type beta(_beta);
-                            device_value_type coeff(_coeff);
-
-                            CALL_AND_HANDLE(backend_algebra<backend_type>::gemm(backend_type::op_n, backend_type::op_n, m_m, m_n, m_k, coeff, m_Bbuffer, m_ldB, m_Abuffer, m_ldA, beta, res.buffer(), res.shape(1)), "Failed to compute matrix product.  Error when calling gemm.");
-                            CALL_AND_HANDLE(backend_algebra<backend_type>::complex_conjugate(res.size(), res.buffer(), res.buffer()), "Failed to compute complex conjugate of result");
+                            else
+                            {
+                                device_value_type beta(_beta);
+                                dispatch<backend_type>([&](auto ops)
+                                {
+                                    CALL_AND_HANDLE(ops.gemm(backend_type::op_n, backend_type::op_n, m_m, m_n, m_k, coeff, m_Bstorage.read(), m_ldB, m_Astorage.read(), m_ldA, beta, res.write(), res.shape(1)), "Failed to compute matrix product.  Error when calling gemm.");
+                                    CALL_AND_HANDLE(ops.complex_conjugate(res.size(), res.read_write(), res.read_write()), "Failed to compute complex conjugate of result");
+                                });
+                            }
                         }
                         else
                         {
                             device_value_type beta(_beta);
                             device_value_type coeff(_coeff);
-                            CALL_AND_HANDLE(backend_algebra<backend_type>::gemm(backend_type::op_n, backend_type::op_n, m_m, m_n, m_k, coeff, m_Bbuffer, m_ldB, m_Abuffer, m_ldA, beta, res.buffer(), res.shape(1)), "Failed to compute matrix product.  Error when calling gemm.");
+                            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.gemm(backend_type::op_n, backend_type::op_n, m_m, m_n, m_k, coeff, m_Bstorage.read(), m_ldB, m_Astorage.read(), m_ldA, beta, base_type::result_pointer(res, _beta), res.shape(1)); }), "Failed to compute matrix product.  Error when calling gemm.");
                         }
                     }
                     else
                     {
                         ttype opA = m_opA;
                         ttype opB = m_opB;
-                        value_ptr Abuffer = m_Abuffer;
-                        value_ptr Bbuffer = m_Bbuffer;
                         device_value_type coeff(_coeff);
+                        bool conj_A = false;
+                        bool conj_B = false;
 
                         if (m_opA == backend_type::op_c && m_opB != backend_type::op_c)
                         {
                             opA = backend_type::op_n;
                             if (is_complex<value_type>::value)
                             {
-                                ASSERT(m_working != nullptr, "The workspace array has not been bound.");
+                                ASSERT(m_working_storage.is_bound(), "The workspace array has not been bound.");
                                 ASSERT(m_working_size >= m_Asize, "The workspace array is not large enough to store temporary objects.");
-                                CALL_AND_HANDLE(backend_algebra<backend_type>::complex_conjugate(m_Asize, m_Abuffer, m_working), "Failed to compute complex conjugate array value.");
-                                Abuffer = static_cast<value_ptr>(m_working);
+                                conj_A = true;
                             }
                         }
                         else if (m_opA != backend_type::op_c && m_opB == backend_type::op_c)
@@ -168,17 +179,31 @@ namespace linalg
                             opB = backend_type::op_n;
                             if (is_complex<value_type>::value)
                             {
-                                ASSERT(m_working != nullptr, "The workspace array has not been bound.");
+                                ASSERT(m_working_storage.is_bound(), "The workspace array has not been bound.");
                                 ASSERT(m_working_size >= m_Bsize, "The workspace array is not large enough to store temporary objects.");
-                                CALL_AND_HANDLE(backend_algebra<backend_type>::complex_conjugate(m_Bsize, m_Bbuffer, m_working), "Failed to compute complex conjugate array value.");
-                                Bbuffer = static_cast<value_ptr>(m_working);
+                                conj_B = true;
                             }
                         }
                         device_value_type beta(_beta);
 
-                        CALL_AND_HANDLE(
-                            backend_algebra<backend_type>::gemm(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, Abuffer, m_ldA, beta, res.buffer(), res.shape(1)),
-                            "Error when calling gemm.");
+                        dispatch<backend_type>([&](auto ops)
+                        {
+                            value_ptr Abuffer = m_Astorage.read();
+                            value_ptr Bbuffer = m_Bstorage.read();
+                            if (conj_A)
+                            {
+                                device_value_type *working = this->working_pointer(m_Asize);
+                                CALL_AND_HANDLE(ops.complex_conjugate(m_Asize, Abuffer, working), "Failed to compute complex conjugate array value.");
+                                Abuffer = static_cast<value_ptr>(working);
+                            }
+                            else if (conj_B)
+                            {
+                                device_value_type *working = this->working_pointer(m_Bsize);
+                                CALL_AND_HANDLE(ops.complex_conjugate(m_Bsize, Bbuffer, working), "Failed to compute complex conjugate array value.");
+                                Bbuffer = static_cast<value_ptr>(working);
+                            }
+                            CALL_AND_HANDLE(ops.gemm(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, Abuffer, m_ldA, beta, base_type::result_pointer(res, _beta), res.shape(1)), "Error when calling gemm.");
+                        });
                     }
                 }
                 catch (const std::exception &ex)

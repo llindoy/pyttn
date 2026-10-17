@@ -15,7 +15,10 @@
 #ifndef PYTTN_LINALG_BACKENDS_COMPUTE_SCOPE_HPP_
 #define PYTTN_LINALG_BACKENDS_COMPUTE_SCOPE_HPP_
 
+#include "../linalg_forward_decl.hpp"
 #include "buffer_types.hpp"
+
+#include <optional>
 
 namespace linalg
 {
@@ -51,6 +54,29 @@ namespace linalg
 
         static bool on_host() noexcept { return active_compute_side() == compute_side::host; }
         static bool on_device() noexcept { return active_compute_side() == compute_side::device; }
+    };
+
+    //open a computeScope on a side for a backend.  A missing side runs on the device.
+    template <typename backend>
+    class side_scope
+    {
+    public:
+        explicit side_scope(std::optional<compute_side> side) : m_scope(side.value_or(compute_side::device)) {}
+        side_scope(const side_scope &) = delete;
+        side_scope &operator=(const side_scope &) = delete;
+
+    private:
+        computeScope m_scope;
+    };
+
+    //a host only backend has a single side, so it opens no scope (and touches no thread local state)
+    template <>
+    class side_scope<blas_backend>
+    {
+    public:
+        explicit side_scope(std::optional<compute_side>) noexcept {}
+        side_scope(const side_scope &) = delete;
+        side_scope &operator=(const side_scope &) = delete;
     };
 }
 

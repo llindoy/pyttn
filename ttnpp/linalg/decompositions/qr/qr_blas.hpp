@@ -45,7 +45,7 @@ namespace linalg
                                        const int_type lda, T *tau, T *work,
                                        const int_type lwork)
             {
-                CALL_AND_HANDLE(backend_algebra<backend_type>::gelqf(m, n, a, lda, tau, work, lwork),
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::gelqf(m, n, a, lda, tau, work, lwork),
                                 "Failed to perform lq call.");
             }
 
@@ -53,7 +53,7 @@ namespace linalg
                                        const int_type lda, T *tau, T *work,
                                        const int_type lwork)
             {
-                CALL_AND_HANDLE(backend_algebra<backend_type>::geqrf(m, n, a, lda, tau, work, lwork),
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::geqrf(m, n, a, lda, tau, work, lwork),
                                 "Failed to perform qr call.");
             }
 
@@ -62,7 +62,7 @@ namespace linalg
                                        T *work, const int_type lwork,
                                        additional_working & /* working */)
             {
-                CALL_AND_HANDLE(backend_algebra<backend_type>::geqp3(m, n, a, lda, jpvt, tau, work, lwork),
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::geqp3(m, n, a, lda, jpvt, tau, work, lwork),
                                 "Failed to perform qr call.");
             }
         };
@@ -92,7 +92,7 @@ namespace linalg
                                        const int_type lda, std::complex<T> *tau,
                                        std::complex<T> *work, const int_type lwork)
             {
-                CALL_AND_HANDLE(backend_algebra<backend_type>::gelqf(m, n, a, lda, tau, work, lwork),
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::gelqf(m, n, a, lda, tau, work, lwork),
                                 "Failed to perform lq call.");
             }
 
@@ -100,7 +100,7 @@ namespace linalg
                                        const int_type lda, std::complex<T> *tau,
                                        std::complex<T> *work, const int_type lwork)
             {
-                CALL_AND_HANDLE(backend_algebra<backend_type>::geqrf(m, n, a, lda, tau, work, lwork),
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::geqrf(m, n, a, lda, tau, work, lwork),
                                 "Failed to perform qr call.");
             }
 
@@ -110,8 +110,8 @@ namespace linalg
                                        const int_type lwork,
                                        additional_working &working)
             {
-                CALL_AND_HANDLE(backend_algebra<backend_type>::geqp3(m, n, a, lda, jpvt, tau, work, lwork,
-                                                    working.m_rwork.buffer()),
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::geqp3(m, n, a, lda, jpvt, tau, work, lwork,
+                                                    working.m_rwork.write()),
                                 "Failed to perform qr call.");
             }
         };
@@ -278,14 +278,14 @@ namespace linalg
             {
                 try
                 {
-                    internal::flush_negligible_components(mat.buffer(), mat.size());
+                    internal::flush_negligible_components(mat.read_write(), mat.size());
                     size_type rank = std::min(mat.shape(0), mat.shape(1));
 
                     value_type worksize;
                     int_type lwork = -1;
                     // ensure that the worksize buffer is the correct size.
-                    CALL_AND_HANDLE(helper::call_lq(mat.shape(1), mat.shape(0), mat.buffer(),
-                                                    mat.shape(1), m_tau.buffer(), &worksize,
+                    CALL_AND_HANDLE(helper::call_lq(mat.shape(1), mat.shape(0), mat.read_write(),
+                                                    mat.shape(1), m_tau.read_write(), &worksize,
                                                     lwork),
                                     "Failed to query worksize for QR decomposition");
                     size_type iworksize = internal::worksize_as_integer(worksize);
@@ -295,9 +295,9 @@ namespace linalg
 
                     // now actually perform the LQ decompositions of A as a column major
                     // matrix (e.g. perform LQ of A^T)
-                    CALL_AND_HANDLE(helper::call_lq(mat.shape(1), mat.shape(0), mat.buffer(),
-                                                    mat.shape(1), m_tau.buffer(),
-                                                    m_work.buffer(), m_work.size()),
+                    CALL_AND_HANDLE(helper::call_lq(mat.shape(1), mat.shape(0), mat.read_write(),
+                                                    mat.shape(1), m_tau.read_write(),
+                                                    m_work.write(), m_work.size()),
                                     "Failed to compute R matrix and the elementary "
                                     "reflectors defining the unitary.");
 
@@ -306,24 +306,24 @@ namespace linalg
                                     "Failed to resize the R buffer.");
                     for (size_type row = 0; row < rank; ++row)
                     {
-                        std::fill_n(R.buffer() + row * mat.shape(1), row, value_type(0));
-                        std::copy_n(mat.buffer() + row * (mat.shape(1) + 1), mat.shape(1) - row,
-                                    R.buffer() + row * (mat.shape(1) + 1));
+                        std::fill_n(R.read_write() + row * mat.shape(1), row, value_type(0));
+                        std::copy_n(mat.read() + row * (mat.shape(1) + 1), mat.shape(1) - row,
+                                    R.read_write() + row * (mat.shape(1) + 1));
                     }
 
                     // now resize the workbuffer for constructing the unitary
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::unglq(rank, mat.shape(0), rank,
-                                                        mat.buffer(), mat.shape(1),
-                                                        m_tau.buffer(), &worksize, lwork),
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::unglq(rank, mat.shape(0), rank,
+                                                        mat.read_write(), mat.shape(1),
+                                                        m_tau.read_write(), &worksize, lwork),
                                     "Failed to query worksize for constructing unitary from "
                                     "elementary reflectors.");
                     iworksize = internal::worksize_as_integer(worksize);
                     CALL_AND_HANDLE(resize_work_space(iworksize),
                                     "Failed to compute singular value decomposition of "
                                     "matrix. Failed to resize the optimal workspace array.");
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::unglq(
-                                        rank, mat.shape(0), rank, mat.buffer(), mat.shape(1),
-                                        m_tau.buffer(), m_work.buffer(), m_work.size()),
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::unglq(
+                                        rank, mat.shape(0), rank, mat.read_write(), mat.shape(1),
+                                        m_tau.read_write(), m_work.write(), m_work.size()),
                                     "Failed to compute unitary from elementary reflectors.");
 
                     CALL_AND_HANDLE(Q.resize(mat.shape(0), rank),
@@ -336,8 +336,8 @@ namespace linalg
                     {
                         for (size_type row = 0; row < mat.shape(0); ++row)
                         {
-                            std::copy_n(mat.buffer() + row * mat.shape(1), rank,
-                                        Q.buffer() + row * rank);
+                            std::copy_n(mat.read() + row * mat.shape(1), rank,
+                                        Q.read_write() + row * rank);
                         }
                     }
                 }
@@ -571,9 +571,9 @@ namespace linalg
                     for (size_type row = 0; row < mat.shape(0); ++row)
                     {
                         size_type nelems = (row + 1) <= rank ? (row + 1) : rank;
-                        std::copy_n(mat.buffer() + row * mat.shape(1), (nelems),
-                                    L.buffer() + row * rank);
-                        std::fill_n(L.buffer() + row * rank + nelems, rank - (nelems),
+                        std::copy_n(mat.read() + row * mat.shape(1), (nelems),
+                                    L.read_write() + row * rank);
+                        std::fill_n(L.read_write() + row * rank + nelems, rank - (nelems),
                                     value_type(0));
                     }
                 }
@@ -601,8 +601,8 @@ namespace linalg
                     {
                         for (size_type row = 0; row < rank; ++row)
                         {
-                            std::copy_n(mat.buffer() + row * mat.shape(1), mat.shape(1),
-                                        Q.buffer() + row * mat.shape(1));
+                            std::copy_n(mat.read() + row * mat.shape(1), mat.shape(1),
+                                        Q.read_write() + row * mat.shape(1));
                         }
                     }
                 }
@@ -618,14 +618,14 @@ namespace linalg
             {
                 try
                 {
-                    internal::flush_negligible_components(mat.buffer(), mat.size());
+                    internal::flush_negligible_components(mat.read_write(), mat.size());
                     size_type rank = std::min(mat.shape(0), mat.shape(1));
 
                     value_type worksize;
                     int_type lwork = -1;
                     // ensure that the worksize buffer is the correct size.
-                    CALL_AND_HANDLE(helper::call_qr(mat.shape(1), mat.shape(0), mat.buffer(),
-                                                    mat.shape(1), m_tau.buffer(), &worksize,
+                    CALL_AND_HANDLE(helper::call_qr(mat.shape(1), mat.shape(0), mat.read_write(),
+                                                    mat.shape(1), m_tau.read_write(), &worksize,
                                                     lwork),
                                     "Failed to query worksize for LQ decomposition");
                     size_type iworksize = internal::worksize_as_integer(worksize);
@@ -635,27 +635,27 @@ namespace linalg
 
                     // now actually perform the QR decompositions of A as a column major
                     // matrix (e.g. perform QR of A^T)
-                    CALL_AND_HANDLE(helper::call_qr(mat.shape(1), mat.shape(0), mat.buffer(),
-                                                    mat.shape(1), m_tau.buffer(),
-                                                    m_work.buffer(), m_work.size()),
+                    CALL_AND_HANDLE(helper::call_qr(mat.shape(1), mat.shape(0), mat.read_write(),
+                                                    mat.shape(1), m_tau.read_write(),
+                                                    m_work.write(), m_work.size()),
                                     "Failed to compute L matrix and the elementary "
                                     "reflectors defining the unitary.");
 
                     CALL_AND_RETHROW(set_L(mat, L));
 
                     // now resize the workbuffer for constructing the unitary
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::ungqr(mat.shape(1), rank, rank,
-                                                        mat.buffer(), mat.shape(1),
-                                                        m_tau.buffer(), &worksize, lwork),
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::ungqr(mat.shape(1), rank, rank,
+                                                        mat.read_write(), mat.shape(1),
+                                                        m_tau.read_write(), &worksize, lwork),
                                     "Failed to query worksize for constructing unitary from "
                                     "elementary reflectors.");
                     iworksize = internal::worksize_as_integer(worksize);
                     CALL_AND_HANDLE(resize_work_space(iworksize),
                                     "Failed to compute singular value decomposition of "
                                     "matrix. Failed to resize the optimal workspace array.");
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::ungqr(
-                                        mat.shape(1), rank, rank, mat.buffer(), mat.shape(1),
-                                        m_tau.buffer(), m_work.buffer(), m_work.size()),
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::ungqr(
+                                        mat.shape(1), rank, rank, mat.read_write(), mat.shape(1),
+                                        m_tau.read_write(), m_work.write(), m_work.size()),
                                     "Failed to compute unitary from elementary reflectors.");
 
                     CALL_AND_RETHROW(set_Q(mat, Q));
@@ -678,7 +678,7 @@ namespace linalg
             {
                 try
                 {
-                    internal::flush_negligible_components(mat.buffer(), mat.size());
+                    internal::flush_negligible_components(mat.read_write(), mat.size());
                     size_type rank = std::min(mat.shape(0), mat.shape(1));
 
                     CALL_AND_HANDLE(m_additional.resize(mat.shape(0), mat.shape(1)),
@@ -686,9 +686,9 @@ namespace linalg
                     value_type worksize;
                     int_type lwork = -1;
                     // ensure that the worksize buffer is the correct size.
-                    CALL_AND_HANDLE(helper::call_qr(mat.shape(1), mat.shape(0), mat.buffer(),
-                                                    mat.shape(1), jpvt.buffer(),
-                                                    m_tau.buffer(), &worksize, lwork,
+                    CALL_AND_HANDLE(helper::call_qr(mat.shape(1), mat.shape(0), mat.read_write(),
+                                                    mat.shape(1), jpvt.read_write(),
+                                                    m_tau.read_write(), &worksize, lwork,
                                                     m_additional),
                                     "Failed to query worksize for LQ decomposition");
                     size_type iworksize = internal::worksize_as_integer(worksize);
@@ -698,9 +698,9 @@ namespace linalg
 
                     // now actually perform the QR decompositions of A as a column major
                     // matrix (e.g. perform QR of A^T)
-                    CALL_AND_HANDLE(helper::call_qr(mat.shape(1), mat.shape(0), mat.buffer(),
-                                                    mat.shape(1), jpvt.buffer(),
-                                                    m_tau.buffer(), m_work.buffer(),
+                    CALL_AND_HANDLE(helper::call_qr(mat.shape(1), mat.shape(0), mat.read_write(),
+                                                    mat.shape(1), jpvt.read_write(),
+                                                    m_tau.read_write(), m_work.write(),
                                                     m_work.size(), m_additional),
                                     "Failed to compute L matrix and the elementary "
                                     "reflectors defining the unitary.");
@@ -708,18 +708,18 @@ namespace linalg
                     CALL_AND_RETHROW(set_L(mat, L));
 
                     // now resize the workbuffer for constructing the unitary
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::ungqr(mat.shape(1), rank, rank,
-                                                        mat.buffer(), mat.shape(1),
-                                                        m_tau.buffer(), &worksize, lwork),
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::ungqr(mat.shape(1), rank, rank,
+                                                        mat.read_write(), mat.shape(1),
+                                                        m_tau.read_write(), &worksize, lwork),
                                     "Failed to query worksize for constructing unitary from "
                                     "elementary reflectors.");
                     iworksize = internal::worksize_as_integer(worksize);
                     CALL_AND_HANDLE(resize_work_space(iworksize),
                                     "Failed to compute singular value decomposition of "
                                     "matrix. Failed to resize the optimal workspace array.");
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::ungqr(
-                                        mat.shape(1), rank, rank, mat.buffer(), mat.shape(1),
-                                        m_tau.buffer(), m_work.buffer(), m_work.size()),
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::ungqr(
+                                        mat.shape(1), rank, rank, mat.read_write(), mat.shape(1),
+                                        m_tau.read_write(), m_work.write(), m_work.size()),
                                     "Failed to compute unitary from elementary reflectors.");
 
                     CALL_AND_RETHROW(set_Q(mat, Q));

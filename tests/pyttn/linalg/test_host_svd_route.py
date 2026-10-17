@@ -1,145 +1,138 @@
-"""The host route of the cuda dense singular value decomposition, through the public API.
+"""The host decomposition cost model of the cuda backend, through the public API.
 
-A cuda truncation sweep must give the same state, and the same residency traffic, with
-``pyttn.set_host_svd`` on as with it off.  The tests that drive the opt-in
-``pyttn._svd_selftest`` module, assert cost model placement or measure time live in
+The cost model (``pyttn.set_host_svd`` / ``pyttn.set_host_svd_costs``) only chooses the side a
+node's decomposition step runs on.  A cuda truncation sweep must give the same state whichever
+side it picks.  The tests that drive the opt-in ``pyttn._svd_selftest`` module, assert cost model
+placement of individual decompositions or measure time live in
 ``tests/pyttn/local/test_host_svd_selftest_route.py``.
 """
 
 import numpy as np
 import pytest
 
+pyttn = pytest.importorskip("pyttn")
 
-def _max_bond(A):
+pytestmark = [
+    pytest.mark.skipif("cuda" not in pyttn.available_backends(), reason="cuda backend not available in this build"),
+    pytest.mark.skipif(not hasattr(pyttn, "set_host_svd"), reason="this build has no host decomposition cost model"),
+]
+
+
+def _paths(node, path):
+    """Every node path below node."""
+    out = [list(path)]
+    if not node.is_leaf():
+        for c in range(node.data().nmodes()):
+            out.extend(_paths(node.child(c), path + [c]))
+    return out
+
+
+def _max_bond(A, all_paths):
     """The largest bond dimension anywhere in A."""
-    best = [0]
-
-    def rec(node, path):
-        best[0] = max(best[0], int(A.at(path).hrank(False)))
-        if not node.is_leaf():
-            for c in range(node.data().nmodes()):
-                rec(node.child(c), path + [c])
-
-    rec(A.node(0), [])
-    return best[0]
+    return max(int(A.at(p).hrank(False)) for p in all_paths)
 
 
-def _reference_mps(ttn, ntreeBuilder, dtype, dims=(4,) * 8, chi=32, seed=11):
+def _reference_mps(dtype, dims=(4,) * 8, chi=32, seed=11):
     """One cpu reference state's topology, node paths and tensors.
 
     A.random() with the same seed on the cuda backend does not give the same state twice in
     a process, so the tensors of a cpu state are copied into every cuda state instead.
     """
+    from pyttn import ntreeBuilder, ttn
+
     topo = ntreeBuilder.mps_tree(list(dims), chi)
     ref = ttn(topo, dtype=dtype)
     ref.set_seed(seed)
     ref.random()
     ref.normalise()
 
-    def paths(node, path):
-        out = [list(path)]
-        if not node.is_leaf():
-            for c in range(node.data().nmodes()):
-                out.extend(paths(node.child(c), path + [c]))
-        return out
-
-    all_paths = paths(ref.node(0), [])
+    all_paths = _paths(ref.node(0), [])
     return topo, all_paths, {tuple(p): np.array(ref.at(p).as_matrix(), copy=True) for p in all_paths}
 
 
-def _cuda_copy(ttn, topo, all_paths, tensors, dtype):
-    """A cuda state holding the reference tensors."""
+def _cuda_copy(topo, all_paths, tensors, dtype):
+    """A cuda state holding the reference tensors, with every node placed on the device."""
+    from pyttn import ttn
+
     A = ttn(topo, dtype=dtype, backend="cuda")
+    A.gpu_threshold = 0
     for p in all_paths:
         A.at(p).set_matrix(tensors[tuple(p)])
     return A
 
 
-def _require_cuda_host_svd():
-    pyttn = pytest.importorskip("pyttn")
-    if "cuda" not in pyttn.available_backends():
-        pytest.skip("cuda backend not available in this build")
-    if not hasattr(pyttn, "set_host_svd"):
-        pytest.skip("this build has no host svd route")
-    return pyttn
-
-
-def _force(pyttn, where):
-    """Force the route on (every shape placed on the host) or off, and zero the counters."""
-    if where == "on":
-        pyttn.set_host_svd(True)
-        pyttn.set_host_svd_costs(a_host=0.0, b_host=0.0, pcie_bandwidth=1.0e12, copy_latency=0.0)
-    else:
+def _configure(where, original):
+    """Make every decomposition run on the device, on the host, or wherever the shipped cost model puts it."""
+    pyttn.set_host_svd_costs(original)
+    if where == "device":
         pyttn.set_host_svd(False)
+        pyttn.set_host_svd_costs(node_host_elements=0.0)
+    elif where == "host":
+        pyttn.set_host_svd(True)
+        pyttn.set_host_svd_costs(
+            a_host=0.0, b_host=0.0, a_heevd_host=0.0, b_heevd_host=0.0,
+            pcie_bandwidth=1.0e12, copy_latency=0.0, node_host_elements=0.0,
+        )
+    elif where == "model":
+        pyttn.set_host_svd(True)
+    else:
+        raise ValueError(where)
+
+
+@pytest.fixture
+def original_costs():
+    original = dict(pyttn.get_host_svd_costs())
+    yield original
+    pyttn.set_host_svd_costs(original)
     pyttn.reset_host_svd_statistics()
 
 
-def test_host_route_does_not_move_node_residency():
-    """The route borrows the host for the decomposition alone and moves no node tensor: the
-    residency registry's own counters must read exactly the same after a truncating sweep
-    with the route on as with it off."""
-    pyttn = _require_cuda_host_svd()
-    cuda = pytest.importorskip("pyttn.ttnpp.cuda")
-    if not hasattr(cuda, "residency_stats"):
-        pytest.skip("this build does not expose the residency registry counters")
+def _overlap_and_norms(a, b):
+    """|<a|b>|, |a| and |b|, from matrix elements (ttn.norm() needs an orthogonalised tree)."""
+    from pyttn import matrix_element
 
-    from pyttn import ntreeBuilder, ttn
-
-    keys = ("bytes_host_to_device", "bytes_device_to_host", "n_syncs", "scratch_crossings")
-    topo, all_paths, tensors = _reference_mps(ttn, ntreeBuilder, np.complex128)
-    original = dict(pyttn.get_host_svd_costs())
-    try:
-        seen = {}
-        for where in ("off", "on"):
-            _force(pyttn, where)
-            A = _cuda_copy(ttn, topo, all_paths, tensors, np.complex128)
-            cuda.residency_reset_stats()
-            A.truncate(1e-8, 0)
-            seen[where] = {k: int(cuda.residency_stats()[k]) for k in keys}
-            stats = pyttn.host_svd_statistics()
-            assert (stats["host"] > 0) is (where == "on"), f"route {where} served {stats}"
-        assert seen["on"] == seen["off"], f"the host route changed the residency traffic: {seen}"
-    finally:
-        pyttn.set_host_svd(original["enabled"])
-        pyttn.set_host_svd_costs(**{k: v for k, v in original.items() if k != "enabled"})
-        pyttn.reset_host_svd_statistics()
-        cuda.residency_reset_stats()
+    ov = abs(complex(matrix_element(a, b, nbuffers=1)(a, b)))
+    na = np.sqrt(abs(complex(matrix_element(a, nbuffers=1)(a, a))))
+    nb = np.sqrt(abs(complex(matrix_element(b, nbuffers=1)(b, b))))
+    return ov, na, nb
 
 
-@pytest.mark.parametrize("dtype", [np.complex128])
-def test_ttn_truncation_sweep_agrees_with_the_route_off(dtype):
-    """Truncate the same state twice, once with the route on and once with it off: the kept
-    bond dimensions must be identical and the states must agree.  The comparison is on the
-    overlap rather than on the tensors, the two routes fixing each gauge independently."""
-    pyttn = _require_cuda_host_svd()
+@pytest.mark.parametrize("where", ["host", "model"])
+@pytest.mark.parametrize("dtype", [np.complex128, np.float64])
+def test_truncation_sweep_matches_forced_device(where, dtype, original_costs):
+    """Truncating with the decompositions on the host, or wherever the cost model puts them, must
+    give the state a forced-device truncation gives: the same kept bond dimensions, norm and state.
+    The comparison is on the overlap rather than on the tensors, each side fixing gauges independently."""
+    topo, all_paths, tensors = _reference_mps(dtype)
 
-    from pyttn import matrix_element, ntreeBuilder, ttn
+    states = {}
+    for w in ("device", where):
+        _configure(w, original_costs)
+        A = _cuda_copy(topo, all_paths, tensors, dtype)
+        A.truncate(1e-8, 0)
+        states[w] = A
 
-    topo, all_paths, tensors = _reference_mps(ttn, ntreeBuilder, dtype)
+    ov, n_dev, n_other = _overlap_and_norms(states["device"], states[where])
+    assert abs(n_other - n_dev) < 1e-12 * n_dev, f"norms differ: {n_other} vs {n_dev}"
+    assert abs(ov / (n_other * n_dev) - 1.0) < 1e-12, f"states differ: |<device|{where}>| / norms = {ov / (n_other * n_dev):.15f}"
 
-    original = dict(pyttn.get_host_svd_costs())
-    try:
-        states = {}
-        for where in ("off", "on"):
-            _force(pyttn, where)
-            A = _cuda_copy(ttn, topo, all_paths, tensors, dtype)
-            A.truncate(1e-8, 0)
-            states[where] = A
-            stats = pyttn.host_svd_statistics()
-            assert (stats["host"] > 0) is (where == "on"), f"route {where} served {stats}"
+    chis = {w: _max_bond(A, all_paths) for w, A in states.items()}
+    assert chis[where] == chis["device"], f"different bond dimensions kept: {chis}"
 
-        # ttn.norm() is only defined on an orthogonalised tree and the bond dimension walk
-        # below leaves the tree looking non-orthogonalised, so the overlaps come first
-        me = matrix_element(states["off"], states["on"], nbuffers=1)
-        ov = abs(complex(me(states["off"], states["on"])))
-        n_off = np.sqrt(abs(complex(matrix_element(states["off"], nbuffers=1)(states["off"], states["off"]))))
-        n_on = np.sqrt(abs(complex(matrix_element(states["on"], nbuffers=1)(states["on"], states["on"]))))
-        assert abs(n_on - n_off) < 1e-12 * n_off, f"norms differ: {n_on} vs {n_off}"
-        assert abs(ov / (n_on * n_off) - 1.0) < 1e-12, f"states differ: |<off|on>| / |off||on| = {ov / (n_on * n_off):.15f}"
 
-        chis = {where: _max_bond(A) for where, A in states.items()}
-        assert chis["on"] == chis["off"], f"different bond dimensions kept: {chis}"
-    finally:
-        pyttn.set_host_svd(original["enabled"])
-        pyttn.set_host_svd_costs(**{k: v for k, v in original.items() if k != "enabled"})
-        pyttn.reset_host_svd_statistics()
+def test_cost_model_selects_the_decomposition_side(original_costs):
+    """A forced-device truncation leaves no node tensor valid on the host, while a forced-host one
+    runs node decompositions on the host and so leaves node tensors there."""
+    dtype = np.complex128
+    topo, all_paths, tensors = _reference_mps(dtype)
+
+    on_host = {}
+    for where in ("device", "host"):
+        _configure(where, original_costs)
+        A = _cuda_copy(topo, all_paths, tensors, dtype)
+        assert not any(A.at(p).is_valid_on("host") for p in all_paths), "set_matrix outside a scope should write on the device"
+        A.truncate(1e-8, 0)
+        on_host[where] = sum(bool(A.at(p).is_valid_on("host")) for p in all_paths)
+
+    assert on_host["device"] == 0, f"{on_host['device']} node tensors moved to the host with every decomposition on the device"
+    assert on_host["host"] > 0, "no node tensor reached the host with every decomposition placed on the host"

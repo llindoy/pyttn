@@ -40,12 +40,13 @@ namespace ttns
     {
     public:
         using ttn_type = ttn_class<T, backend>;
-        using container_type = typename sop_environment_traits<ttn_type>::container_type;
-        using environment_type = typename sop_environment_traits<ttn_type>::environment_type;
+        using traits_type = sop_environment_traits<ttn_type>;
+        using container_type = typename traits_type::container_type;
+        using environment_type = typename traits_type::environment_type;
 
-        using bond_action = typename sop_environment_traits<ttn_type>::bond_action;
-        using site_action_leaf = typename sop_environment_traits<ttn_type>::site_action_leaf;
-        using site_action_branch = typename sop_environment_traits<ttn_type>::site_action_branch;
+        using bond_action = typename traits_type::bond_action;
+        using site_action_leaf = typename traits_type::site_action_leaf;
+        using site_action_branch = typename traits_type::site_action_branch;
 
         using spo_core = single_particle_operator_engine<T, backend>;
         using mfo_core = mean_field_operator_engine<T, backend>;
@@ -220,15 +221,7 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("updating all mean field operators in the sum of product operator environment.");
 #endif
-            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
-            {
-                const auto *selection = !op.is_time_dependent() ? _a1().active_selection() : nullptr;
-                CALL_AND_HANDLE(mfo_core::evaluate(op.contraction_info()[_h.id()], _a1, m_buf, _h, m_opsum_nthreads, m_set_var_nthreads, selection), "Failed to evaluate the mean field operator.");
-            }
-            else
-            {
-                CALL_AND_HANDLE(mfo_core::evaluate(op.contraction_info()[_h.id()], _a1, m_buf, _h, m_opsum_nthreads, m_set_var_nthreads), "Failed to evaluate the mean field operator.");
-            }
+            CALL_AND_HANDLE(mfo_core::evaluate(op.contraction_info()[_h.id()], _a1, m_buf, _h, m_opsum_nthreads, m_set_var_nthreads, traits_type::active_selection(op, _a1)), "Failed to evaluate the mean field operator.");
         }
 
         inline void update_env_up(const environment_type &op, const hnode &_a1, node_type &_h, bool force_update = true)
@@ -236,15 +229,7 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("updating all single particle operators in the sum of product operator environment.");
 #endif
-            if constexpr (std::is_same<ttn_type, ms_ttn<T, backend>>::value)
-            {
-                const auto *selection = !op.is_time_dependent() ? _a1().active_selection() : nullptr;
-                CALL_AND_HANDLE(spo_core::evaluate(op, op.contraction_info()[_h.id()], _a1, _h, m_buf, false, force_update, m_opsum_nthreads, m_set_var_nthreads, selection), "Failed to evaluate the single particle operator.");
-            }
-            else
-            {
-                CALL_AND_HANDLE(spo_core::evaluate(op, op.contraction_info()[_h.id()], _a1, _h, m_buf, false, force_update, m_opsum_nthreads, m_set_var_nthreads), "Failed to evaluate the single particle operator.");
-            }
+            CALL_AND_HANDLE(spo_core::evaluate(op, op.contraction_info()[_h.id()], _a1, _h, m_buf, false, force_update, m_opsum_nthreads, m_set_var_nthreads, traits_type::active_selection(op, _a1)), "Failed to evaluate the single particle operator.");
         }
 
         //resize working buffers for A tensor that has grown in size - currently does not deal with tensor A at all

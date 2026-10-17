@@ -16,6 +16,7 @@
 #define PYTTN_TTNS_LIB_CORE_KRONECKER_PRODUCT_OPERATOR_HELPER_HPP_
 
 #include <linalg/linalg.hpp>
+#include <linalg/backends/dispatch.hpp>
 #include "../ttn/ttn.hpp"
 #include "../ttn/ms_ttn.hpp"
 #include "../operators/sop_operator.hpp"
@@ -642,22 +643,25 @@ namespace ttns
                     const size_type npost = _A.shape(2);
 
                     const bool first = (k == 0);
-                    const dvt *chunk_src = first ? static_cast<const dvt *>(_A.buffer()) : static_cast<const dvt *>(src->buffer());
                     const size_type chunk_stride = first ? 0 : asize;
-                    dvt *chunk_dst = dst->buffer();
 
                     if (per_term)
                     {
-                        for (size_type m = member_begin; m < member_end; ++m)
+                        linalg::dispatch<backend>([&](auto ops)
                         {
-                            const auto &opm = op(nu, group.term(m, k));
-                            ASSERT(opm.shape(0) == d && opm.shape(1) == d, "The batched kronecker product only supports square (bra == ket) operators.");
-                            const size_type slot = m - member_begin;
-                            CALL_AND_HANDLE(linalg::backend_algebra<backend>::batched_gemm(
-                                                backend::op_n, backend::op_n, npost, d, d, one, chunk_src + slot * chunk_stride, npost, d * npost, 
-                                                static_cast<const dvt *>(opm.buffer()), d, 0, zero, chunk_dst + slot * asize, npost, d * npost, npre),
-                                            "Failed to compute a per term kronecker product mode step.");
-                        }
+                            const dvt *chunk_src = first ? static_cast<const dvt *>(_A.read()) : static_cast<const dvt *>(src->read());
+                            dvt *chunk_dst = dst->write();
+                            for (size_type m = member_begin; m < member_end; ++m)
+                            {
+                                const auto &opm = op(nu, group.term(m, k));
+                                ASSERT(opm.shape(0) == d && opm.shape(1) == d, "The batched kronecker product only supports square (bra == ket) operators.");
+                                const size_type slot = m - member_begin;
+                                CALL_AND_HANDLE(ops.batched_gemm(
+                                                    backend::op_n, backend::op_n, npost, d, d, one, chunk_src + slot * chunk_stride, npost, d * npost, 
+                                                    static_cast<const dvt *>(opm.read()), d, 0, zero, chunk_dst + slot * asize, npost, d * npost, npre),
+                                                "Failed to compute a per term kronecker product mode step.");
+                            }
+                        });
                         mat *next_pt = (k == 0) ? &term_scratch : src;
                         src = dst;
                         dst = next_pt;
@@ -669,78 +673,83 @@ namespace ttns
                     bool shared = true;
                     for (size_type m = member_begin + 1; m < member_end && shared; ++m){shared = (group.term(m, k) == cri0);}
 
-                    const dvt *src_base = chunk_src;
                     const size_type src_member_stride = chunk_stride;
-                    dvt *dst_base = chunk_dst;
 
                     const auto &op0 = op(nu, cri0);
                     ASSERT(op0.shape(0) == d && op0.shape(1) == d, "The batched kronecker product only supports square (bra == ket) operators.");
 
-                    const dvt *op_base = nullptr;
-                    size_type op_stride = 0;
-                    if (shared)
-                    {
-                        op_base = static_cast<const dvt *>(op0.buffer());
-                        op_stride = 0;
-                    }
-                    else
-                    {
-                        CALL_AND_HANDLE(term_stack.resize(nchunk, d * d), "Failed to resize the batched kronecker product term stack.");
-                        for (size_type m = member_begin; m < member_end; ++m)
-                        {
-                            const auto &opm = op(nu, group.term(m, k));
-                            ASSERT(opm.shape(0) == d && opm.shape(1) == d, "The batched kronecker product only supports square (bra == ket) operators.");
-                            CALL_AND_HANDLE(linalg::backend_algebra<backend>::copy(opm.buffer(), d * d, term_stack.buffer() + (m - member_begin) * d * d),
-                                            "Failed to gather a chunk's operators into the term stack.");
-                        }
-                        op_base = static_cast<const dvt *>(term_stack.buffer());
-                        op_stride = d * d;
-                    }
+                    const size_type op_stride = shared ? 0 : d * d;
+                    if (!shared){CALL_AND_HANDLE(term_stack.resize(nchunk, d * d), "Failed to resize the batched kronecker product term stack.");}
 
-                    if (shared && (!first || nchunk == 1))
+                    linalg::dispatch<backend>([&](auto ops)
                     {
-                        CALL_AND_HANDLE(linalg::backend_algebra<backend>::batched_gemm( backend::op_n, backend::op_n, npost, d, d, one, src_base, npost, d * npost, op_base, d, 0, zero, dst_base, npost, d * npost, nchunk * npre),
-                                        "Failed to compute a batched kronecker product mode step.");
-                    }
-                    else
-                    {
-                        const size_type count = nchunk * npre;
-                        auto &ptrs = pointer_arrays();
-                        ptrs.a.resize(count);
-                        ptrs.b.resize(count);
-                        ptrs.c.resize(count);
-                        for (size_type m = 0; m < nchunk; ++m)
+                        const dvt *src_base = first ? static_cast<const dvt *>(_A.read()) : static_cast<const dvt *>(src->read());
+                        dvt *dst_base = dst->write();
+
+                        const dvt *op_base = nullptr;
+                        if (shared)
                         {
-                            const dvt *s = src_base + m * src_member_stride;
-                            const dvt *o = op_base + m * op_stride;
-                            dvt *r = dst_base + m * asize;
-                            for (size_type p = 0; p < npre; ++p)
+                            op_base = static_cast<const dvt *>(op0.read());
+                        }
+                        else
+                        {
+                            dvt *stack_base = term_stack.write();
+                            for (size_type m = member_begin; m < member_end; ++m)
                             {
-                                const size_type b = m * npre + p;
-                                ptrs.a[b] = s + p * d * npost;
-                                ptrs.b[b] = o;
-                                ptrs.c[b] = r + p * d * npost;
+                                const auto &opm = op(nu, group.term(m, k));
+                                ASSERT(opm.shape(0) == d && opm.shape(1) == d, "The batched kronecker product only supports square (bra == ket) operators.");
+                                CALL_AND_HANDLE(ops.copy(opm.read(), d * d, stack_base + (m - member_begin) * d * d),
+                                                "Failed to gather a chunk's operators into the term stack.");
                             }
+                            op_base = stack_base;
                         }
 
-                        linalg::gemm_ptr_batch_extents extents;
-                        extents.A = static_cast<const void *>(src_base);
-                        extents.A_bytes = (first ? asize : nchunk * asize) * sizeof(dvt);
-                        extents.B = static_cast<const void *>(op_base);
-                        extents.B_bytes = (shared ? d * d : nchunk * d * d) * sizeof(dvt);
-                        extents.C = static_cast<void *>(dst_base);
-                        extents.C_bytes = nchunk * asize * sizeof(dvt);
+                        if (shared && (!first || nchunk == 1))
+                        {
+                            CALL_AND_HANDLE(ops.batched_gemm( backend::op_n, backend::op_n, npost, d, d, one, src_base, npost, d * npost, op_base, d, 0, zero, dst_base, npost, d * npost, nchunk * npre),
+                                            "Failed to compute a batched kronecker product mode step.");
+                        }
+                        else
+                        {
+                            const size_type count = nchunk * npre;
+                            auto &ptrs = pointer_arrays();
+                            ptrs.a.resize(count);
+                            ptrs.b.resize(count);
+                            ptrs.c.resize(count);
+                            for (size_type m = 0; m < nchunk; ++m)
+                            {
+                                const dvt *s = src_base + m * src_member_stride;
+                                const dvt *o = op_base + m * op_stride;
+                                dvt *r = dst_base + m * asize;
+                                for (size_type p = 0; p < npre; ++p)
+                                {
+                                    const size_type b = m * npre + p;
+                                    ptrs.a[b] = s + p * d * npost;
+                                    ptrs.b[b] = o;
+                                    ptrs.c[b] = r + p * d * npost;
+                                }
+                            }
 
-                        // the extra parentheses keep the template argument list's
-                        // comma out of the macro's argument list
-                        CALL_AND_HANDLE((linalg::gemm_ptr_batch<backend, dvt>(
-                                            backend::op_n, backend::op_n,
-                                            static_cast<int_type>(npost), static_cast<int_type>(d), static_cast<int_type>(d), one,
-                                            ptrs.a.data(), static_cast<int_type>(npost),
-                                            ptrs.b.data(), static_cast<int_type>(d),
-                                            zero, ptrs.c.data(), static_cast<int_type>(npost), count, extents)),
-                                        "Failed to compute a batched kronecker product mode step.");
-                    }
+                            linalg::gemm_ptr_batch_extents extents;
+                            extents.A = static_cast<const void *>(src_base);
+                            extents.A_bytes = (first ? asize : nchunk * asize) * sizeof(dvt);
+                            extents.B = static_cast<const void *>(op_base);
+                            extents.B_bytes = (shared ? d * d : nchunk * d * d) * sizeof(dvt);
+                            extents.C = static_cast<void *>(dst_base);
+                            extents.C_bytes = nchunk * asize * sizeof(dvt);
+
+                            // the extra parentheses keep the template argument list's
+                            // comma out of the macro's argument list.  gemm_ptr_batch runs on the side the active computeScope
+                            // selects, which is the side the pointers above were taken on.
+                            CALL_AND_HANDLE((linalg::gemm_ptr_batch<backend, dvt>(
+                                                backend::op_n, backend::op_n,
+                                                static_cast<int_type>(npost), static_cast<int_type>(d), static_cast<int_type>(d), one,
+                                                ptrs.a.data(), static_cast<int_type>(npost),
+                                                ptrs.b.data(), static_cast<int_type>(d),
+                                                zero, ptrs.c.data(), static_cast<int_type>(npost), count, extents)),
+                                            "Failed to compute a batched kronecker product mode step.");
+                        }
+                    });
 
                     mat *next = (k == 0) ? &term_scratch : src;
                     src = dst;

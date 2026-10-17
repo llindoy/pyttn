@@ -326,7 +326,7 @@ namespace linalg
                 int_type LDZ = 1;
                 value_type worksize;
                 int_type LWORK = -1;
-                CALL_AND_HANDLE(backend_algebra<backend_type>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.buffer(), LDH, m_eigs_r.buffer(), m_eigs_i.buffer(), &Z, LDZ, &worksize, LWORK), "Failed to query the optimal worksize for hseqr call.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.read_write(), LDH, m_eigs_r.read_write(), m_eigs_i.read_write(), &Z, LDZ, &worksize, LWORK), "Failed to query the optimal worksize for hseqr call.");
                 size_type iworksize;
                 CALL_AND_RETHROW(iworksize = internal::worksize_as_integer(worksize));
                 return (iworksize > 4 * mat.shape(0) ? iworksize : 4 * mat.shape(0));
@@ -335,7 +335,7 @@ namespace linalg
             template <typename mat_type, typename vecs_type>
             valid_decomp_func<matrix_type, mat_type, size_type, validate_complex_vecs_type, vecs_type> query_work_space(mat_type &mat, vecs_type &vecs)
             {
-                value_type *vecsb = reinterpret_cast<value_type *>(vecs.buffer());
+                value_type *vecsb = reinterpret_cast<value_type *>(vecs.read_write());
                 char JOB = 'S';
                 char COMPZ = 'I';
                 int_type N = mat.shape(0);
@@ -345,7 +345,7 @@ namespace linalg
                 int_type LDZ = vecs.shape(1);
                 value_type worksize;
                 int_type LWORK = -1;
-                CALL_AND_HANDLE(backend_algebra<backend_type>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.buffer(), LDH, m_eigs_r.buffer(), m_eigs_i.buffer(), vecsb, LDZ, &worksize, LWORK), "Failed to query the optimal worksize for hseqr call.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.read_write(), LDH, m_eigs_r.read_write(), m_eigs_i.read_write(), vecsb, LDZ, &worksize, LWORK), "Failed to query the optimal worksize for hseqr call.");
                 size_type iworksize;
                 CALL_AND_RETHROW(iworksize = internal::worksize_as_integer(worksize));
                 return (iworksize > 4 * mat.shape(0) ? iworksize : 4 * mat.shape(0));
@@ -372,8 +372,8 @@ namespace linalg
                 value_type Z;
                 int_type LDZ = 1;
                 int_type LWORK = m_work.size();
-                CALL_AND_HANDLE(backend_algebra<backend_type>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.buffer(), LDH, m_eigs_r.buffer(), m_eigs_i.buffer(), &Z, LDZ, m_work.buffer(), LWORK), "Failed to compute eigenvalues of upper_hessenberg matrix.  Failed when calling hseqr.");
-                CALL_AND_HANDLE(internal::interleave_eigenvalues(N, m_eigs_r.buffer(), 1, m_eigs_i.buffer(), 1, eigs.buffer(), eigs.incx()), "Failed to compute eigenvalues of upper hessenberg matrix.  Failed to interleave real and imaginary part arrays to form complex array.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.read_write(), LDH, m_eigs_r.read_write(), m_eigs_i.read_write(), &Z, LDZ, m_work.write(), LWORK), "Failed to compute eigenvalues of upper_hessenberg matrix.  Failed when calling hseqr.");
+                CALL_AND_HANDLE(internal::interleave_eigenvalues(N, m_eigs_r.read(), 1, m_eigs_i.read(), 1, eigs.write(), eigs.incx()), "Failed to compute eigenvalues of upper hessenberg matrix.  Failed to interleave real and imaginary part arrays to form complex array.");
             }
 
             template <typename mat_type, typename vals_type, typename vecs_type>
@@ -383,7 +383,7 @@ namespace linalg
                 CALL_AND_HANDLE(worksize = query_work_space(mat, vecs), "Failed to compute eigenvalues of upper_hessenberg matrix.  Failed to determine optimal work space.");
                 CALL_AND_HANDLE(resize_workspace(worksize), "Failed to compute eigendecomposition of upper hessenberg matrix. Failed to resize the optimal workspace array.");
 
-                value_type *rvecs = reinterpret_cast<value_type *>(vecs.buffer());
+                value_type *rvecs = reinterpret_cast<value_type *>(vecs.read_write());
                 char JOB = 'S';
                 char COMPZ = 'I';
                 int_type N = mat.shape(0);
@@ -392,8 +392,8 @@ namespace linalg
                 int_type LDH = mat.shape(1);
                 int_type LDZ = vecs.shape(1);
                 int_type LWORK = m_work.size();
-                CALL_AND_HANDLE(backend_algebra<backend_type>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.buffer(), LDH, m_eigs_r.buffer(), m_eigs_i.buffer(), rvecs, LDZ, m_work.buffer(), LWORK), "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed when computing the eigenvalues using hseqr.");
-                CALL_AND_HANDLE(internal::interleave_eigenvalues(N, m_eigs_r.buffer(), 1, m_eigs_i.buffer(), 1, eigs.buffer(), eigs.incx()), "Failed to compute eigendecomposition of upper hessenberg matrix.  Failed to interleave real and imaginary part arrays to form complex array.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.read_write(), LDH, m_eigs_r.read_write(), m_eigs_i.read_write(), rvecs, LDZ, m_work.write(), LWORK), "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed when computing the eigenvalues using hseqr.");
+                CALL_AND_HANDLE(internal::interleave_eigenvalues(N, m_eigs_r.read(), 1, m_eigs_i.read(), 1, eigs.write(), eigs.incx()), "Failed to compute eigendecomposition of upper hessenberg matrix.  Failed to interleave real and imaginary part arrays to form complex array.");
 
                 char SIDE = 'R';
                 char HOWMNY = 'B';
@@ -403,10 +403,10 @@ namespace linalg
                 int_type LDVL = 1;
                 int_type LDVR = vecs.shape(1);
                 int_type MM = 2 * vecs.shape(1);
-                CALL_AND_HANDLE(backend_algebra<backend_type>::trevc(SIDE, HOWMNY, &select, N, mat.buffer(), LDT, &VL, LDVL, rvecs, LDVR, MM, m_work.buffer()), "Failed to compute eigenvectors of upper_hessenberg matrix.  Failed when computing the eigenvectors using trevc.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::trevc(SIDE, HOWMNY, &select, N, mat.read_write(), LDT, &VL, LDVL, rvecs, LDVR, MM, m_work.write()), "Failed to compute eigenvectors of upper_hessenberg matrix.  Failed when computing the eigenvectors using trevc.");
 
-                CALL_AND_HANDLE(mem_trans::copy(rvecs, N * N, mat.buffer()), "Failed to copy the packed eigenvector buffer to the mat buffer.");
-                CALL_AND_HANDLE(internal::unpack_eigenvectors(N, m_eigs_i.buffer(), mat.buffer(), vecs.buffer()), "Failed to unpack eigenvectors buffer to complex format.");
+                CALL_AND_HANDLE(copy_from_host_pointer(mat.storage(), rvecs, N * N), "Failed to copy the packed eigenvector buffer to the mat buffer.");
+                CALL_AND_HANDLE(internal::unpack_eigenvectors(N, m_eigs_i.read_write(), mat.read_write(), vecs.read_write()), "Failed to unpack eigenvectors buffer to complex format.");
                 CALL_AND_HANDLE(vecs = trans(vecs), "Failed to compute eigenvectors of upper hessenberg matrix.  Failed to transpose eigenvalues.");
             }
 
@@ -417,8 +417,8 @@ namespace linalg
                 CALL_AND_HANDLE(worksize = query_work_space(m_mat, vecs_r), "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed to determine optimal work space.");
                 CALL_AND_HANDLE(resize_workspace(worksize), "Failed to compute eigendecomposition of upper hessenberg matrix. Failed to resize the optimal workspace array.");
 
-                value_type *rvecsr = reinterpret_cast<value_type *>(vecs_r.buffer());
-                value_type *rvecsl = reinterpret_cast<value_type *>(vecs_l.buffer());
+                value_type *rvecsr = reinterpret_cast<value_type *>(vecs_r.read_write());
+                value_type *rvecsl = reinterpret_cast<value_type *>(vecs_l.read_write());
                 char JOB = 'S';
                 char COMPZ = 'I';
                 int_type N = mat.shape(0);
@@ -427,8 +427,8 @@ namespace linalg
                 int_type LDH = mat.shape(1);
                 int_type LDZ = vecs_r.shape(1);
                 int_type LWORK = m_work.size();
-                CALL_AND_HANDLE(backend_algebra<backend_type>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.buffer(), LDH, m_eigs_r.buffer(), m_eigs_i.buffer(), rvecsr, LDZ, m_work.buffer(), LWORK), "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed when computing the eigenvalues using hseqr.");
-                CALL_AND_HANDLE(internal::interleave_eigenvalues(N, m_eigs_r.buffer(), 1, m_eigs_i.buffer(), 1, eigs.buffer(), eigs.incx()), "Failed to compute eigendecomposition of upper hessenberg matrix.  Failed to interleave real and imaginary part arrays to form complex array.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.read_write(), LDH, m_eigs_r.read_write(), m_eigs_i.read_write(), rvecsr, LDZ, m_work.write(), LWORK), "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed when computing the eigenvalues using hseqr.");
+                CALL_AND_HANDLE(internal::interleave_eigenvalues(N, m_eigs_r.read(), 1, m_eigs_i.read(), 1, eigs.write(), eigs.incx()), "Failed to compute eigendecomposition of upper hessenberg matrix.  Failed to interleave real and imaginary part arrays to form complex array.");
 
                 CALL_AND_HANDLE(vecs_l = vecs_r, "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed to copy the unitary matrix returned by hseqr into the left eigenvector matrix.");
 
@@ -439,13 +439,13 @@ namespace linalg
                 int_type LDVL = vecs_l.shape(1);
                 int_type LDVR = vecs_r.shape(1);
                 int_type MM = vecs_r.shape(1);
-                CALL_AND_HANDLE(backend_algebra<backend_type>::trevc(SIDE, HOWMNY, &select, N, mat.buffer(), LDT, rvecsl, LDVL, rvecsr, LDVR, MM, m_work.buffer()), "Failed to compute eigenvectors of upper_hessenberg matrix.  Failed when computing the eigenvectors using trevc.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::trevc(SIDE, HOWMNY, &select, N, mat.read_write(), LDT, rvecsl, LDVL, rvecsr, LDVR, MM, m_work.write()), "Failed to compute eigenvectors of upper_hessenberg matrix.  Failed when computing the eigenvectors using trevc.");
 
-                CALL_AND_HANDLE(mem_trans::copy(rvecsr, N * N, mat.buffer()), "Failed to copy the packed eigenvector buffer to the mat buffer.");
-                CALL_AND_HANDLE(internal::unpack_eigenvectors(N, m_eigs_i.buffer(), mat.buffer(), vecs_r.buffer()), "Failed to unpack eigenvectors buffer to complex format.");
+                CALL_AND_HANDLE(copy_from_host_pointer(mat.storage(), rvecsr, N * N), "Failed to copy the packed eigenvector buffer to the mat buffer.");
+                CALL_AND_HANDLE(internal::unpack_eigenvectors(N, m_eigs_i.read_write(), mat.read_write(), vecs_r.read_write()), "Failed to unpack eigenvectors buffer to complex format.");
 
-                CALL_AND_HANDLE(mem_trans::copy(rvecsl, N * N, mat.buffer()), "Failed to copy the packed eigenvector buffer to the mat buffer.");
-                CALL_AND_HANDLE(internal::unpack_eigenvectors(N, m_eigs_i.buffer(), mat.buffer(), vecs_l.buffer()), "Failed to unpack eigenvectors buffer to complex format.");
+                CALL_AND_HANDLE(copy_from_host_pointer(mat.storage(), rvecsl, N * N), "Failed to copy the packed eigenvector buffer to the mat buffer.");
+                CALL_AND_HANDLE(internal::unpack_eigenvectors(N, m_eigs_i.read_write(), mat.read_write(), vecs_l.read_write()), "Failed to unpack eigenvectors buffer to complex format.");
                 // take the inner product of the left and right eigenvectors to allow for a sensible normalisation
                 CALL_AND_HANDLE(for (size_type i = 0; i < vecs_r.shape(0); ++i) {std::complex<value_type> scaling = static_cast<value_type>(1.0)/dot_product(conj(vecs_l[i]), vecs_r[i]); vecs_r[i] *= scaling; }, "Failed to compute eigenvectors of upper hessenberg matrix.  Failed to rescale right eigenvectors.");
                 CALL_AND_HANDLE(vecs_r = trans(vecs_r), "Failed to compute eigenvectors of upper hessenberg matrix.  Failed to transpose right eigenvectors.");
@@ -686,7 +686,7 @@ namespace linalg
                 int_type LDZ = 1;
                 value_type worksize;
                 int_type LWORK = -1;
-                CALL_AND_HANDLE(backend_algebra<backend_type>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.buffer(), LDH, eigs.buffer(), &Z, LDZ, &worksize, LWORK), "Failed to query the optimal worksize for hseqr call.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.read_write(), LDH, eigs.write(), &Z, LDZ, &worksize, LWORK), "Failed to query the optimal worksize for hseqr call.");
                 size_type iworksize;
                 CALL_AND_RETHROW(iworksize = internal::worksize_as_integer(worksize));
                 return (iworksize > 4 * mat.shape(0) ? iworksize : 4 * mat.shape(0));
@@ -704,7 +704,7 @@ namespace linalg
                 int_type LDZ = vecs.shape(1);
                 value_type worksize;
                 int_type LWORK = -1;
-                CALL_AND_HANDLE(backend_algebra<backend_type>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.buffer(), LDH, eigs.buffer(), vecs.buffer(), LDZ, &worksize, LWORK), "Failed to query the optimal worksize for hseqr call.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.read_write(), LDH, eigs.write(), vecs.read_write(), LDZ, &worksize, LWORK), "Failed to query the optimal worksize for hseqr call.");
                 size_type iworksize;
                 CALL_AND_RETHROW(iworksize = internal::worksize_as_integer(worksize));
                 return (iworksize > 4 * mat.shape(0) ? iworksize : 4 * mat.shape(0));
@@ -729,7 +729,7 @@ namespace linalg
                 value_type Z;
                 int_type LDZ = 1;
                 int_type LWORK = m_work.size();
-                CALL_AND_HANDLE(backend_algebra<backend_type>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.buffer(), LDH, eigs.buffer(), &Z, LDZ, m_work.buffer(), LWORK), "Failed to compute eigenvalues of upper_hessenberg matrix.  Failed when calling hseqr.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.read_write(), LDH, eigs.write(), &Z, LDZ, m_work.write(), LWORK), "Failed to compute eigenvalues of upper_hessenberg matrix.  Failed when calling hseqr.");
             }
 
             template <typename mat_type, typename vals_type, typename vecs_type>
@@ -747,7 +747,7 @@ namespace linalg
                 int_type LDH = mat.shape(1);
                 int_type LDZ = vecs.shape(1);
                 int_type LWORK = m_work.size();
-                CALL_AND_HANDLE(backend_algebra<backend_type>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.buffer(), LDH, eigs.buffer(), vecs.buffer(), LDZ, m_work.buffer(), LWORK), "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed when computing the eigenvalues using hseqr.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.read_write(), LDH, eigs.write(), vecs.read_write(), LDZ, m_work.write(), LWORK), "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed when computing the eigenvalues using hseqr.");
 
                 char SIDE = 'R';
                 char HOWMNY = 'B';
@@ -757,7 +757,7 @@ namespace linalg
                 int_type LDVL = 1;
                 int_type LDVR = vecs.shape(1);
                 int_type MM = vecs.shape(1);
-                CALL_AND_HANDLE(backend_algebra<backend_type>::trevc(SIDE, HOWMNY, &select, N, mat.buffer(), LDT, &VL, LDVL, vecs.buffer(), LDVR, MM, m_work.buffer(), m_rwork.buffer()), "Failed to compute eigenvectors of upper_hessenberg matrix.  Failed when computing the eigenvectors using trevc.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::trevc(SIDE, HOWMNY, &select, N, mat.read_write(), LDT, &VL, LDVL, vecs.read_write(), LDVR, MM, m_work.write(), m_rwork.write()), "Failed to compute eigenvectors of upper_hessenberg matrix.  Failed when computing the eigenvectors using trevc.");
 
                 // now vecs is in column major order so we convert it to row major order
                 CALL_AND_HANDLE(vecs = trans(vecs), "Failed to compute eigenvectors of upper hessenberg matrix.  Failed to transpose eigenvalues.");
@@ -778,7 +778,7 @@ namespace linalg
                 int_type LDH = mat.shape(1);
                 int_type LDZ = vecs_r.shape(1);
                 int_type LWORK = m_work.size();
-                CALL_AND_HANDLE(backend_algebra<backend_type>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.buffer(), LDH, eigs.buffer(), vecs_r.buffer(), LDZ, m_work.buffer(), LWORK), "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed when computing the eigenvalues using hseqr.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::hseqr(JOB, COMPZ, N, ILO, IHI, mat.read_write(), LDH, eigs.write(), vecs_r.read_write(), LDZ, m_work.write(), LWORK), "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed when computing the eigenvalues using hseqr.");
 
                 CALL_AND_HANDLE(vecs_l = vecs_r, "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed to copy the unitary matrix returned by hseqr into the left eigenvector matrix.");
 
@@ -789,7 +789,7 @@ namespace linalg
                 int_type LDVL = vecs_l.shape(1);
                 int_type LDVR = vecs_r.shape(1);
                 int_type MM = vecs_r.shape(1);
-                CALL_AND_HANDLE(backend_algebra<backend_type>::trevc(SIDE, HOWMNY, &select, N, mat.buffer(), LDT, vecs_l.buffer(), LDVL, vecs_r.buffer(), LDVR, MM, m_work.buffer(), m_rwork.buffer()), "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed when computing the eigenvectors using trevc.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::trevc(SIDE, HOWMNY, &select, N, mat.read_write(), LDT, vecs_l.read_write(), LDVL, vecs_r.read_write(), LDVR, MM, m_work.write(), m_rwork.write()), "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed when computing the eigenvectors using trevc.");
 
                 // take the inner product of the left and right eigenvectors to allow for a sensible normalisation
                 CALL_AND_HANDLE(using std::sqrt; for (size_type i = 0; i < vecs_r.shape(0); ++i) { m_scaling[i] = static_cast<value_type>(1.0) / dot_product(conj(vecs_l[i]), vecs_r[i]); }, "Failed to compute eigendecomposition of upper hessenberg matrix.  Failed to compute the rescaling factor.");

@@ -77,7 +77,7 @@ namespace linalg
             {
                 CALL_AND_HANDLE(internal::lu_result_validation::validate_ipiv(A, ipiv), "Failed to validate pivot array.");
                 CALL_AND_HANDLE(LU = A, "Failed to copy matrix.");
-                CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(LU.size(1), LU.size(0), LU.buffer(), LU.size(1), ipiv.buffer()), "Lapack call failed.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::getrf(LU.size(1), LU.size(0), LU.read_write(), LU.size(1), ipiv.write()), "Lapack call failed.");
             }
             catch (const common::invalid_value &ex)
             {
@@ -103,7 +103,7 @@ namespace linalg
                 if (is_wide)
                 {
                     CALL_AND_HANDLE(U = A, "Failed to copy matrix.");
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(U.size(1), U.size(0), U.buffer(), U.size(1), ipiv.buffer()), "Lapack call failed.");
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::getrf(U.size(1), U.size(0), U.read_write(), U.size(1), ipiv.write()), "Lapack call failed.");
 
                     // transfer the lower triangular part across to the L array.
                     L.fill_zeros();
@@ -120,7 +120,7 @@ namespace linalg
                 else
                 {
                     CALL_AND_HANDLE(L = A, "Failed to copy matrix.");
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(L.size(1), L.size(0), L.buffer(), L.size(1), ipiv.buffer()), "Lapack call failed.");
+                    CALL_AND_HANDLE(backend_algebra<blas_backend>::getrf(L.size(1), L.size(0), L.read_write(), L.size(1), ipiv.write()), "Lapack call failed.");
 
                     // transfer the upper triangular part across to the U array.
                     U.fill_zeros();
@@ -154,7 +154,7 @@ namespace linalg
             try
             {
                 CALL_AND_HANDLE(internal::lu_result_validation::validate_ipiv(A, ipiv), "Failed to validate pivot array.");
-                CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(A.size(1), A.size(0), A.buffer(), A.size(1), ipiv.buffer()), "Lapack call failed.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::getrf(A.size(1), A.size(0), A.read_write(), A.size(1), ipiv.write()), "Lapack call failed.");
             }
             catch (const common::invalid_value &ex)
             {
@@ -181,7 +181,7 @@ namespace linalg
             try
             {
                 ASSERT(LU.size(0) == LU.size(1), "Failed to solve linear system.  The LU factor is not a square matrix.");
-                CALL_AND_HANDLE(backend_algebra<backend_type>::getrs(trans, LU.size(1), B.size(1), const_cast<value_type *>(LU.buffer()), LU.size(1), const_cast<typename traits<backend_type>::int_type *>(ipiv.buffer()), B.buffer(), B.size(1)), "Lapack call failed.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::getrs(trans, LU.size(1), B.size(1), const_cast<value_type *>(LU.read()), LU.size(1), const_cast<typename traits<backend_type>::int_type *>(ipiv.read()), B.read_write(), B.size(1)), "Lapack call failed.");
             }
             catch (const common::invalid_value &ex)
             {

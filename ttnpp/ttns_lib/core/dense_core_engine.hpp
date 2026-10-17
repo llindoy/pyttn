@@ -76,11 +76,16 @@ namespace ttns
         using workspace = dense_core_workspace<T, backend>;
         using device_pointer = typename linalg::device_type<T, backend>::type *;
 
-        // View of a buffer as a tensor with the given dimensions
-        template <typename ptr_type, typename... Dims>
-        static inline linalg::reinterpreted_tensor<T, sizeof...(Dims), backend> view(ptr_type p, Dims... d)
+        // the element type of a tensor viewing storage of type S
+        template <typename S>
+        using view_value_type = std::conditional_t<std::is_const_v<typename S::value_type>, const T, T>;
+
+        // View of the leading elements of storage as a tensor with the given dimensions
+        template <typename S, typename... Dims>
+        static inline linalg::reinterpreted_tensor<view_value_type<S>, sizeof...(Dims), backend> view(S storage, Dims... d)
         {
-            return linalg::reinterpreted_tensor<T, sizeof...(Dims), backend>((size_type(1) * ... * size_type(d)), true, const_cast<device_pointer>(p), size_type(d)...);
+            const size_type n = (size_type(1) * ... * size_type(d));
+            return linalg::reinterpreted_tensor<view_value_type<S>, sizeof...(Dims), backend>(linalg::subview(storage, 0, n), true, size_type(d)...);
         }
 
     protected:
@@ -89,7 +94,7 @@ namespace ttns
         static inline void eval(mat &dst, workspace &ws, bool add, expr_type &&expr, Dims... d)
         {
             CALL_AND_HANDLE(dst.resize(1, (size_type(1) * ... * size_type(d))), "Failed to resize the dense core scratch buffer.");
-            auto res = view(dst.buffer(), d...);
+            auto res = view(dst.storage(), d...);
             const size_type wsize = expr.bound_workspace_size();
             if (wsize != 0)
             {
@@ -101,13 +106,13 @@ namespace ttns
         }
 
         // dst[d[order]...] = src[d...], the axes of src permuted
-        template <typename ptr_type, size_t D>
-        static inline void permute(mat &dst, ptr_type src, const std::array<size_type, D> &d, const std::array<int, D> &order)
+        template <typename storage_type, size_t D>
+        static inline void permute(mat &dst, storage_type src, const std::array<size_type, D> &d, const std::array<int, D> &order)
         {
             std::array<size_type, D> o;
             for (size_t i = 0; i < D; ++i){o[i] = d[order[i]];}
             CALL_AND_HANDLE(dst.resize(1, std::accumulate(d.begin(), d.end(), size_type(1), std::multiplies<size_type>())), "Failed to resize the dense core scratch buffer.");
-            auto res = std::apply([&dst](auto... x){return view(dst.buffer(), x...);}, o);
+            auto res = std::apply([&dst](auto... x){return view(dst.storage(), x...);}, o);
             CALL_AND_HANDLE(res = linalg::transpose(std::apply([src](auto... x){return view(src, x...);}, d), order), "Failed to permute the legs of a dense core tensor.");
         }
 
@@ -120,7 +125,7 @@ namespace ttns
             CALL_AND_HANDLE(stack.resize(n, b * k), "Failed to resize a dense core operator stack.");
             for (size_type i = 0; i < n; ++i)
             {
-                auto si = view(stack.buffer() + i * b * k, b, k);
+                auto si = view(linalg::subview_from(stack.storage(), i * b * k), b, k);
                 CALL_AND_HANDLE(si = get(i), "Failed to gather a dense core operator stack.");
             }
             return b;
@@ -161,8 +166,8 @@ namespace ttns
         // X is the largest tensor of the contraction: the result widened by r_2 k_2 / b_2 and by the same ratio of every leg still
         // to close.  To keep it within dense_core_block_bytes() it is formed n indices of r_2 at a time, each block a contiguous
         // slab of W and of S_2 that is summed into Y, so the blocks cost no copy and no extra work.
-        template <typename ptr_type>
-        static inline void zip(ptr_type A, const mat &W, const std::vector<size_type> &closed, workspace &ws)
+        template <typename storage_type>
+        static inline void zip(storage_type A, const mat &W, const std::vector<size_type> &closed, workspace &ws)
         {
             using i1 = std::array<int, 1>;
             using i2 = std::array<int, 2>;
@@ -173,7 +178,7 @@ namespace ttns
             if (closed.empty())
             {
                 CALL_AND_HANDLE(ws.x.resize(W.size(), phys), "Failed to resize the dense core scratch buffer.");
-                CALL_AND_HANDLE(ws.x = view(W.buffer(), W.size(), size_type(1)) * view(A, size_type(1), phys), "Failed to evaluate the outer product of a dense core and a ket tensor.");
+                CALL_AND_HANDLE(ws.x = view(W.storage(), W.size(), size_type(1)) * view(A, size_type(1), phys), "Failed to evaluate the outer product of a dense core and a ket tensor.");
                 return;
             }
 
@@ -192,8 +197,8 @@ namespace ttns
             const size_type r1 = rd[s1], k1 = kd[s1], b1 = ws.b[c1], r2 = rd[s2], k2 = kd[s2], b2 = (c2 < nlegs ? ws.b[c2] : 1);
             const size_type core = W.size() / (r1 * r2), kets = phys / (k1 * k2);     // the core and ket legs of the others
             CALL_AND_RETHROW(permute(ws.x, A, kd, std::array<int, 5>{{s1, 0, 2, 4, s2}}));
-            CALL_AND_RETHROW(permute(ws.core, W.buffer(), rd, std::array<int, 5>{{s2, 0, 2, 4, s1}}));
-            CALL_AND_RETHROW(eval(ws.first, ws, false, linalg::tensordot(view(ws.stacks[c1].buffer(), r1, b1, k1), view(ws.x.buffer(), k1, kets * k2), i1{{2}}, i1{{0}}), r1, b1, kets * k2));
+            CALL_AND_RETHROW(permute(ws.core, W.storage(), rd, std::array<int, 5>{{s2, 0, 2, 4, s1}}));
+            CALL_AND_RETHROW(eval(ws.first, ws, false, linalg::tensordot(view(ws.stacks[c1].storage(), r1, b1, k1), view(ws.x.storage(), k1, kets * k2), i1{{2}}, i1{{0}}), r1, b1, kets * k2));
 
             // X a block of r_2 at a time, summed into Y.  A single closed leg has no leg 2 and X is the result
             mat &X = (c2 == nlegs ? ws.x : ws.block);
@@ -202,9 +207,9 @@ namespace ttns
             for (size_type at = 0; at < r2; at += n)
             {
                 const size_type m = std::min(n, r2 - at);
-                CALL_AND_RETHROW(eval(X, ws, false, linalg::tensordot(view(ws.core.buffer() + at * core * r1, m * core, r1), view(ws.first.buffer(), r1, b1 * kets * k2), i1{{1}}, i1{{0}}), m * core, b1 * kets * k2));
+                CALL_AND_RETHROW(eval(X, ws, false, linalg::tensordot(view(linalg::subview_from(ws.core.storage(), at * core * r1), m * core, r1), view(ws.first.storage(), r1, b1 * kets * k2), i1{{1}}, i1{{0}}), m * core, b1 * kets * k2));
                 if (c2 == nlegs){break;}
-                CALL_AND_RETHROW(eval(ws.x, ws, at != 0, linalg::tensordot(view(X.buffer(), m, mid, k2), view(ws.stacks[c2].buffer() + at * b2 * k2, m, b2, k2), i2{{0, 2}}, i2{{0, 2}}), mid, b2));
+                CALL_AND_RETHROW(eval(ws.x, ws, at != 0, linalg::tensordot(view(X.storage(), m, mid, k2), view(linalg::subview_from(ws.stacks[c2].storage(), at * b2 * k2), m, b2, k2), i2{{0, 2}}, i2{{0, 2}}), mid, b2));
             }
 
             // the running tensor is now X[core legs left | b_1 | ket legs left | bra legs done].  a and s are the sizes of the core
@@ -221,7 +226,7 @@ namespace ttns
                 for (size_type l = 0; l < i; ++l){if (left[l]){a *= ws.r[l]; s *= ws.k[l];}}
                 const size_type r = ws.r[i], k = ws.k[i], b = ws.b[i];
                 const size_type g = cl / (a * r), rest = ph / (s * k);
-                CALL_AND_RETHROW(eval(ws.y, ws, false, linalg::tensordot(view(ws.x.buffer(), a, r, g, s, k, rest), view(ws.stacks[i].buffer(), r, b, k), i2{{1, 4}}, i2{{0, 2}}), a, g, s, rest, b));
+                CALL_AND_RETHROW(eval(ws.y, ws, false, linalg::tensordot(view(ws.x.storage(), a, r, g, s, k, rest), view(ws.stacks[i].storage(), r, b, k), i2{{1, 4}}, i2{{0, 2}}), a, g, s, rest, b));
                 std::swap(ws.x, ws.y);
                 cl /= r;
                 ph = s * rest * b;
@@ -232,7 +237,7 @@ namespace ttns
             for (size_type l = 0; l < nlegs; ++l){if (left[l]){ko *= ws.k[l];}}
             if (ko != 1 && b1 != 1)
             {
-                CALL_AND_RETHROW(permute(ws.y, ws.x.buffer(), std::array<size_type, 4>{{cl, b1, ko, ph / (b1 * ko)}}, std::array<int, 4>{{0, 2, 1, 3}}));
+                CALL_AND_RETHROW(permute(ws.y, ws.x.storage(), std::array<size_type, 4>{{cl, b1, ko, ph / (b1 * ko)}}, std::array<int, 4>{{0, 2, 1, 3}}));
                 std::swap(ws.x, ws.y);
             }
         }
@@ -270,7 +275,7 @@ namespace ttns
                 ws.b[n] = gather(ws.stacks[n], ws.r[n], [&](size_type w) -> const mat &
                                  { return !cinf.is_identity_mf_at(w) ? h().mf(w) : (square ? identity(ws, ws.k[n]) : h().mf_id()); });
             }
-            CALL_AND_HANDLE(zip(A.as_matrix().buffer(), cinf.dense_tensor(), all_but(open, n + 1), ws), "Failed to contract the dense core with the ket tensor.");
+            CALL_AND_HANDLE(zip(A.as_matrix().storage(), cinf.dense_tensor(), all_but(open, n + 1), ws), "Failed to contract the dense core with the ket tensor.");
         }
 
         // As contract with the parent bond left open, for nodes that only hold spf matrices.
@@ -278,7 +283,7 @@ namespace ttns
         static inline void contract_children(const cinf_type &cinf, const env_type &h, const ket_type &A, workspace &ws)
         {
             CALL_AND_RETHROW(gather_children(cinf, h, A, A.nmodes(), ws));
-            CALL_AND_HANDLE(zip(A.as_matrix().buffer(), cinf.dense_tensor(), all_but(A.nmodes(), A.nmodes() + 1), ws), "Failed to contract the dense core with the ket tensor.");
+            CALL_AND_HANDLE(zip(A.as_matrix().storage(), cinf.dense_tensor(), all_but(A.nmodes(), A.nmodes() + 1), ws), "Failed to contract the dense core with the ket tensor.");
         }
 
         // Close the result of contract with the bra B, leaving Z[r_o, k_o, b_o] in ws.y.
@@ -293,7 +298,7 @@ namespace ttns
             ASSERT(pre * post * ws.r[open] * ws.k[open] == ws.x.size(), "Failed to close the dense core contraction.  The bra tensor is not compatible with the operator stacks.");
 
             const size_type r = ws.r[open], k = ws.k[open], b = ws.b[open];
-            CALL_AND_HANDLE(eval(ws.y, ws, false, linalg::tensordot(view(ws.x.buffer(), r, k, pre, post), linalg::conj(view(B.as_matrix().buffer(), pre, b, post)), std::array<int, 2>{{2, 3}}, std::array<int, 2>{{0, 2}}), r, k, b),
+            CALL_AND_HANDLE(eval(ws.y, ws, false, linalg::tensordot(view(ws.x.storage(), r, k, pre, post), linalg::conj(view(B.as_matrix().storage(), pre, b, post)), std::array<int, 2>{{2, 3}}, std::array<int, 2>{{0, 2}}), r, k, b),
                             "Failed to contract the dense core with the bra tensor.");
         }
 
@@ -301,14 +306,14 @@ namespace ttns
         static inline linalg::reinterpreted_tensor<T, 2, backend> element(workspace &ws, size_type open, size_type ind)
         {
             const size_type k = ws.k[open], b = ws.b[open];
-            return view(ws.y.buffer() + ind * k * b, k, b);
+            return view(linalg::subview_from(ws.y.storage(), ind * k * b), k, b);
         }
 
         // The slice [k_o, b_i (i != o)..] of term ind left by contract
         static inline linalg::reinterpreted_tensor<T, 2, backend> slice(workspace &ws, size_type open, size_type ind)
         {
             const size_type k = ws.k[open], rest = ws.x.size() / (ws.r[open] * k);
-            return view(ws.x.buffer() + ind * k * rest, k, rest);
+            return view(linalg::subview_from(ws.x.storage(), ind * k * rest), k, rest);
         }
 
     public:
@@ -346,7 +351,7 @@ namespace ttns
         {
             CALL_AND_RETHROW(contract(cinf, h, A, A.nmodes() + 1, square, ws));
             ASSERT(ws.x.size() == res.shape(0) * res.shape(1), "Failed to apply the dense section.  The result does not have the shape of the bra tensor.");
-            auto x = view(ws.x.buffer(), res.shape(0), res.shape(1));
+            auto x = view(ws.x.storage(), res.shape(0), res.shape(1));
             CALL_AND_HANDLE(res += x, "Failed to accumulate the action of the dense section.");
         }
     };

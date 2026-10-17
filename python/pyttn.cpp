@@ -197,6 +197,9 @@ PYBIND11_MODULE(ttnpp, m)
     // Process-wide singular value decomposition settings, also on the top level module.
     initialise_host_svd_controls(m);
 
+    // The compute side selection, also on the top level module.
+    initialise_compute_scope(m);
+
     // The CPU implementations
     initialise_tensors(m_linalg);
     initialise_sparse_matrices(m_linalg);
@@ -205,11 +208,10 @@ PYBIND11_MODULE(ttnpp, m)
 #ifdef PYTTN_BUILD_CUDA
     // initialise the cuda environment objects
     initialise_cuda_backend(m_linalg_gpu);
+    initialise_plan_cache_cuda(m_cuda);
 
     // the GPU implementations
     initialise_tensors_cuda(m_linalg_gpu);
-    // residency registry controls, on the cuda submodule itself
-    initialise_residency_cuda(m_cuda);
     initialise_sparse_matrices_cuda(m_linalg_gpu);
     initialise_orthogonal_vector_cuda(m_linalg_gpu);
 

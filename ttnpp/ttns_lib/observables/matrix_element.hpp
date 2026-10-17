@@ -25,7 +25,7 @@
 #include "../operators/sop_operator.hpp"
 #include "../ttn/ttn_nodes/node_traits/bool_node_traits.hpp"
 
-#include <linalg/backends/residency_types.hpp>
+#include <linalg/backends/compute_scope.hpp>
 
 namespace ttns
 {
@@ -126,10 +126,10 @@ namespace ttns
 
         using ancestor_index = typename ttn<T, backend>::ancestor_index;
 
-        // The placement of a node's work.  The state owns the policy, this engine just opens the
+        // The side of a node's work.  The state owns the policy, this engine just opens the
         // scope the state asks for around the work it does at each node.  With the policy off
-        // every placement is preference::none and no scope is ever opened.
-        using side_scope = linalg::residency::current_side_scope<backend>;
+        // no node has a side and the work runs on the device.
+        using side_scope = linalg::side_scope<backend>;
 
     protected:
         tree<bool> m_is_identity;
@@ -285,7 +285,7 @@ namespace ttns
                     for (const auto &pair : inds)
                     {
                         size_type ind = std::get<0>(pair);
-                        side_scope _side(psi.node_placement(ind));
+                        side_scope _side(psi.node_side(ind));
                         const auto &p = psi[ind];
                         auto &mel = m_matel[ind];
                         auto &is_id = m_is_identity[ind];
@@ -296,7 +296,7 @@ namespace ttns
                 {
                     for (size_t i = 0; i < psi.size(); ++i)
                     {
-                        side_scope _side(psi.node_placement(i));
+                        side_scope _side(psi.node_side(i));
                         update_expectation_value(psi[i], set_index, m_matel[i], r, m_is_identity[i], m_buf);
                     }
                 }
@@ -353,13 +353,13 @@ namespace ttns
                         for (const auto &pair : inds)
                         {
                             size_type ind = std::get<0>(pair);
-                            side_scope _side(psi.node_placement(ind));
+                            side_scope _side(psi.node_side(ind));
                             const auto &p = psi[ind];
                             auto &mel = m_matel[ind];
                             auto &is_id = m_is_identity[ind];
                             update_expectation_value(p, set_index, mel, r, is_id, m_buf);
                         }
-                        side_scope _root(psi.node_placement(0));
+                        side_scope _root(psi.node_side(0));
                         CALL_AND_HANDLE(retval += std::real(gather_result(m_matel[0]()[r])), "Failed to return result.");
                     }
                 }
@@ -370,10 +370,10 @@ namespace ttns
                         for (size_t i = 0; i < psi.size(); ++i)
                         {
                             size_t ind = psi.size() - (i + 1);
-                            side_scope _side(psi.node_placement(ind));
+                            side_scope _side(psi.node_side(ind));
                             update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf);
                         }
-                        side_scope _root(psi.node_placement(0));
+                        side_scope _root(psi.node_side(0));
                         CALL_AND_HANDLE(retval += std::real(gather_result(m_matel[0]()[r])), "Failed to return result.");
                     }
                 }
@@ -419,10 +419,10 @@ namespace ttns
                     for (const auto &pair : inds)
                     {
                         size_type ind = std::get<0>(pair);
-                        side_scope _side(psi.node_placement(ind));
+                        side_scope _side(psi.node_side(ind));
                         update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf);
                     }
-                    side_scope _root(psi.node_placement(0));
+                    side_scope _root(psi.node_side(0));
                     result[set_index] = std::real(gather_result(m_matel[0]()[r]));
                 }
             }
@@ -433,10 +433,10 @@ namespace ttns
                     for (size_type i = 0; i < psi.size(); ++i)
                     {
                         size_type ind = psi.size() - (i + 1);
-                        side_scope _side(psi.node_placement(ind));
+                        side_scope _side(psi.node_side(ind));
                         update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf);
                     }
-                    side_scope _root(psi.node_placement(0));
+                    side_scope _root(psi.node_side(0));
                     result[set_index] = std::real(gather_result(m_matel[0]()[r]));
                 }
             }
@@ -510,13 +510,13 @@ namespace ttns
                     for (const auto &pair : inds)
                     {
                         size_type ind = std::get<0>(pair);
-                        side_scope _side(psi.node_placement(ind));
+                        side_scope _side(psi.node_side(ind));
                         const auto &p = psi[ind];
                         auto &mel = m_matel[ind];
                         auto &is_id = m_is_identity[ind];
                         CALL_AND_HANDLE(update_expectation_value(p, set_index, mel, r, is_id, op, mode, m_buf), "Failed to update expectation value.");
                     }
-                    side_scope _root(psi.node_placement(0));
+                    side_scope _root(psi.node_side(0));
                     CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
                 }
             }
@@ -527,10 +527,10 @@ namespace ttns
                     for (size_t i = 0; i < psi.size(); ++i)
                     {
                         size_t ind = psi.size() - (i + 1);
-                        side_scope _side(psi.node_placement(ind));
+                        side_scope _side(psi.node_side(ind));
                         CALL_AND_HANDLE(update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], std::forward<optype>(op), mode, m_buf), "Failed to update expectation value.");
                     }
-                    side_scope _root(psi.node_placement(0));
+                    side_scope _root(psi.node_side(0));
                     CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
                 }
             }
@@ -646,12 +646,12 @@ namespace ttns
                     for (size_t i = 0; i < bra.size(); ++i)
                     {
                         size_t ind = bra.size() - (i + 1);
-                        side_scope _side(bra.pair_placement(ind, ket));
+                        side_scope _side(bra.pair_side(ind, ket));
                         CALL_AND_RETHROW(m_buf.resize(ket[ind](set_index).shape(0), ket[ind](set_index).shape(1)));
                         CALL_AND_HANDLE(update_matrix_element(bra[ind], set_index, ket[ind], set_index, m_matel[ind], r, m_buf), "Failed to update matrix element.");
                     }
 
-                    side_scope _root(bra.pair_placement(0, ket));
+                    side_scope _root(bra.pair_side(0, ket));
                     CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
                 }
                 return retval;
@@ -691,11 +691,11 @@ namespace ttns
                 for (size_t i = 0; i < bra.size(); ++i)
                 {
                     size_t ind = bra.size() - (i + 1);
-                    side_scope _side(bra.pair_placement(ind, ket));
+                    side_scope _side(bra.pair_side(ind, ket));
                     update_matrix_element(bra[ind], set_index, ket[ind], set_index, m_matel[ind], r, std::forward<optype>(op), mode, m_buf);
                 }
 
-                side_scope _root(bra.pair_placement(0, ket));
+                side_scope _root(bra.pair_side(0, ket));
                 CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
             }
             return retval;
@@ -803,7 +803,7 @@ namespace ttns
                             CALL_AND_HANDLE(this->compute_norm_internal(psi, true, set_index, 0), "Failed to compute norm of diagonal term.");
                             T val(0);
                             {
-                                side_scope _root(psi.node_placement(0));
+                                side_scope _root(psi.node_side(0));
                                 CALL_AND_HANDLE(val += std::real(gather_result(m_matel[0]()[0])), "Failed to return result.");
                             }
                             retval += Eshift * val;
@@ -816,7 +816,7 @@ namespace ttns
                                 CALL_AND_HANDLE(this->compute_norm_internal(psi, true, set_index, 0), "Failed to compute norm of diagonal term.");
                                 T val(0);
                                 {
-                                    side_scope _root(psi.node_placement(0));
+                                    side_scope _root(psi.node_side(0));
                                     CALL_AND_HANDLE(val += std::real(gather_result(m_matel[0]()[0])), "Failed to return result.");
                                 }
                                 Eweight = Eshift * val;
@@ -825,14 +825,14 @@ namespace ttns
                             for (size_t i = 0; i < psi.size(); ++i)
                             {
                                 size_t ind = psi.size() - (i + 1);
-                                side_scope _side(psi.node_placement(ind));
+                                side_scope _side(psi.node_side(ind));
                                 const auto &h = sop.contraction_info()[ind];
                                 CALL_AND_RETHROW(m_buf.resize(psi[ind](set_index).shape(0), psi[ind](set_index).shape(1)));
 
                                 CALL_AND_HANDLE(spo::evaluate(sop, h, psi[ind], psi[ind], set_index, nr, m_matel[ind], m_buf, compute_identity), "Failed to compute expectation value.");
                             }
                             const auto &hr = sop.contraction_info().root()();
-                            side_scope _root(psi.node_placement(0));
+                            side_scope _root(psi.node_side(0));
                             CALL_AND_HANDLE(retval += accum_root(hr, set_index, nr, Eweight, !compute_identity), "Failed to return result.");
                         }
                     }
@@ -878,7 +878,7 @@ namespace ttns
                         {
                             size_t ind = bra.size() - (i + 1);
 
-                            side_scope _side(bra.pair_placement(ind, ket));
+                            side_scope _side(bra.pair_side(ind, ket));
                             const auto &h = sop.contraction_info()[ind];
                             CALL_AND_RETHROW(m_buf.resize(ket[ind](set_index).shape(0), ket[ind](set_index).shape(1)));
                             CALL_AND_HANDLE(spo::evaluate(sop, h, bra[ind], ket[ind], set_index, nr, m_matel[ind], m_buf, compute_identity), "Failed to compute expectation value.");
@@ -886,7 +886,7 @@ namespace ttns
 
                         const auto &hr = sop.contraction_info().root()();
                         T Eshift = sop.Eshift_val(set_index, nr);
-                        side_scope _root(bra.pair_placement(0, ket));
+                        side_scope _root(bra.pair_side(0, ket));
                         CALL_AND_HANDLE(retval += accum_root(hr, set_index, nr, Eshift, !compute_identity), "Failed to return result.");
                     }
                 }

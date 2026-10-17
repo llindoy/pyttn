@@ -18,6 +18,7 @@
 #include "eigensolver_base.hpp"
 #include "../../backends/blas/blas_algebra.hpp"
 #include "../../backends/blas/blas_backend.hpp"
+#include "../../backends/dispatch.hpp"
 
 namespace linalg
 {
@@ -39,11 +40,13 @@ namespace linalg
                 void clear() {}
             };
 
-            static inline void call(const char JOBZ, const char UPLO, const int_type N, T *A, const int_type LDA, T *W, T *WORK, const int_type LWORK, additional_working & /* working */)
+            template <typename ops_type>
+            static inline void call(ops_type, const char JOBZ, const char UPLO, const int_type N, T *A, const int_type LDA, T *W, T *WORK, const int_type LWORK, additional_working & /* working */)
             {
                 CALL_AND_RETHROW(backend_algebra<blas_backend>::heev(JOBZ, UPLO, N, A, LDA, W, WORK, LWORK););
             }
-            static inline int_type query_worksize(const char JOBZ, const char UPLO, const int_type N, T *A, const int_type LDA, T *W, additional_working & /* working */)
+            template <typename ops_type>
+            static inline int_type query_worksize(ops_type, const char JOBZ, const char UPLO, const int_type N, T *A, const int_type LDA, T *W, additional_working & /* working */)
             {
                 T worksize;
                 int_type lwork = -1;
@@ -66,15 +69,17 @@ namespace linalg
                 void clear() { CALL_AND_RETHROW(m_rwork.clear()); }
             };
 
-            static inline void call(const char JOBZ, const char UPLO, const int_type N, std::complex<T> *A, const int_type LDA, T *W, std::complex<T> *WORK, const int_type LWORK, additional_working &working)
+            template <typename ops_type>
+            static inline void call(ops_type, const char JOBZ, const char UPLO, const int_type N, std::complex<T> *A, const int_type LDA, T *W, std::complex<T> *WORK, const int_type LWORK, additional_working &working)
             {
-                CALL_AND_RETHROW(backend_algebra<blas_backend>::heev(JOBZ, UPLO, N, A, LDA, W, WORK, LWORK, working.m_rwork.buffer()););
+                CALL_AND_RETHROW(backend_algebra<blas_backend>::heev(JOBZ, UPLO, N, A, LDA, W, WORK, LWORK, working.m_rwork.read_write()););
             }
-            static inline int_type query_worksize(const char JOBZ, const char UPLO, const int_type N, std::complex<T> *A, const int_type LDA, T *W, additional_working &working)
+            template <typename ops_type>
+            static inline int_type query_worksize(ops_type, const char JOBZ, const char UPLO, const int_type N, std::complex<T> *A, const int_type LDA, T *W, additional_working &working)
             {
                 std::complex<T> worksize;
                 int_type lwork = -1;
-                CALL_AND_HANDLE(backend_algebra<blas_backend>::heev(JOBZ, UPLO, N, A, LDA, W, &worksize, lwork, working.m_rwork.buffer()), "Failed to query the optimal workspace for the eigensolver.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::heev(JOBZ, UPLO, N, A, LDA, W, &worksize, lwork, working.m_rwork.read_write()), "Failed to query the optimal workspace for the eigensolver.");
                 CALL_AND_RETHROW(return internal::worksize_as_integer(worksize));
             }
         };
@@ -261,7 +266,7 @@ namespace linalg
                 char UPLO = 'U';
                 int_type n = mat.shape(0);
                 int_type lda = mat.shape(1);
-                CALL_AND_HANDLE(return helper::query_worksize(JOBZ, UPLO, n, mat.buffer(), lda, eigs.buffer(), m_additional), "Failed to query the optimal workspace for the eigensolver.");
+                CALL_AND_HANDLE(return dispatch<backend_type>([&](auto ops){ return helper::query_worksize(ops, JOBZ, UPLO, n, mat.read_write(), lda, eigs.read_write(), m_additional); }), "Failed to query the optimal workspace for the eigensolver.");
             }
 
             template <typename mat_type, typename vals_type, typename vecs_type>
@@ -271,7 +276,7 @@ namespace linalg
                 char UPLO = 'U';
                 int_type n = mat.shape(0);
                 int_type lda = mat.shape(1);
-                CALL_AND_HANDLE(return helper::query_worksize(JOBZ, UPLO, n, mat.buffer(), lda, eigs.buffer(), m_additional), "Failed to query the optimal workspace for the eigensolver.");
+                CALL_AND_HANDLE(return dispatch<backend_type>([&](auto ops){ return helper::query_worksize(ops, JOBZ, UPLO, n, mat.read_write(), lda, eigs.read_write(), m_additional); }), "Failed to query the optimal workspace for the eigensolver.");
             }
 
         protected:
@@ -292,7 +297,7 @@ namespace linalg
                 int_type n = mat.shape(0);
                 int_type lda = mat.shape(1);
                 int_type lwork = m_work.size();
-                CALL_AND_HANDLE(helper::call(JOBZ, UPLO, n, mat.buffer(), lda, eigs.buffer(), m_work.buffer(), lwork, m_additional), "Failed to compute eigenvalues of hermitian matrix.  Failed when diagonalising matrix.");
+                CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ helper::call(ops, JOBZ, UPLO, n, mat.read_write(), lda, eigs.write(), m_work.write(), lwork, m_additional); }), "Failed to compute eigenvalues of hermitian matrix.  Failed when diagonalising matrix.");
             }
 
             template <typename mat_type, typename vals_type, typename vecs_type>
@@ -310,7 +315,7 @@ namespace linalg
                 int_type n = mat.shape(0);
                 int_type lda = mat.shape(1);
                 int_type lwork = m_work.size();
-                CALL_AND_HANDLE(helper::call(JOBZ, UPLO, n, mat.buffer(), lda, eigs.buffer(), m_work.buffer(), lwork, m_additional), "Failed to compute eigendecomposition of hermitian matrix.  Failed when diagonalising matrix.");
+                CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ helper::call(ops, JOBZ, UPLO, n, mat.read_write(), lda, eigs.write(), m_work.write(), lwork, m_additional); }), "Failed to compute eigendecomposition of hermitian matrix.  Failed when diagonalising matrix.");
                 CALL_AND_HANDLE(vecs = adjoint(mat), "Failed to compute eigendecomposition of hermitian matrix.  Failed to compute the adjoint_type of the vecs array to get the correct eigenvectors.");
             }
 

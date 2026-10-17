@@ -42,7 +42,6 @@ namespace linalg
         friend class internal::tensor_buffer_swap;
 
     protected:
-        using base_type::m_buffer;
         using base_type::m_shape;
         using base_type::m_stride;
         using base_type::m_totsize;
@@ -67,63 +66,64 @@ namespace linalg
         void clear_host() const {}
 
         // accessor which accesses the tensor as a 1d array
-        inline reference operator()(size_type index) { return m_buffer[index]; }
-        inline const_reference operator()(size_type index) const { return m_buffer[index]; }
-        inline reference operator[](size_type index) { return m_buffer[index]; }
-        inline const_reference operator[](size_type index) const { return m_buffer[index]; }
+        inline reference operator()(size_type index) { return this->host_elements()[index]; }
+        inline const_reference operator()(size_type index) const { return this->host_elements()[index]; }
+        inline reference operator[](size_type index) { return this->host_elements()[index]; }
+        inline const_reference operator[](size_type index) const { return this->host_elements()[index]; }
         inline reference at(size_type i)
         {
             ASSERT(internal::compare_bounds(i, m_totsize), "Unable to access tensor element using at.  Index out of bounds.");
-            return m_buffer[i];
+            return this->host_elements()[i];
         }
         inline const_reference at(size_type i) const
         {
             ASSERT(internal::compare_bounds(i, m_totsize), "Unable to access tensor element using at.  Index out of bounds.");
-            return m_buffer[i];
+            return this->host_elements()[i];
         }
 
         // general accessor functions taking a multi index
         inline reference operator()(const shape_type &ind)
         {
             ASSERT(ind.size() == m_shape.size(), "Failed to access element of tensor object.  The input index list does not have the correct size.");
-            return m_buffer[base_type::flatten_index(ind, m_stride)];
+            return this->host_elements()[base_type::flatten_index(ind, m_stride)];
         }
 
         inline const_reference operator()(const shape_type &ind) const
         {
             ASSERT(ind.size() == m_shape.size(), "Failed to access element of tensor object.  The input index list does not have the correct size.");
-            return m_buffer[base_type::flatten_index(ind, m_stride)];
+            return this->host_elements()[base_type::flatten_index(ind, m_stride)];
         }
 
         inline reference operator[](const shape_type &ind)
         {
             ASSERT(ind.size() == m_shape.size(), "Failed to access element of tensor object.  The input index list does not have the correct size.");
-            return m_buffer[base_type::flatten_index(ind, m_stride)];
+            return this->host_elements()[base_type::flatten_index(ind, m_stride)];
         }
 
         inline const_reference operator[](const shape_type &ind) const
         {
             ASSERT(ind.size() == m_shape.size(), "Failed to access element of tensor object.  The input index list does not have the correct size.");
-            return m_buffer[base_type::flatten_index(ind, m_stride)];
+            return this->host_elements()[base_type::flatten_index(ind, m_stride)];
         }
 
         inline reference at(const shape_type &ind)
         {
             CALL_AND_RETHROW(validate_index(ind));
-            return m_buffer[base_type::flatten_index(ind, m_stride)];
+            return this->host_elements()[base_type::flatten_index(ind, m_stride)];
         }
 
         inline const_reference at(const shape_type &ind) const
         {
             CALL_AND_RETHROW(validate_index(ind));
-            return m_buffer[base_type::flatten_index(ind, m_stride)];
+            return this->host_elements()[base_type::flatten_index(ind, m_stride)];
         }
 
         // fill the tensor from a random number generator
         template <typename dist_type>
         inline self_type &fill_random(std::mt19937 &rng, dist_type &dist)
         {
-            for (size_type i = 0; i < m_totsize; ++i){m_buffer[i] = random_value_generator<T>::generate(rng, dist);}
+            auto *ptr = this->host_elements();
+            for (size_type i = 0; i < m_totsize; ++i){ptr[i] = random_value_generator<T>::generate(rng, dist);}
             return *this;
         }
 

@@ -17,33 +17,40 @@
 
 #include <vector>
 #include <linalg/linalg.hpp>
+#include <linalg/backends/dispatch.hpp>
 #include "ttn_nodes/ttn_node.hpp"
 
 namespace ttns
 {
     namespace ttn_algebra_detail
     {
-        // out = in with its axes permuted, both dense and row major: output axis j is input axis perm[j].  The host route walks the
-        // output contiguously, carrying the input offset from one index to the next, and copies outright when nothing moves.
-        template <typename backend, typename U>
-        inline void permute_axes(const U *in, const std::vector<typename backend::size_type> &dims, const std::vector<typename backend::size_type> &perm, U *out)
+        // out = in with its axes permuted, both dense and row major: output axis j is input axis perm[j].  in and out are storage views
+        // (linalg::buffer_view) of at least prod(dims) elements; the first prod(dims) elements of out are written.  The host route walks
+        // the output contiguously, carrying the input offset from one index to the next, and copies outright when nothing moves.
+        template <typename backend, typename in_view, typename out_view>
+        inline void permute_axes(const in_view &in, const std::vector<typename backend::size_type> &dims, const std::vector<typename backend::size_type> &perm, const out_view &out)
         {
             using size_type = typename backend::size_type;
             const size_type R = dims.size();
             size_type n = 1;
             for (auto d : dims){n *= d;}
             if (n == 0){return;}
+            auto in_n = linalg::subview(in, 0, n);
+            auto out_n = linalg::subview(out, 0, n);
             bool identity = true;
             for (size_type j = 0; j < R; ++j){identity = identity && (perm[j] == j);}
             if (identity || R < 2)
             {
-                linalg::backend_algebra<backend>::copy(in, n, out);
+                linalg::dispatch<backend>([&](auto ops){ ops.copy(in_n.read(), n, out_n.write()); });
                 return;
             }
             std::vector<size_type> istride(R, 1);
             for (size_type i = R - 1; i-- > 0;){istride[i] = istride[i + 1] * dims[i + 1];}
             if constexpr (std::is_same<backend, linalg::blas_backend>::value)
             {
+                using U = typename std::remove_const<typename in_view::value_type>::type;
+                const U *pin = in_n.read();
+                U *pout = out_n.write();
                 std::vector<size_type> od(R), os(R), idx(R, 0);
                 for (size_type j = 0; j < R; ++j){od[j] = dims[perm[j]]; os[j] = istride[perm[j]];}
                 const size_type L = od[R - 1];
@@ -51,9 +58,9 @@ namespace ttns
                 size_type inoff = 0;
                 for (size_type o = 0; o < n; o += L)
                 {
-                    const U *p = in + inoff;
-                    if (sL == 1){std::copy(p, p + L, out + o);}
-                    else{for (size_type l = 0; l < L; ++l){out[o + l] = p[l * sL];}}
+                    const U *p = pin + inoff;
+                    if (sL == 1){std::copy(p, p + L, pout + o);}
+                    else{for (size_type l = 0; l < L; ++l){pout[o + l] = p[l * sL];}}
                     // advance the outer output indices, last varying fastest
                     for (size_type j = R - 1; j-- > 0;)
                     {
@@ -70,7 +77,7 @@ namespace ttns
                 std::vector<size_type> od(R), ostride(R, 1);
                 for (size_type j = 0; j < R; ++j){od[j] = dims[perm[j]];}
                 for (size_type j = R - 1; j-- > 0;){ostride[j] = ostride[j + 1] * od[j + 1];}
-                CALL_AND_HANDLE(linalg::backend_algebra<backend>::tensor_transpose(in, dims, istride, out, od, ostride, perm), "Failed to permute the axes of a tensor.");
+                CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.tensor_transpose(in_n.read(), dims, istride, out_n.write(), od, ostride, perm); }), "Failed to permute the axes of a tensor.");
             }
         }
 

@@ -19,7 +19,7 @@
 #include "../../../linalg_forward_decl.hpp"
 #include "../tensor_view.hpp"
 #include "../../../backends/cuda/cuda_backend.hpp"
-#include "../../../backends/cuda/host_access.cuh"
+#include "../../../backends/cuda/buffer.cuh"
 #include "../utils.hpp"
 
 namespace linalg
@@ -31,7 +31,7 @@ namespace linalg
     //                                    cuda backend                                   //
     ///////////////////////////////////////////////////////////////////////////////////////
     template <typename T, size_t D>
-    class tensor_view<T, D, cuda_backend> : public tensor_view_base<tensor_view<T, D, cuda_backend>>, public host_access<T>
+    class tensor_view<T, D, cuda_backend> : public tensor_view_base<tensor_view<T, D, cuda_backend>>
     {
     public:
         using self_type = tensor_view<T, D, cuda_backend>;
@@ -44,7 +44,7 @@ namespace linalg
         using const_pointer = typename base_type::const_pointer;
         using const_reference = const T&;
     protected:
-        using base_type::m_buffer;
+        using base_type::m_storage;
         using base_type::m_shape;
         using base_type::m_stride;
         using base_type::m_totsize;
@@ -65,10 +65,10 @@ namespace linalg
             return *this;
         }
 
-        void from_host() const
-        {
-            this->pull_from_device(this->m_buffer, this->m_totsize);
-        }
+        //element access reads the host side of the buffer, transferring from the device if required
+        void from_host() const {}
+        void clear_host() const {}
+        const std::remove_const_t<T> *host_data() const { return reinterpret_cast<const std::remove_const_t<T> *>(this->host_elements()); }
     public:
         // accessor operator[] for returning slices
         inline typename slice_traits::slice_type operator[](size_type i) { return slice_traits::make(this, i); }
@@ -88,7 +88,7 @@ namespace linalg
         inline const_reference operator()(Inds... indices) const
         {
             static_assert(sizeof...(Inds) == D, "Failed to access element of tensor object.  The input index list does not have the correct size.");
-            return this->m_host_buffer[NDIndex<D>::flatten(m_stride, indices...)];
+            return host_data()[NDIndex<D>::flatten(m_stride, indices...)];
         }
 
         template <typename... Inds>
@@ -97,7 +97,7 @@ namespace linalg
             static_assert(sizeof...(Inds) == D, "Failed to access element of tensor object.  The input index list does not have the correct size.");
             size_type index;
             CALL_AND_HANDLE(index = NDIndex<D>::flatten_check(m_shape, m_stride, indices...), "Unable to access tensor element.  Failed to determine flattened index.");
-            return this->m_host_buffer[index];
+            return host_data()[index];
         }
     };
 
@@ -106,7 +106,7 @@ namespace linalg
     //                                    cuda backend                                   //
     ///////////////////////////////////////////////////////////////////////////////////////
     template <typename T>
-    class tensor_view<T, 1, cuda_backend> : public tensor_view_base<tensor_view<T, 1, cuda_backend>>, public host_access<T>
+    class tensor_view<T, 1, cuda_backend> : public tensor_view_base<tensor_view<T, 1, cuda_backend>>
     {
     public:
         using self_type = tensor_view<T, 1, cuda_backend>;
@@ -119,14 +119,14 @@ namespace linalg
         using const_reference = const T&;
 
     protected:
-        using base_type::m_buffer;
+        using base_type::m_storage;
         using base_type::m_totsize;
 
     public:
-        void from_host() const
-        {
-            this->pull_from_device(this->m_buffer, this->m_totsize);
-        }
+        //element access reads the host side of the buffer, transferring from the device if required
+        void from_host() const {}
+        void clear_host() const {}
+        const std::remove_const_t<T> *host_data() const { return reinterpret_cast<const std::remove_const_t<T> *>(this->host_elements()); }
 
         template <typename... Args>
         tensor_view(Args &&...args)
@@ -145,8 +145,7 @@ namespace linalg
 
         inline const_reference operator()(size_t i) const
         {
-            if(!this->m_copied_from_host){this->from_host();}
-            return this->m_host_buffer[i];
+            return host_data()[i];
         }
         inline const_reference slice(size_t i) const
         {

@@ -147,6 +147,12 @@ namespace linalg
             return (side == compute_side::host && m_validity == validity::host) || (side == compute_side::device && m_validity == validity::device);
         }
 
+        //whether the contents have been written since the buffer was (re)sized without preserving them
+        bool initialised() const noexcept { return m_size == 0 || m_validity != validity::none; }
+
+        //mark the contents as uninitialised without touching memory
+        void discard() noexcept { m_validity = validity::none; }
+
         //whether memory has been allocated on the requested side
         bool allocated_on(compute_side side) const noexcept { return side == compute_side::host ? m_host.is_allocated() : m_device.is_allocated(); }
 
@@ -285,7 +291,8 @@ namespace linalg
         }
 
         //Reading uninitialised contents is an error.  read_write on uninitialised contents is allowed (the contents
-        //are simply undefined) so that partial writes through a buffer_view work on a freshly allocated buffer.
+        //are simply undefined) so that partial writes through a buffer_view work on a freshly allocated buffer.  The contents
+        //of a scratch buffer are uninitialised on the side they were not written on.
         void prepare(compute_side side, access_mode mode) const
         {
             if (m_size == 0){return;}
@@ -308,11 +315,8 @@ namespace linalg
                 return;
 
             case access_mode::read_write:
-                if (m_validity != validity::none && !valid_on(side))
-                {
-                    ASSERT(m_coherence == coherence_mode::mirrored, "Scratch buffer contents are not valid on the requested side.");
-                    CALL_AND_RETHROW(mirror_to(side));
-                }
+                //scratch contents never cross sides, so on the other side they are uninitialised, which read_write allows
+                if (m_validity != validity::none && !valid_on(side) && m_coherence == coherence_mode::mirrored){CALL_AND_RETHROW(mirror_to(side));}
                 set_only_valid(side);
                 return;
             }

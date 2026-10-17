@@ -19,7 +19,7 @@
 #include "../../../linalg_forward_decl.hpp"
 #include "../tensor_slice.hpp"
 #include "../../../backends/cuda/cuda_backend.hpp"
-#include "../../../backends/cuda/host_access.cuh"
+#include "../../../backends/cuda/buffer.cuh"
 
 /**
  * @cond INTERNAL
@@ -28,7 +28,7 @@
 namespace linalg
 {
     template <template <typename, size_t, typename> class ArrType, typename T, size_t D1, size_t D2, typename pref>
-    class tensor_slice<ArrType<T, D1, cuda_backend>, pref, D2> : public tensor_slice_base<tensor_slice<ArrType<T, D1, cuda_backend>, pref, D2>>, public host_access<T>
+    class tensor_slice<ArrType<T, D1, cuda_backend>, pref, D2> : public tensor_slice_base<tensor_slice<ArrType<T, D1, cuda_backend>, pref, D2>>
     {
     public:
         using array_type = ArrType<T, D1, cuda_backend>;
@@ -42,7 +42,7 @@ namespace linalg
         using const_reference = const T&;
 
     protected:
-        using slice_base::m_buffer;
+        using slice_base::m_storage;
         using slice_base::m_tensor;
 
     public:
@@ -75,18 +75,17 @@ namespace linalg
             return const_slice_traits::make(m_tensor, i);
         }
 
-        void from_host() const
-        {
-            this->pull_from_device(slice_base::m_buffer, slice_base::size());
-        }
+        //element access reads the host side of the buffer, transferring from the device if required
+        void from_host() const {}
+        void clear_host() const {}
+        const std::remove_const_t<T> *host_data() const { return reinterpret_cast<const std::remove_const_t<T> *>(this->host_elements()); }
 
         template <typename... Inds>
         inline const_reference operator()(Inds... indices) const
         {
-            if(!this->m_copied_from_host){this->from_host();}
             static_assert(sizeof...(Inds) == D2, "Failed to access element of tensor object.  The input index list does not have the correct size.");
             using pack_type = typename internal::check_integral<Inds...>::pack_type;
-            return this->m_host_buffer[get_index<pack_type>(indices...)];
+            return host_data()[get_index<pack_type>(indices...)];
         }
 
     private:
@@ -114,7 +113,7 @@ namespace linalg
     };
 
     template <template <typename, size_t, typename> class ArrType, typename T, size_t D1, typename pref>
-    class tensor_slice<ArrType<T, D1, cuda_backend>, pref, 1> : public tensor_slice_base<tensor_slice<ArrType<T, D1, cuda_backend>, pref, 1>>, public host_access<T>
+    class tensor_slice<ArrType<T, D1, cuda_backend>, pref, 1> : public tensor_slice_base<tensor_slice<ArrType<T, D1, cuda_backend>, pref, 1>>
     {
     public:
         using array_type = ArrType<T, D1, cuda_backend>;
@@ -142,15 +141,14 @@ namespace linalg
             return *this;
         }
 
-        void from_host() const
-        {
-            this->pull_from_device(slice_base::m_buffer, slice_base::size());
-        }
+        //element access reads the host side of the buffer, transferring from the device if required
+        void from_host() const {}
+        void clear_host() const {}
+        const std::remove_const_t<T> *host_data() const { return reinterpret_cast<const std::remove_const_t<T> *>(this->host_elements()); }
 
         inline const_reference operator()(size_type i) const
         {
-            if(!this->m_copied_from_host){this->from_host();}
-            return this->m_host_buffer[i];
+            return host_data()[i];
         }
     };
 } // namespace linalg

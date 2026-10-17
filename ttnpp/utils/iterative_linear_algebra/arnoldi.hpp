@@ -471,22 +471,25 @@ namespace utils
 
         size_type eigenvalue_ordering(std::vector<std::pair<T, size_type>> &eigs, std::vector<size_type> &inds) const
         {
-            for (size_type i = 0; i < m_vals.size(0); ++i){eigs[i] = std::make_pair(m_vals(i, i), i);}
+            //only the eigenvalues of the current subspace are ordered: eigs may hold entries of an earlier, larger subspace
+            const size_type nvals = m_vals.size(0);
+            const auto last = eigs.begin() + nvals;
+            for (size_type i = 0; i < nvals; ++i){eigs[i] = std::make_pair(m_vals(i, i), i);}
 
             if (m_mode == eigenvalue_target::largest_magnitude)
             {
-                std::sort(eigs.begin(), eigs.end(), [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b){ return std::abs(a.first) > std::abs(b.first); });
+                std::sort(eigs.begin(), last, [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b){ return std::abs(a.first) > std::abs(b.first); });
             }
             else if (m_mode == eigenvalue_target::smallest_real)
             {
-                std::sort(eigs.begin(), eigs.end(), [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b){ return std::real(a.first) < std::real(b.first); });
+                std::sort(eigs.begin(), last, [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b){ return std::real(a.first) < std::real(b.first); });
             }
             else if (m_mode == eigenvalue_target::largest_real)
             {
-                std::sort(eigs.begin(), eigs.end(), [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b){ return std::real(a.first) > std::real(b.first); });
+                std::sort(eigs.begin(), last, [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b){ return std::real(a.first) > std::real(b.first); });
             }
 
-            for (size_type i = 0; i < m_vals.size(0); ++i){inds[i] = eigs[i].second;}
+            for (size_type i = 0; i < nvals; ++i){inds[i] = eigs[i].second;}
             return m_vals.size(0);
         }
 
@@ -499,8 +502,12 @@ namespace utils
                 E = m_invert_mode ? real_type(1.0) / m_vals(n, n) : m_vals(n, n);
 
                 // sort eigenvectors in krylov subspace
-                CALL_AND_HANDLE(m_rvecsd.resize(1, m_lvecs.size(0)), "Failed to resize rvecs array.");
                 CALL_AND_HANDLE(m_lvecs = linalg::adjoint(m_rvecs), "Failed to store rvecs in temporary.");
+                CALL_AND_HANDLE(m_rvecsd.resize(1, m_lvecs.size(1)), "Failed to resize rvecs array.");
+                if (n >= m_lvecs.size(0))
+                {
+                    RAISE_EXCEPTION_STR("Eigenvector index " + std::to_string(n) + " is out of range for " + std::to_string(m_lvecs.size(0)) + "x" + std::to_string(m_lvecs.size(1)) + " ritz vectors (rvecs " + std::to_string(m_rvecs.size(0)) + "x" + std::to_string(m_rvecs.size(1)) + ", vals " + std::to_string(m_vals.size(0)) + ").");
+                }
                 m_rvecsd[0] = m_lvecs[n];
 
                 // and transform to original space
@@ -523,7 +530,6 @@ namespace utils
         void get_vecs_and_vals_batched(vals_type &E, vecs_type &x, const std::vector<size_type> &eigorder, size_type nritz)
         {
             if (nritz == 0){return;}
-            using ops = linalg::backend_algebra<backend_type>;
             using dv = typename linalg::device_type<value_type, backend_type>::type;
             const auto &Q = m_arnoldi.Q();
             const size_type kd = Q.shape(0);
@@ -543,8 +549,11 @@ namespace utils
             CALL_AND_HANDLE(m_ritz_gramd.resize(nritz, nritz), "Failed to resize the ritz gram matrix.");
 
             // x (nritz x n, row major) = coeff (nritz x kd) Q (kd x n), then the squared norms of its rows on the diagonal of x x^dagger
-            ops::gemm(backend_type::op_n, backend_type::op_n, n, nritz, kd, dv(1), Q.buffer(), n, m_rvecsd.buffer(), kd, dv(0), x.buffer(), n);
-            ops::gemm(backend_type::op_h, backend_type::op_n, nritz, nritz, n, dv(1), x.buffer(), n, x.buffer(), n, dv(0), m_ritz_gramd.buffer(), nritz);
+            linalg::dispatch<backend_type>([&](auto ops)
+            {
+                ops.gemm(backend_type::op_n, backend_type::op_n, n, nritz, kd, dv(1), Q.read(), n, m_rvecsd.read(), kd, dv(0), x.read_write(), n);
+                ops.gemm(backend_type::op_h, backend_type::op_n, nritz, nritz, n, dv(1), x.read(), n, x.read(), n, dv(0), m_ritz_gramd.write(), nritz);
+            });
             CALL_AND_HANDLE(m_ritz_gram = m_ritz_gramd, "Failed to copy the norms of the ritz vectors to the host.");
             for (size_type i = 0; i < nritz; ++i)
             {

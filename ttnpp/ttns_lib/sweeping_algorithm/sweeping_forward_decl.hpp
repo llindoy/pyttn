@@ -21,6 +21,7 @@
 
 namespace ttns
 {
+    struct multiset_action_selection;
 
     /*
      *  Forward declaration of the different environment types that are implemented
@@ -151,6 +152,8 @@ namespace ttns
         static inline void initialise(const ttn_type &, const env_type &, const parameter_list &) {}
         static inline void initialise(const ttn_type &, const env_type &, parameter_list &&) {}
         void clear() {}
+        void grow_to_fit(const capacity_summary &) {}
+        void set_sizing_full(bool) {}
 
         void set_expansion_nthreads(size_type, size_type) {}
 
@@ -222,9 +225,11 @@ namespace ttns
         static inline void initialise(const ttn_type &, const parameter_list &) {}
         static inline void initialise(const ttn_type &, parameter_list &&) {}
         void clear() {}
+        void grow_to_fit(const capacity_summary &) {}
+        void set_sizing_full(bool) {}
         T E() const { return T(0); }
         size_type update_site_tensor(hnode & /* A */, const environment_type & /* env */, env_node_type & /* h */, const env_type & /* op */) { return 0; }
-        void update_bond_tensor(bond_matrix_type & /* r */, const environment_type & /* env */, env_node_type & /* h */, const env_type & /* op */) {}
+        void update_bond_tensor(bond_matrix_type & /* r */, const environment_type & /* env */, env_node_type & /* h */, const env_type & /* op */, const multiset_action_selection * = nullptr) {}
         void advance_hamiltonian(ttn_type &, environment_type &, env_container_type &, env_type &) {}
         void advance_half_step() {}
 

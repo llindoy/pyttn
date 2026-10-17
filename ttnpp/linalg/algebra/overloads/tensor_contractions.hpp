@@ -16,6 +16,7 @@
 #define PYTTN_LINALG_ALGEBRA_OVERLOADS_TENSOR_CONTRACTIONS_HPP_
 
 #include "expression_type_aliases.hpp"
+#include <common/force_inline.hpp>
 
 #include <array>
 #include <vector>
@@ -25,7 +26,7 @@ namespace linalg
 
     // contraction rank 2 - rank 3
     template <typename T1, typename T2, typename I1, typename I2>
-    mtc1_return_type<T1, T2> contract(const T1 &l, I1 il, const T2 &r, I2 ir)
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract(const T1 &l, I1 il, const T2 &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = mtc1_return_type<T1, T2>;
@@ -35,7 +36,7 @@ namespace linalg
 
     // contraction rank 3 transpose of rank 2
     template <typename T1, typename T2, bool conjugate, typename I1, typename I2>
-    mtc1_return_type<T1, T2> contract(const T1 &l, I1 il, const trans_type<T2, conjugate> &r, I2 ir)
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract(const T1 &l, I1 il, const trans_type<T2, conjugate> &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = mtc1_return_type<T1, T2>;
@@ -43,7 +44,7 @@ namespace linalg
     }
 
     template <typename T1, typename T2, bool conjugate, typename I1, typename I2>
-    mtc1_return_type<T1, T2> contract(const trans_type<T1, conjugate> &l, I1 il, const T2 &r, I2 ir)
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract(const trans_type<T1, conjugate> &l, I1 il, const T2 &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = mtc1_return_type<T1, T2>;
@@ -52,7 +53,7 @@ namespace linalg
 
     // contraction conj rank 3 - rank 2
     template <typename T1, typename T2, typename I1, typename I2>
-    mtc1_return_type<T1, T2> contract(const T1 &l, I1 il, const conj_type<T2> &r, I2 ir)
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract(const T1 &l, I1 il, const conj_type<T2> &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = mtc1_return_type<T1, T2>;
@@ -61,7 +62,7 @@ namespace linalg
     }
 
     template <typename T1, typename T2, typename I1, typename I2>
-    mtc1_return_type<T1, T2> contract(const conj_type<T1> &l, I1 il, const T2 &r, I2 ir)
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract(const conj_type<T1> &l, I1 il, const T2 &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = mtc1_return_type<T1, T2>;
@@ -71,7 +72,7 @@ namespace linalg
 
     // contraction conj rank 3 - conj rank 2
     template <typename T1, typename T2, typename I1, typename I2>
-    mtc1_return_type<T1, T2> contract(const conj_type<T1> &l, I1 il, const conj_type<T2> &r, I2 ir)
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract(const conj_type<T1> &l, I1 il, const conj_type<T2> &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = mtc1_return_type<T1, T2>;
@@ -85,7 +86,7 @@ namespace linalg
 
     // contraction rank 3 - scalar*rank 2
     template <typename T1, typename T2, typename T3, typename I1, typename I2>
-    scal_mtc1_return_type<T1, T2, T3> contract(const scal_type<T1, T2> &l, I1 il, const T3 &r, I2 ir)
+    PYTTN_FORCE_INLINE scal_mtc1_return_type<T1, T2, T3> contract(const scal_type<T1, T2> &l, I1 il, const T3 &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = scal_mtc1_return_type<T1, T2, T3>;
@@ -94,7 +95,7 @@ namespace linalg
     }
 
     template <typename T1, typename T2, typename T3, typename I1, typename I2>
-    scal_mtc1_return_type<T1, T2, T3> contract(const T2 &l, I1 il, const scal_type<T1, T3> &r, I2 ir)
+    PYTTN_FORCE_INLINE scal_mtc1_return_type<T1, T2, T3> contract(const T2 &l, I1 il, const scal_type<T1, T3> &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = scal_mtc1_return_type<T1, T2, T3>;
@@ -104,7 +105,7 @@ namespace linalg
 
     // contraction scalar*rank 3 - scalar*rank 2
     template <typename T1, typename T2, typename T3, typename T4, typename I1, typename I2>
-    scal_scal_mtc1_return_type<T1, T2, T3, T4> contract(const scal_type<T1, T2> &l, I1 il, const scal_type<T3, T4> &r, I2 ir)
+    PYTTN_FORCE_INLINE scal_scal_mtc1_return_type<T1, T2, T3, T4> contract(const scal_type<T1, T2> &l, I1 il, const scal_type<T3, T4> &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = scal_scal_mtc1_return_type<T1, T2, T3, T4>;
@@ -122,14 +123,14 @@ namespace linalg
 
     // contract_mode rank 3 - rank 2
     template <typename T1, typename T2>
-    mtc1_return_type<T1, T2> contract_mode(const T1 &m, const T2 &x, typename mtc1_type<T1, T2>::size_type mode = 1)
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract_mode(const T1 &m, const T2 &x, typename mtc1_type<T1, T2>::size_type mode = 1)
     {
         CALL_AND_RETHROW(return contract(m, 1, x, mode));
     }
 
     // contract_mode rank 3 - scalar*rank 2
     template <typename T1, typename T2, typename T3>
-    scal_mtc1_return_type<T1, T2, T3> contract_mode(const scal_type<T1, T2> &m, const T3 &x, typename mtc1_type<T2, T3>::size_type mode = 1)
+    PYTTN_FORCE_INLINE scal_mtc1_return_type<T1, T2, T3> contract_mode(const scal_type<T1, T2> &m, const T3 &x, typename mtc1_type<T2, T3>::size_type mode = 1)
     {
         CALL_AND_RETHROW(return contract(m, 1, x, mode));
     }

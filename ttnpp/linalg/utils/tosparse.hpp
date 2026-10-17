@@ -44,7 +44,7 @@ public:
         }
 
         out.resize(nnz, in.size(0), in.size(1));
-        auto buffer = out.buffer();
+        auto buffer = out.write();
         auto rowptr = out.rowptr();
         auto colind = out.colind();
 

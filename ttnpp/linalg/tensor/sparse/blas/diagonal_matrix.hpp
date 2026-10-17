@@ -54,34 +54,34 @@ namespace linalg
         void from_host() const{}
         void clear_host() const{}
 
-        T &operator[](size_type i) { return base_type::m_vals[i]; }
-        const T &operator[](size_type i) const { return base_type::m_vals[i]; }
+        T &operator[](size_type i) { return this->host_elements()[i]; }
+        const T &operator[](size_type i) const { return this->host_elements()[i]; }
         T &at(size_type i)
         {
             ASSERT(internal::compare_bounds(i, base_type::m_nnz), "Failed to access element of diagonal matrix.  Index out of bounds.");
-            return base_type::m_vals[i];
+            return this->host_elements()[i];
         }
         const T &at(size_type i) const
         {
             ASSERT(internal::compare_bounds(i, base_type::m_nnz), "Failed to access element of diagonal matrix.  Index out of bounds.");
-            return base_type::m_vals[i];
+            return this->host_elements()[i];
         }
 
-        T &operator()(size_type i, size_type /* j */) { return base_type::m_vals[i]; }
-        const T &operator()(size_type i, size_type /* j */) const { return base_type::m_vals[i]; }
+        T &operator()(size_type i, size_type /* j */) { return this->host_elements()[i]; }
+        const T &operator()(size_type i, size_type /* j */) const { return this->host_elements()[i]; }
 
         T &at(size_type i, size_type j)
         {
             ASSERT(internal::compare_bounds(i, base_type::m_shape[0]) && internal::compare_bounds(j, base_type::m_shape[1]), "Failed to access element of diagonal matrix.  Index out of bounds.");
             ASSERT(i == j, "Failed to access element of diagonal matrix.  Requested element is not on the diagonal.");
-            return base_type::m_vals[i];
+            return this->host_elements()[i];
         }
 
         const T &at(size_type i, size_type j) const
         {
             ASSERT(internal::compare_bounds(i, base_type::m_shape[0]) && internal::compare_bounds(j, base_type::m_shape[1]), "Failed to access element of diagonal matrix.  Index out of bounds.");
             ASSERT(i == j, "Failed to access element of diagonal matrix.  Requested element is not on the diagonal.");
-            return base_type::m_vals[i];
+            return this->host_elements()[i];
         }
 
         tensor<T, 2, blas_backend> todense() const
@@ -89,7 +89,7 @@ namespace linalg
             tensor<T, 2, blas_backend> mat(base_type::m_shape[0], base_type::m_shape[1]);
             for (size_t i = 0; i < base_type::m_nnz; ++i)
             {
-                mat(i, i) = base_type::m_vals[i];
+                mat(i, i) = this->host_elements()[i];
             }
             return mat;
         }
@@ -104,7 +104,7 @@ namespace linalg
         out << "diagonal: " << mat.m_shape[0] << " " << mat.m_shape[1] << std::endl;
         for (size_type i = 0; i < mat.nnz(); ++i)
         {
-            out << i << " " << i << " " << mat.m_vals[i] << std::endl;
+            out << i << " " << i << " " << mat.host_elements()[i] << std::endl;
         }
         return out;
     }

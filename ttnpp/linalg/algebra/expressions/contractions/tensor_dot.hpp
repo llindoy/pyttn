@@ -26,6 +26,8 @@
 
 #include "../permutations/transpose_expression.hpp"
 #include "../permutations/tensor_transpose.hpp"
+#include "../../../backends/buffer_view.hpp"
+#include "../../../backends/dispatch.hpp"
 
 namespace linalg
 {
@@ -130,12 +132,19 @@ namespace linalg
             using device_pointer = typename std::add_pointer<device_value_type>::type;
             using const_device_pointer = typename std::add_pointer<typename std::add_const<device_value_type>::type>::type;
             using shape_type = std::vector<size_type>;
+            using storage_type = buffer_view<device_value_type, backend_type>;
+            using const_storage_type = buffer_view<const device_value_type, backend_type>;
 
-            tensordot_workspace_view(device_pointer buf, const shape_type &_shape, const shape_type &_stride, size_type _totsize)
-                : m_buffer(buf), m_shape(_shape), m_stride(_stride), m_totsize(_totsize) {}
+            tensordot_workspace_view(const storage_type &store, const shape_type &_shape, const shape_type &_stride, size_type _totsize)
+                : m_storage(store), m_shape(_shape), m_stride(_stride), m_totsize(_totsize) {}
 
-            device_pointer buffer() { return m_buffer; }
-            const_device_pointer buffer() const { return m_buffer; }
+            storage_type storage() { return m_storage; }
+            const_storage_type storage() const { return const_storage_type(m_storage); }
+
+            // pointers to the elements on the side the active computeScope selects
+            const_device_pointer read() const { return m_storage.read(); }
+            device_pointer write() { return m_storage.write(); }
+            device_pointer read_write() { return m_storage.read_write(); }
             const shape_type &shape() const { return m_shape; }
             const shape_type &stride() const { return m_stride; }
             const size_type &shape(size_type i) const { return m_shape[i]; }
@@ -153,7 +162,7 @@ namespace linalg
             }
 
         protected:
-            device_pointer m_buffer;
+            storage_type m_storage;
             const shape_type &m_shape;
             const shape_type &m_stride;
             size_type m_totsize;
@@ -197,6 +206,7 @@ namespace linalg
             using const_work_pointer = typename std::add_pointer<typename std::add_const<work_value_type>::type>::type;
 
             using workspace_view_type = tensordot_workspace_view<value_type, backend_type>;
+            using work_storage_type = buffer_view<work_value_type, backend_type>;
 
             // rank 2 views for gemm calls
             using a_mat_type = decltype(std::declval<const a_tensor_type &>().reinterpret_shape(std::declval<size_type>(), std::declval<size_type>()));
@@ -221,7 +231,7 @@ namespace linalg
 
         public:
             template <typename icontainer1, typename icontainer2>
-            tensordot_expr(const a_tensor_type &A, const b_tensor_type &B, const icontainer1 &cindsa, const icontainer2 &cindsb, bool conjA = false, bool conjB = false) : base_type(format::initial_shape()), _A(A), _B(B), _conjA(conjA), _conjB(conjB), m_coeff(value_type(1.0)), m_working(nullptr), m_working_size(0), m_conj_working(nullptr), m_conj_working_size(0)
+            tensordot_expr(const a_tensor_type &A, const b_tensor_type &B, const icontainer1 &cindsa, const icontainer2 &cindsb, bool conjA = false, bool conjB = false) : base_type(format::initial_shape()), _A(A), _B(B), _conjA(conjA), _conjB(conjB), m_coeff(value_type(1.0)), m_working_storage(), m_working_size(0), m_conj_working_storage(), m_conj_working_size(0)
             {
                 ASSERT(cindsa.size() == cindsb.size(), "Failed to compute tensordot.  Contraction indices are not the same length.");
                 _D = cindsa.size();
@@ -278,11 +288,9 @@ namespace linalg
             }
 
             tensordot_expr(const tensordot_expr &o, const value_type &factor)
-                : base_type(o.shape()), _A(o._A), _B(o._B), _Ainds(o._Ainds), _Binds(o._Binds), _D(o._D), _conjA(o._conjA), _conjB(o._conjB), m_coeff(o.m_coeff * factor), m_working(o.m_working), m_working_size(o.m_working_size), m_conj_working(o.m_conj_working), m_conj_working_size(o.m_conj_working_size), m_plan(o.m_plan)
+                : base_type(o.shape()), _A(o._A), _B(o._B), _Ainds(o._Ainds), _Binds(o._Binds), _D(o._D), _conjA(o._conjA), _conjB(o._conjB), m_coeff(o.m_coeff * factor), m_working_storage(o.m_working_storage), m_working_size(o.m_working_size), m_conj_working_storage(o.m_conj_working_storage), m_conj_working_size(o.m_conj_working_size), m_plan(o.m_plan)
             {
                 m_plan.evaluated = false;
-                m_plan.a_buffer = nullptr;
-                m_plan.b_buffer = nullptr;
                 m_cdesc_ready = o.m_cdesc_ready;
             }
 
@@ -345,10 +353,6 @@ namespace linalg
                 std::vector<size_type> astride;
                 std::vector<size_type> bstride;
 
-                // the buffers used for reading the terms
-                const void *a_buffer = nullptr;
-                const void *b_buffer = nullptr;
-
                 //The equivalent cutensor description of the plan
                 std::vector<std::int64_t> cextA, cstrA;
                 std::vector<std::int32_t> cmodeA;
@@ -383,7 +387,7 @@ namespace linalg
 #ifdef PYTTN_BUILD_CUDA
                 if constexpr (std::is_same<backend_type, cuda_backend>::value)
                 {
-                    if (backend_algebra<backend_type>::host_scope()){return gemm_transposition_working_size();}
+                    if (computeScope::on_host()){return gemm_transposition_working_size();}
                     return cutensor_working_size();
                 }
 #endif
@@ -419,11 +423,11 @@ namespace linalg
                 static_assert(std::is_same<typename working_type::backend_type, backend_type>::value, "Failed to bind a tensordot workspace.  The working_type tensor must have the same backend_type as the input tensors.");
                 try
                 {
-                    ASSERT(m_working == nullptr, "A working buffer has already been bound.");
+                    ASSERT(!m_working_storage.is_bound(), "A working buffer has already been bound.");
 
-                    const size_type required = (m_conj_working != nullptr) ? transposition_working_size() : working_size();
+                    const size_type required = (m_conj_working_storage.is_bound()) ? transposition_working_size() : working_size();
                     ASSERT(working.size() >= required, "The workspace array is not large enough to store the temporary objects.");
-                    m_working = working.buffer();
+                    m_working_storage = work_storage_type(working.storage());
                     m_working_size = working.size();
                     return *this;
                 }
@@ -436,7 +440,7 @@ namespace linalg
 
             void unbind_workspace()
             {
-                m_working = nullptr;
+                m_working_storage.reset();
                 m_working_size = 0;
             }
 
@@ -448,9 +452,9 @@ namespace linalg
                 static_assert(std::is_same<typename conj_type::backend_type, backend_type>::value, "Failed to bind a tensordot conjugation workspace.  The conj_type tensor must have the same backend_type as the input tensors.");
                 try
                 {
-                    ASSERT(m_conj_working == nullptr, "A conjugate workspace buffer has already been bound.");
+                    ASSERT(!m_conj_working_storage.is_bound(), "A conjugate workspace buffer has already been bound.");
                     ASSERT(cworking.size() >= conjugation_working_size(), "The conjugate workspace array is not large enough to store the temporary objects.");
-                    m_conj_working = cworking.buffer();
+                    m_conj_working_storage = work_storage_type(cworking.storage());
                     m_conj_working_size = cworking.size();
                     return *this;
                 }
@@ -463,7 +467,7 @@ namespace linalg
 
             void unbind_conjugate_workspace()
             {
-                m_conj_working = nullptr;
+                m_conj_working_storage.reset();
                 m_conj_working_size = 0;
             }
 
@@ -796,17 +800,17 @@ namespace linalg
             template <typename array_type>
             void apply_contraction(array_type &res, value_type beta, value_type coeff_scale)
             {
-                ASSERT(res.buffer() != _A.buffer() && res.buffer() != _B.buffer(), "tensordot does not support inplace products.");
+                ASSERT(!res.storage().overlaps(_A.storage()) && !res.storage().overlaps(_B.storage()), "tensordot does not support inplace products.");
 
                 for (size_type i = 0; i < _D; ++i){ASSERT(_A.shape(_Ainds[i]) == _B.shape(_Binds[i]), "Failed to compute tensordot.  Tensor dimensions are incompatible.");}
-                if (m_working != nullptr){ASSERT(m_working_size >= ((m_conj_working != nullptr) ? transposition_working_size() : working_size()), "Failed to compute tensordot.  The bound workspace is not large enough to store the temporary objects.");}
-                if (m_conj_working != nullptr){ASSERT(m_conj_working_size >= conjugation_working_size(), "Failed to compute tensordot.  The bound conjugation workspace is not large enough to store the temporary objects.");}
+                if (m_working_storage.is_bound()){ASSERT(m_working_size >= ((m_conj_working_storage.is_bound()) ? transposition_working_size() : working_size()), "Failed to compute tensordot.  The bound workspace is not large enough to store the temporary objects.");}
+                if (m_conj_working_storage.is_bound()){ASSERT(m_conj_working_size >= conjugation_working_size(), "Failed to compute tensordot.  The bound conjugation workspace is not large enough to store the temporary objects.");}
 
 #ifdef PYTTN_BUILD_CUDA
                 if constexpr (std::is_same<backend_type, cuda_backend>::value)
                 {
                     // if all tensors are on the host then we can't use cutensor, so we use the host batched gemm instead
-                    if (m_plan.host_batched && backend_algebra<backend_type>::host_resident(res.buffer(), _A.buffer(), _B.buffer()))
+                    if (m_plan.host_batched && computeScope::on_host())
                     {
                         CALL_AND_RETHROW(apply_batched_impl(res, beta, coeff_scale, m_plan.hb_opA, m_plan.hb_opB, m_plan.hb_batch, m_plan.hb_kbatch, m_plan.hb_stride_a, m_plan.hb_stride_b));
                         return;
@@ -827,24 +831,18 @@ namespace linalg
                 ensure_cutensor_description();
                 if (m_plan.asize == 0 || m_plan.bsize == 0){return false;}
 
-                const const_work_pointer aptr = _A.buffer();
-                const const_work_pointer bptr = _B.buffer();
-                const work_pointer cptr = res.buffer();
-
                 const work_value_type alpha = to_device_scalar(m_coeff * coeff_scale);
                 const work_value_type dbeta = to_device_scalar(beta);
 
+                // cutensor is not available on the host, where the contraction falls back to the gemm route
                 bool done = false;
-                CALL_AND_HANDLE(done = backend_algebra<backend_type>::tensordot_contract(aptr, m_plan.cextA, m_plan.cstrA, m_plan.cmodeA, _conjA, bptr, m_plan.cextB, m_plan.cstrB, m_plan.cmodeB,
-                                                                                         _conjB, cptr, m_plan.cextC, m_plan.cstrC, m_plan.cmodeC, alpha, dbeta, static_cast<void *>(m_working), m_working_size * sizeof(work_value_type)),
-                                "Failed to evaluate the cutensor contraction.");
-
-                if (done)
+                CALL_AND_HANDLE(done = dispatch<backend_type>([&](auto ops)
                 {
-                    m_plan.evaluated = true;
-                    m_plan.a_buffer = static_cast<const void *>(aptr);
-                    m_plan.b_buffer = static_cast<const void *>(bptr);
-                }
+                    return ops.tensordot_contract(_A.read(), m_plan.cextA, m_plan.cstrA, m_plan.cmodeA, _conjA, _B.read(), m_plan.cextB, m_plan.cstrB, m_plan.cmodeB,
+                                                  _conjB, res.read_write(), m_plan.cextC, m_plan.cstrC, m_plan.cmodeC, alpha, dbeta, static_cast<void *>(working_ptr()), m_working_size * sizeof(work_value_type));
+                }), "Failed to evaluate the cutensor contraction.");
+
+                if (done){m_plan.evaluated = true;}
                 return done;
             }
 
@@ -855,11 +853,11 @@ namespace linalg
                 if (!m_cutensor_ws_known)
                 {
                     std::size_t bytes = 0;
-                    const const_work_pointer aptr = _A.buffer();
-                    const const_work_pointer bptr = _B.buffer();
-                    CALL_AND_HANDLE(bytes = backend_algebra<backend_type>::tensordot_workspace(aptr, m_plan.cextA, m_plan.cstrA, m_plan.cmodeA, _conjA, bptr, m_plan.cextB, m_plan.cstrB, m_plan.cmodeB, 
-                                                                                               _conjB, static_cast<const_work_pointer>(nullptr), m_plan.cextC, m_plan.cstrC, m_plan.cmodeC),
-                                    "Failed to size the cutensor contraction workspace.");
+                    CALL_AND_HANDLE(bytes = dispatch<backend_type>([&](auto ops)
+                    {
+                        return ops.tensordot_workspace(_A.read(), m_plan.cextA, m_plan.cstrA, m_plan.cmodeA, _conjA, _B.read(), m_plan.cextB, m_plan.cstrB, m_plan.cmodeB,
+                                                       _conjB, static_cast<const_work_pointer>(nullptr), m_plan.cextC, m_plan.cstrC, m_plan.cmodeC);
+                    }), "Failed to size the cutensor contraction workspace.");
                     m_cutensor_ws = (bytes + sizeof(work_value_type) - 1) / sizeof(work_value_type);
                     m_cutensor_ws_known = true;
                 }
@@ -886,40 +884,47 @@ namespace linalg
             {
                 const value_type coeff = m_coeff * coeff_scale;
 
-                const_work_pointer aptr = _A.buffer();
-                const_work_pointer bptr = _B.buffer();
-
+                // the conjugate of the left term is formed in a bound workspace if one is large enough, otherwise in an owned buffer
+                const bool conj_a = (opA == backend_type::op_c) && is_complex<value_type>::value;
+                const size_type csize = m_plan.asize;
+                work_storage_type cstore;
                 linalg::tensor<value_type, 1, backend_type> conj_owned;
-                if (opA == backend_type::op_c)
+                if (conj_a)
                 {
-                    if constexpr (is_complex<value_type>::value)
+                    if (m_conj_working_storage.is_bound() && m_conj_working_size >= csize){cstore = subview(m_conj_working_storage, 0, csize);}
+                    else if (m_working_storage.is_bound() && m_working_size >= gemm_transposition_working_size() + csize){cstore = subview(m_working_storage, gemm_transposition_working_size(), csize);}
+                    else
                     {
-                        const size_type csize = m_plan.asize;
-                        work_pointer cbuff = nullptr;
-                        if (m_conj_working != nullptr && m_conj_working_size >= csize){cbuff = m_conj_working;}
-                        else if (m_working != nullptr && m_working_size >= gemm_transposition_working_size() + csize){cbuff = m_working + gemm_transposition_working_size();}
-                        else
-                        {
-                            CALL_AND_HANDLE(conj_owned.resize(csize), "Failed to compute tensordot.  Failed to allocate the conjugation workspace.");
-                            cbuff = conj_owned.buffer();
-                        }
-                        CALL_AND_HANDLE(backend_algebra<backend_type>::complex_conjugate(csize, aptr, cbuff), "Failed to compute tensordot.  Failed to conjugate the left term.");
-                        aptr = static_cast<const_work_pointer>(cbuff);
+                        CALL_AND_HANDLE(conj_owned.resize(csize), "Failed to compute tensordot.  Failed to allocate the conjugation workspace.");
+                        cstore = work_storage_type(conj_owned.storage());
                     }
-                    opA = backend_type::op_n;
                 }
+                if (opA == backend_type::op_c){opA = backend_type::op_n;}
 
                 m_plan.evaluated = true;
-                m_plan.a_buffer = static_cast<const void *>(aptr);
-                m_plan.b_buffer = static_cast<const void *>(bptr);
 
                 const work_value_type alpha_dev = to_device_scalar(coeff);
                 const work_value_type beta_dev = to_device_scalar(beta);
-                CALL_AND_HANDLE
-                (
-                    backend_algebra<backend_type>::outer_contract( opB, opA, m_plan.n, m_plan.m, pkbatch, alpha_dev, bptr, pkbatch, pstride_b, aptr, pkbatch, pstride_a, beta_dev, static_cast<work_pointer>(nullptr), m_plan.n, m_plan.m * m_plan.n, pbatch, res.buffer()),
-                    "Failed to compute tensordot.  Failed to evaluate the batched contraction."
-                );
+                dispatch<backend_type>([&](auto ops)
+                {
+                    const_work_pointer aptr = _A.read();
+                    const_work_pointer bptr = _B.read();
+                    if constexpr (is_complex<value_type>::value)
+                    {
+                        if (conj_a)
+                        {
+                            work_pointer cbuff = cstore.write();
+                            CALL_AND_HANDLE(ops.complex_conjugate(csize, aptr, cbuff), "Failed to compute tensordot.  Failed to conjugate the left term.");
+                            aptr = static_cast<const_work_pointer>(cbuff);
+                        }
+                    }
+                    // the batch is accumulated into the result, so its contents are kept
+                    CALL_AND_HANDLE
+                    (
+                        ops.outer_contract(opB, opA, m_plan.n, m_plan.m, pkbatch, alpha_dev, bptr, pkbatch, pstride_b, aptr, pkbatch, pstride_a, beta_dev, static_cast<work_pointer>(nullptr), m_plan.n, m_plan.m * m_plan.n, pbatch, res.read_write()),
+                        "Failed to compute tensordot.  Failed to evaluate the batched contraction."
+                    );
+                });
             }
 
             template <typename array_type>
@@ -931,8 +936,7 @@ namespace linalg
                     return;
                 }
 
-                work_pointer working = m_working;
-                if (working != nullptr && m_working_size < ((m_conj_working != nullptr) ? gemm_transposition_working_size() : gemm_working_size())){working = nullptr;}
+                const bool working = m_working_storage.is_bound() && m_working_size >= ((m_conj_working_storage.is_bound()) ? gemm_transposition_working_size() : gemm_working_size());
 
                 const bool copy_a = m_plan.needs_transpose_a;
                 const bool copy_b = m_plan.needs_transpose_b;
@@ -946,48 +950,48 @@ namespace linalg
                 const size_type off_b = copy_a ? m_plan.asize : 0;
                 const size_type off_conj = gemm_transposition_working_size();
 
-                const_work_pointer aptr = nullptr;
-                const_work_pointer bptr = nullptr;
+                using a_storage_type = typename a_mat_type::storage_type;
+                using b_storage_type = typename b_mat_type::storage_type;
+                a_storage_type astore;
+                b_storage_type bstore;
 
                 if (copy_a)
                 {
-                    if (working != nullptr)
+                    if (working)
                     {
-                        workspace_view_type win(working, m_plan.ashape, m_plan.astride, m_plan.asize);
+                        workspace_view_type win(subview(m_working_storage, 0, m_plan.asize), m_plan.ashape, m_plan.astride, m_plan.asize);
                         CALL_AND_HANDLE(tensor_transpose_expression<a_tensor_type>(_A, m_plan.aperm).applicative(win), "Failed to compute tensordot.  Failed to permute the left term.");
-                        aptr = win.buffer();
+                        astore = a_storage_type(subview(m_working_storage, 0, m_plan.asize));
                     }
                     else
                     {
                         CALL_AND_HANDLE(_trans_a = tensor_transpose_expression<a_tensor_type>(_A, m_plan.aperm), "Failed to compute tensordot.  Failed to permute the left term.");
-                        aptr = _trans_a.buffer();
+                        astore = a_storage_type(_trans_a.storage());
                     }
                 }
-                else{aptr = _A.buffer();}
+                else{astore = a_storage_type(_A.storage());}
 
                 if (copy_b)
                 {
-                    if (working != nullptr)
+                    if (working)
                     {
-                        workspace_view_type win(working + off_b, m_plan.bshape, m_plan.bstride, m_plan.bsize);
+                        workspace_view_type win(subview(m_working_storage, off_b, m_plan.bsize), m_plan.bshape, m_plan.bstride, m_plan.bsize);
                         CALL_AND_HANDLE(tensor_transpose_expression<b_tensor_type>(_B, m_plan.bperm).applicative(win), "Failed to compute tensordot.  Failed to permute the right term.");
-                        bptr = win.buffer();
+                        bstore = b_storage_type(subview(m_working_storage, off_b, m_plan.bsize));
                     }
                     else
                     {
                         CALL_AND_HANDLE(_trans_b = tensor_transpose_expression<b_tensor_type>(_B, m_plan.bperm), "Failed to compute tensordot.  Failed to permute the right term.");
-                        bptr = _trans_b.buffer();
+                        bstore = b_storage_type(_trans_b.storage());
                     }
                 }
-                else{bptr = _B.buffer();}
+                else{bstore = b_storage_type(_B.storage());}
 
                 // set up the matrix views
-                a_mat_type amat(m_plan.asize, true, aptr, arows, acols);
-                b_mat_type bmat(m_plan.bsize, true, bptr, brows, bcols);
+                a_mat_type amat(astore, true, arows, acols);
+                b_mat_type bmat(bstore, true, brows, bcols);
 
                 m_plan.evaluated = true;
-                m_plan.a_buffer = static_cast<const void *>(aptr);
-                m_plan.b_buffer = static_cast<const void *>(bptr);
 
                 // now set up the gemm
                 product_type prod(static_cast<product_value_type>(m_coeff), amat, bmat, m_plan.transA, m_plan.transB, _conjA, _conjB);
@@ -999,13 +1003,13 @@ namespace linalg
                     const size_type crows = m_plan.conj_workspace_on_a ? arows : brows;
                     const size_type ccols = m_plan.conj_workspace_on_a ? acols : bcols;
 
-                    work_pointer cbuff = nullptr;
-                    if (m_conj_working != nullptr){cbuff = m_conj_working;}
-                    else if (working != nullptr){cbuff = working + off_conj;}
+                    work_storage_type cstore;
+                    if (m_conj_working_storage.is_bound()){cstore = subview(m_conj_working_storage, 0, crows * ccols);}
+                    else if (working){cstore = subview(m_working_storage, off_conj, crows * ccols);}
 
-                    if (cbuff != nullptr)
+                    if (cstore.is_bound())
                     {
-                        reinterpreted_tensor<product_value_type, 2, backend_type> conj_view(crows * ccols, true, cbuff, crows, ccols);
+                        reinterpreted_tensor<product_value_type, 2, backend_type> conj_view(cstore, true, crows, ccols);
                         CALL_AND_HANDLE(prod.bind_conjugate_workspace(conj_view), "Failed to compute tensordot.  Failed to bind the conjugation workspace.");
                     }
                     else
@@ -1029,10 +1033,14 @@ namespace linalg
         protected:
             value_type m_coeff;
 
-            work_pointer m_working;
+            //the bound workspaces.  Pointers to them are taken on the active side when the expression is evaluated.
+            work_storage_type m_working_storage;
             size_type m_working_size;
-            work_pointer m_conj_working;
+            work_storage_type m_conj_working_storage;
             size_type m_conj_working_size;
+
+            // the bound workspace is scratch, so its contents are not kept
+            work_pointer working_ptr() { return m_working_storage.is_bound() ? m_working_storage.write() : nullptr; }
 
             contraction_plan m_plan;
 

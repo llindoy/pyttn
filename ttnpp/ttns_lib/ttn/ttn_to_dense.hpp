@@ -17,6 +17,7 @@
 
 #include <vector>
 #include <linalg/linalg.hpp>
+#include <linalg/backends/dispatch.hpp>
 #include "ttn.hpp"
 #include "ttnTraits.hpp"
 #include "ms_ttn.hpp"
@@ -75,7 +76,7 @@ namespace ttns
 
         size_type F = root_dense.shape(0);
         state.resize(F);
-        CALL_AND_HANDLE(linalg::backend_algebra<backend>::copy(root_dense.buffer(), F, state.buffer()), "Failed to copy the contracted dense state into the result vector.");
+        CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.copy(root_dense.read(), F, state.write()); }), "Failed to copy the contracted dense state into the result vector.");
     }
 
     // Multiset generalisation: contracts each set of an ms_ttn down to its own dense amplitude vector
@@ -101,10 +102,15 @@ namespace ttns
         }
 
         state.resize(nset, F);
-        for (size_type i = 0; i < nset; ++i)
+        // every row of state is written by the copies
+        linalg::dispatch<backend>([&](auto ops)
         {
-            CALL_AND_HANDLE(linalg::backend_algebra<backend>::copy(per_set[i].buffer(), F, state.buffer() + i * F), "Failed to copy a set's dense state into the result matrix.");
-        }
+            auto *dest = state.write();
+            for (size_type i = 0; i < nset; ++i)
+            {
+                CALL_AND_HANDLE(ops.copy(per_set[i].read(), F, dest + i * F), "Failed to copy a set's dense state into the result matrix.");
+            }
+        });
     }
 
 } // namespace ttns

@@ -21,6 +21,8 @@
 #include <type_traits>
 #include <vector>
 
+#include <linalg/backends/dispatch.hpp>
+
 #include "../../ttn/ttn.hpp"
 #include "../../operators/sop_operator.hpp"
 
@@ -32,6 +34,7 @@
 #include "../../core/single_particle_operator.hpp"
 #include "../../core/sop_env_node.hpp"
 #include "../../core/multiset_sop_env_node.hpp"
+#include "../../core/block_pair_driver.hpp"
 
 namespace ttns
 {
@@ -39,10 +42,10 @@ namespace ttns
     class sop_environment_traits;
 
     template <typename prototype_type>
-    inline multiset_flat_layout make_multiset_flat_layout(const prototype_type &prototype)
+    inline block_layout make_block_layout(const prototype_type &prototype)
     {
-        using size_type = typename multiset_flat_layout::size_type;
-        multiset_flat_layout layout;
+        using size_type = typename block_layout::size_type;
+        block_layout layout;
         layout.blocks.resize(prototype.size());
 
         size_type offset = 0;
@@ -51,10 +54,10 @@ namespace ttns
             const auto &set_data = prototype[id];
             const size_type set_size = set_data.size();
             ASSERT(offset <= std::numeric_limits<size_type>::max() - set_size,
-                   "A multiset flat layout has overflowing contiguous offsets.");
+                   "A block layout has overflowing contiguous offsets.");
 
             auto &block = layout.blocks[id];
-            block.global_set_id = id;
+            block.key = id;
             block.offset = offset;
             block.size = set_size;
             block.shape = {set_data.shape(0), set_data.shape(1)};
@@ -73,31 +76,34 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
         using view_type = linalg::reinterpreted_tensor<const T, 2, backend>;
         using device_value_type = typename linalg::device_type<T, backend>::type;
-        using buffer_type = const device_value_type *;
+        using buffer_type = linalg::buffer_view<const device_value_type, backend>;
 
     private:
-        buffer_type m_buffer = nullptr;
+        buffer_type m_buffer;
         size_type m_size = 0;
         size_type m_rows = 0;
         size_type m_cols = 0;
 
     public:
-        void bind_layout(const multiset_flat_set_block &block)
+        void bind_layout(const block_desc &block)
         {
             ASSERT(block.shape.size() == 2, "A flat matrix view requires a rank-2 set shape.");
             m_size = block.size;
             m_rows = block.shape[0];
             m_cols = block.shape[1];
-            m_buffer = nullptr;
+            m_buffer.reset();
         }
 
         void rebind(buffer_type buffer)
         {
-            ASSERT(m_size == 0 || buffer != nullptr, "A non-empty flat matrix input view requires a non-null buffer.");
-            m_buffer = buffer;
+            //a set with no block in the layout (for example a frozen set) leaves the view unbound, so any use of it fails
+            if (buffer.size() == 0 && m_size != 0){m_buffer.reset(); return;}
+            ASSERT(m_size == 0 || buffer.is_bound(), "A non-empty flat matrix input view requires bound storage.");
+            ASSERT(buffer.size() >= m_size, "A flat matrix input view requires storage of at least the size of its block.");
+            m_buffer = linalg::subview(buffer, 0, m_size);
         }
 
-        view_type as_matrix() const { return view_type(m_size, true, m_buffer, m_rows, m_cols); }
+        view_type as_matrix() const { return view_type(m_buffer, true, m_rows, m_cols); }
     };
 
     template <typename T, typename backend>
@@ -107,40 +113,43 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
         using view_type = linalg::reinterpreted_tensor<T, 2, backend>;
         using device_value_type = typename linalg::device_type<T, backend>::type;
-        using buffer_type = device_value_type *;
+        using buffer_type = linalg::buffer_view<device_value_type, backend>;
 
     private:
-        buffer_type m_buffer = nullptr;
+        buffer_type m_buffer;
         size_type m_size = 0;
         size_type m_rows = 0;
         size_type m_cols = 0;
 
     public:
-        void bind_layout(const multiset_flat_set_block &block)
+        void bind_layout(const block_desc &block)
         {
             ASSERT(block.shape.size() == 2, "A flat matrix output view requires a rank-2 set shape.");
             m_size = block.size;
             m_rows = block.shape[0];
             m_cols = block.shape[1];
-            m_buffer = nullptr;
+            m_buffer.reset();
         }
 
         void rebind(buffer_type buffer)
         {
-            ASSERT(m_size == 0 || buffer != nullptr, "A non-empty flat matrix output view requires a non-null buffer.");
-            m_buffer = buffer;
+            //a set with no block in the layout (for example a frozen set) leaves the view unbound, so any use of it fails
+            if (buffer.size() == 0 && m_size != 0){m_buffer.reset(); return;}
+            ASSERT(m_size == 0 || buffer.is_bound(), "A non-empty flat matrix output view requires bound storage.");
+            ASSERT(buffer.size() >= m_size, "A flat matrix output view requires storage of at least the size of its block.");
+            m_buffer = linalg::subview(buffer, 0, m_size);
         }
 
-        view_type as_matrix() const { return view_type(m_size, true, m_buffer, m_rows, m_cols); }
+        view_type as_matrix() const { return view_type(m_buffer, true, m_rows, m_cols); }
     };
 
     template <typename input_descriptor_type, typename output_descriptor_type>
-    inline void initialise_flat_matrix_view_storage(const multiset_flat_layout &layout, std::vector<input_descriptor_type> &input_views, std::vector<output_descriptor_type> &output_views)
+    inline void initialise_flat_matrix_view_storage(const block_layout &layout, std::vector<input_descriptor_type> &input_views, std::vector<output_descriptor_type> &output_views)
     {
         layout.validate();
-        input_views.resize(layout.nset());
-        output_views.resize(layout.nset());
-        for (size_t id = 0; id < layout.nset(); ++id)
+        input_views.resize(layout.nblocks());
+        output_views.resize(layout.nblocks());
+        for (size_t id = 0; id < layout.nblocks(); ++id)
         {
             input_views[id].bind_layout(layout[id]);
             output_views[id].bind_layout(layout[id]);
@@ -149,28 +158,29 @@ namespace ttns
 
     // Point the views at the sets of v.  v holds `extra` elements after its sets.
     template <typename vtype, typename descriptor_type>
-    inline void rebind_flat_views(vtype &v, const multiset_flat_layout &layout, std::vector<descriptor_type> &views, size_t extra = 0)
+    inline void rebind_flat_views(vtype &v, const block_layout &layout, std::vector<descriptor_type> &views, size_t extra = 0)
     {
         ASSERT(v.size() == layout.total_size + extra, "Flat multiset action buffer size does not match its bound layout.");
-        ASSERT(views.size() == layout.nset(), "Flat multiset view storage does not match its bound layout.");
-        for (size_t id = 0; id < layout.nset(); ++id)
+        ASSERT(views.size() == layout.nblocks(), "Flat multiset view storage does not match its bound layout.");
+        for (size_t id = 0; id < layout.nblocks(); ++id)
         {
             const auto &block = layout[id];
-            views[id].rebind(v.buffer() + block.offset);
+            using view_buffer_type = typename descriptor_type::buffer_type;
+            views[id].rebind(view_buffer_type(view_buffer_type(v.storage()), block.offset, block.size));
         }
     }
 
     template <typename T, typename backend, typename prototype_type>
-    inline void initialise_flat_node_view_storage(const prototype_type &prototype, const multiset_flat_layout &layout,
+    inline void initialise_flat_node_view_storage(const prototype_type &prototype, const block_layout &layout,
                                                   std::vector<ttn_node_data_view<T, backend>> &input_views,
                                                   std::vector<ttn_node_data_mutable_view<T, backend>> &output_views)
     {
         layout.validate();
-        ASSERT(prototype.size() == layout.nset(), "Flat node view prototype and layout have different set counts.");
-        input_views.resize(layout.nset());
-        output_views.resize(layout.nset());
+        ASSERT(prototype.size() == layout.nblocks(), "Flat node view prototype and layout have different set counts.");
+        input_views.resize(layout.nblocks());
+        output_views.resize(layout.nblocks());
 
-        for (size_t id = 0; id < layout.nset(); ++id)
+        for (size_t id = 0; id < layout.nblocks(); ++id)
         {
             const auto &block = layout[id];
             const auto &prototype_set = prototype[id];
@@ -192,7 +202,7 @@ namespace ttns
     class multiset_action_binding
     {
     protected:
-        mutable multiset_flat_layout m_layout;
+        mutable block_layout m_layout;
         mutable multiset_action_selection m_selection;
         mutable std::vector<input_view_type> m_input_views;
         mutable std::vector<output_view_type> m_output_views;
@@ -200,7 +210,7 @@ namespace ttns
         mutable T m_source_scale = T(1);
         mutable bool m_has_source = false;
 
-        void bind_layout(const multiset_flat_layout &layout) const
+        void bind_layout(const block_layout &layout) const
         {
             m_layout = layout;
             m_selection.bind_all_active(m_layout);
@@ -221,7 +231,7 @@ namespace ttns
         {
             selection.validate(m_layout);
             if (selection.all_active()){return;}
-            const multiset_flat_layout node_layout = m_layout;
+            const block_layout node_layout = m_layout;
             m_layout = active_layout(node_layout, selection);
             auto kept = selection.input_active(), read_only = kept;
             for (size_t id = 0; id < kept.size(); ++id)
@@ -233,7 +243,7 @@ namespace ttns
             if (m_has_source)
             {
                 CALL_AND_HANDLE(m_source.resize(m_layout.total_size), "Failed to resize the source of a multiset action.");
-                linalg::residency::mark_scratch<backend>(m_source);
+                m_source.set_scratch();
                 m_selection.bind(node_layout, read_only, selection.output_active());
                 rebind_flat_views(x, node_layout, m_input_views);
                 rebind_flat_views(m_source, m_layout, m_output_views);
@@ -255,7 +265,7 @@ namespace ttns
             if (m_has_source)
             {
                 using dv = typename linalg::device_type<T, backend>::type;
-                CALL_AND_HANDLE(linalg::backend_algebra<backend>::gemv(backend::op_n, n, 1, dv(m_source_scale), m_source.buffer(), n, v.buffer() + n, 1, dv(1), res.buffer(), 1), "Failed to add the source of a multiset action.");
+                CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.gemv(backend::op_n, n, 1, dv(m_source_scale), m_source.read(), n, v.read() + n, 1, dv(1), res.read_write(), 1); }), "Failed to add the source of a multiset action.");
             }
         }
 
@@ -269,8 +279,8 @@ namespace ttns
         {
             using real_type = typename linalg::get_real_type<T>::type;
             const size_t n = m_layout.total_size;
-            const linalg::reinterpreted_tensor<T, 1, backend> updated(n, false, y.buffer(), n);
-            linalg::reinterpreted_tensor<T, 1, backend> coefficient(1, false, y.buffer() + n, 1);
+            const linalg::reinterpreted_tensor<T, 1, backend> updated(linalg::subview(y.storage(), 0, n), true, n);
+            linalg::reinterpreted_tensor<T, 1, backend> coefficient(linalg::subview(y.storage(), n, 1), true, 1);
             const real_type all = std::real(linalg::dot_product(linalg::conj(x), x));
             // the difference loses the other sets to rounding when they are small; the floor keeps the coefficient above their norm
             real_type rest = std::sqrt(std::max(all - std::real(linalg::dot_product(linalg::conj(updated), updated)), std::numeric_limits<real_type>::epsilon() * all));
@@ -879,7 +889,7 @@ namespace ttns
                 while (m < chunk.end && group.members[m][0] + dwidth == ind)
                 {
                     const T coeff = cinf[ind].spf_coeff(group.members[m][1]) * term_coeff;
-                    linalg::reinterpreted_tensor<T, 2, backend> X(asize, true, stack.buffer() + (m - chunk.begin) * asize, v.shape(0), v.shape(1));
+                    linalg::reinterpreted_tensor<T, 2, backend> X(linalg::subview(stack.storage(), (m - chunk.begin) * asize, asize), true, v.shape(0), v.shape(1));
                     if (mf_identity)
                     {
                         CALL_AND_HANDLE(axpy_accumulate(coeff, X, rb), "Failed to accumulate a term chunk member.");
@@ -1071,204 +1081,65 @@ namespace ttns
         }
     };
 
-    template <typename cinf_type, typename selection_type>
-    inline void build_multiset_block_list(const cinf_type &cinf, size_t nrows, const selection_type &selection,
-                                          std::vector<std::array<size_t, 2>> &blocks)
+    // What run_block_pairs_accumulate needs for a multiset action.  helper gives the term counts and the scratch of the
+    // accumulation; shape, step and item give the result shape of a pair, its dense part and one of its terms.
+    template <typename helper, typename acc_type, typename buffer_type, typename rtype, typename cinf_type, typename env_type, typename Shape, typename Step, typename Item>
+    struct block_pair_action_ops
     {
-        const bool all_active = selection.all_active();
-        blocks.clear();
-        for (size_t row = 0; row < nrows; ++row)
+        buffer_type &buffer;
+        rtype &res;
+        const cinf_type &cinf;
+        const env_type &hprim;
+        Shape shape;
+        Step step;
+        Item item;
+
+        size_t block_items(size_t row, size_t ci) const { return helper::item_count(cinf[row][ci], hprim.Eshift(row, ci)); }
+        std::array<size_t, 2> block_shape(size_t row, size_t ci) const { return shape(row, ci); }
+        void reset_scratch(size_t slot, size_t s1, size_t s2) const { helper::reset_scratch(buffer, slot, s1, s2); }
+        void reset_slot(size_t slot, size_t s1, size_t s2) const { helper::reset_slot(buffer, slot, s1, s2); }
+        acc_type output(size_t row) const { return res[row].as_matrix(); }
+        acc_type slot_result(size_t slot) const { return buffer.res[slot].reinterpret_shape(buffer.res[slot].shape(0), buffer.res[slot].shape(1)); }
+        PYTTN_FORCE_INLINE void block_step(size_t row, size_t ci, size_t slot, acc_type &acc) const { step(row, ci, slot, acc); }
+        PYTTN_FORCE_INLINE void apply_item(size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc) const { item(row, ci, indx, slot, acc); }
+        void reduce(size_t row, size_t slot) const
         {
-            if (!all_active && !selection.output_active(row))
-            {
-                continue;
-            }
-            for (size_t ci = 0; ci < cinf[row].size(); ++ci)
-            {
-                if (!all_active && !selection.input_active(cinf[row][ci].col()))
-                {
-                    continue;
-                }
-                blocks.push_back({{row, ci}});
-            }
+            auto output_view = res[row].as_matrix();
+            output_view += buffer.res[slot];
+        }
+    };
+
+    // Apply a multiset action over the block pairs of cinf whose output set the selection updates and whose input set it reads.
+    template <typename helper, typename acc_type, typename backend, typename cinf_type, typename env_type, typename buffer_type, typename rtype, typename Shape, typename Step, typename Item>
+    inline void run_block_pair_action(const cinf_type &cinf, size_t nrows, const multiset_action_selection &selection, const env_type &hprim, buffer_type &buffer, rtype &res,
+                                      size_t nworkers, Shape &&shape, Step &&step, Item &&item)
+    {
+        try
+        {
+            const bool all_active = selection.all_active();
+            build_block_pairs(cinf, nrows, [&](size_t row, size_t col){return all_active || (selection.output_active(row) && selection.input_active(col));}, buffer.flat_groups);
+            block_pair_action_ops<helper, acc_type, buffer_type, rtype, cinf_type, env_type, std::decay_t<Shape>, std::decay_t<Step>, std::decay_t<Item>> ops{buffer, res, cinf, hprim, shape, step, item};
+            run_block_pairs_accumulate<backend>(buffer.flat_groups, nworkers, ops);
+        }
+        catch (const std::exception &ex)
+        {
+            logging::error(ex.what());
+            RAISE_EXCEPTION("Failed to apply the action of the full Hamiltonian at a node.");
         }
     }
 
-    template <typename backend, typename ops_type>
-    inline void dispatch_multiset_flat_action(const std::vector<std::array<size_t, 2>> &blocks, size_t nworkers, ops_type &ops)
+    // The worker counts an action splits its terms, and the sets of a multiset state, over.
+    template <typename size_type>
+    class action_thread_counts
     {
-        using size_type = typename linalg::traits<backend>::size_type;
+    public:
+        action_thread_counts() = default;
+        action_thread_counts(size_type opsum_nthreads, size_type set_var_nthreads = 1) : m_opsum_nthreads(opsum_nthreads), m_set_var_nthreads(set_var_nthreads) {}
 
-        const size_t nblocks = blocks.size();
-        if (nblocks == 0)
-        {
-            return;
-        }
-        nworkers = std::max<size_t>(size_t(1), nworkers);
-
-        // 1. group the block list by output row.  The list is built row-major by every call site, so each row owns one contiguous stretch.
-        std::vector<size_t> row_begin;
-        std::vector<size_t> row_id;
-        for (size_t b = 0; b < nblocks; ++b)
-        {
-            if (b == 0 || blocks[b][0] != blocks[b - 1][0])
-            {
-                row_begin.push_back(b);
-                row_id.push_back(blocks[b][0]);
-            }
-        }
-        row_begin.push_back(nblocks);
-        const size_t nrows = row_id.size();
-
-        // 2. per row: the item count of each of its blocks (as offsets into
-        //    the row's concatenated item list), the row's total item count,
-        //    and the accumulator shape
-        std::vector<size_t> item_offset(nblocks, 0);
-        std::vector<size_t> row_work(nrows, 0);
-        std::vector<size_t> row_s1(nrows, 0), row_s2(nrows, 0);
-        for (size_t r = 0; r < nrows; ++r)
-        {
-            size_t off = 0, s1 = 0, s2 = 0;
-            for (size_t b = row_begin[r]; b < row_begin[r + 1]; ++b)
-            {
-                item_offset[b] = off;
-                off += ops.block_items(blocks[b][0], blocks[b][1]);
-                const auto s = ops.block_shape(blocks[b][0], blocks[b][1]);
-                s1 = std::max(s1, s[0]);
-                s2 = std::max(s2, s[1]);
-            }
-            row_work[r] = off;
-            row_s1[r] = s1;
-            row_s2[r] = s2;
-        }
-
-        // 3. hand the worker budget out over the rows, then build the task list.  Task t always owns accumulator slot t.
-        std::vector<size_t> nw(nrows, 1), base(nrows, 0);
-        std::vector<std::array<size_t, 2>> assign; // (row index, stride offset j)
-        std::vector<size_t> task_begin;
-        size_t ntasks = 0;
-
-        if (nworkers >= nrows)
-        {
-            // Greedily give each spare worker to whichever row currently has
-            // the most items per worker, so the busiest rows split furthest.
-            for (size_t e = nrows; e < nworkers; ++e)
-            {
-                size_t best = 0;
-                for (size_t r = 1; r < nrows; ++r)
-                {
-                    if (row_work[r] * nw[best] > row_work[best] * nw[r])
-                    {
-                        best = r;
-                    }
-                }
-                if (row_work[best] <= nw[best])
-                {
-                    break; // no row has an item left to split off
-                }
-                ++nw[best];
-            }
-
-            size_t slot = 0;
-            for (size_t r = 0; r < nrows; ++r)
-            {
-                base[r] = slot;
-                slot += nw[r];
-            }
-            ntasks = slot;
-            task_begin.resize(ntasks + 1);
-            assign.reserve(ntasks);
-            for (size_t r = 0; r < nrows; ++r)
-            {
-                for (size_t j = 0; j < nw[r]; ++j)
-                {
-                    task_begin[base[r] + j] = assign.size();
-                    assign.push_back({{r, j}});
-                }
-            }
-            task_begin[ntasks] = assign.size();
-        }
-        else
-        {
-            // Fewer workers than rows: one slot per worker
-            ntasks = nworkers;
-            task_begin.resize(ntasks + 1);
-            assign.reserve(nrows);
-            for (size_t t = 0; t < ntasks; ++t)
-            {
-                task_begin[t] = assign.size();
-                for (size_t r = t; r < nrows; r += ntasks)
-                {
-                    base[r] = t;
-                    nw[r] = 1;
-                    assign.push_back({{r, size_t(0)}});
-                }
-            }
-            task_begin[ntasks] = assign.size();
-        }
-
-        // 4. Dispatch.  One task per slot, so a chunk hint of one is exactly right.  The caller has zeroed the outputs.
-        dispatch_work_items<backend>(static_cast<size_type>(ntasks), static_cast<size_type>(nworkers), size_type(0), size_type(1), [&](size_type t, size_type)
-                                     {
-            const size_t slot = t;
-            for (size_t a = task_begin[t]; a < task_begin[t + 1]; ++a)
-            {
-                const size_t r = assign[a][0];
-                const size_t j = assign[a][1];
-
-                if (nw[r] == 1)
-                {
-                    // this task is the only writer of the row: every item accumulates straight into the output
-                    auto out = ops.output(row_id[r]);
-                    ops.reset_scratch(slot, row_s1[r], row_s2[r]);
-                    for (size_t b = row_begin[r]; b < row_begin[r + 1]; ++b)
-                    {
-                        ops.block_step(blocks[b][0], blocks[b][1], slot, out);
-                        const size_t nitems = (b + 1 < row_begin[r + 1] ? item_offset[b + 1] : row_work[r]) - item_offset[b];
-                        for (size_t k = 0; k < nitems; ++k)
-                        {
-                            ops.apply_item(blocks[b][0], blocks[b][1], k, slot, out);
-                        }
-                    }
-                    continue;
-                }
-
-                // a row split over several tasks: each accumulates in its own slot, summed into the output in step 5
-                ops.reset_slot(slot, row_s1[r], row_s2[r]);
-                auto acc = ops.slot_result(slot);
-
-                // the dense-section pass of every block of this row is done once, by the row's first task, into its slot.
-                if (j == 0)
-                {
-                    for (size_t b = row_begin[r]; b < row_begin[r + 1]; ++b)
-                    {
-                        ops.block_step(blocks[b][0], blocks[b][1], slot, acc);
-                    }
-                }
-
-                size_t b = row_begin[r];
-                for (size_t k = j; k < row_work[r]; k += nw[r])
-                {
-                    while (b + 1 < row_begin[r + 1] && item_offset[b + 1] <= k)
-                    {
-                        ++b;
-                    }
-                    ops.apply_item(blocks[b][0], blocks[b][1], k - item_offset[b], slot, acc);
-                }
-            } });
-
-        // 5. reduce the rows that were split across several tasks.
-        for (size_t r = 0; r < nrows; ++r)
-        {
-            if (nw[r] > 1)
-            {
-                for (size_t j = 0; j < nw[r]; ++j)
-                {
-                    ops.reduce(row_id[r], base[r] + j);
-                }
-            }
-        }
-    }
+    protected:
+        size_type m_opsum_nthreads = 1;
+        size_type m_set_var_nthreads = 1;
+    };
 
     template <typename T, typename backend>
     class sop_environment_traits<ttn<T, backend>>
@@ -1284,18 +1155,16 @@ namespace ttns
         using node_type = typename container_type::node_type;
         using size_type = typename linalg::traits<backend>::size_type;
 
+        // the set selection an environment update is restricted to: a single set state has none
+        static PYTTN_FORCE_INLINE constexpr std::nullptr_t active_selection(const environment_type &, const hnode &) { return nullptr; }
+
     public:
-        class bond_action
+        class bond_action : public action_thread_counts<size_type>
         {
         public:
+            using action_thread_counts<size_type>::action_thread_counts;
             void set_pointer(bond_matrix_type *) const {}
             void unset_pointer() const {}
-
-            bond_action() {}
-            bond_action(size_type opsum_nthreads) : m_opsum_nthreads(opsum_nthreads) {}
-            bond_action(size_type opsum_nthreads, size_type /*set_var_nthreads*/) : m_opsum_nthreads(opsum_nthreads) {}
-            bond_action(const bond_action &) = default;
-            bond_action &operator=(const bond_action &) = default;
 
         public:
             template <typename vtype, typename buffer_type, typename rtype>
@@ -1310,7 +1179,7 @@ namespace ttns
                     // result-buffer slot rather than accumulating into a
                     // pre-zeroed res, so no fill_zeros is needed here.
                     const auto &cinf = hprim.contraction_info()[h.id()]();
-                    CALL_AND_RETHROW(bond_action_helper::evaluate(v, h(), cinf, hprim.Eshift(), buffer, res, true, m_opsum_nthreads));
+                    CALL_AND_RETHROW(bond_action_helper::evaluate(v, h(), cinf, hprim.Eshift(), buffer, res, true, this->m_opsum_nthreads));
                 }
                 catch (const std::exception &ex)
                 {
@@ -1318,22 +1187,14 @@ namespace ttns
                     RAISE_EXCEPTION("Failed to apply the action of the full Hamiltonian at a node.");
                 }
             }
-
-        protected:
-            size_type m_opsum_nthreads = 1;
         }; // class bond_action
 
-        class site_action_leaf
+        class site_action_leaf : public action_thread_counts<size_type>
         {
         public:
+            using action_thread_counts<size_type>::action_thread_counts;
             void set_pointer(hdata *) const {}
             void unset_pointer() const {}
-            site_action_leaf() {}
-            site_action_leaf(size_type opsum_nthreads) : m_opsum_nthreads(opsum_nthreads) {}
-            site_action_leaf(size_type opsum_nthreads, size_type /*set_var_nthreads*/) : m_opsum_nthreads(opsum_nthreads) {}
-
-            site_action_leaf(const site_action_leaf &) = default;
-            site_action_leaf &operator=(const site_action_leaf &) = default;
 
         public:
             template <typename vtype, typename buffer_type, typename rtype>
@@ -1348,7 +1209,7 @@ namespace ttns
                     // first result-buffer slot rather than accumulating into
                     // a pre-zeroed res, so no fill_zeros is needed here.
                     const auto &cinf = hprim.contraction_info()[h.id()]();
-                    CALL_AND_RETHROW(site_action_leaf_helper::evaluate(v, h(), cinf, hprim.mode_operators(), hprim.Eshift(), buffer, res, true, m_opsum_nthreads));
+                    CALL_AND_RETHROW(site_action_leaf_helper::evaluate(v, h(), cinf, hprim.mode_operators(), hprim.Eshift(), buffer, res, true, this->m_opsum_nthreads));
                 }
                 catch (const std::exception &ex)
                 {
@@ -1356,26 +1217,17 @@ namespace ttns
                     RAISE_EXCEPTION("Failed to apply the leaf coefficient evolution operator at a node.");
                 }
             }
-
-        protected:
-            size_type m_opsum_nthreads = 1;
         }; // class site_action_leaf
 
-        class site_action_branch
+        class site_action_branch : public action_thread_counts<size_type>
         {
         protected:
-            mutable hdata *node_inf;
+            mutable hdata *node_inf = nullptr;
 
         public:
+            using action_thread_counts<size_type>::action_thread_counts;
             void set_pointer(hdata *npointer) const { node_inf = npointer; }
             void unset_pointer() const { node_inf = nullptr; }
-
-            site_action_branch() : node_inf(nullptr) {}
-            site_action_branch(size_type opsum_nthreads) : node_inf(nullptr), m_opsum_nthreads(opsum_nthreads) {}
-            site_action_branch(size_type opsum_nthreads, size_type /*set_var_nthreads*/) : node_inf(nullptr), m_opsum_nthreads(opsum_nthreads) {}
-            ~site_action_branch() { node_inf = nullptr; }
-            site_action_branch(const site_action_branch &) = default;
-            site_action_branch &operator=(const site_action_branch &) = default;
 
         public:
             template <typename vtype, typename buffer_type, typename rtype>
@@ -1409,7 +1261,7 @@ namespace ttns
                     // the first result-buffer slot rather than accumulating
                     // into a pre-zeroed res, so no fill_zeros is needed here.
                     const auto &cinf = hprim.contraction_info()[h.id()]();
-                    CALL_AND_RETHROW(site_action_branch_helper::evaluate(v, h, cinf, hprim.Eshift(), buffer, res, m_opsum_nthreads));
+                    CALL_AND_RETHROW(site_action_branch_helper::evaluate(v, h, cinf, hprim.Eshift(), buffer, res, this->m_opsum_nthreads));
                 }
                 catch (const std::exception &ex)
                 {
@@ -1417,9 +1269,6 @@ namespace ttns
                     RAISE_EXCEPTION("Failed to apply the branch coefficient evolution operator at a node.");
                 }
             }
-
-        protected:
-            size_type m_opsum_nthreads = 1;
         }; // class site_action_branch
     };
 
@@ -1445,19 +1294,27 @@ namespace ttns
         // what an action item accumulates into: an output row, or the result slot of a task
         using acc_type = linalg::reinterpreted_tensor<T, 2, backend>;
 
+        // the set selection an environment update is restricted to: that of the step the state is in, unless the operator is
+        // time dependent
+        static PYTTN_FORCE_INLINE const multiset_action_selection *active_selection(const environment_type &op, const ms_hnode &a)
+        {
+            return !op.is_time_dependent() ? a().active_selection() : nullptr;
+        }
+
     public:
         // The other sets of a restricted bond action are not read: a set that is not updated has no bond matrix during a sweep.
-        class bond_action : public multiset_action_binding<T, backend, flat_const_matrix_view_descriptor<T, backend>, flat_mutable_matrix_view_descriptor<T, backend>>
+        class bond_action : public multiset_action_binding<T, backend, flat_const_matrix_view_descriptor<T, backend>, flat_mutable_matrix_view_descriptor<T, backend>>, public action_thread_counts<size_type>
         {
         protected:
-            mutable bond_matrix_type *node_inf;
+            mutable bond_matrix_type *node_inf = nullptr;
 
         public:
+            using action_thread_counts<size_type>::action_thread_counts;
             void set_pointer(bond_matrix_type *npointer) const
             {
                 node_inf = npointer;
                 ASSERT(node_inf != nullptr, "Cannot bind a null multiset bond prototype.");
-                this->bind_layout(make_multiset_flat_layout(*node_inf));
+                this->bind_layout(make_block_layout(*node_inf));
                 initialise_flat_matrix_view_storage(this->m_layout, this->m_input_views, this->m_output_views);
             }
             void unset_pointer() const
@@ -1473,13 +1330,6 @@ namespace ttns
                 updated.bind(this->m_layout, selection.output_active(), selection.output_active());
                 this->restrict(updated, this->m_source, [](){});
             }
-
-            bond_action() : node_inf(nullptr) {}
-            bond_action(size_type opsum_nthreads) : node_inf(nullptr), m_opsum_nthreads(opsum_nthreads) {}
-            bond_action(size_type opsum_nthreads, size_type set_var_nthreads) : node_inf(nullptr), m_opsum_nthreads(opsum_nthreads), m_set_var_nthreads(set_var_nthreads) {}
-            ~bond_action() { node_inf = nullptr; }
-            bond_action(const bond_action &) = default;
-            bond_action &operator=(const bond_action &) = default;
 
         public:
             template <typename vtype, typename buffer_type, typename rtype>
@@ -1499,75 +1349,25 @@ namespace ttns
 #ifdef TRACE_LOG
                 logging::trace("evaluating multiset bond action.");
 #endif
-                try
-                {
-                    const auto &cinf = hprim.contraction_info()[h.id()]();
-                    using cinf_type = typename std::remove_const<typename std::remove_reference<decltype(cinf)>::type>::type;
-
-                    auto &blocks = buffer.flat_groups;
-                    build_multiset_block_list(cinf, v.size(), this->m_selection, blocks);
-
-                    struct flat_ops
+                const auto &cinf = hprim.contraction_info()[h.id()]();
+                run_block_pair_action<bond_action_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads),
+                    [&](size_t row, size_t ci){return bond_action_helper::result_shape(v[cinf[row][ci].col()].as_matrix(), h()[row][ci], cinf[row][ci], res[row].as_matrix());},
+                    [](size_t, size_t, size_t, acc_type &){},
+                    [&](size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc)
                     {
-                        const vtype &v;
-                        const node_type &h;
-                        const environment_type &hprim;
-                        buffer_type &buffer;
-                        std::vector<rtype> &res;
-                        const cinf_type &cinf;
-
-                        size_t block_items(size_t row, size_t ci) const
-                        {
-                            return bond_action_helper::item_count(cinf[row][ci], hprim.Eshift(row, ci));
-                        }
-                        std::array<size_t, 2> block_shape(size_t row, size_t ci) const
-                        {
-                            auto input_view = v[cinf[row][ci].col()].as_matrix();
-                            auto output_view = res[row].as_matrix();
-                            return bond_action_helper::result_shape(input_view, h()[row][ci], cinf[row][ci], output_view);
-                        }
-                        void reset_scratch(size_t slot, size_t s1, size_t s2) const { bond_action_helper::reset_scratch(buffer, slot, s1, s2); }
-                        void reset_slot(size_t slot, size_t s1, size_t s2) const
-                        {
-                            bond_action_helper::reset_slot(buffer, slot, s1, s2);
-                        }
-                        acc_type output(size_t row) const { return res[row].as_matrix(); }
-                        acc_type slot_result(size_t slot) const { return buffer.res[slot].reinterpret_shape(buffer.res[slot].shape(0), buffer.res[slot].shape(1)); }
-                        void block_step(size_t, size_t, size_t, acc_type &) const {}
-                        void apply_item(size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc) const
-                        {
-                            const size_t col = cinf[row][ci].col();
-                            auto input_view = v[col].as_matrix();
-                            bond_action_helper::apply_item(input_view, h()[row][ci], cinf[row][ci], hprim.Eshift(row, ci), row == col, buffer, indx, slot, acc);
-                        }
-                        void reduce(size_t row, size_t slot) const
-                        {
-                            auto output_view = res[row].as_matrix();
-                            output_view += buffer.res[slot];
-                        }
-                    };
-
-                    flat_ops ops{v, h, hprim, buffer, res, cinf};
-                    dispatch_multiset_flat_action<backend>(blocks, ttns::total_worker_count(buffer.buf, m_opsum_nthreads, m_set_var_nthreads), ops);
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to apply the action of the full Hamiltonian at a node.");
-                }
+                        const size_t col = cinf[row][ci].col();
+                        bond_action_helper::apply_item(v[col].as_matrix(), h()[row][ci], cinf[row][ci], hprim.Eshift(row, ci), row == col, buffer, indx, slot, acc);
+                    });
             }
-
-        protected:
-            size_type m_opsum_nthreads = 1;
-            size_type m_set_var_nthreads = 1;
         }; // class bond_action
 
-        class site_action_leaf : public multiset_action_binding<T, backend, flat_const_matrix_view_descriptor<T, backend>, flat_mutable_matrix_view_descriptor<T, backend>>
+        class site_action_leaf : public multiset_action_binding<T, backend, flat_const_matrix_view_descriptor<T, backend>, flat_mutable_matrix_view_descriptor<T, backend>>, public action_thread_counts<size_type>
         {
         protected:
-            mutable ms_hdata *node_inf;
+            mutable ms_hdata *node_inf = nullptr;
 
         public:
+            using action_thread_counts<size_type>::action_thread_counts;
             void set_pointer(ms_hdata *npointer) const
             {
                 node_inf = npointer;
@@ -1589,13 +1389,6 @@ namespace ttns
                 this->restrict(selection, x, [&](){CALL_AND_RETHROW(this->evaluate_views(this->m_input_views, h, hprim, buffer, this->m_output_views));});
             }
 
-            site_action_leaf() : node_inf(nullptr) {}
-            site_action_leaf(size_type opsum_nthreads) : node_inf(nullptr), m_opsum_nthreads(opsum_nthreads) {}
-            site_action_leaf(size_type opsum_nthreads, size_type set_var_nthreads) : node_inf(nullptr), m_opsum_nthreads(opsum_nthreads), m_set_var_nthreads(set_var_nthreads) {}
-            ~site_action_leaf() { node_inf = nullptr; }
-            site_action_leaf(const site_action_leaf &) = default;
-            site_action_leaf &operator=(const site_action_leaf &) = default;
-
         public:
             template <typename vtype, typename buffer_type, typename rtype>
             inline void operator()(const vtype &v, const node_type &h, const environment_type &hprim, buffer_type &buffer, rtype &res) const
@@ -1615,75 +1408,25 @@ namespace ttns
 #ifdef TRACE_LOG
                 logging::trace("evaluating multiset leaf site action.");
 #endif
-                try
-                {
-                    const auto &cinf = hprim.contraction_info()[h.id()]();
-                    using cinf_type = typename std::remove_const<typename std::remove_reference<decltype(cinf)>::type>::type;
-
-                    auto &blocks = buffer.flat_groups;
-                    build_multiset_block_list(cinf, v.size(), this->m_selection, blocks);
-
-                    struct flat_ops
+                const auto &cinf = hprim.contraction_info()[h.id()]();
+                run_block_pair_action<site_action_leaf_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads),
+                    [&](size_t row, size_t ci){return site_action_leaf_helper::result_shape(v[cinf[row][ci].col()].as_matrix(), h()[row][ci], cinf[row][ci], res[row].as_matrix());},
+                    [](size_t, size_t, size_t, acc_type &){},
+                    [&](size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc)
                     {
-                        const vtype &v;
-                        const node_type &h;
-                        const environment_type &hprim;
-                        buffer_type &buffer;
-                        rtype &res;
-                        const cinf_type &cinf;
-
-                        size_t block_items(size_t row, size_t ci) const
-                        {
-                            return site_action_leaf_helper::item_count(cinf[row][ci], hprim.Eshift(row, ci));
-                        }
-                        std::array<size_t, 2> block_shape(size_t row, size_t ci) const
-                        {
-                            auto input_view = v[cinf[row][ci].col()].as_matrix();
-                            auto output_view = res[row].as_matrix();
-                            return site_action_leaf_helper::result_shape(input_view, h()[row][ci], cinf[row][ci], output_view);
-                        }
-                        void reset_scratch(size_t slot, size_t s1, size_t s2) const { site_action_leaf_helper::reset_scratch(buffer, slot, s1, s2); }
-                        void reset_slot(size_t slot, size_t s1, size_t s2) const
-                        {
-                            site_action_leaf_helper::reset_slot(buffer, slot, s1, s2);
-                        }
-                        acc_type output(size_t row) const { return res[row].as_matrix(); }
-                        acc_type slot_result(size_t slot) const { return buffer.res[slot].reinterpret_shape(buffer.res[slot].shape(0), buffer.res[slot].shape(1)); }
-                        void block_step(size_t, size_t, size_t, acc_type &) const {}
-                        void apply_item(size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc) const
-                        {
-                            const size_t col = cinf[row][ci].col();
-                            auto input_view = v[col].as_matrix();
-                            site_action_leaf_helper::apply_item(input_view, h()[row][ci], cinf[row][ci], hprim.mode_operators(row, ci), hprim.Eshift(row, ci), row == col, buffer, indx, slot, acc);
-                        }
-                        void reduce(size_t row, size_t slot) const
-                        {
-                            auto output_view = res[row].as_matrix();
-                            output_view += buffer.res[slot];
-                        }
-                    };
-
-                    flat_ops ops{v, h, hprim, buffer, res, cinf};
-                    dispatch_multiset_flat_action<backend>(blocks, ttns::total_worker_count(buffer.buf, m_opsum_nthreads, m_set_var_nthreads), ops);
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to apply the action of the full Hamiltonian at a node.");
-                }
+                        const size_t col = cinf[row][ci].col();
+                        site_action_leaf_helper::apply_item(v[col].as_matrix(), h()[row][ci], cinf[row][ci], hprim.mode_operators(row, ci), hprim.Eshift(row, ci), row == col, buffer, indx, slot, acc);
+                    });
             }
-
-        protected:
-            size_type m_opsum_nthreads = 1;
-            size_type m_set_var_nthreads = 1;
         }; // class site_action_leaf
 
-        class site_action_branch : public multiset_action_binding<T, backend, ttn_node_data_view<T, backend>, ttn_node_data_mutable_view<T, backend>>
+        class site_action_branch : public multiset_action_binding<T, backend, ttn_node_data_view<T, backend>, ttn_node_data_mutable_view<T, backend>>, public action_thread_counts<size_type>
         {
         protected:
-            mutable ms_hdata *node_inf;
+            mutable ms_hdata *node_inf = nullptr;
 
         public:
+            using action_thread_counts<size_type>::action_thread_counts;
             void set_pointer(ms_hdata *npointer) const
             {
                 node_inf = npointer;
@@ -1705,13 +1448,6 @@ namespace ttns
                 this->restrict(selection, x, [&](){CALL_AND_RETHROW(this->evaluate_views(this->m_input_views, h, hprim, buffer, this->m_output_views));});
             }
 
-            site_action_branch() : node_inf(nullptr) {}
-            site_action_branch(size_type opsum_nthreads) : node_inf(nullptr), m_opsum_nthreads(opsum_nthreads) {}
-            site_action_branch(size_type opsum_nthreads, size_type set_var_nthreads) : node_inf(nullptr), m_opsum_nthreads(opsum_nthreads), m_set_var_nthreads(set_var_nthreads) {}
-            ~site_action_branch() { node_inf = nullptr; }
-            site_action_branch(const site_action_branch &) = default;
-            site_action_branch &operator=(const site_action_branch &) = default;
-
         public:
             template <typename vtype, typename buffer_type, typename rtype>
             inline void operator()(const vtype &v, node_type &h, const environment_type &hprim, buffer_type &buffer, rtype &res) const
@@ -1731,82 +1467,29 @@ namespace ttns
 #ifdef TRACE_LOG
                 logging::trace("evaluating multiset branch site action.");
 #endif
-                try
-                {
-                    const auto &cinf = hprim.contraction_info()[h.id()]();
-                    using cinf_type = typename std::remove_const<typename std::remove_reference<decltype(cinf)>::type>::type;
-
-                    auto &blocks = buffer.flat_groups;
-                    build_multiset_block_list(cinf, v.size(), this->m_selection, blocks);
-
-                    struct flat_ops
+                const auto &cinf = hprim.contraction_info()[h.id()]();
+                run_block_pair_action<site_action_branch_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads),
+                    [&](size_t row, size_t ci)
                     {
-                        const vtype &v;
-                        node_type &h;
-                        const environment_type &hprim;
-                        buffer_type &buffer;
-                        rtype &res;
-                        const cinf_type &cinf;
-
-                        size_t block_items(size_t row, size_t ci) const
-                        {
-                            return site_action_branch_helper::item_count(cinf[row][ci], hprim.Eshift(row, ci));
-                        }
-                        std::array<size_t, 2> block_shape(size_t row, size_t ci) const
-                        {
-                            const size_t col = cinf[row][ci].col();
-                            ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                            if (row == col)
-                            {
-                                return site_action_branch_helper::result_shape(v[col], hslice, cinf[row][ci], res[row]);
-                            }
-                            return site_action_branch_helper::result_shape_cross(v[col], hslice, cinf[row][ci], res[row]);
-                        }
-                        void reset_scratch(size_t slot, size_t s1, size_t s2) const { site_action_branch_helper::reset_scratch(buffer, slot, s1, s2); }
-                        void reset_slot(size_t slot, size_t s1, size_t s2) const
-                        {
-                            site_action_branch_helper::reset_slot(buffer, slot, s1, s2);
-                        }
-                        acc_type output(size_t row) const { return res[row].as_matrix(); }
-                        acc_type slot_result(size_t slot) const { return buffer.res[slot].reinterpret_shape(buffer.res[slot].shape(0), buffer.res[slot].shape(1)); }
-                        void block_step(size_t row, size_t ci, size_t slot, acc_type &acc) const
-                        {
-                            const size_t col = cinf[row][ci].col();
-                            ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                            site_action_branch_helper::dense_step(v[col], hslice, cinf[row][ci], buffer, slot, acc, row == col);
-                        }
-                        void apply_item(size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc) const
-                        {
-                            const size_t col = cinf[row][ci].col();
-                            ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                            if (row == col)
-                            {
-                                site_action_branch_helper::apply_item(v[col], hslice, cinf[row][ci], hprim.Eshift(row, ci), buffer, indx, slot, acc);
-                            }
-                            else
-                            {
-                                site_action_branch_helper::apply_item_cross(v[col], v[row], hslice, cinf[row][ci], hprim.Eshift(row, ci), buffer, indx, slot, acc);
-                            }
-                        }
-                        void reduce(size_t row, size_t slot) const
-                        {
-                            res[row] += buffer.res[slot];
-                        }
-                    };
-
-                    flat_ops ops{v, h, hprim, buffer, res, cinf};
-                    dispatch_multiset_flat_action<backend>(blocks, ttns::total_worker_count(buffer.buf, m_opsum_nthreads, m_set_var_nthreads), ops);
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to apply the action of the full Hamiltonian at a node.");
-                }
+                        const size_t col = cinf[row][ci].col();
+                        ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                        if (row == col){return site_action_branch_helper::result_shape(v[col], hslice, cinf[row][ci], res[row]);}
+                        return site_action_branch_helper::result_shape_cross(v[col], hslice, cinf[row][ci], res[row]);
+                    },
+                    [&](size_t row, size_t ci, size_t slot, acc_type &acc)
+                    {
+                        const size_t col = cinf[row][ci].col();
+                        ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                        site_action_branch_helper::dense_step(v[col], hslice, cinf[row][ci], buffer, slot, acc, row == col);
+                    },
+                    [&](size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc)
+                    {
+                        const size_t col = cinf[row][ci].col();
+                        ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                        if (row == col){site_action_branch_helper::apply_item(v[col], hslice, cinf[row][ci], hprim.Eshift(row, ci), buffer, indx, slot, acc);}
+                        else{site_action_branch_helper::apply_item_cross(v[col], v[row], hslice, cinf[row][ci], hprim.Eshift(row, ci), buffer, indx, slot, acc);}
+                    });
             }
-
-        protected:
-            size_type m_opsum_nthreads = 1;
-            size_type m_set_var_nthreads = 1;
         }; // class site_action_branch
     };
 

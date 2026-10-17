@@ -21,7 +21,6 @@
 #include "update/tdvp_engine.hpp"
 #include "subspace_expansion/variance_subspace_expansion_engine.hpp"
 #include "subspace_expansion/variance_subspace_expansion_engine_full_two_site.hpp"
-#include "subspace_expansion/variance_subspace_expansion_engine_multiset.hpp"
 
 #include <optional>
 

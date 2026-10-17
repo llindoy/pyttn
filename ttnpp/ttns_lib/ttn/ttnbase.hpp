@@ -18,9 +18,10 @@
 #include <random>
 #include <map>
 #include <vector>
+#include <optional>
 
 #include <linalg/utils/genrandom.hpp>
-#include <linalg/backends/residency_types.hpp>
+#include <linalg/backends/compute_scope.hpp>
 
 #include <common/tmp_funcs.hpp>
 #include <common/exception_handling.hpp>
@@ -206,9 +207,9 @@ namespace ttns
             static_assert(node_assignment::is_applicable::value, "Failed to copy ttn object.  The assignment operator is not applicable with the input type.");
             node_assignment assign;
 
-            linalg::residency::current_side_scope<backend> _side(other[id].residency_preference());
+            linalg::side_scope<backend> _side(other[id].compute_side());
             CALL_AND_HANDLE(assign(m_nodes[id](), other[id]()), "Failed when assigning node data.");
-            if constexpr (residency_backend()){m_nodes[id].set_preference(other[id].residency_preference());}
+            if constexpr (residency_backend()){m_nodes[id].set_compute_side(other[id].compute_side());}
         }
 
         template <typename U, typename be>
@@ -343,27 +344,28 @@ namespace ttns
             else{return data.size();}
         }
 
-        linalg::residency::preference placement_for_count(size_type n, linalg::residency::preference prior) const
+        // The side a node with n tensor elements runs on, given the side it was on before.  None when the policy is off.
+        std::optional<linalg::compute_side> side_for_count(size_type n, std::optional<linalg::compute_side> prior) const
         {
             if constexpr (residency_backend())
             {
-                if (m_gpu_threshold == 0){return linalg::residency::preference::none;}
-                if (n >= m_gpu_threshold){return linalg::residency::preference::device;}
-                if (n < return_threshold()){return linalg::residency::preference::host;}
-                if (prior == linalg::residency::preference::host || prior == linalg::residency::preference::device){return prior;}
-                return linalg::residency::preference::device;
+                if (m_gpu_threshold == 0){return std::nullopt;}
+                if (n >= m_gpu_threshold){return linalg::compute_side::device;}
+                if (n < return_threshold()){return linalg::compute_side::host;}
+                if (prior.has_value()){return prior;}
+                return linalg::compute_side::device;
             }
             else
             {
                 (void)n;
                 (void)prior;
-                return linalg::residency::preference::none;
+                return std::nullopt;
             }
         }
 
         void stamp_node(size_type id) const
         {
-            if constexpr (residency_backend()){m_nodes[id].set_preference(placement_for_count(node_element_count(id), m_nodes[id].residency_preference()));}
+            if constexpr (residency_backend()){m_nodes[id].set_compute_side(side_for_count(node_element_count(id), m_nodes[id].compute_side()));}
             else{(void)id;}
         }
 
@@ -375,47 +377,49 @@ namespace ttns
             }
         }
 
-        linalg::residency::preference node_placement(size_type id) const
+        // The side the work on node id runs on.  None when the policy is off, otherwise the node must have been assigned a side.
+        std::optional<linalg::compute_side> node_side(size_type id) const
         {
-            if constexpr (residency_backend()){return node_placement(m_nodes[id]);}
+            if constexpr (residency_backend()){return node_side(m_nodes[id]);}
             else
             {
                 (void)id;
-                return linalg::residency::preference::none;
+                return std::nullopt;
             }
         }
 
-        linalg::residency::preference node_placement(const node_type &node) const
+        std::optional<linalg::compute_side> node_side(const node_type &node) const
         {
             if constexpr (residency_backend())
             {
-                if (m_gpu_threshold == 0){return linalg::residency::preference::none;}
+                if (m_gpu_threshold == 0){return std::nullopt;}
 
-                const auto preference = node.residency_preference();
-                ASSERT(preference == linalg::residency::preference::host || preference == linalg::residency::preference::device, "The active node does not have a concrete residency preference.");
-                return preference;
+                const auto side = node.compute_side();
+                ASSERT(side.has_value(), "The active node has not been assigned a compute side.");
+                return side;
             }
             else
             {
                 (void)node;
-                return linalg::residency::preference::none;
+                return std::nullopt;
             }
         }
 
+        // The side of whichever of this node and the matching node of other is larger
         template <typename other_type>
-        linalg::residency::preference pair_placement(size_type id, const other_type &other) const
+        std::optional<linalg::compute_side> pair_side(size_type id, const other_type &other) const
         {
             if constexpr (residency_backend())
             {
-                if (m_gpu_threshold == 0){return linalg::residency::preference::none;}
-                if (other.node_element_count(id) > node_element_count(id)){return other.node_placement(id);}
-                return node_placement(id);
+                if (m_gpu_threshold == 0){return std::nullopt;}
+                if (other.node_element_count(id) > node_element_count(id)){return other.node_side(id);}
+                return node_side(id);
             }
             else
             {
                 (void)id;
                 (void)other;
-                return linalg::residency::preference::none;
+                return std::nullopt;
             }
         }
 
@@ -427,7 +431,7 @@ namespace ttns
                 // outside the heterogeneous policy every node is on the device
                 if (m_gpu_threshold == 0){return this->size();}
                 size_type count = 0;
-                for (size_type id = 0; id < this->size(); ++id){if (m_nodes[id].residency_preference() == linalg::residency::preference::device){++count;}}
+                for (size_type id = 0; id < this->size(); ++id){if (m_nodes[id].compute_side() == linalg::compute_side::device){++count;}}
                 return count;
             }
             else{return 0;}
@@ -442,20 +446,21 @@ namespace ttns
                 for (size_type id = 1; id < this->size(); ++id)
                 {
                     const size_type parent = m_nodes[id].parent().id();
-                    if (m_nodes[id].residency_preference() != m_nodes[parent].residency_preference()){++count;}
+                    if (m_nodes[id].compute_side() != m_nodes[parent].compute_side()){++count;}
                 }
                 return count;
             }
             else{return 0;}
         }
 
-        linalg::residency::preference node_preference(size_type id) const
+        // The side stored on node id, without checking that one has been assigned
+        std::optional<linalg::compute_side> stored_node_side(size_type id) const
         {
-            if constexpr (residency_backend()){return m_nodes[id].residency_preference();}
+            if constexpr (residency_backend()){return m_nodes[id].compute_side();}
             else
             {
                 (void)id;
-                return linalg::residency::preference::none;
+                return std::nullopt;
             }
         }
 
@@ -877,7 +882,7 @@ namespace ttns
 
                 // the decomposition below is the update of the current orthogonality
                 // centre, so it runs on the side that node has been placed on
-                linalg::residency::current_side_scope<backend> _side(m_nodes[m_orthogonality_centre].residency_preference());
+                linalg::side_scope<backend> _side(m_nodes[m_orthogonality_centre].compute_side());
 
                 bool bond_shifted = false;
 
@@ -1082,7 +1087,7 @@ namespace ttns
             matrix_type temp, pad_Q, pad_v, pad_w, pad_p;
             for (auto &n : reverse(m_nodes))
             {
-                linalg::residency::current_side_scope<backend> _side(n.residency_preference());
+                linalg::side_scope<backend> _side(n.compute_side());
                 for (size_type s = 0; s < n.nset(); ++s)
                 {
                     auto &d = n.dataview(s);
@@ -1387,8 +1392,8 @@ namespace ttns
                 {
                     // this walk is not inside a node update scope, so each node's
                     // decomposition runs on the side that node has been placed on.
-                    // A node with no preference (blas, or a pure device run) opens no scope.
-                    linalg::residency::current_side_scope<backend> _side(a.residency_preference());
+                    // A node with no side (a pure device run) runs on the device, and blas opens no scope.
+                    linalg::side_scope<backend> _side(a.compute_side());
                     m_orthog.resize_data(a);
                     // never decompose a frozen node 
                     if (!a.is_root() && !a.is_frozen() && !a.parent().is_frozen()){CALL_AND_HANDLE(a.shift_orthogonality_up(m_orthog), "Failed to shift orthogonality up.");}

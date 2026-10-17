@@ -420,7 +420,7 @@ namespace utils
                 m_vkry = m_temp1;
 
                 // and we construct our time evolved vector
-                if (!m_arnoldi.chunked_combine(m_vkry.buffer(), m_tempr.buffer())){m_tempr = trans(m_arnoldi.Q()) * m_vkry;}
+                if (!m_arnoldi.chunked_combine(m_vkry, m_tempr)){m_tempr = trans(m_arnoldi.Q()) * m_vkry;}
                 x.set_buffer(m_tempr);
             }
             catch (const common::invalid_value &ex)
@@ -450,7 +450,7 @@ namespace utils
                 CALL_AND_HANDLE(Xexp = m_pade(m_Hdense, dt * coeff), "Failed to evaluate Pade matrix exponential.");
                 for (size_type i = 0; i < m_cur_order; ++i){m_temp1(i) = m_arnoldi.beta() * Xexp(i, 0);}
                 m_vkry = m_temp1;
-                if (!m_arnoldi.chunked_combine(m_vkry.buffer(), m_tempr.buffer())){m_tempr = trans(m_arnoldi.Q()) * m_vkry;}
+                if (!m_arnoldi.chunked_combine(m_vkry, m_tempr)){m_tempr = trans(m_arnoldi.Q()) * m_vkry;}
                 x.set_buffer(m_tempr);
             }
             catch (const std::exception &ex)
@@ -634,11 +634,11 @@ namespace utils
         void save_state(const vec_type &x)
         {
             CALL_AND_HANDLE(m_xsave.resize(x.size()), "Failed to resize the state-preservation buffer.");
-            CALL_AND_HANDLE(linalg::backend_algebra<backend_type>::copy(x.buffer(), x.size(), m_xsave.buffer()), "Failed to preserve the pre-step state.");
+            CALL_AND_HANDLE(linalg::copy_storage(m_xsave.storage(), x.storage(), x.size()), "Failed to preserve the pre-step state.");
         }
 
         template <typename vec_type>
-        void restore_state(vec_type &x){CALL_AND_HANDLE(linalg::backend_algebra<backend_type>::copy(m_xsave.buffer(), m_xsave.size(), x.buffer()), "Failed to restore the pre-step state.");}
+        void restore_state(vec_type &x){CALL_AND_HANDLE(linalg::copy_storage(x.storage(), m_xsave.storage(), m_xsave.size()), "Failed to restore the pre-step state.");}
 
         template <typename vec_type>
         bool output_finite(vec_type &x)
@@ -678,6 +678,22 @@ namespace utils
                 size_type stab_retries = 0;
                 real_type stab_scale = real_type(1);
                 size_type this_guess = order_guess;
+
+                // The smallest sub-step taken.  Below it the error estimate cannot be trusted (the rejection loop already
+                // gives up there) and the Krylov space of the scaled operator degenerates, so no trial step goes below it.
+                const real_type dt_floor = std::abs(dt) * real_type(1e-6);
+                auto next_trial = [&](real_type t)
+                {
+                    if (!(std::abs(t) >= dt_floor)){t = std::copysign(dt_floor, dt);}
+                    if (std::abs(t + dt_completed) > std::abs(dt)){t = dt - dt_completed;}
+                    return t;
+                };
+                // The integration is complete once a step no longer moves the completed time or what remains is rounding.
+                auto finished = [&](real_type before)
+                {
+                    return dt_completed == before || std::abs(dt - dt_completed) <= std::abs(dt) * real_type(16) * std::numeric_limits<real_type>::epsilon();
+                };
+
                 while (dt_completed / dt < 1)
                 {
                     real_type scale_factor = dt_trial * stab_scale;
@@ -720,9 +736,11 @@ namespace utils
                             ++count;
                             continue;
                         }
+                        const real_type before = dt_completed;
                         dt_completed += dt_trial;
-                        if (std::abs(dt_trial + dt_completed) > std::abs(dt)){dt_trial = dt - dt_completed;}
                         ++count;
+                        if (finished(before)){break;}
+                        dt_trial = next_trial(dt_trial);
                         continue;
                     }
 
@@ -781,15 +799,21 @@ namespace utils
                         ++count;
                         continue;
                     }
+                    const real_type before = dt_completed;
                     dt_completed += dt_trial;
-
-                    // next trial step from the accepted step's error rate
-                    dt_trial_next = base_type::m_gamma * std::pow(base_type::m_eps / (err > real_type(0) ? err : base_type::m_eps), real_type(1.0) / real_type(base_type::m_cur_order)) * (dt_trial);
-                    if (!std::isfinite(dt_trial_next) || std::abs(dt_trial_next) < 0.1 * std::abs(dt_trial)){dt_trial_next = 0.1 * dt_trial;}
-                    if (std::abs(dt_trial_next) > 10 * std::abs(dt_trial)){dt_trial_next = 10 * dt_trial;}
-                    dt_trial = round_step(dt_trial_next);
-                    if (std::abs(dt_trial + dt_completed) > std::abs(dt)){dt_trial = dt - dt_completed;}
                     ++count;
+                    if (finished(before)){break;}
+
+                    // next trial step from the accepted step's error rate.  An unreliable estimate says nothing about the
+                    // step size, so the step just taken is kept rather than shrunk from the error that was given up on.
+                    if (!estimator_unreliable)
+                    {
+                        dt_trial_next = base_type::m_gamma * std::pow(base_type::m_eps / (err > real_type(0) ? err : base_type::m_eps), real_type(1.0) / real_type(base_type::m_cur_order)) * (dt_trial);
+                        if (!std::isfinite(dt_trial_next) || std::abs(dt_trial_next) < 0.1 * std::abs(dt_trial)){dt_trial_next = 0.1 * dt_trial;}
+                        if (std::abs(dt_trial_next) > 10 * std::abs(dt_trial)){dt_trial_next = 10 * dt_trial;}
+                        dt_trial = round_step(dt_trial_next);
+                    }
+                    dt_trial = next_trial(dt_trial);
                 }
                 dtsteps_used = count;
                 return nevals;

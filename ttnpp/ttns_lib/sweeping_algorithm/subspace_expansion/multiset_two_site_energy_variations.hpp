@@ -302,7 +302,7 @@ namespace ttns
                     const size_type kdim = A(col).dim(mode);
                     for (size_type r = dense_blocks[k]; r < hinds.size() && cis[r] == ci && hinds[r] < hcinf.dense_mf_width(); ++r)
                     {
-                        auto x = dense_engine::view(dense_engine::slice(dense[ti], mode, hinds[r]).buffer(), kdim, _row3.shape(0), _row3.shape(2));
+                        auto x = dense_engine::view(dense_engine::slice(dense[ti], mode, hinds[r]).storage(), kdim, _row3.shape(0), _row3.shape(2));
                         auto rt = res[r].reinterpret_shape(_row3.shape(0), _row3.shape(1), _row3.shape(2));
                         if (col == row)
                         {

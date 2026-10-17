@@ -16,6 +16,7 @@
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_MULTISET_SET_FREEZING_HPP_
 
 #include <common/exception_handling.hpp>
+#include <common/force_inline.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -194,6 +195,9 @@ namespace ttns
             this->m_set_step_selection.clear();
             this->m_set_freezing_active = false;
         }
+
+        // the set selection a bond update is restricted to: none
+        static PYTTN_FORCE_INLINE constexpr std::nullptr_t bond_selection(const ttn_type &) { return nullptr; }
     };
 
     // Active multiset set-freezing mixin, selected by sweeping_algorithm whenever ttn_class == ms_ttn.
@@ -207,12 +211,18 @@ namespace ttns
         using ttn_type = typename base_type::ttn_type;
         static_assert(std::is_same<ttn_type, ms_ttn<T, backend>>::value, "set_freezing may only be used with ttn_class = ms_ttn.");
 
+        // the set selection a bond update is restricted to: the one bound for the bonds of this step, else that of the state
+        PYTTN_FORCE_INLINE const multiset_action_selection *bond_selection(const ttn_type &A) const
+        {
+            return this->set_bond_selection().bound() ? &this->set_bond_selection() : A.active_selection();
+        }
+
     private:
         std::vector<real_type> centre_set_weights(const ttn_type &A) const
         {
             // this runs outside any node update scope, so the weights of the
             // orthogonality centre are evaluated on the side that node is placed on
-            linalg::residency::current_side_scope<backend> _side(A[A.orthogonality_centre()].residency_preference());
+            linalg::side_scope<backend> _side(A[A.orthogonality_centre()].compute_side());
             const auto &centre = A[A.orthogonality_centre()]();
             std::vector<real_type> weights(centre.size(), real_type(0));
             for (size_type alpha = 0; alpha < centre.size(); ++alpha)

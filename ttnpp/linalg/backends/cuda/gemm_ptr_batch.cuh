@@ -25,8 +25,7 @@
 #include "cuda_backend.hpp"
 #include "cuda_backend.cuh"
 #include "cuda_algebra.cuh"
-#include "host_dispatch.cuh"
-#include "residency.cuh"
+#include "cuda_dispatch.cuh"
 
 //cuda specialisation of gemm_ptr_batch
 //other cublas call requires three pointer arrays in device memory so this call costs a
@@ -181,54 +180,14 @@ namespace linalg
             if (count == 0){return;}
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend gemm_ptr_batch call failed.  The cuda environment has not yet been initialised.");
 
-            // The extents of one elements in bytes
-            const bool trans_a = (opA == transform_type::t || opA == transform_type::h);
-            const bool trans_b = (opB == transform_type::t || opB == transform_type::h);
-            const std::size_t ab = static_cast<std::size_t>(lda) * static_cast<std::size_t>(trans_a ? m : k) * sizeof(T);
-            const std::size_t bb = static_cast<std::size_t>(ldb) * static_cast<std::size_t>(trans_b ? k : n) * sizeof(T);
-            const std::size_t cb = static_cast<std::size_t>(ldc) * static_cast<std::size_t>(n) * sizeof(T);
-
-            if constexpr (heterogeneous::is_host_value<T>::value)
+            //the pointers are on the side the active computeScope selects, so on the host each element is a host gemm
+            if (computeScope::on_host())
             {
-                // if we have elements on the host then we need to make sure we have 
-                // everything accessible oin the device
-                if (residency::registry::host_state_count() != 0)
+                for (std::size_t i = 0; i < count; ++i)
                 {
-                    //if it has been prepared with all required pointers on the host then we don't need to do anything
-                    heterogeneous::side s = heterogeneous::side::device;
-                    if (extents.described()){s = heterogeneous::choose(extents.C, extents.A, extents.B);}
-                    else
-                    {
-                        //if we haven't set up the extents then we need to check each pointer and make sure they are all on the correct side
-                        std::vector<const void *> terms;
-                        terms.reserve(3 * count);
-                        for (std::size_t i = 0; i < count; ++i)
-                        {
-                            terms.push_back(static_cast<const void *>(C[i]));
-                        }
-                        for (std::size_t i = 0; i < count; ++i)
-                        {
-                            terms.push_back(static_cast<const void *>(A[i]));
-                            terms.push_back(static_cast<const void *>(B[i]));
-                        }
-                        s = heterogeneous::choose_list(terms.data(), terms.size());
-                    }
-
-                    if (s == heterogeneous::side::host)
-                    {
-                        // Element by element, reads before the in/out write
-                        for (std::size_t i = 0; i < count; ++i)
-                        {
-                            const auto *hA = heterogeneous::host_read(A[i], ab);
-                            const auto *hB = heterogeneous::host_read(B[i], bb);
-                            auto *hC = heterogeneous::host_read_write(C[i], cb);
-                            CALL_AND_HANDLE(backend_algebra<blas_backend>::gemm(heterogeneous::hop(opA), heterogeneous::hop(opB), m, n, k,
-                                                                               heterogeneous::hval(alpha), hA, lda, hB, ldb, heterogeneous::hval(beta), hC, ldc),
-                                            "Host gemm_ptr_batch element failed.");
-                        }
-                        return;
-                    }
+                    CALL_AND_HANDLE(cuda_host_ops::gemm(opA, opB, m, n, k, alpha, A[i], lda, B[i], ldb, beta, C[i], ldc), "Host gemm_ptr_batch element failed.");
                 }
+                return;
             }
 
             //for small batches we just do the individual gemms
@@ -240,13 +199,6 @@ namespace linalg
                                     "Failed to compute a small pointer batch as a loop of gemms.");
                 }
                 return;
-            }
-
-            for (std::size_t i = 0; i < count; ++i)
-            {
-                heterogeneous::device_read(A[i], ab);
-                heterogeneous::device_read(B[i], bb);
-                heterogeneous::device_read_write(C[i], cb);
             }
 
             ASSERT(count <= static_cast<std::size_t>(std::numeric_limits<int>::max()), "gemm_ptr_batch: the batch count exceeds what cublas accepts.");

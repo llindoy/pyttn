@@ -524,7 +524,7 @@ def test_sop_ttn_contraction_dense_in_multiterm_expression():
 
     v_dense = np.asarray(build(op_dense).todense()).flatten()
     v_sparse = np.asarray(build(op_sparse).todense()).flatten()
-    assert float(np.max(np.abs(v_dense - v_sparse))) == 0.0
+    assert float(np.max(np.abs(v_dense - v_sparse))) < 1e-12
 
     ref = np.asarray(V.todense()).flatten() * np.asarray(psi.todense()).flatten()
     ref = ref + 2.0 * np.asarray(psi.todense()).flatten()

@@ -26,6 +26,8 @@
 #include <limits>
 
 #include <linalg/linalg.hpp>
+#include <linalg/backends/compute_scope.hpp>
+#include <linalg/backends/dispatch.hpp>
 #include <common/exception_handling.hpp>
 #include <common/work_dispatcher.hpp>
 
@@ -52,10 +54,11 @@ namespace ttns
 
     namespace ttn_algebra_detail
     {
-        // Dispatch helper for linalg::backend_algebra<backend>::set_tensor_block<T,D> 
-        template <typename backend, typename U, std::size_t D>
-        inline void set_tensor_block_d(const U *src, const std::vector<typename backend::size_type> &src_dims,
-                                        U *dest, const std::vector<typename backend::size_type> &dest_dims,
+        // Dispatch helper for the set_tensor_block<T,D> operation of a backend.  src and dest are storage views (linalg::buffer_view);
+        // the block is written into dest, keeping the rest of its contents.
+        template <typename backend, std::size_t D, typename src_view, typename dest_view>
+        inline void set_tensor_block_d(const src_view &src, const std::vector<typename backend::size_type> &src_dims,
+                                        dest_view dest, const std::vector<typename backend::size_type> &dest_dims,
                                         const std::vector<typename backend::size_type> &skip)
         {
             using size_type = typename backend::size_type;
@@ -66,36 +69,36 @@ namespace ttns
                 dd[i] = dest_dims[i];
                 sk[i] = skip[i];
             }
-            linalg::backend_algebra<backend>::template set_tensor_block<U, D>(src, sd, dest, dd, sk);
+            linalg::dispatch<backend>([&](auto ops){ ops.set_tensor_block(src.read(), sd, dest.read_write(), dd, sk); });
         }
 
-        template <typename backend, typename U>
-        inline void set_tensor_block_dispatch(std::size_t D, const U *src, const std::vector<typename backend::size_type> &src_dims,
-                                               U *dest, const std::vector<typename backend::size_type> &dest_dims,
+        template <typename backend, typename src_view, typename dest_view>
+        inline void set_tensor_block_dispatch(std::size_t D, const src_view &src, const std::vector<typename backend::size_type> &src_dims,
+                                               dest_view dest, const std::vector<typename backend::size_type> &dest_dims,
                                                const std::vector<typename backend::size_type> &skip)
         {
             switch (D)
             {
             case 1:
-                set_tensor_block_d<backend, U, 1>(src, src_dims, dest, dest_dims, skip);
+                set_tensor_block_d<backend, 1>(src, src_dims, dest, dest_dims, skip);
                 break;
             case 2:
-                set_tensor_block_d<backend, U, 2>(src, src_dims, dest, dest_dims, skip);
+                set_tensor_block_d<backend, 2>(src, src_dims, dest, dest_dims, skip);
                 break;
             case 3:
-                set_tensor_block_d<backend, U, 3>(src, src_dims, dest, dest_dims, skip);
+                set_tensor_block_d<backend, 3>(src, src_dims, dest, dest_dims, skip);
                 break;
             case 4:
-                set_tensor_block_d<backend, U, 4>(src, src_dims, dest, dest_dims, skip);
+                set_tensor_block_d<backend, 4>(src, src_dims, dest, dest_dims, skip);
                 break;
             case 5:
-                set_tensor_block_d<backend, U, 5>(src, src_dims, dest, dest_dims, skip);
+                set_tensor_block_d<backend, 5>(src, src_dims, dest, dest_dims, skip);
                 break;
             case 6:
-                set_tensor_block_d<backend, U, 6>(src, src_dims, dest, dest_dims, skip);
+                set_tensor_block_d<backend, 6>(src, src_dims, dest, dest_dims, skip);
                 break;
             default:
-                linalg::backend_algebra<backend>::set_tensor_block(src, src_dims.data(), dest, dest_dims.data(), skip.data(), D);
+                linalg::dispatch<backend>([&](auto ops){ ops.set_tensor_block(src.read(), src_dims.data(), dest.read_write(), dest_dims.data(), skip.data(), D); });
             }
         }
         template <typename U, typename = void>
@@ -396,7 +399,7 @@ namespace ttns
         {
             const auto &cinf = m_operator.contraction_info()[node_index];
             if (cinf().dense_width() == 0){return;}
-            CALL_AND_HANDLE(add_dense_section(cinf(), m_ttn_ref[node_index].dataview(0), cinf.is_root() ? this->m_coeff : T(1.0), factors, offset, dest_dims, r.as_matrix().buffer(), ws),
+            CALL_AND_HANDLE(add_dense_section(cinf(), m_ttn_ref[node_index].dataview(0), cinf.is_root() ? this->m_coeff : T(1.0), factors, offset, dest_dims, r.as_matrix().storage(), ws),
                             "Failed to apply the dense section of the operator at a branch node.");
         }
 
@@ -512,7 +515,7 @@ namespace ttns
                             L += op[ind].spf_coeff(i) * temp;
                         }
                     }
-                    linalg::backend_algebra<backend>::copy(L.buffer(), d * d, rows.buffer() + ind * d * d);
+                    linalg::dispatch<backend>([&](auto ops){ ops.copy(L.read(), d * d, rows.read_write() + ind * d * d); });
                 }
                 core.resize(w, std::vector<size_type>{d * d});
                 CALL_AND_HANDLE(core.as_matrix() = linalg::trans(rows), "Failed to store a leaf operator core.");
@@ -551,7 +554,7 @@ namespace ttns
                 const auto &W = op.dense_tensor();
                 std::vector<size_type> wdims(op.dense_child_dims());
                 wdims.push_back(op.dense_width());
-                CALL_AND_HANDLE((linalg::backend_algebra<backend>::scatter_accumulate_block(typename linalg::device_type<T, backend>::type(is_root ? this->m_coeff : T(1)), size_type(0), W.buffer(), W.shape(0), W.shape(1), core.as_matrix().buffer(), wdims, stride)),
+                CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ auto &&dest = core.as_matrix(); ops.scatter_accumulate_block(typename linalg::device_type<T, backend>::type(is_root ? this->m_coeff : T(1)), size_type(0), W.read(), W.shape(0), W.shape(1), dest.read_write(), wdims, stride); }),
                                 "Failed to place the dense section in a branch operator core.");
             }
             return true;
@@ -718,7 +721,7 @@ namespace ttns
             this->result_size(node_index, src_size);
             T c = m_ttn_ref[node_index].is_root() ? this->m_coeff : T(1.0);
             linalg::matrix<T, backend> scaled = c * a.as_matrix();
-            ttn_algebra_detail::set_tensor_block_dispatch<backend>(src_size.size(), scaled.buffer(), src_size, r.buffer(), dest_dims, offset);
+            ttn_algebra_detail::set_tensor_block_dispatch<backend>(src_size.size(), scaled.storage(), src_size, r.storage(), dest_dims, offset);
         }
 
         // the whole node tensor is one block at the start of every axis, scaled only at the root
@@ -1056,30 +1059,29 @@ namespace ttns
             // Tag the worker's buffers as scratch so that we don't have host device transefrs
             void mark_buffers_scratch() const
             {
-                using namespace linalg::residency;
-                mark_scratch<backend>(temp1);
-                mark_scratch<backend>(t1);
-                mark_scratch<backend>(t2);
-                mark_scratch<backend>(t3);
-                mark_scratch<backend>(b_U);
-                mark_scratch<backend>(b_tm);
-                mark_scratch<backend>(b_C);
-                mark_scratch<backend>(b_X);
-                mark_scratch<backend>(c_Smat);
-                mark_scratch<backend>(f_blk);
-                mark_scratch<backend>(f_Y);
-                for (const auto &l : f_L){mark_scratch<backend>(l);}
-                mark_scratch<backend>(c_Q);
-                mark_scratch<backend>(c_V);
-                mark_scratch<backend>(S);
-                for (const auto *m : {&dense.x, &dense.y, &dense.work, &dense.first, &dense.core, &dense.block}){mark_scratch<backend>(*m);}
-                for (const auto &s : dense.stacks){mark_scratch<backend>(s);}
-                mark_scratch<backend>(w_Y);
-                mark_scratch<backend>(w_Yt);
-                mark_scratch<backend>(w_B);
-                mark_scratch<backend>(w_RT);
-                mark_scratch<backend>(w_P);
-                mark_scratch<backend>(d_Q);
+                temp1.set_scratch();
+                t1.set_scratch();
+                t2.set_scratch();
+                t3.set_scratch();
+                b_U.set_scratch();
+                b_tm.set_scratch();
+                b_C.set_scratch();
+                b_X.set_scratch();
+                c_Smat.set_scratch();
+                f_blk.set_scratch();
+                f_Y.set_scratch();
+                for (const auto &l : f_L){l.set_scratch();}
+                c_Q.set_scratch();
+                c_V.set_scratch();
+                S.set_scratch();
+                for (const auto *m : {&dense.x, &dense.y, &dense.work, &dense.first, &dense.core, &dense.block}){m->set_scratch();}
+                for (const auto &s : dense.stacks){s.set_scratch();}
+                w_Y.set_scratch();
+                w_Yt.set_scratch();
+                w_B.set_scratch();
+                w_RT.set_scratch();
+                w_P.set_scratch();
+                d_Q.set_scratch();
             }
         };
 
@@ -1353,19 +1355,13 @@ namespace ttns
         void als_for_each_term(F &&f) const{for (auto &&term : m_terms){f(*term);}}
 
     protected:
-        using side_scope = linalg::residency::current_side_scope<backend>;
+        using side_scope = linalg::side_scope<backend>;
 
+        // the side a node's work runs on.  A state without a placement policy assigns no side, and its work stays on the device.
         template <typename ttn_type>
-        linalg::residency::preference node_pref(const ttn_type &r, size_type ni, size_type count) const
+        linalg::compute_side node_work_side(const ttn_type &r, size_type ni, size_type count) const
         {
-            auto p = r.placement_for_count(count, r.node_preference(ni));
-            // a state without a placement policy leaves each operation to follow its operands, and the evaluation builds some of those
-            // host side (operator cores, bond weights), which would pull its device work onto the host: on a device backend it stays there
-            if constexpr (!std::is_same<backend, linalg::blas_backend>::value)
-            {
-                if (p == linalg::residency::preference::none){p = linalg::residency::preference::device;}
-            }
-            return p;
+            return r.side_for_count(count, r.stored_node_side(ni)).value_or(linalg::compute_side::device);
         }
 
         static size_type element_count(size_type hrank, const std::vector<size_type> &dims)
@@ -1467,7 +1463,7 @@ namespace ttns
                 CALL_AND_HANDLE(term->evaluate_leaf_node(ni, ws.t3, ws.t2, ws.t1), "Failed to evaluate tensor network expression at leaf node.");
 
                 // now copy t1 into the correct location in the temp array
-                linalg::backend_algebra<backend>::copy(ws.t1.buffer(), ws.t1.size(), ws.temp1.buffer() + skip);
+                linalg::dispatch<backend>([&](auto ops){ ops.copy(ws.t1.read(), ws.t1.size(), ws.temp1.read_write() + skip); });
                 skip += nelem;
             }
             res = linalg::trans(ws.temp1);
@@ -1480,7 +1476,7 @@ namespace ttns
             size_type res_hrank = get_leaf_dimens(ni, resdimen);
             auto &rv = r[ni].dataview(0);
 
-            side_scope _side(node_pref(r, ni, element_count(res_hrank, resdimen)));
+            side_scope _side(node_work_side(r, ni, element_count(res_hrank, resdimen)));
             rv.resize(res_hrank, resdimen);
             m_ws.temp1.resize(res_hrank, rv.dimen());
             m_ws.mark_buffers_scratch();
@@ -1525,7 +1521,7 @@ namespace ttns
 
             size_type res_hrank = get_branch_dimens(ni, is_root, resdimen, resshape);
 
-            side_scope _side(node_pref(r, ni, element_count(res_hrank, resdimen)));
+            side_scope _side(node_work_side(r, ni, element_count(res_hrank, resdimen)));
             rv.resize(res_hrank, resdimen);
 
             evaluate_expression_exact_branch(rv.as_matrix(), resshape, ni, is_root);
@@ -1580,7 +1576,6 @@ namespace ttns
         {
             using branch_block = typename ttnExpressionTermBase<T, backend>::branch_block;
             using device_value_type = typename linalg::device_type<T, backend>::type;
-            using ops = linalg::backend_algebra<backend>;
 
             const size_type N = factors.size() - 1;
             const linalg::matrix<T, backend> *parent = factors[N];
@@ -1653,10 +1648,10 @@ namespace ttns
                         ws.mark_buffers_scratch();
                         if (k == N)
                         {
-                            ops::copy_matrix_subblock(Ak, rk, R.buffer() + c0 * rk, rk, ws.c_Q.buffer(), rk);
+                            linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(Ak, rk, R.read() + c0 * rk, rk, ws.c_Q.write(), rk); });
                             CALL_AND_HANDLE(ws.f_blk = linalg::trans(ws.c_Q), "Failed to transpose a block of the parent factor.");
                         }
-                        else{ops::copy_matrix_subblock(rk, Ak, R.buffer() + c0, R.shape(1), ws.f_blk.buffer(), Ak);}
+                        else{linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(rk, Ak, R.read() + c0, R.shape(1), ws.f_blk.write(), Ak); });}
                         auto s3 = ws.f_L[j].reinterpret_shape(pre, Ak, post);
                         auto d3 = ws.f_L[j + 1].reinterpret_shape(pre, rk, post);
                         CALL_AND_HANDLE(d3 = linalg::contract_mode(ws.f_blk, s3), "Failed to contract a carried factor block into the node tensor.");
@@ -1665,7 +1660,7 @@ namespace ttns
                     {
                         if (factors[c] == nullptr){start += (off[c] + b.o[c] * (c == N ? AN : a.dim(c))) * stride[c == N ? 0 : c + 1];}
                     }
-                    CALL_AND_HANDLE(ops::scatter_accumulate_block(device_value_type(b.coeff), start, ws.f_L[fa.size()].buffer(), ws.f_L[fa.size()].size() / e[N], e[N], ws.f_Y.buffer(), e, stride),
+                    CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.scatter_accumulate_block(device_value_type(b.coeff), start, ws.f_L[fa.size()].read(), ws.f_L[fa.size()].size() / e[N], e[N], ws.f_Y.read_write(), e, stride); }),
                                     "Failed to place a block of the fused branch contraction.");
                     prev = &b;
                 }
@@ -1895,7 +1890,7 @@ namespace ttns
             m_terms.front()->result_size(ni, sz);
             size_type hrank = sz.back();
             std::vector<size_type> dims(sz.begin(), sz.end() - 1);
-            side_scope _side(node_pref(r, ni, element_count(hrank, dims)));
+            side_scope _side(node_work_side(r, ni, element_count(hrank, dims)));
             m_terms.front()->copy_node(ni, r);
             r.stamp_node(ni);
         }
@@ -1926,7 +1921,7 @@ namespace ttns
             worker_scratch &ws = m_ws;
             bool is_root = r[ni].is_root();
 
-            side_scope _side(node_pref(r, ni, merged_element_count(ni, false, is_root)));
+            side_scope _side(node_work_side(r, ni, merged_element_count(ni, false, is_root)));
 
             // the raw merged tensor is built once, for the first leave-one-out tensor the fused contraction does not serve
             bool have_merged = false;
@@ -2018,7 +2013,7 @@ namespace ttns
             bool is_leaf = r[ni].is_leaf();
             auto &rv = r[ni].dataview(0);
 
-            side_scope _side(node_pref(r, ni, merged_element_count(ni, is_leaf, is_root)));
+            side_scope _side(node_work_side(r, ni, merged_element_count(ni, is_leaf, is_root)));
 
             const ttn_node_data<T, backend> *Wp = &ws.z_merged;
             if (is_leaf){CALL_AND_HANDLE(build_raw_merge_leaf(ni, ws.z_merged), "Failed to build the raw merged tensor for CBC pass C.");}
@@ -2439,7 +2434,7 @@ namespace ttns
             const size_type cols = e.hrank();
             const size_type P = m_parent[E];
             worker_scratch &ws = m_ws;
-            side_scope _side(node_pref(r, E, rows * cols));
+            side_scope _side(node_work_side(r, E, rows * cols));
             // E^T = U R, so E = R^T U^T with Q = U^T
             ws.w_Y.resize(cols, rows);
             ws.z_U.resize(cols, rows);
@@ -2566,7 +2561,7 @@ namespace ttns
                         // the operand node with the weights of the bond towards the centre applied to it
                         const ttn_node_data<T, backend> &X = *term->operand_node(x);
                         const ttn_node_data<T, backend> *Xw = &X;
-                        side_scope _side(node_pref(r, x, X.hrank() * X.dimen()));
+                        side_scope _side(node_work_side(r, x, X.hrank() * X.dimen()));
                         if (x != C)
                         {
                             const auto &R = W[x];
@@ -2611,7 +2606,6 @@ namespace ttns
         bool apply_bond_weights(const ttn_type &r, size_type ni, size_type axis, const linalg::matrix<T, backend> &Y, linalg::matrix<T, backend> &out,
                                 const std::vector<const linalg::matrix<T, backend> *> &state, const std::vector<const linalg::matrix<T, backend> *> &op)
         {
-            using ops = linalg::backend_algebra<backend>;
             bool any = false;
             for (size_type t = 0; t < m_terms.size(); ++t){any = any || state[t] != nullptr || op[t] != nullptr;}
             if (!any){return false;}
@@ -2652,7 +2646,7 @@ namespace ttns
                 const size_type s = block[t];
                 if (state[t] == nullptr && op[t] == nullptr)
                 {
-                    ops::copy_matrix_subblock(rows, s, Y.buffer() + off, L, out.buffer() + offo, width);
+                    linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(rows, s, Y.read() + off, L, out.read_write() + offo, width); });
                     offo += s;
                     off += s;
                     continue;
@@ -2661,7 +2655,7 @@ namespace ttns
                 const size_type chi = s / w;
                 ws.w_B.resize(rows * w, chi);
                 ws.mark_buffers_scratch();
-                ops::copy_matrix_subblock(rows, s, Y.buffer() + off, L, ws.w_B.buffer(), s);
+                linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(rows, s, Y.read() + off, L, ws.w_B.write(), s); });
                 // the operand's weights on the fastest index
                 const linalg::matrix<T, backend> *P = &ws.w_B;
                 size_type m = chi;
@@ -2687,7 +2681,7 @@ namespace ttns
                     CALL_AND_HANDLE(d3 = linalg::contract_mode(*op[t], s3), "Failed to apply a term's operator weights to the zipup's bond.");
                     P = &ws.d_Q;
                 }
-                ops::copy_matrix_subblock(rows, wo * m, P->buffer(), wo * m, out.buffer() + offo, width);
+                linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(rows, wo * m, P->read(), wo * m, out.read_write() + offo, width); });
                 offo += wo * m;
                 off += s;
             }
@@ -2753,7 +2747,7 @@ namespace ttns
                 auto &Rout = m_op_out[ti];
                 ++ti;
                 // each node's operator work runs where the node's own contraction does
-                auto scope_of = [&](size_type x){return node_pref(r, x, merged_element_count(x, r[x].is_leaf(), r[x].is_root()));};
+                auto scope_of = [&](size_type x){return node_work_side(r, x, merged_element_count(x, r[x].is_leaf(), r[x].is_root()));};
                 std::vector<ttn_node_data<T, backend>> cores(m_size);
                 bool ok = true;
                 for (size_type x : order)
@@ -2829,7 +2823,7 @@ namespace ttns
             worker_scratch &ws = m_ws;
             const bool is_leaf = r[ni].is_leaf();
             const bool is_root = r[ni].is_root();
-            side_scope _side(node_pref(r, ni, merged_element_count(ni, is_leaf, is_root)));
+            side_scope _side(node_work_side(r, ni, merged_element_count(ni, is_leaf, is_root)));
             const ttn_node_data<T, backend> &Y = zipup_contract(r, ni);
             auto &rv = r[ni].dataview(0);
             if (toward == ni)

@@ -16,7 +16,7 @@
 #define PYTTN_LINALG_TENSOR_DENSE_DYNAMIC_DYNTENSOR_CUH_
 
 #include "../../../../backends/cuda/cuda_backend.hpp"
-#include "../../../../backends/cuda/host_access.cuh"
+#include "../../../../backends/cuda/buffer.cuh"
 #include "../../../../utils/serialisation.cuh"
 #include "../dyntensor.hpp"
 #include "../../utils.hpp"
@@ -25,7 +25,7 @@ namespace linalg
 {
     // Implementation of the dynamic rank tensor object for use with the cuda backend.  
     template <typename T>
-    class dynTensor<T, cuda_backend> : public dynTensorBase<dynTensor<T, cuda_backend>>, public host_access<T>
+    class dynTensor<T, cuda_backend> : public dynTensorBase<dynTensor<T, cuda_backend>>
     {
     public:
         using self_type = dynTensor<T, cuda_backend>;
@@ -44,7 +44,6 @@ namespace linalg
         friend class internal::tensor_buffer_swap;
 
     protected:
-        using base_type::m_buffer;
         using base_type::m_shape;
         using base_type::m_stride;
         using base_type::m_totsize;
@@ -66,20 +65,15 @@ namespace linalg
             return *this;
         }
 
-        void from_host() const{this->pull_from_device(this->m_buffer, this->m_totsize);}
-
-        // the element mirror describes the storage this tensor had, so it is dropped when the tensor is pointed at a borrowed block
-        void borrow(typename base_type::device_pointer p, size_type capacity)
-        {
-            CALL_AND_RETHROW(base_type::borrow(p, capacity));
-            this->clear_host();
-        }
+        //element access reads the host side of the buffer, transferring from the device if required
+        void from_host() const {}
+        void clear_host() const {}
+        const T *host_data() const { return reinterpret_cast<const T *>(this->host_elements()); }
 
         // accessors which access the tensor as a 1d array
         inline const_reference operator()(size_type index) const
         {
-            if (!this->m_copied_from_host){this->from_host();}
-            return this->m_host_buffer[index];
+            return host_data()[index];
         }
 
         inline const_reference operator[](size_type index) const { return this->operator()(index); }
@@ -94,8 +88,7 @@ namespace linalg
         inline const_reference operator()(const shape_type &ind) const
         {
             ASSERT(ind.size() == m_shape.size(), "Failed to access element of tensor object.  The input index list does not have the correct size.");
-            if (!this->m_copied_from_host){this->from_host();}
-            return this->m_host_buffer[base_type::flatten_index(ind, m_stride)];
+            return host_data()[base_type::flatten_index(ind, m_stride)];
         }
 
         inline const_reference operator[](const shape_type &ind) const { return this->operator()(ind); }

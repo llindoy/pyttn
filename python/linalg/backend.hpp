@@ -38,11 +38,16 @@ void initialise_blas_thread_control(py::module &m);
 // singular value decomposition on the host with LAPACK; process-wide, like the above.
 void initialise_host_svd_controls(py::module &m);
 
+// The compute_side enum, the compute_scope context manager selecting the side tensor operations run on, and
+// active_compute_side.  Bound on the top level module in every build; backends without a device ignore the scope.
+void initialise_compute_scope(py::module &m);
+
 // The dict form of those constants lives in host_svd_cost_dict.hpp, which every module
 // that reads or writes them includes.
 
 #ifdef PYTTN_BUILD_CUDA
 void initialise_cuda_backend(py::module &m);
+void initialise_plan_cache_cuda(py::module &m);
 #endif
 
 #endif // PYTHON_BINDING_LINALG_CUDA_BACKEND_HPP

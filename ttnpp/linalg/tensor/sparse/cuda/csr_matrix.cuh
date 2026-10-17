@@ -22,6 +22,7 @@
 #include "../../../utils/serialisation.cuh"
 #include "../../../backends/cuda/cuda_backend.hpp"
 #include "../../../backends/cuda/memory_helper.cuh"
+#include "../../../backends/cuda/buffer.cuh"
 #include "../csr_matrix.hpp"
 
 #ifdef CEREAL_LIBRARY_FOUND
