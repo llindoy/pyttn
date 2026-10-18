@@ -79,7 +79,7 @@ namespace linalg
         class ptr_batch_scratch
         {
         public:
-            static constexpr std::size_t nslots = 4;
+            static constexpr std::size_t nslots = 16;
 
             ptr_batch_scratch() = default;
             ptr_batch_scratch(const ptr_batch_scratch &) = delete;
@@ -151,11 +151,12 @@ namespace linalg
             void **m_device = nullptr;
             std::size_t m_capacity = 0;
             std::size_t m_slot = 0;
-            void **m_host[nslots] = {nullptr, nullptr, nullptr, nullptr};
-            cudaEvent_t m_event[nslots] = {nullptr, nullptr, nullptr, nullptr};
+            void **m_host[nslots] = {};
+            cudaEvent_t m_event[nslots] = {};
         };
 
-        static inline ptr_batch_scratch &scratch()
+        // inline, not static: one staging scratch per thread for the whole library, rather than one per translation unit
+        inline ptr_batch_scratch &scratch()
         {
             static thread_local ptr_batch_scratch s;
             return s;
@@ -221,6 +222,81 @@ namespace linalg
 
             CALL_AND_HANDLE(cublas_ptr::gemm_batched(hCublas(), map_op(opA), map_op(opB), m, n, k, &alpha, dA, lda, dB, ldb, &beta, dC, ldc, static_cast<int>(count)), "Failed to compute a cublas pointer array batched gemm.");
         }
+    };
+
+    // On the device the table lives in a pinned staging slot and is copied over in one transfer; on the host side it is used in place.
+    template <>
+    class ptr_batch_table<cuda_backend>
+    {
+    public:
+        using transform_type = typename cuda_backend::transform_type;
+        using int_type = typename traits<cuda_backend>::int_type;
+
+        void **host(std::size_t n)
+        {
+            m_on_host = computeScope::on_host();
+            if (m_on_host)
+            {
+                if (m_ptrs.size() < n){m_ptrs.resize(n);}
+                m_host = m_ptrs.data();
+            }
+            else
+            {
+                m_scratch = &ptr_batch_detail::scratch();
+                m_host = n == 0 ? nullptr : const_cast<void **>(m_scratch->acquire(n));
+            }
+            m_device = m_host;
+            m_size = n;
+            return m_host;
+        }
+
+        // stages the slot host() acquired, from the same scratch
+        void stage(std::size_t n)
+        {
+            ASSERT(n <= m_size, "A gemm pointer table was staged with more pointers than host() made room for.");
+            if (m_on_host || n == 0){return;}
+            ASSERT(m_scratch != nullptr && m_host != nullptr, "A gemm pointer table was staged without a host() call.");
+            m_device = m_scratch->device();
+            ASSERT(m_device != nullptr, "A gemm pointer table has no device staging buffer.");
+            CALL_AND_HANDLE(cuda_safe_call(cudaMemcpyAsync(m_device, m_host, n * sizeof(void *), cudaMemcpyHostToDevice, hCuda())), "Failed to stage a gemm pointer table onto the device.");
+            m_scratch->released();
+            m_scratch = nullptr;
+        }
+
+        template <typename T>
+        void gemm(transform_type opA, transform_type opB, int_type m, int_type n, int_type k, T alpha, int_type lda, int_type ldb, T beta, int_type ldc, std::size_t offset, std::size_t count)
+        {
+            ASSERT(opA != cuda_backend::op_c && opB != cuda_backend::op_c, "A gemm pointer table does not implement the conjugate-without-transpose pseudo transform.");
+            if (count == 0 || m == 0 || n == 0){return;}
+            ASSERT(k > 0, "A gemm pointer table call has an empty contraction.");
+            ASSERT(offset + 3 * count <= m_size, "A gemm pointer table call reads past the table.");
+            const T *const *A = reinterpret_cast<const T *const *>(m_host + offset);
+            const T *const *B = reinterpret_cast<const T *const *>(m_host + offset + count);
+            T *const *C = reinterpret_cast<T *const *>(m_host + offset + 2 * count);
+            if (m_on_host)
+            {
+                for (std::size_t i = 0; i < count; ++i){CALL_AND_HANDLE(cuda_host_ops::gemm(opA, opB, m, n, k, alpha, A[i], lda, B[i], ldb, beta, C[i], ldc), "Host gemm pointer table element failed.");}
+                return;
+            }
+            if (count < ptr_batch_min_count)
+            {
+                for (std::size_t i = 0; i < count; ++i){CALL_AND_HANDLE(backend_algebra<cuda_backend>::gemm(opA, opB, m, n, k, alpha, A[i], lda, B[i], ldb, beta, C[i], ldc), "Failed to compute a small gemm pointer table call.");}
+                return;
+            }
+            ASSERT(count <= static_cast<std::size_t>(std::numeric_limits<int>::max()), "A gemm pointer table call exceeds the batch count cublas accepts.");
+            void **d = m_device + offset;
+            CALL_AND_HANDLE(cublas_ptr::gemm_batched(hCublas(), map_op(opA), map_op(opB), m, n, k, &alpha, reinterpret_cast<const T *const *>(d), lda,
+                                                     reinterpret_cast<const T *const *>(d + count), ldb, &beta, reinterpret_cast<T *const *>(d + 2 * count), ldc, static_cast<int>(count)),
+                            "Failed to compute a gemm pointer table call.");
+        }
+
+    private:
+        std::vector<void *> m_ptrs;
+        ptr_batch_detail::ptr_batch_scratch *m_scratch = nullptr;
+        void **m_host = nullptr;
+        void **m_device = nullptr;
+        std::size_t m_size = 0;
+        bool m_on_host = false;
     };
 
 } // namespace linalg

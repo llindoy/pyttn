@@ -202,43 +202,6 @@ void initialise_blas_thread_control(py::module &m)
     bind_blas_gemm<std::complex<double>>(m);
     bind_krylov_action_probe(m);
 
-    m.def("small_gemm_available", []()
-          { return linalg::small_gemm::available(); }, R"mydelim(
-        Whether this build has the small matrix gemm fast path (MKL JIT kernels).
-
-        :returns: True if pyTTN was built against MKL
-        :rtype: bool
-        )mydelim");
-    m.def("set_small_gemm", [](bool enable)
-          { linalg::small_gemm::set_enabled(enable); }, py::arg("enable"), R"mydelim(
-        Set whether small matrix products of the blas backend are served by MKL JIT kernels. Has no effect without MKL.
-        The environment variable PYTTN_SMALL_GEMM=0 disables the path at start up.
-
-        :param enable: Whether to use the fast path
-        :type enable: bool
-        )mydelim");
-    m.def("get_small_gemm", []()
-          { return linalg::small_gemm::enabled(); }, R"mydelim(
-        Whether small matrix products of the blas backend are served by MKL JIT kernels.
-
-        :returns: True if the fast path is in use (always False without MKL)
-        :rtype: bool
-        )mydelim");
-    m.def("set_small_gemm_max_work", [](long long work)
-          { linalg::small_gemm::set_max_work(work < 0 ? size_t(0) : static_cast<size_t>(work)); }, py::arg("work"), R"mydelim(
-        Set the largest product size (M*N*K) the small matrix gemm fast path serves.
-        The environment variable PYTTN_SMALL_GEMM_MAX_WORK sets it at start up.
-
-        :param work: The maximum M*N*K per product (Default: 32768)
-        :type work: int
-        )mydelim");
-    m.def("get_small_gemm_max_work", []()
-          { return linalg::small_gemm::max_work(); }, R"mydelim(
-        The largest product size (M*N*K) the small matrix gemm fast path serves.
-
-        :returns: The maximum M*N*K per product
-        :rtype: int
-        )mydelim");
     m.def("set_blas_num_threads", [](long long nthreads)
           { blas_backend::set_blas_num_threads(nthreads < 1 ? size_type(1) : static_cast<size_type>(nthreads)); }, py::arg("nthreads"), R"mydelim(
         Set the number of threads the linked BLAS library uses internally.
@@ -307,10 +270,14 @@ void initialise_host_svd_controls(py::module &m)
           { pyttn_host_svd_costs::apply_args(costs, kw); }, py::arg("costs") = py::none(), R"mydelim(
         Set up a cost model for determining where to dispatch decompositions to
 
-        One constant is not part of the cost model: ``node_host_elements`` (Default: 8000).  On the cuda backend a node placed on the
-        device with at most that many tensor elements, all of its sets together, has its decompositions done by LAPACK on the host,
-        whether or not ``set_host_svd`` is enabled; its buffer is copied to the host and back once.  Set it to 0 for strictly device
-        only operation, in which a state with ``gpu_threshold == 0`` keeps no host copy of anything.
+        Three constants are not part of the cost model but placement crossovers, calibrated on the device the first time they are
+        needed (see :func:`calibrate_placement`); values set here replace the calibrated ones.  ``default_gpu_threshold`` (shipped
+        4096) is the gpu_threshold of every cuda state that has not set its own.  ``node_host_elements`` (shipped 8000): a node placed
+        on the device whose largest set has at most that many tensor elements has its decompositions done by LAPACK on the host,
+        whether or not ``set_host_svd`` is enabled, its buffer copied to the host and back once.  ``host_svd_size`` (shipped 256): a
+        dense SVD or Hermitian eigendecomposition on the device whose matrix (the R factor of a tall matrix's QR) has no dimension
+        above it is done by LAPACK on the host, only that matrix and its factors crossing.  Setting the last two to 0 keeps every
+        decomposition of a device node on the device, so that a state with ``gpu_threshold == 0`` keeps no host copy of anything.
 
         :param costs: The constants to set, as the dict get_host_svd_costs returns - any subset of the keys, the ``enabled`` flag included. (Default: None)
         :type costs: dict, optional
@@ -347,6 +314,44 @@ void initialise_host_svd_controls(py::module &m)
     m.def("reset_host_svd_statistics", []()
           { linalg::reset_host_svd_statistics(); }, R"mydelim(
         Reset the counters of host_svd_statistics to zero.
+        )mydelim");
+
+    m.def("set_placement_calibration", [](bool enable)
+          {
+              auto &state = linalg::detail::host_svd_counter_data();
+              state.placement_enabled = enable;
+              state.placement_pending.store(enable);
+          }, py::arg("enable"), R"mydelim(
+        Whether the placement crossovers of the cuda backend (``default_gpu_threshold``, ``node_host_elements`` and ``host_svd_size``
+        of :func:`get_host_svd_costs`) are calibrated on the device.  They are by default, once per process and device, the first
+        time they are needed.  False keeps the values in force (the shipped ones unless set); True asks for a new calibration.
+
+        :param enable: Whether to calibrate the crossovers when they are next needed
+        :type enable: bool
+        )mydelim");
+
+    m.def("calibrate_placement", []()
+          {
+              auto &state = linalg::detail::host_svd_counter_data();
+              if (state.placement_calibration == nullptr){throw std::runtime_error("calibrate_placement requires a pyTTN build with CUDA support.");}
+              state.placement_pending.store(false);
+              const auto r = state.placement_calibration();
+              py::dict d;
+              d["default_gpu_threshold"] = py::float_(r.costs.default_gpu_threshold);
+              d["node_host_elements"] = py::float_(r.costs.node_host_elements);
+              d["host_svd_size"] = py::float_(r.costs.host_svd_size);
+              d["calibration_ok"] = py::bool_(r.ok);
+              d["calibration_seconds"] = py::float_(r.seconds);
+              d["calibration_message"] = py::str(r.message);
+              return d;
+          }, R"mydelim(
+        Calibrate the placement crossovers of the cuda backend on the device now and install them.  Each comes from the host and
+        device times of the same work on device data: ``host_svd_size`` from a dense SVD at two sizes, ``default_gpu_threshold`` from
+        a chain of small dependent gemms with a scalar read back, and ``node_host_elements`` from the decomposition of a node, over a
+        sweep of node sizes.  It takes well under a second.  A failed calibration keeps the values in force.
+
+        :returns: The three crossovers, plus ``calibration_ok``, ``calibration_seconds`` and ``calibration_message``
+        :rtype: dict
         )mydelim");
 
     m.def("_host_svd_state_address", []()

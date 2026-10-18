@@ -112,27 +112,45 @@ namespace ttns
             const auto &hinf_p = hinf.parent();
             const size_type nworkers = total_worker_count(buffer, opsum_nthreads, set_var_nthreads);
 
-            auto &pairs = buffer.flat_groups;
+            auto &pairs = buffer.flat.pairs;
             build_block_pairs(hinf(), hinf().size(), [selection](size_t row, size_t col){return touches_active(selection, row, col);}, pairs);
             if (pairs.empty()){return;}
 
+            bool batched = false;
+            if constexpr (batch_multiset_actions<backend>::value)
             {
-                const auto all = A().elements();
-                CALL_AND_HANDLE(conjugate_bra(all.storage(), all.size(), buffer), "Failed to conjugate the sets of a multiset node.");
-            }
-
-            run_block_pairs<backend>(pairs, buffer.flat_items, nworkers,
-                [&](size_t row, size_t ci){return hinf()[row][ci].sparse_range();},
-                [&](size_t row, size_t ci, size_type ti)
+                // the zero fills pair by pair, then every sparse term of every pair in batched launches
+                dispatch_work_items<backend>(size_type(pairs.size()), nworkers, 0, [&](size_type p, size_type)
                 {
-                    ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                    CALL_AND_HANDLE(_evaluate_term_setup(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), A(hinf()[row][ci].col()), buffer, hslice, ti, A().offset(row)), "Failed to evaluate the mean field operator setup for a multiset block.");
-                },
-                [&](size_t row, size_t ci, size_t ind, size_type ti)
-                {
-                    ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                    CALL_AND_HANDLE(_evaluate_term_item(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), A(hinf()[row][ci].col()), buffer, hslice, ind, ti, A().offset(row)), "Failed to evaluate a mean field operator term of a multiset block.");
+                    const auto &c = hinf()[pairs[p][0]][pairs[p][1]];
+                    ms_sop_env_slice<T, backend> hslice(h, pairs[p][0], pairs[p][1]);
+                    for (size_type ind = 0; ind < c.dense_mf_width(); ++ind){hslice().mf(ind).fill_zeros();}
+                    const auto sparse = c.sparse_range();
+                    for (size_type ind = sparse[0]; ind < sparse[1]; ++ind){if (!c[ind].is_identity_mf() && c[ind].nmf_terms() == 0){hslice().mf(ind).fill_zeros();}}
                 });
+                CALL_AND_RETHROW(buffer.mfo_batch.apply_mfo(hinf(), hinf_p(), h, A, mode, pairs));
+                batched = true;
+            }
+            if (!batched)
+            {
+                {
+                    const auto all = A().elements();
+                    CALL_AND_HANDLE(conjugate_bra(all.storage(), all.size(), buffer), "Failed to conjugate the sets of a multiset node.");
+                }
+
+                run_block_pairs<backend>(pairs, buffer.flat.items, nworkers,
+                    [&](size_t row, size_t ci){return hinf()[row][ci].sparse_range();},
+                    [&](size_t row, size_t ci, size_type ti)
+                    {
+                        ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                        CALL_AND_HANDLE(_evaluate_term_setup(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), A(hinf()[row][ci].col()), buffer, hslice, ti, A().offset(row)), "Failed to evaluate the mean field operator setup for a multiset block.");
+                    },
+                    [&](size_t row, size_t ci, size_t ind, size_type ti)
+                    {
+                        ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                        CALL_AND_HANDLE(_evaluate_term_item(hinf()[row][ci], hinf_p()[row][ci], mode, A(row), A(hinf()[row][ci].col()), buffer, hslice, ind, ti, A().offset(row)), "Failed to evaluate a mean field operator term of a multiset block.");
+                    });
+            }
 
             dispatch_work_items<backend>(size_type(pairs.size()), nworkers, 0, [&](size_type p, size_type ti)
             {

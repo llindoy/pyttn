@@ -283,6 +283,8 @@ namespace ttns
 
         std::shared_ptr<ops::primitive<T, backend>> op() { return m_op; }
         std::shared_ptr<ops::primitive<T, backend>> op() const { return m_op->clone(); }
+        // the operator itself, not a copy
+        const std::shared_ptr<ops::primitive<T, backend>> &shared_op() const { return m_op; }
 
         size_t mode() const { return m_mode; }
         size_t &mode() { return m_mode; }

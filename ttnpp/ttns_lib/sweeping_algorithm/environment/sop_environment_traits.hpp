@@ -1081,6 +1081,13 @@ namespace ttns
         }
     };
 
+    // The branch site action without its sparse terms, which the batched path evaluates separately.
+    struct site_action_branch_dense_helper : public site_action_branch_helper
+    {
+        template <typename T, typename cinftype>
+        static inline size_t item_count(const cinftype &, const T &) { return 0; }
+    };
+
     // What run_block_pairs_accumulate needs for a multiset action.  helper gives the term counts and the scratch of the
     // accumulation; shape, step and item give the result shape of a pair, its dense part and one of its terms.
     template <typename helper, typename acc_type, typename buffer_type, typename rtype, typename cinf_type, typename env_type, typename Shape, typename Step, typename Item>
@@ -1109,17 +1116,24 @@ namespace ttns
         }
     };
 
-    // Apply a multiset action over the block pairs of cinf whose output set the selection updates and whose input set it reads.
+    // The block pairs of cinf whose output set the selection updates and whose input set it reads.
+    template <typename cinf_type>
+    inline void build_action_pairs(const cinf_type &cinf, size_t nrows, const multiset_action_selection &selection, std::vector<std::array<size_t, 2>> &pairs)
+    {
+        const bool all_active = selection.all_active();
+        build_block_pairs(cinf, nrows, [&](size_t row, size_t col){return all_active || (selection.output_active(row) && selection.input_active(col));}, pairs);
+    }
+
+    // Apply a multiset action over the block pairs of build_action_pairs.
     template <typename helper, typename acc_type, typename backend, typename cinf_type, typename env_type, typename buffer_type, typename rtype, typename Shape, typename Step, typename Item>
     inline void run_block_pair_action(const cinf_type &cinf, size_t nrows, const multiset_action_selection &selection, const env_type &hprim, buffer_type &buffer, rtype &res,
                                       size_t nworkers, Shape &&shape, Step &&step, Item &&item)
     {
         try
         {
-            const bool all_active = selection.all_active();
-            build_block_pairs(cinf, nrows, [&](size_t row, size_t col){return all_active || (selection.output_active(row) && selection.input_active(col));}, buffer.flat_groups);
+            build_action_pairs(cinf, nrows, selection, buffer.flat.pairs);
             block_pair_action_ops<helper, acc_type, buffer_type, rtype, cinf_type, env_type, std::decay_t<Shape>, std::decay_t<Step>, std::decay_t<Item>> ops{buffer, res, cinf, hprim, shape, step, item};
-            run_block_pairs_accumulate<backend>(buffer.flat_groups, nworkers, ops);
+            run_block_pairs_accumulate<backend>(buffer.flat, nworkers, ops);
         }
         catch (const std::exception &ex)
         {
@@ -1350,14 +1364,22 @@ namespace ttns
                 logging::trace("evaluating multiset bond action.");
 #endif
                 const auto &cinf = hprim.contraction_info()[h.id()]();
-                run_block_pair_action<bond_action_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads),
-                    [&](size_t row, size_t ci){return bond_action_helper::result_shape(v[cinf[row][ci].col()].as_matrix(), h()[row][ci], cinf[row][ci], res[row].as_matrix());},
-                    [](size_t, size_t, size_t, acc_type &){},
-                    [&](size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc)
-                    {
-                        const size_t col = cinf[row][ci].col();
-                        bond_action_helper::apply_item(v[col].as_matrix(), h()[row][ci], cinf[row][ci], hprim.Eshift(row, ci), row == col, buffer, indx, slot, acc);
-                    });
+                if constexpr (batch_multiset_actions<backend>::value)
+                {
+                    build_action_pairs(cinf, v.size(), this->m_selection, buffer.flat.pairs);
+                    CALL_AND_RETHROW(buffer.bond_batch.apply(v, h, cinf, hprim, res, buffer.flat.pairs, static_cast<const void *>(node_inf), this->m_layout.generation));
+                }
+                else
+                {
+                    run_block_pair_action<bond_action_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads),
+                        [&](size_t row, size_t ci){return bond_action_helper::result_shape(v[cinf[row][ci].col()].as_matrix(), h()[row][ci], cinf[row][ci], res[row].as_matrix());},
+                        [](size_t, size_t, size_t, acc_type &){},
+                        [&](size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc)
+                        {
+                            const size_t col = cinf[row][ci].col();
+                            bond_action_helper::apply_item(v[col].as_matrix(), h()[row][ci], cinf[row][ci], hprim.Eshift(row, ci), row == col, buffer, indx, slot, acc);
+                        });
+                }
             }
         }; // class bond_action
 
@@ -1409,6 +1431,19 @@ namespace ttns
                 logging::trace("evaluating multiset leaf site action.");
 #endif
                 const auto &cinf = hprim.contraction_info()[h.id()]();
+                // batched as dense copies of the site operators, up to multiset_leaf_batch_max_dimension
+                if constexpr (batch_multiset_actions<backend>::value)
+                {
+                    // only the sets of the active pairs have storage to view
+                    build_action_pairs(cinf, v.size(), this->m_selection, buffer.flat.pairs);
+                    size_t d = 0;
+                    for (const auto &pr : buffer.flat.pairs){d = std::max(d, size_t(v[cinf[pr[0]][pr[1]].col()].as_matrix().shape(0)));}
+                    if (d <= multiset_leaf_batch_max_dimension)
+                    {
+                        CALL_AND_RETHROW(buffer.leaf_batch.apply(v, h, cinf, hprim, res, buffer.flat.pairs, static_cast<const void *>(node_inf), this->m_layout.generation));
+                        return;
+                    }
+                }
                 run_block_pair_action<site_action_leaf_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads),
                     [&](size_t row, size_t ci){return site_action_leaf_helper::result_shape(v[cinf[row][ci].col()].as_matrix(), h()[row][ci], cinf[row][ci], res[row].as_matrix());},
                     [](size_t, size_t, size_t, acc_type &){},
@@ -1468,27 +1503,38 @@ namespace ttns
                 logging::trace("evaluating multiset branch site action.");
 #endif
                 const auto &cinf = hprim.contraction_info()[h.id()]();
-                run_block_pair_action<site_action_branch_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads),
-                    [&](size_t row, size_t ci)
-                    {
-                        const size_t col = cinf[row][ci].col();
-                        ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                        if (row == col){return site_action_branch_helper::result_shape(v[col], hslice, cinf[row][ci], res[row]);}
-                        return site_action_branch_helper::result_shape_cross(v[col], hslice, cinf[row][ci], res[row]);
-                    },
-                    [&](size_t row, size_t ci, size_t slot, acc_type &acc)
-                    {
-                        const size_t col = cinf[row][ci].col();
-                        ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                        site_action_branch_helper::dense_step(v[col], hslice, cinf[row][ci], buffer, slot, acc, row == col);
-                    },
-                    [&](size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc)
-                    {
-                        const size_t col = cinf[row][ci].col();
-                        ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                        if (row == col){site_action_branch_helper::apply_item(v[col], hslice, cinf[row][ci], hprim.Eshift(row, ci), buffer, indx, slot, acc);}
-                        else{site_action_branch_helper::apply_item_cross(v[col], v[row], hslice, cinf[row][ci], hprim.Eshift(row, ci), buffer, indx, slot, acc);}
-                    });
+                auto shape = [&](size_t row, size_t ci)
+                {
+                    const size_t col = cinf[row][ci].col();
+                    ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                    if (row == col){return site_action_branch_helper::result_shape(v[col], hslice, cinf[row][ci], res[row]);}
+                    return site_action_branch_helper::result_shape_cross(v[col], hslice, cinf[row][ci], res[row]);
+                };
+                auto step = [&](size_t row, size_t ci, size_t slot, acc_type &acc)
+                {
+                    const size_t col = cinf[row][ci].col();
+                    ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                    site_action_branch_helper::dense_step(v[col], hslice, cinf[row][ci], buffer, slot, acc, row == col);
+                };
+                const size_t nworkers = ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads);
+                if constexpr (batch_multiset_actions<backend>::value)
+                {
+                    // the dense sections pair by pair, then every sparse term of every pair in batched launches
+                    run_block_pair_action<site_action_branch_dense_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, nworkers, shape, step,
+                                                                                               [](size_t, size_t, size_t, size_t, acc_type &){});
+                    CALL_AND_RETHROW(buffer.branch_batch.apply(v, h, cinf, hprim, res, buffer.flat.pairs, static_cast<const void *>(node_inf), this->m_layout.generation));
+                }
+                else
+                {
+                    run_block_pair_action<site_action_branch_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, nworkers, shape, step,
+                        [&](size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc)
+                        {
+                            const size_t col = cinf[row][ci].col();
+                            ms_sop_env_slice<T, backend> hslice(h, row, ci);
+                            if (row == col){site_action_branch_helper::apply_item(v[col], hslice, cinf[row][ci], hprim.Eshift(row, ci), buffer, indx, slot, acc);}
+                            else{site_action_branch_helper::apply_item_cross(v[col], v[row], hslice, cinf[row][ci], hprim.Eshift(row, ci), buffer, indx, slot, acc);}
+                        });
+                }
             }
         }; // class site_action_branch
     };

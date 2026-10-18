@@ -32,15 +32,6 @@
 
 namespace linalg
 {
-    //optional calibration step for constructing cost model of host and device svd
-    struct host_svd_calibration_result
-    {
-        bool ok = false;               // whether every option was fitted
-        double seconds = 0.0;          // wall time of the whole calibration
-        std::string message;           // the fitted constants, and any route left at its default
-        host_svd_cost_constants costs; // the constants in force after the calibration
-    };
-
     namespace detail
     {
         using calib_value_type = std::complex<double>;
@@ -199,8 +190,12 @@ namespace linalg
         const host_svd_cost_constants shipped;                // the compiled in defaults
         const host_svd_cost_constants entry = host_svd_costs(); // what is in force now
 
+        // the placement crossovers are calibrated separately (calibrate_placement) and kept
         host_svd_cost_constants fitted = shipped;
         fitted.enabled = true;
+        fitted.default_gpu_threshold = entry.default_gpu_threshold;
+        fitted.node_host_elements = entry.node_host_elements;
+        fitted.host_svd_size = entry.host_svd_size;
 
         const auto t_start = std::chrono::steady_clock::now();
         std::vector<std::string> defaulted;
@@ -218,7 +213,9 @@ namespace linalg
             const calib_host_matrix t128 = calib_graded_matrix(128, 16, rng);
             const calib_host_matrix t512 = calib_graded_matrix(512, 64, rng);
 
+            // every probe on the device stays there
             host_svd_costs().enabled = false;
+            host_svd_costs().host_svd_size = 0.0;
 
             //timings for gsevd
             const double tg1 = calib_time_device(s64, svd_mode::gesvd, reps);
@@ -247,6 +244,7 @@ namespace linalg
                 forced.b_host = 0.0;
                 forced.copy_latency = 0.0;
                 forced.pcie_bandwidth = 1.0e12;
+                forced.host_svd_size = 0.0;
                 host_svd_costs() = forced;
             }
             const double tb = calib_time_device(s128, svd_mode::qr_first, reps);
@@ -345,6 +343,194 @@ namespace linalg
         }
         reset_host_svd_statistics();
         out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+        if (out.ok){logging::info(out.message);}
+        else{logging::warn(out.message);}
+        return out;
+    }
+
+    namespace detail
+    {
+        // best of reps calls of f (after one untimed call) in a scope on side, in ms
+        template <typename F>
+        double calib_best_on(compute_side side, std::size_t reps, F &&f)
+        {
+            computeScope scope(side);
+            f();
+            cuda_safe_call(cudaStreamSynchronize(hCuda()));
+            double best = -1.0;
+            for (std::size_t r = 0; r < reps; ++r)
+            {
+                const auto t0 = std::chrono::steady_clock::now();
+                f();
+                cuda_safe_call(cudaStreamSynchronize(hCuda()));
+                const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                if (best < 0.0 || dt < best){best = dt;}
+            }
+            return 1.0e3 * best;
+        }
+
+        // The element count c^3 from which the device beats the host at every larger probed c, the geometric mean of the last host
+        // and first device win.  probe(c, side) times the work on a node of c^3 elements; the sweep stops after two device wins.
+        template <typename F>
+        double calib_crossover(const std::vector<std::size_t> &cs, F &&probe, std::ostringstream &msg)
+        {
+            double host_won = 0.0, device_won = 0.0;
+            std::size_t wins = 0;
+            for (std::size_t c : cs)
+            {
+                const double n = static_cast<double>(c * c * c);
+                const double th = probe(c, compute_side::host);
+                const double td = probe(c, compute_side::device);
+                msg << " " << c << ":" << th << "/" << td;
+                if (td < th)
+                {
+                    if (wins++ == 0){device_won = n;}
+                    if (wins == 2){break;}
+                }
+                else{host_won = n; wins = 0;}
+            }
+            if (wins == 0){return 2.0 * host_won;}
+            if (host_won == 0.0){return device_won;}
+            return std::round(std::sqrt(host_won * device_won));
+        }
+
+        // a dense n x n SVD on a device matrix, done on side, the host side paying for the matrix's copy over and its factors' back
+        inline double calib_time_small_svd(const calib_host_matrix &hA, compute_side side, std::size_t reps)
+        {
+            using mat_type = matrix<calib_value_type, cuda_backend>;
+            mat_type A0, A, U, Vh, X;
+            diagonal_matrix<double, cuda_backend> S;
+            A0 = hA;
+            singular_value_decomposition<mat_type, false> svd(A0, false);
+            return calib_best_on(side, reps, [&]()
+            {
+                {
+                    computeScope device(compute_side::device);
+                    A = A0;
+                }
+                svd(A, S, U, Vh, false, svd_mode::gesvd);
+                computeScope device(compute_side::device);
+                X = U;
+            });
+        }
+
+        // the largest n for which a_h + b_h (n^3)^p_h is below a_d + b_d (n^3)^p_d
+        inline double calib_size_crossover(double ah, double bh, double ph, double ad, double bd, double pd)
+        {
+            double last = 0.0;
+            for (double n = 1.0; n <= 8192.0; n += 1.0)
+            {
+                const double w = n * n * n;
+                if (ah + bh * std::pow(w, ph) < ad + bd * std::pow(w, pd)){last = n;}
+                else if (last > 0.0){break;}
+            }
+            return last;
+        }
+    } // namespace detail
+
+    // Calibrate the placement crossovers on this device, each from the host and device times of the same work on device data in a
+    // host and in a device scope: host_svd_size from a two point fit of a dense SVD, default_gpu_threshold from a krylov like chain
+    // of dependent gemms on a (c^2 x c) node with a scalar read back, and node_host_elements from the decomposition of that node
+    // (on the device through the route host_svd_size gives it).  A failure keeps the values in force.
+    inline host_svd_calibration_result calibrate_placement()
+    {
+        using namespace detail;
+        using mat_type = matrix<calib_value_type, cuda_backend>;
+
+        host_svd_calibration_result out;
+        auto &state = host_svd_counter_data();
+        state.placement_pending.store(false);
+        auto &costs = host_svd_costs();
+        const host_svd_cost_constants entry = costs;
+        const host_svd_counters counts = host_svd_statistics();
+        const auto t_start = std::chrono::steady_clock::now();
+        std::ostringstream msg;
+        msg << std::setprecision(3);
+        try
+        {
+            std::mt19937_64 rng(20261018ull);
+            const std::size_t reps = 2;
+            const std::vector<std::size_t> cs = {4, 6, 8, 12, 16, 24, 32, 48};
+
+            costs.host_svd_size = 0.0;
+            const double n1 = 32.0, n2 = 128.0;
+            const calib_host_matrix s1 = calib_graded_matrix(32, 32, rng), s2 = calib_graded_matrix(128, 128, rng);
+            const double th1 = calib_time_small_svd(s1, compute_side::host, reps), th2 = calib_time_small_svd(s2, compute_side::host, reps);
+            const double td1 = calib_time_small_svd(s1, compute_side::device, reps), td2 = calib_time_small_svd(s2, compute_side::device, reps);
+            const auto lap = [&t_start]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count(); };
+            msg << "svd (n:host/device ms) 32:" << th1 << "/" << td1 << " 128:" << th2 << "/" << td2 << " at " << lap() << " s";
+            double ah = 0.0, bh = 0.0, ad = 0.0, bd = 0.0;
+            const double w1 = n1 * n1 * n1, w2 = n2 * n2 * n2;
+            if (!calib_two_point_fit(w1, th1, w2, th2, entry.p_host, ah, bh) || !calib_two_point_fit(w1, td1, w2, td2, entry.p_gesvd, ad, bd))
+            {
+                throw std::runtime_error("degenerate svd probe");
+            }
+            costs.host_svd_size = calib_size_crossover(ah, bh, entry.p_host, ad, bd, entry.p_gesvd);
+
+            msg << "; gemm chain (c:host/device ms)";
+            const double gemm = calib_crossover(cs, [&](std::size_t c, compute_side side)
+            {
+                mat_type A, B, C, D;
+                A = calib_graded_matrix(c * c, c, rng, 0.0);
+                B = calib_graded_matrix(c, c, rng, 0.0);
+                calib_value_type sum(0.0);
+                return calib_best_on(side, reps, [&]()
+                {
+                    for (std::size_t k = 0; k < 2; ++k)
+                    {
+                        C = A * B;
+                        D = C * B;
+                        auto d = D.reinterpret_shape(D.size());
+                        sum += dot_product(conj(d), d);
+                    }
+                });
+            }, msg);
+
+            msg << " at " << lap() << " s; node decomposition";
+            const double node = calib_crossover(cs, [&](std::size_t c, compute_side side)
+            {
+                mat_type A0, A, U, Vh, X;
+                diagonal_matrix<double, cuda_backend> S;
+                A0 = calib_graded_matrix(c * c, c, rng);
+                singular_value_decomposition<mat_type, false> svd(A0, false);
+                return calib_best_on(side, reps, [&]()
+                {
+                    {
+                        computeScope device(compute_side::device);
+                        A = A0;
+                    }
+                    svd(A, S, U, Vh, false);
+                    computeScope device(compute_side::device);
+                    X = U;
+                });
+            }, msg);
+
+            costs.default_gpu_threshold = gemm;
+            costs.node_host_elements = node;
+            out.ok = true;
+        }
+        catch (const std::exception &ex)
+        {
+            costs = entry;
+            msg << "; failed, keeping the constants in force: " << ex.what();
+        }
+        catch (...)
+        {
+            costs = entry;
+            msg << "; failed, keeping the constants in force";
+        }
+        state.host.store(counts.host);
+        state.device.store(counts.device);
+        state.declined.store(counts.declined);
+        state.host_eig.store(counts.host_eig);
+        state.device_eig.store(counts.device_eig);
+        out.costs = costs;
+        out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+        std::ostringstream head;
+        head << "placement crossovers " << (out.ok ? "calibrated" : "not calibrated") << " in " << out.seconds << " s: default_gpu_threshold "
+             << costs.default_gpu_threshold << ", node_host_elements " << costs.node_host_elements << ", host_svd_size " << costs.host_svd_size
+             << " (" << msg.str() << ")";
+        out.message = head.str();
         if (out.ok){logging::info(out.message);}
         else{logging::warn(out.message);}
         return out;

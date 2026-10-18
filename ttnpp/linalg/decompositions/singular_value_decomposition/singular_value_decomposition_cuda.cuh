@@ -22,6 +22,7 @@
 #include "../../backends/cuda/cusolver_wrapper.cuh"
 #include "../../backends/cuda/memory_helper.cuh"
 #include "../../backends/dispatch.hpp"
+#include "../../backends/cuda/cuda_dispatch.cuh"
 
 #include <algorithm>
 #include <limits>
@@ -142,6 +143,8 @@ namespace linalg
             tensor<value_type, 1, backend_type> m_tau;
             tensor<value_type, 2, backend_type> m_r;
             tensor<value_type, 2, backend_type> m_ur;
+            tensor<value_type, 2, backend_type> m_vr;
+            tensor<real_type, 1, backend_type> m_sr;
 
         public:
             static constexpr double qr_first_aspect() { return 1.5; }
@@ -163,6 +166,8 @@ namespace linalg
                 {
                     CALL_AND_HANDLE(m_r.resize(minmn, minmn), "Failed to resize R buffer.");
                     CALL_AND_HANDLE(m_ur.resize(minmn, minmn), "Failed to resize U_R buffer.");
+                    CALL_AND_HANDLE(m_vr.resize(minmn, minmn), "Failed to resize V_R buffer.");
+                    CALL_AND_HANDLE(m_sr.resize(minmn), "Failed to resize S_R buffer.");
                 }
             }
 
@@ -256,6 +261,8 @@ namespace linalg
                     CALL_AND_HANDLE(m_tau.clear(), "Failed to clear the tau array.");
                     CALL_AND_HANDLE(m_r.clear(), "Failed to clear the R buffer.");
                     CALL_AND_HANDLE(m_ur.clear(), "Failed to clear the U_R buffer.");
+                    CALL_AND_HANDLE(m_vr.clear(), "Failed to clear the V_R buffer.");
+                    CALL_AND_HANDLE(m_sr.clear(), "Failed to clear the S_R buffer.");
                 }
                 catch (const std::exception &ex)
                 {
@@ -376,6 +383,7 @@ namespace linalg
                     const int_type ldvt = static_cast<int_type>((NN < MM) ? Vh.shape(0) : U.shape(1));
 
                     bool done = false;
+                    bool qr_only = false;
 
                     // svd_mode::gesvd asks for the whole matrix bidiagonalisation outright.
                     const bool tall_route = economy_job && (mode != svd_mode::gesvd) && qr_first_eligible(N, M);
@@ -392,7 +400,7 @@ namespace linalg
 
                     if (tall_route)
                     {
-                        const bool qr_only = qr_mode && (NN < MM);
+                        qr_only = qr_mode && (NN < MM);
                         CALL_AND_HANDLE(done = qr_first_svd(cm, cn, static_cast<int_type>(m_mat.shape(1)), S.storage(), Uslot, ldu, VTslot, ldvt, qr_only, mode == svd_mode::qr_only, s_valid), "Failed to evaluate the QR-first singular value decomposition.");
                     }
                     if (!done)
@@ -404,8 +412,8 @@ namespace linalg
                         CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy status of cusolver gesvd call from device to host.");
                         CALL_AND_HANDLE(cusolver::gesvd_error_handling(m_cpu_info(0), 'a'), "Cusolver gesvd call failed.");
                     }
-                    // if we have transposed the input matrix we need to take that into account
-                    if (NN < MM)
+                    // if we have transposed the input matrix we need to take that into account.  The QR-only route has already done so.
+                    if (NN < MM && !(done && qr_only))
                     {
                         auto Ur = U.reinterpret_shape(U.shape(1), U.shape(0));
                         auto Vhr = Vh.reinterpret_shape(Vh.shape(1), Vh.shape(0));
@@ -454,9 +462,11 @@ namespace linalg
                 CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, m_mat.read(), lda, m_r.read_write(), n), "Failed to extract R.");
                 CALL_AND_HANDLE(alg::zero_strict_lower_col_major(n, m_r.read_write(), n), "Failed to clear the lower triangle of R.");
 
+                // the QR-only route runs on the transposed input, so R and Q are stored transposed into the row major results
                 if (qr_only)
                 {
-                    CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, m_r.read(), n, VTslot.read_write(), ldvt), "Failed to store R.");
+                    ASSERT(ldvt == n && ldu == m && lda == m, "The QR-only route expects tightly packed results.");
+                    CALL_AND_HANDLE(alg::transpose(false, n, n, Tp(1.0), m_r.read(), Tp(0.0), VTslot.write()), "Failed to store R.");
 
                     if (placeholder)
                     {
@@ -470,15 +480,29 @@ namespace linalg
                     CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy the geqrf and orgqr status to host.");
                     CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(0), "geqrf"), "Cusolver geqrf call failed.");
                     CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(1), "orgqr"), "Cusolver orgqr call failed.");
-                    CALL_AND_HANDLE(alg::copy_matrix_subblock(n, m, m_mat.read(), lda, Uslot.read_write(), ldu), "Failed to store Q.");
+                    CALL_AND_HANDLE(alg::transpose(false, n, m, Tp(1.0), m_mat.read(), Tp(0.0), Uslot.write()), "Failed to store Q.");
                     s_valid = false;
                     return true;
                 }
 
-                // small SVD of R
-                CALL_AND_HANDLE(alg::gesvd('S', 'S', n, n, m_r.read_write(), n, Sv.read_write(), m_ur.read_write(), n, VTslot.read_write(), ldvt, m_work.write(), lwork, m_rwork.write(), m_gpu_info.read_write()), "Small gesvd failed.");
-                CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy gesvd status to host.");
-                CALL_AND_HANDLE(cusolver::gesvd_error_handling(m_cpu_info(0), 'a'), "Cusolver gesvd call failed.");
+                // small SVD of R, by LAPACK when R is small enough, where cuSOLVER launches hundreds of small kernels.  Only R and its
+                // factors cross, and the factors go back through the engine's own buffers: the caller's may be scratch, which never cross
+                if (small_decomposition_on_host(static_cast<std::size_t>(n), static_cast<std::size_t>(n)))
+                {
+                    {
+                        computeScope host(compute_side::host);
+                        int info = 0;
+                        CALL_AND_HANDLE(cuda_host_ops::gesvd('S', 'S', n, n, m_r.read_write(), n, m_sr.write(), m_ur.write(), n, m_vr.write(), n, static_cast<Tp *>(nullptr), 0, static_cast<Rp *>(nullptr), &info), "Small host gesvd failed.");
+                    }
+                    CALL_AND_HANDLE(alg::copy(m_sr.read(), static_cast<size_type>(n), Sv.write()), "Failed to store the singular values.");
+                    CALL_AND_HANDLE(alg::copy_matrix_subblock(n, n, m_vr.read(), n, VTslot.read_write(), ldvt), "Failed to store V^H.");
+                }
+                else
+                {
+                    CALL_AND_HANDLE(alg::gesvd('S', 'S', n, n, m_r.read_write(), n, Sv.read_write(), m_ur.read_write(), n, VTslot.read_write(), ldvt, m_work.write(), lwork, m_rwork.write(), m_gpu_info.read_write()), "Small gesvd failed.");
+                    CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy gesvd status to host.");
+                    CALL_AND_HANDLE(cusolver::gesvd_error_handling(m_cpu_info(0), 'a'), "Cusolver gesvd call failed.");
+                }
 
                 // U <- Q [U_R; 0]
                 CALL_AND_HANDLE(alg::fill_n(Uslot.read_write(), static_cast<size_type>(ldu) * static_cast<size_type>(n), Tp(0.0)), "Failed to zero the U slot.");

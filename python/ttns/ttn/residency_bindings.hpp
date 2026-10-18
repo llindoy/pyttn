@@ -16,6 +16,7 @@
 #define PYTHON_BINDING_TTN_RESIDENCY_BINDINGS_HPP
 
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 
 #include <stdexcept>
 #include <string>
@@ -31,8 +32,8 @@ namespace py = pybind11;
  * sweeps it: a node with at least gpu_threshold tensor elements is placed on
  * the device, one with fewer than gpu_return_threshold on the host, and every
  * engine that touches the state opens that node's scope around the work it
- * does there.  A threshold of zero, the default, stamps no placement at all,
- * so every node runs on the device.
+ * does there.  A threshold of zero stamps no placement at all, so every node
+ * runs on the device; an unset one takes the calibrated default.
  *
  * These are bound for both backends rather than for cuda alone so that user
  * code and tests do not have to branch on the backend to read them: on blas
@@ -49,17 +50,17 @@ void bind_residency_policy(Cls &cls)
     cls.def_property(
         "gpu_threshold", [](const obj_type &o)
         { return o.gpu_threshold(); },
-        [](obj_type &o, size_type v)
+        [](obj_type &o, std::optional<size_type> v)
         {
             if constexpr (!obj_type::residency_backend())
             {
-                if (v != 0)
+                if (v.value_or(0) != 0)
                 {
                     throw std::invalid_argument("A nonzero gpu_threshold does not make sense on a backend with a single memory space.");
                 }
             }
             o.gpu_threshold(v); },
-        "The number of tensor elements at or above which a node of this state is placed on the GPU.  Zero disables the policy entirely, so that every node is placed on the device, and is the default: heterogeneous placement is opt in.  (The decompositions of a small device node are still done on the host, see node_host_elements of pyttn.set_host_svd_costs; with that set to 0 a zero threshold runs every operation on the device.)  Lowering it below the return threshold lowers that too, so setting 32768 on a fresh state gives the (32768, 16384) band.  On a backend with a single memory space this reads 0 and only 0 may be assigned. (Default: 0)");
+        "The number of tensor elements at or above which a node of this state is placed on the GPU.  Zero disables the policy entirely, so that every node is placed on the device.  A state that has not set it, or has set it to None, takes default_gpu_threshold of pyttn.get_host_svd_costs, calibrated on the device the first time it is needed.  (Small decompositions of a device node are still done on the host, see node_host_elements and host_svd_size of pyttn.set_host_svd_costs; with both set to 0 a zero threshold runs every operation on the device.)  Lowering it below the return threshold lowers that too, so setting 32768 on a fresh state gives the (32768, 16384) band.  On a backend with a single memory space this reads 0 and only 0 may be assigned. (Default: the calibrated default_gpu_threshold)");
 
     cls.def_property(
         "gpu_return_threshold", [](const obj_type &o)

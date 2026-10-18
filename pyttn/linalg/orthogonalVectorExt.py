@@ -93,6 +93,29 @@ class OrthogonalVector:
             raise RuntimeError("Invalid backend detected")
         
     @staticmethod
+    def orthogonalize_and_compact(occupied: Matrix, candidates: Matrix, n: int) -> int:
+        """Orthonormalise the first n rows of candidates, in order, against the orthonormal rows of occupied and each other.
+        Rows with no independent component are dropped: the independent ones are compacted to the front and the rest of the
+        first n rows zeroed.
+
+        :param occupied: A matrix with orthonormal rows
+        :type occupied: Matrix
+        :param candidates: A matrix whose first n rows are orthonormalised in place
+        :type candidates: Matrix
+        :param n: The number of candidate rows
+        :type n: int
+        :return: The number of independent candidates
+        :rtype: int
+        """
+        if occupied.backend() != candidates.backend():
+            raise RuntimeError("Failed to orthogonalise the candidates.  The two matrices do not have the same backend.")
+        mod = la if candidates.backend() == "blas" else (cula if _cuda_import else None)
+        if mod is None:
+            raise RuntimeError("Invalid backend detected")
+        cls = mod.orthogonal_vector_complex if candidates.complex_dtype() else mod.orthogonal_vector_real
+        return cls.orthogonalize_and_compact(occupied, candidates, n)
+
+    @staticmethod
     def fill_random(a: Matrix, rng: RandomEngine) -> None:
         """Fill a matrix with random orthogonal vectors
 

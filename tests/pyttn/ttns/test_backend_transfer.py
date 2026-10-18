@@ -16,6 +16,7 @@ os.environ["OMP_NUM_THREADS"] = "1"
 
 import numpy as np
 import pytest
+import pyttn
 
 from pyttn import (
     SOP,
@@ -185,7 +186,7 @@ def test_round_trip_is_exact(make):
     ref = _describe(A)
     D = A.to_device()
     assert D.backend() == "cuda"
-    assert D.gpu_threshold == 0
+    assert D.gpu_threshold == pyttn.get_host_svd_costs()["default_gpu_threshold"]
     B = D.to_host()
     assert type(B) is type(A)
     _assert_same(ref, _describe(B))
@@ -213,8 +214,10 @@ def test_round_trip_keeps_the_host_random_engine(make):
 def test_step_after_to_device_matches_a_device_state(make):
     A = make()
     e_host = _step(A.to_host())
-    D = A.to_device()
+    # both on the device only: a placement that sends work to LAPACK gives results that depend on the alignment of host buffers
+    D = A.to_device(gpu_threshold=0)
     native = _transplant(A, type(D))
+    native.gpu_threshold = 0
     e_dev = _step(D)
     e_native = _step(native)
     assert abs(e_dev - e_native) < 1e-12

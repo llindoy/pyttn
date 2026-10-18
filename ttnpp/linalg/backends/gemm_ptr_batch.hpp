@@ -16,6 +16,7 @@
 #define PYTTN_LINALG_BACKENDS_GEMM_PTR_BATCH_HPP_
 
 #include <cstddef>
+#include <vector>
 
 #include "../linalg_forward_decl.hpp"
 #include "blas/blas_algebra.hpp"
@@ -97,6 +98,38 @@ namespace linalg
     {
         CALL_AND_RETHROW(ptr_batch_algebra<backend>::gemm_ptr_batch(opA, opB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc, count, extents));
     }
+
+    // The pointer arrays of several pointer-array gemms, staged in one copy.  host(n) gives room for n pointers, filled with the
+    // A, B and C arrays of each call one after the other; stage(n) makes them visible to the device, after which gemm() runs
+    // the call whose arrays start at offset.  host() must not be called again before the calls are issued.
+    template <typename backend>
+    class ptr_batch_table;
+
+    template <>
+    class ptr_batch_table<blas_backend>
+    {
+    public:
+        using transform_type = typename blas_backend::transform_type;
+        using int_type = typename traits<blas_backend>::int_type;
+
+        void **host(std::size_t n)
+        {
+            if (m_ptrs.size() < n){m_ptrs.resize(n);}
+            return m_ptrs.data();
+        }
+        void stage(std::size_t) {}
+
+        template <typename T>
+        void gemm(transform_type opA, transform_type opB, int_type m, int_type n, int_type k, T alpha, int_type lda, int_type ldb, T beta, int_type ldc, std::size_t offset, std::size_t count)
+        {
+            void **p = m_ptrs.data() + offset;
+            CALL_AND_RETHROW((ptr_batch_algebra<blas_backend>::gemm_ptr_batch(opA, opB, m, n, k, alpha, reinterpret_cast<const T *const *>(p), lda,
+                                                                             reinterpret_cast<const T *const *>(p + count), ldb, beta, reinterpret_cast<T *const *>(p + 2 * count), ldc, count)));
+        }
+
+    private:
+        std::vector<void *> m_ptrs;
+    };
 
 } // namespace linalg
 

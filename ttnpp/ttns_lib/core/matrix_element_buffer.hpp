@@ -30,6 +30,9 @@
 #include <linalg/linalg.hpp>
 #include <linalg/backends/dispatch.hpp>
 
+#include "block_pair_driver.hpp"
+#include "multiset_action_batch.hpp"
+#include "multiset_env_batch.hpp"
 #include "dense_core_engine.hpp"
 
 namespace ttns
@@ -148,8 +151,15 @@ namespace ttns
         // Scratch space for the dense sections
         mutable std::vector<dense_core_workspace<T, backend>> dense;
 
-        mutable std::vector<std::array<size_t, 2>> flat_groups;
-        mutable std::vector<std::array<size_t, 2>> flat_items;
+        // Index lists of the block-pair drivers
+        mutable block_pair_scratch flat;
+
+        // Plans and scratch of the batched sparse terms of the multiset branch site action and of the terms of the bond and leaf actions
+        mutable multiset_branch_action_batch<T, backend> branch_batch;
+        mutable multiset_bond_action_batch<T, backend> bond_batch;
+        mutable multiset_leaf_action_batch<T, backend> leaf_batch;
+        // Plans and scratch of the batched sparse terms of the multiset single particle and mean field updates
+        mutable multiset_env_update_batch<T, backend> spo_batch, mfo_batch;
 
         mutable size_t cap = 0;
         mutable size_t buf = 0;
@@ -310,10 +320,12 @@ namespace ttns
             CALL_AND_HANDLE(temp.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(res.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(conj.clear(), "Failed to clear a temporary working array tree.");
-            flat_groups.clear();
-            flat_groups.shrink_to_fit();
-            flat_items.clear();
-            flat_items.shrink_to_fit();
+            flat = block_pair_scratch();
+            branch_batch.clear();
+            bond_batch.clear();
+            leaf_batch.clear();
+            spo_batch.clear();
+            mfo_batch.clear();
             cap = 0;
             buf = 0;
             batch = 1;

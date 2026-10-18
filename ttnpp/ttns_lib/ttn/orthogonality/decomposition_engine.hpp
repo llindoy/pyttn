@@ -15,6 +15,7 @@
 #ifndef PYTTN_TTNS_LIB_TTN_ORTHOGONALITY_DECOMPOSITION_ENGINE_HPP_
 #define PYTTN_TTNS_LIB_TTN_ORTHOGONALITY_DECOMPOSITION_ENGINE_HPP_
 
+#include <optional>
 #include <common/exception_handling.hpp>
 #include <common/zip.hpp>
 #include <common/logging.hpp>
@@ -145,10 +146,16 @@ namespace ttns
         public:
             using real_type = typename linalg::get_real_type<T>::type;
 
-            //the side the eigendecomposition runs on is set by the computeScope of the decomposition step (see decomposition_scope)
+            //the side the eigendecomposition runs on is set by the computeScope of the decomposition step (see decomposition_scope),
+            //except that a small one requested on the device is done on the host (host_svd_size)
             template <typename gram_type, typename vals_type, typename vecs_type>
             void operator()(gram_type &G, vals_type &vals, vecs_type &vecs)
             {
+                std::optional<linalg::computeScope> host;
+                if constexpr (!std::is_same<backend, linalg::blas_backend>::value)
+                {
+                    if (linalg::computeScope::on_device() && linalg::small_decomposition_on_host(G.shape(0), G.shape(1))){host.emplace(linalg::compute_side::host);}
+                }
                 CALL_AND_HANDLE(m_solver(G, vals, vecs), "Failed to diagonalise a gram matrix.");
             }
 

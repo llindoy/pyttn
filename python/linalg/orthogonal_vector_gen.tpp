@@ -54,6 +54,22 @@ void init_orthogonal_vector(py::module &m, const std::string &label)
                     :returns: The newly generated matrix with random orthogonal rows that are also orthogonal to all rows of matrix a
                     :rtype: Vector
                     )mydelim")
+        .def_static("orthogonalize_and_compact", [](const mattype &occupied, mattype &candidates, size_type n)
+                    { return ttype::orthogonalize_and_compact(occupied, candidates, n); }, R"mydelim(
+                    Orthonormalise the first n rows of candidates, in order, against the orthonormal rows of occupied and each other.
+                    Rows with no independent component are dropped: the independent ones are compacted to the front and the rest of
+                    the first n rows zeroed.
+
+                    :param occupied: Matrix with orthonormal rows
+                    :type occupied: Matrix
+                    :param candidates: Matrix whose first n rows are orthonormalised in place
+                    :type candidates: Matrix
+                    :param n: The number of candidate rows
+                    :type n: int
+
+                    :returns: The number of independent candidates
+                    :rtype: int
+                    )mydelim")
         .def("backend", [](const ttype &)
              { return linalg::traits<backend>::label(); });
 }
@@ -67,6 +83,13 @@ void init_random_engine(py::module &m, const std::string &label)
     py::class_<ttype>(m, label.c_str())
         .def(py::init(), R"mydelim(
                     Python wrapper of the C++ random number generator object
+                    )mydelim")
+        .def("set_seed", [](ttype &r, unsigned long long seed)
+             { r.set_seed(seed); }, py::arg("seed"), R"mydelim(
+                    Seed the random number generator.
+
+                    :param seed: The seed
+                    :type seed: int
                     )mydelim")
         .def("backend", [](const ttype &)
              { return linalg::traits<backend>::label(); }, R"mydelim(

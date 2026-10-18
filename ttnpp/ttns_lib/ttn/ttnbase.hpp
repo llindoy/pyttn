@@ -123,7 +123,7 @@ namespace ttns
 
         bool m_ttndo = false;
 
-        size_type m_gpu_threshold = 0;
+        std::optional<size_type> m_gpu_threshold;   // unset takes the calibrated default
         size_type m_gpu_return_threshold = size_type(1) << 14;
 
     public:
@@ -301,32 +301,42 @@ namespace ttns
 #endif
         }
 
-        size_type gpu_threshold() const { return m_gpu_threshold; }
-        void gpu_threshold(size_type v)
+        size_type gpu_threshold() const
         {
-            m_gpu_threshold = v;
-            if (v != 0 && m_gpu_return_threshold > v){m_gpu_return_threshold = v;}
+            if constexpr (!residency_backend()){return 0;}
+            else{return m_gpu_threshold ? *m_gpu_threshold : static_cast<size_type>(linalg::placement_costs().default_gpu_threshold);}
         }
+        void gpu_threshold(std::optional<size_type> v)
+        {
+            // a backend with a single memory space has no placement to set, and its states move to the device unset
+            if constexpr (!residency_backend()){return;}
+            m_gpu_threshold = v;
+            if (v && *v != 0 && m_gpu_return_threshold > *v){m_gpu_return_threshold = *v;}
+        }
+        const std::optional<size_type> &explicit_gpu_threshold() const { return m_gpu_threshold; }
 
         size_type gpu_return_threshold() const { return m_gpu_return_threshold; }
         void gpu_return_threshold(size_type v)
         {
-            ASSERT(m_gpu_threshold == 0 || v <= m_gpu_threshold, "Failed to set the residency return threshold.  It must not exceed the device threshold.");
+            ASSERT(gpu_only() || v <= gpu_threshold(), "Failed to set the residency return threshold.  It must not exceed the device threshold.");
             m_gpu_return_threshold = v;
         }
 
-        bool gpu_only() const { return m_gpu_threshold == 0; }
+        bool gpu_only() const { return gpu_threshold() == 0; }
 
-        size_type return_threshold() const { return (m_gpu_return_threshold < m_gpu_threshold ? m_gpu_return_threshold : m_gpu_threshold); }
+        size_type return_threshold() const { return std::min(m_gpu_return_threshold, gpu_threshold()); }
 
-        template <typename other_type>
-        void copy_residency_policy(const other_type &o)
+        // set both thresholds as another state holds them: a threshold that is unset there stays unset here
+        void residency_policy(std::optional<size_type> threshold, size_type return_threshold)
         {
             // a state on a backend with a single memory space has no placement policy to take
             if constexpr (!residency_backend()){return;}
-            m_gpu_threshold = o.gpu_threshold();
-            m_gpu_return_threshold = o.gpu_return_threshold();
+            m_gpu_threshold = threshold;
+            m_gpu_return_threshold = return_threshold;
         }
+
+        template <typename other_type>
+        void copy_residency_policy(const other_type &o){residency_policy(o.explicit_gpu_threshold(), o.gpu_return_threshold());}
 
         // The number of tensor elements of a node.  
         size_type node_element_count(size_type id) const
@@ -349,8 +359,9 @@ namespace ttns
         {
             if constexpr (residency_backend())
             {
-                if (m_gpu_threshold == 0){return std::nullopt;}
-                if (n >= m_gpu_threshold){return linalg::compute_side::device;}
+                const size_type threshold = gpu_threshold();
+                if (threshold == 0){return std::nullopt;}
+                if (n >= threshold){return linalg::compute_side::device;}
                 if (n < return_threshold()){return linalg::compute_side::host;}
                 if (prior.has_value()){return prior;}
                 return linalg::compute_side::device;
@@ -392,7 +403,7 @@ namespace ttns
         {
             if constexpr (residency_backend())
             {
-                if (m_gpu_threshold == 0){return std::nullopt;}
+                if (gpu_only()){return std::nullopt;}
 
                 const auto side = node.compute_side();
                 ASSERT(side.has_value(), "The active node has not been assigned a compute side.");
@@ -411,7 +422,7 @@ namespace ttns
         {
             if constexpr (residency_backend())
             {
-                if (m_gpu_threshold == 0){return std::nullopt;}
+                if (gpu_only()){return std::nullopt;}
                 if (other.node_element_count(id) > node_element_count(id)){return other.node_side(id);}
                 return node_side(id);
             }
@@ -429,7 +440,7 @@ namespace ttns
             if constexpr (residency_backend())
             {
                 // outside the heterogeneous policy every node is on the device
-                if (m_gpu_threshold == 0){return this->size();}
+                if (gpu_only()){return this->size();}
                 size_type count = 0;
                 for (size_type id = 0; id < this->size(); ++id){if (m_nodes[id].compute_side() == linalg::compute_side::device){++count;}}
                 return count;

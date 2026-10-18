@@ -20,6 +20,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <string>
 
 namespace linalg
 {
@@ -72,10 +73,24 @@ namespace linalg
         double b_heevd_host = 1.727e-5;
         double p_heevd_host = 0.846;
 
-        // a device node with at most this many elements (all of its sets together) has its decompositions done on the host: its
-        // buffer crosses once in each direction, where the device pays kernels and read backs for every set.  0 turns it off, which
-        // is what keeps a device only state (gpu_threshold == 0) from ever leaving the device
+        // The placement crossovers, calibrated on the device by calibrate_placement.  Setting the last two to 0 keeps every
+        // decomposition of a device node on the device.
+        //   default_gpu_threshold - the gpu_threshold of a state that has not set one (elements of a node's largest set)
+        //   node_host_elements - a device node whose largest set has at most this many elements is decomposed on the host
+        //   host_svd_size - a dense SVD or Hermitian eigendecomposition on the device whose matrix (the R factor of the QR first
+        //                   route) has no dimension above this is done by LAPACK on the host
+        double default_gpu_threshold = 4096.0;
         double node_host_elements = 8000.0;
+        double host_svd_size = 256.0;
+    };
+
+    // the outcome of a calibration
+    struct host_svd_calibration_result
+    {
+        bool ok = false;               // whether every option was fitted
+        double seconds = 0.0;          // wall time of the whole calibration
+        std::string message;           // the fitted constants, and any route left at its default
+        host_svd_cost_constants costs; // the constants in force after the calibration
     };
 
     // How many decompositions each route has performed
@@ -96,6 +111,10 @@ namespace linalg
         std::atomic<std::size_t> declined{0};
         std::atomic<std::size_t> host_eig{0};
         std::atomic<std::size_t> device_eig{0};
+        // the calibration of the placement crossovers, registered by the cuda module and run once before they are first read
+        host_svd_calibration_result (*placement_calibration)() = nullptr;
+        std::atomic<bool> placement_pending{true};
+        bool placement_enabled = true;
     };
 
     namespace detail
@@ -114,6 +133,21 @@ namespace linalg
     } // namespace detail
 
     inline host_svd_cost_constants &host_svd_costs() { return detail::host_svd_state_pointer()->costs; }
+
+    // host_svd_costs, with the placement crossovers calibrated on this device first if that is still pending
+    inline host_svd_cost_constants &placement_costs()
+    {
+        auto &s = detail::host_svd_counter_data();
+        if (s.placement_calibration != nullptr && s.placement_pending.load(std::memory_order_relaxed) && s.placement_pending.exchange(false)){s.placement_calibration();}
+        return s.costs;
+    }
+
+    // whether a dense decomposition of an m x n matrix requested on the device is done on the host instead
+    inline bool small_decomposition_on_host(std::size_t m, std::size_t n)
+    {
+        const double limit = host_svd_costs().host_svd_size;
+        return limit > 0.0 && static_cast<double>(m) <= limit && static_cast<double>(n) <= limit;
+    }
 
     inline void *host_svd_state_address() { return static_cast<void *>(&detail::host_svd_state_storage()); }
     inline void *host_svd_state_in_use() { return static_cast<void *>(detail::host_svd_state_pointer()); }

@@ -242,9 +242,9 @@ namespace ttns
         template <typename spfnode>
         static inline void evaluate_leaf(const ms_soptype &h, const ms_cinfnode &cinf, const ms_hnode &B, const ms_hnode &A, buffer_type &buffer, spfnode &hspf, bool compute_identity = false, bool update_all = true, size_t opsum_nthreads = 1, size_t set_var_nthreads =1, const multiset_action_selection *selection = nullptr)
         {
-            auto &pairs = buffer.flat_groups;
+            auto &pairs = buffer.flat.pairs;
             build_block_pairs(cinf(), cinf().size(), [selection](size_t row, size_t col){return touches_active(selection, row, col);}, pairs);
-            run_block_pairs<backend>(pairs, buffer.flat_items, ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads),
+            run_block_pairs<backend>(pairs, buffer.flat.items, ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads),
                 [&](size_t row, size_t ci){return std::array<size_t, 2>{{0, cinf()[row][ci].nterms()}};},
                 [&](size_t row, size_t ci, size_type)
                 {
@@ -482,9 +482,31 @@ namespace ttns
         template <typename spfnode>
         static inline void evaluate_branch(const ms_cinfnode &cinf, const ms_hnode &B, const ms_hnode &A, buffer_type &buffer, spfnode &hspf, bool compute_identity = false, bool update_all = true, size_t opsum_nthreads = 1, size_t set_var_nthreads =1, const multiset_action_selection *selection = nullptr)
         {
-            auto &pairs = buffer.flat_groups;
+            auto &pairs = buffer.flat.pairs;
             build_block_pairs(cinf(), cinf().size(), [selection](size_t row, size_t col){return touches_active(selection, row, col);}, pairs);
-            run_block_pairs<backend>(pairs, buffer.flat_items, ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads),
+            if constexpr (batch_multiset_actions<backend>::value)
+            {
+                if (update_all && !compute_identity && &A == &B)
+                {
+                    // the sizes and the dense sections pair by pair, then every sparse term of every pair in batched launches
+                    dispatch_work_items<backend>(size_type(pairs.size()), size_type(ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads)), size_type(0), [&](size_type p, size_type ti)
+                    {
+                        const size_t row = pairs[p][0], ci = pairs[p][1];
+                        const auto &c = cinf()[row][ci];
+                        ms_sop_env_slice<T, backend> hslice(hspf, row, ci);
+                        CALL_AND_HANDLE(hslice().resize_matrices(B(row).size(1), A(c.col()).size(1)), "Failed to resize the single-particle Hamiltonian operator matrices.");
+                        if (c.dense_width() > 0)
+                        {
+                            CALL_AND_HANDLE(dense_engine::single_particle(c, B(row), A(c.col()), hslice, buffer.dense[ti]), "Failed to evaluate the dense section of the single particle operator.");
+                        }
+                        const auto sparse = c.sparse_range();
+                        for (size_type ind = sparse[0]; ind < sparse[1]; ++ind){if (!c[ind].is_identity_spf() && c[ind].nspf_terms() == 0){hslice().spf(ind).fill_zeros();}}
+                    });
+                    CALL_AND_RETHROW(buffer.spo_batch.apply_spo(cinf(), hspf, A, pairs));
+                    return;
+                }
+            }
+            run_block_pairs<backend>(pairs, buffer.flat.items, ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads),
                 [&](size_t row, size_t ci){return cinf()[row][ci].sparse_range();},
                 [&](size_t row, size_t ci, size_type ti)
                 {

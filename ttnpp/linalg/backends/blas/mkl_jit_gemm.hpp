@@ -15,18 +15,16 @@
 #ifndef PYTTN_LINALG_BACKENDS_BLAS_MKL_JIT_GEMM_HPP_
 #define PYTTN_LINALG_BACKENDS_BLAS_MKL_JIT_GEMM_HPP_
 
-// Small matrix fast path of the blas backend's gemm
+// Small matrix fast path of the blas backend's gemm: MKL JIT kernels for products with M*N*K <= max_work
+#ifdef USE_MKL
 #include <algorithm>
-#include <atomic>
 #include <common/force_inline.hpp>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <vector>
 
-#ifdef USE_MKL
 #ifndef MKL_Complex8
 #define MKL_Complex8 std::complex<float>
 #endif
@@ -35,82 +33,17 @@
 #endif
 #include "mkl_types.h"
 #include "mkl.h"
-#endif
-
-//TODO: Simplify this file significantly. Remove the environment variable based configuration of small gemm, it should be on by default. 
 
 namespace linalg
 {
     namespace small_gemm
     {
-        // Default size for using MKL jit
-        static constexpr std::size_t default_max_work = 32768;
+        // The largest M*N*K served by the JIT kernels
+        static constexpr std::size_t max_work = 32768;
 
-        namespace detail
-        {
-            struct global_state
-            {
-                std::atomic<std::size_t> gate{0}; // max_work when enabled, else 0
-                std::atomic<bool> enabled{false};
-                std::atomic<std::size_t> max_work{default_max_work};
+        // Whether a product of this M*N*K is served by the fast path
+        constexpr bool serves(std::size_t work) { return work != 0 && work <= max_work; }
 
-                global_state()
-                {
-#ifdef USE_MKL
-                    bool on = true;
-                    if (const char *e = std::getenv("PYTTN_SMALL_GEMM"))
-                    {
-                        on = !(e[0] == '0' || e[0] == 'n' || e[0] == 'N' || e[0] == 'f' || e[0] == 'F');
-                    }
-                    if (const char *e = std::getenv("PYTTN_SMALL_GEMM_MAX_WORK"))
-                    {
-                        max_work.store(static_cast<std::size_t>(std::strtoull(e, nullptr, 10)));
-                    }
-                    enabled.store(on);
-                    update_gate();
-#endif
-                }
-                void update_gate() { gate.store(enabled.load() ? max_work.load() : std::size_t(0)); }
-            };
-
-            inline global_state &state()
-            {
-                static global_state *s = new global_state();
-                return *s;
-            }
-        } // namespace detail
-
-        // Whether this build has the fast path at all.
-        inline bool available()
-        {
-#ifdef USE_MKL
-            return true;
-#else
-            return false;
-#endif
-        }
-
-        inline bool enabled() { return available() && detail::state().enabled.load(); }
-        inline void set_enabled(bool on)
-        {
-            auto &s = detail::state();
-            s.enabled.store(on && available());
-            s.update_gate();
-        }
-
-        // The largest M*N*K the fast path serves.
-        inline std::size_t max_work() { return detail::state().max_work.load(); }
-
-        // Whether a product of this M*N*K is served by the fast path (enabled and inside the gate).
-        inline bool serves(std::size_t work) { return work != 0 && work <= detail::state().gate.load(std::memory_order_relaxed); }
-        inline void set_max_work(std::size_t work)
-        {
-            auto &s = detail::state();
-            s.max_work.store(work);
-            s.update_gate();
-        }
-
-#ifdef USE_MKL
         namespace detail
         {
             template <typename T>
@@ -335,29 +268,28 @@ namespace linalg
             };
         } // namespace detail
 
-        // Evaluate C = ALPHA op(A) op(B) + BETA C with a JIT kernel when the product is inside the
-        // gate.  Returns false, with C untouched, when the caller must make the standard call.
+        // Evaluate C = ALPHA op(A) op(B) + BETA C with a JIT kernel when the product is small enough.
+        // Returns false, with C untouched, when the caller must make the standard call.
         template <typename T>
         PYTTN_FORCE_INLINE bool try_gemm(char TRANSA, char TRANSB, MKL_INT M, MKL_INT N, MKL_INT K, const T &ALPHA, const T *A, MKL_INT LDA, const T *B, MKL_INT LDB, const T &BETA, T *C, MKL_INT LDC)
         {
-            // an empty product wraps to the largest value, a closed gate is zero: both go to the standard call
             const std::size_t work = static_cast<std::size_t>(M) * static_cast<std::size_t>(N) * static_cast<std::size_t>(K);
-            if (work - 1 >= detail::state().gate.load(std::memory_order_relaxed))
+            if (!serves(work))
             {
                 return false;
             }
             return detail::kernel_cache<T>::local().run(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
         }
 
-        // A strided batch of products of the same shape.  The gate is checked and the per thread cache is looked up once
+        // A strided batch of products of the same shape.  The size is checked and the per thread cache is looked up once
         // for the batch; each product is then offered to the cache exactly as try_gemm would, and fallback(i) evaluates the
-        // products it declines.  Returns false, touching nothing, when the batch is outside the gate.
+        // products it declines.  Returns false, touching nothing, when the products are too large.
         template <typename T, typename F>
         PYTTN_FORCE_INLINE bool try_gemm_batched(char TRANSA, char TRANSB, MKL_INT M, MKL_INT N, MKL_INT K, const T &ALPHA, const T *A, MKL_INT LDA, std::size_t strideA,
                                                  const T *B, MKL_INT LDB, std::size_t strideB, const T &BETA, T *C, MKL_INT LDC, std::size_t strideC, std::size_t count, F &&fallback)
         {
             const std::size_t work = static_cast<std::size_t>(M) * static_cast<std::size_t>(N) * static_cast<std::size_t>(K);
-            if (work - 1 >= detail::state().gate.load(std::memory_order_relaxed))
+            if (!serves(work))
             {
                 return false;
             }
@@ -368,9 +300,8 @@ namespace linalg
             }
             return true;
         }
-#endif // USE_MKL
-
     } // namespace small_gemm
 } // namespace linalg
+#endif // USE_MKL
 
 #endif // PYTTN_LINALG_BACKENDS_BLAS_MKL_JIT_GEMM_HPP_

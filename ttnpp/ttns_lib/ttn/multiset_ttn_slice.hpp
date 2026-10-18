@@ -291,6 +291,7 @@ namespace ttns
 
         // the residency placement policy lives on the parent ms_ttn - a slice only reads it
         size_type gpu_threshold() const { return obj().gpu_threshold(); }
+        const std::optional<size_type> &explicit_gpu_threshold() const { return obj().explicit_gpu_threshold(); }
         size_type gpu_return_threshold() const { return obj().gpu_return_threshold(); }
         bool gpu_only() const { return obj().gpu_only(); }
         void apply_residency_policy() const { obj().apply_residency_policy(); }

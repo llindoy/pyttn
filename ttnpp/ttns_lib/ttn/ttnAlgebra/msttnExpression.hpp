@@ -46,7 +46,7 @@ namespace ttns
         virtual void contribute_row(size_type row, ttnExpression<T, backend> &expr) = 0;
 
 
-        virtual bool residency_policy(size_type &, size_type &) const { return false; }
+        virtual bool residency_policy(std::optional<size_type> &, size_type &) const { return false; }
 
         const T &coeff() const { return m_coeff; }
         void operator*=(T c) { m_coeff *= c; }
@@ -92,9 +92,9 @@ namespace ttns
             expr += ttn_scal_op<ket_slice_type>(m_ttn_ref.slice(row), this->m_coeff);
         }
 
-        bool residency_policy(size_type &threshold, size_type &return_threshold) const override
+        bool residency_policy(std::optional<size_type> &threshold, size_type &return_threshold) const override
         {
-            threshold = m_ttn_ref.gpu_threshold();
+            threshold = m_ttn_ref.explicit_gpu_threshold();
             return_threshold = m_ttn_ref.gpu_return_threshold();
             return true;
         }
@@ -164,9 +164,9 @@ namespace ttns
             }
         }
 
-        bool residency_policy(size_type &threshold, size_type &return_threshold) const override
+        bool residency_policy(std::optional<size_type> &threshold, size_type &return_threshold) const override
         {
-            threshold = m_ttn_ref.gpu_threshold();
+            threshold = m_ttn_ref.explicit_gpu_threshold();
             return_threshold = m_ttn_ref.gpu_return_threshold();
             return true;
         }
@@ -340,16 +340,15 @@ namespace ttns
             }
 
             ASSERT(r.nset() == m_size, "Failed to evaluate msttnExpression.  Output ms_ttn does not have a compatible number of sets.");
-            if (r.gpu_threshold() == 0)
+            if (!r.explicit_gpu_threshold())
             {
-                size_type threshold = 0;
+                std::optional<size_type> threshold;
                 size_type return_threshold = 0;
                 for (auto &&term : m_terms)
                 {
-                    if (term->residency_policy(threshold, return_threshold) && threshold != 0)
+                    if (term->residency_policy(threshold, return_threshold))
                     {
-                        r.gpu_threshold(threshold);
-                        r.gpu_return_threshold(return_threshold);
+                        r.residency_policy(threshold, return_threshold);
                         break;
                     }
                 }

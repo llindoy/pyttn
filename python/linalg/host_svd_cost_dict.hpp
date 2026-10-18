@@ -39,13 +39,13 @@ namespace pyttn_host_svd_costs
             {"real_scale_device", &c::real_scale_device}, {"real_scale_host", &c::real_scale_host},
             {"a_heevd", &c::a_heevd}, {"b_heevd", &c::b_heevd}, {"p_heevd", &c::p_heevd},
             {"a_heevd_host", &c::a_heevd_host}, {"b_heevd_host", &c::b_heevd_host}, {"p_heevd_host", &c::p_heevd_host},
-            {"node_host_elements", &c::node_host_elements}};
+            {"default_gpu_threshold", &c::default_gpu_threshold}, {"node_host_elements", &c::node_host_elements}, {"host_svd_size", &c::host_svd_size}};
         return e;
     }
 
     inline pybind11::dict to_dict()
     {
-        const auto &c = linalg::host_svd_costs();
+        const auto &c = linalg::placement_costs();
         pybind11::dict d;
         d["enabled"] = pybind11::bool_(c.enabled);
         for (const auto &e : entries()){d[e.first] = pybind11::float_(c.*(e.second));}
@@ -53,7 +53,7 @@ namespace pyttn_host_svd_costs
     }
     inline void apply(const pybind11::dict &costs)
     {
-        auto &c = linalg::host_svd_costs();
+        auto &c = linalg::placement_costs();
         for (const auto &item : costs)
         {
             const std::string key = pybind11::cast<std::string>(pybind11::str(item.first));

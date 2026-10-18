@@ -245,7 +245,7 @@ void init_ttn(py::module &m, const std::string &label)
               {
                   ttn<T, linalg::cuda_backend> r(o);
                   if (!gpu_threshold.is_none()){r.gpu_threshold(gpu_threshold.cast<size_t>());}
-                  return r; }, py::arg("gpu_threshold") = py::none(), "Return a new ttn on the device (cuda) backend holding a copy of this state: its tensors, bond dimensions and capacities, orthogonality centre and frozen node flags.  gpu_threshold, if given, sets the residency policy of the new state (see :attr:`gpu_threshold`); otherwise a state made from a host one has the default policy (every node on the device) and one made from a device one keeps its policy.")
+                  return r; }, py::arg("gpu_threshold") = py::none(), "Return a new ttn on the device (cuda) backend holding a copy of this state: its tensors, bond dimensions and capacities, orthogonality centre and frozen node flags.  gpu_threshold, if given, sets the residency policy of the new state (see :attr:`gpu_threshold`); otherwise a state made from a host one has the default policy (default_gpu_threshold of pyttn.get_host_svd_costs) and one made from a device one keeps its policy.")
 #else
          .def("to_device", [](const _ttn &, py::object) -> _ttn
               { throw std::runtime_error("to_device requires a pyTTN build with CUDA support (this build has no pyttn.ttnpp.cuda)."); }, py::arg("gpu_threshold") = py::none(), "Return a new ttn on the device (cuda) backend.  Not available in this build, which has no CUDA support.")

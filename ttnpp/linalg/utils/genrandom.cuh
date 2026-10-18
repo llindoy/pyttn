@@ -264,7 +264,9 @@ namespace linalg
             if (!m_active)
             {
                 m_active = true;
-                curand_safe_call(curandCreateGenerator(&m_gen, CURAND_RNG_PSEUDO_DEFAULT));
+                // Philox is counter based: seeding and repositioning need no state set-up kernel, which matters because a stream is
+                // created for every set that draws in an expansion step
+                curand_safe_call(curandCreateGenerator(&m_gen, CURAND_RNG_PSEUDO_PHILOX4_32_10));
                 curand_safe_call(curandSetPseudoRandomGeneratorSeed(m_gen, m_seed));
                 restore_position();
             }

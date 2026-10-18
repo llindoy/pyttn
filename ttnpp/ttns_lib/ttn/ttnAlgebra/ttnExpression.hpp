@@ -151,7 +151,7 @@ namespace ttns
         virtual bool valid_topology_and_dimensions(const multiset_ttn_slice<T, backend, false> &o) const = 0;
 
 
-        virtual bool residency_policy(size_type &, size_type &) const { return false; }
+        virtual bool residency_policy(std::optional<size_type> &, size_type &) const { return false; }
         virtual void apply_residency_policy() const {}
 
         virtual bool is_node_active(size_type /*node_index*/) const { return true; }
@@ -281,9 +281,9 @@ namespace ttns
             return true;
         }
 
-        bool residency_policy(size_type &threshold, size_type &return_threshold) const override
+        bool residency_policy(std::optional<size_type> &threshold, size_type &return_threshold) const override
         {
-            threshold = m_ttn_ref.gpu_threshold();
+            threshold = m_ttn_ref.explicit_gpu_threshold();
             return_threshold = m_ttn_ref.gpu_return_threshold();
             return true;
         }
@@ -1533,14 +1533,13 @@ namespace ttns
         {
             if constexpr (std::is_same<ttn_type, ttn<T, backend>>::value)
             {
-                size_type threshold = 0;
+                std::optional<size_type> threshold;
                 size_type return_threshold = 0;
                 for (auto &&term : m_terms)
                 {
                     if (term->residency_policy(threshold, return_threshold))
                     {
-                        r.gpu_threshold(threshold);
-                        r.gpu_return_threshold(return_threshold);
+                        r.residency_policy(threshold, return_threshold);
                         return;
                     }
                 }

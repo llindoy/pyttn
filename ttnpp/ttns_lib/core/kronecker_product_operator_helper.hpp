@@ -256,18 +256,10 @@ namespace ttns
         }
 
         template <typename A1, typename R1, typename t1>
-        static void finalise(const A1 &A, R1 &res, t1 &temp, bool first_call, bool res_set, bool allow_swap = true)
+        static void finalise(const A1 &A, R1 &res, t1 &temp, bool first_call, bool res_set)
         {
-            if (first_call)
-            {
-                res_set = true;
-                res = A;
-            }
-            if (!res_set)
-            {
-                if (allow_swap){res.swap_buffer(temp);}
-                else{res = temp;}
-            }
+            if (first_call){res = A;}
+            else if (!res_set){res.swap_buffer(temp);}
         }
 
     public:
@@ -338,79 +330,24 @@ namespace ttns
             }
         }
 
-        template <typename A1, typename R1, typename t1>
-        static void kron_prod_rect_skip(A1 &_A, R1 &res, t1 &temp, size_type Mshape, size_type Rshape, bool &first_call, bool &res_set)
+        // The skipped mode acts as the identity, so the data stays where it is and only the matrix shape changes.
+        template <typename R1, typename t1>
+        static void kron_prod_rect_skip(R1 &res, t1 &temp, size_type nrows, size_type ncols, bool first_call, bool res_set)
         {
-            if (first_call)
-            {
-                CALL_AND_HANDLE(res.resize(Mshape * Rshape, _A.shape(2)), "Failed to resize temporary working buffer.");
-                auto _res = res.reinterpret_shape(Mshape, Rshape, _A.shape(2));
-                CALL_AND_HANDLE(_res = _A, "Failed to compute kronecker product contraction.");
-                res_set = true;
-                first_call = false;
-            }
-            else
-            {
-                if (res_set)
-                {
-                    CALL_AND_HANDLE(temp.resize(Mshape * Rshape, _A.shape(2)), "Failed to resize temporary working buffer.");
-                    auto _res = res.reinterpret_shape(Mshape, _A.shape(1), _A.shape(2));
-                    auto _temp = temp.reinterpret_shape(Mshape, Rshape, _A.shape(2));
-
-                    CALL_AND_HANDLE(_temp = _res, "Failed to compute kronecker product contraction.");
-                    res_set = false;
-                }
-                else
-                {
-                    CALL_AND_HANDLE(res.resize(Mshape * Rshape, _A.shape(2)), "Failed to resize temporary working buffer.");
-                    auto _res = res.reinterpret_shape(Mshape, Rshape, _A.shape(2));
-                    auto _temp = temp.reinterpret_shape(Mshape, _A.shape(1), _A.shape(2));
-
-                    CALL_AND_HANDLE(_res = _temp, "Failed to compute kronecker product contraction.");
-                    res_set = true;
-                }
-            }
+            if (!first_call){CALL_AND_HANDLE((res_set ? res : temp).resize(nrows, ncols), "Failed to resize temporary working buffer.");}
         }
+
+        // The contractions alternate between the two buffers, so start in whichever one makes the last contraction write res.
+        static mat &first_target(size_type nsteps, mat &temp, mat &res){return (nsteps % 2 == 1) ? res : temp;}
+        static mat &first_other(size_type nsteps, mat &temp, mat &res){return (nsteps % 2 == 1) ? temp : res;}
 
     public:
         template <typename spfnode, typename Atype>
         static void kpo_id(const spfnode &op, const Atype &A, mat &temp, mat &res)
         {
-            try
-            {
-                ASSERT(op().has_identity(), "Cannot apply rectangular hamiltonian without having identity matrices bound");
-                bool first_call = true;
-                bool res_set = true;
-
-                size_type Mshape = 0;
-                size_type Rshape = 0;
-
-                for (size_type nu = 0; nu < op.size(); ++nu)
-                {
-                    size_type m = op[nu]().spf_id().shape(0);
-                    auto _A = A.as_rank_3(nu);
-
-                    if (first_call)
-                    {
-                        Mshape = _A.shape(0);
-                        Rshape = m;
-                    }
-                    else
-                    {
-                        Mshape *= Rshape;
-                        Rshape = m;
-                    }
-
-                    kron_prod_rect_internal(op[nu]().spf_id(), _A, res, temp, Mshape, Rshape, first_call, res_set);
-                }
-                finalise(A.as_matrix(), res, temp, first_call, res_set, false);
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to apply kronecker product operator.");
-            }
+            CALL_AND_RETHROW(kpo_id(op, A, op.size(), temp, res));
         }
+
         template <typename spfnode, typename Atype>
         static void kpo_id(const spfnode &op, const Atype &A, size_t nuskip, mat &temp, mat &res)
         {
@@ -423,69 +360,14 @@ namespace ttns
                 size_type Mshape = 0;
                 size_type Rshape = 0;
 
+                const size_type nsteps = op.size() - (nuskip < op.size() ? 1 : 0);
+                mat &r = first_target(nsteps, temp, res);
+                mat &t = first_other(nsteps, temp, res);
+
                 for (size_type nu = 0; nu < op.size(); ++nu)
                 {
                     auto _A = A.as_rank_3(nu);
-                    if (nu != nuskip)
-                    {
-                        size_type m = op[nu]().spf_id().shape(0);
-
-                        if (first_call)
-                        {
-                            Mshape = _A.shape(0);
-                            Rshape = m;
-                        }
-                        else
-                        {
-                            Mshape *= Rshape;
-                            Rshape = m;
-                        }
-
-                        kron_prod_rect_internal(op[nu]().spf_id(), _A, res, temp, Mshape, Rshape, first_call, res_set);
-                    }
-                    else
-                    {
-                        if (first_call)
-                        {
-                            Mshape = _A.shape(0);
-                            Rshape = _A.shape(1);
-                        }
-                        else
-                        {
-                            Mshape *= Rshape;
-                            Rshape = _A.shape(1);
-                        }
-                        kron_prod_rect_skip(_A, res, temp, Mshape, Rshape, first_call, res_set);
-                    }
-                }
-                finalise(A.as_matrix(), res, temp, first_call, res_set, false);
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to apply kronecker product operator.");
-            }
-        }
-
-        // kronecker product operators for the operator type
-        template <typename spfnode, typename spfidnode, typename spindtype, typename Btype, typename Atype>
-        static void kron_prod(spfnode &&op, spfidnode &&opid, const spindtype &spinds, const Btype &B, const Atype &A, mat &temp, mat &res)
-        {
-            try
-            {
-                bool first_call = true;
-                bool res_set = true;
-
-                size_type Mshape = 0;
-                size_type Rshape = 0;
-
-                size_t ni = 0;
-                for (size_type _nu = 0; _nu < A.nmodes(); ++_nu)
-                {
-                    bool matches = (ni < spinds.size()) && (spinds[ni][0] == _nu);
-                    size_type m = B.dim(_nu);
-
-                    auto _A = A.as_rank_3(_nu);
+                    size_type m = (nu != nuskip) ? op[nu]().spf_id().shape(0) : _A.shape(1);
 
                     if (first_call)
                     {
@@ -498,28 +380,23 @@ namespace ttns
                         Rshape = m;
                     }
 
-                    if (matches)
-                    {
-                        size_type nu = spinds[ni][0];
-                        size_type cri = spinds[ni][1];
-                        kron_prod_rect_internal(op(nu, cri), _A, res, temp, Mshape, Rshape, first_call, res_set);
-                        if (ni + 1 < spinds.size())
-                        {
-                            ++ni;
-                        }
-                    }
-                    else
-                    {
-                        kron_prod_rect_internal(opid(_nu), _A, res, temp, Mshape, Rshape, first_call, res_set);
-                    }
+                    if (nu != nuskip){kron_prod_rect_internal(op[nu]().spf_id(), _A, r, t, Mshape, Rshape, first_call, res_set);}
+                    else{kron_prod_rect_skip(r, t, Mshape * Rshape, _A.shape(2), first_call, res_set);}
                 }
-                finalise(A.as_matrix(), res, temp, first_call, res_set, false);
+                if (first_call){res = A.as_matrix();}
             }
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to apply kronecker product operator.");
             }
+        }
+
+        // kronecker product operators for the operator type
+        template <typename spfnode, typename spfidnode, typename spindtype, typename Btype, typename Atype>
+        static void kron_prod(spfnode &&op, spfidnode &&opid, const spindtype &spinds, const Btype &B, const Atype &A, mat &temp, mat &res)
+        {
+            CALL_AND_RETHROW(kron_prod(std::forward<spfnode>(op), std::forward<spfidnode>(opid), spinds, B, A, A.nmodes(), temp, res));
         }
 
         // kronecker product operators for the operator type
@@ -534,58 +411,48 @@ namespace ttns
                 size_type Mshape = 0;
                 size_type Rshape = 0;
 
+                const size_type nsteps = A.nmodes() - (nuskip < A.nmodes() ? 1 : 0);
+                mat &r = first_target(nsteps, temp, res);
+                mat &t = first_other(nsteps, temp, res);
+
                 size_t ni = 0;
                 for (size_type _nu = 0; _nu < A.nmodes(); ++_nu)
                 {
                     bool matches = (ni < spinds.size()) && (spinds[ni][0] == _nu);
-                    size_type m = B.dim(_nu);
-
                     auto _A = A.as_rank_3(_nu);
+                    size_type m = (_nu != nuskip) ? B.dim(_nu) : _A.shape(1);
 
-                    if (_nu != nuskip)
+                    if (first_call)
                     {
-                        if (first_call)
-                        {
-                            Mshape = _A.shape(0);
-                            Rshape = m;
-                        }
-                        else
-                        {
-                            Mshape *= Rshape;
-                            Rshape = m;
-                        }
+                        Mshape = _A.shape(0);
+                        Rshape = m;
+                    }
+                    else
+                    {
+                        Mshape *= Rshape;
+                        Rshape = m;
+                    }
 
-                        if (matches)
+                    if (_nu == nuskip)
+                    {
+                        kron_prod_rect_skip(r, t, Mshape * Rshape, _A.shape(2), first_call, res_set);
+                    }
+                    else if (matches)
+                    {
+                        size_type nu = spinds[ni][0];
+                        size_type cri = spinds[ni][1];
+                        kron_prod_rect_internal(op(nu, cri), _A, r, t, Mshape, Rshape, first_call, res_set);
+                        if (ni + 1 < spinds.size())
                         {
-                            size_type nu = spinds[ni][0];
-                            size_type cri = spinds[ni][1];
-                            kron_prod_rect_internal(op(nu, cri), _A, res, temp, Mshape, Rshape, first_call, res_set);
-                            if (ni + 1 < spinds.size())
-                            {
-                                ++ni;
-                            }
-                        }
-                        else
-                        {
-                            kron_prod_rect_internal(opid(_nu), _A, res, temp, Mshape, Rshape, first_call, res_set);
+                            ++ni;
                         }
                     }
                     else
                     {
-                        if (first_call)
-                        {
-                            Mshape = _A.shape(0);
-                            Rshape = _A.shape(1);
-                        }
-                        else
-                        {
-                            Mshape *= Rshape;
-                            Rshape = _A.shape(1);
-                        }
-                        kron_prod_rect_skip(_A, res, temp, Mshape, Rshape, first_call, res_set);
+                        kron_prod_rect_internal(opid(_nu), _A, r, t, Mshape, Rshape, first_call, res_set);
                     }
                 }
-                finalise(A.as_matrix(), res, temp, first_call, res_set, false);
+                if (first_call){res = A.as_matrix();}
             }
             catch (const std::exception &ex)
             {

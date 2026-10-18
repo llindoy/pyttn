@@ -25,6 +25,13 @@
 
 namespace ttns
 {
+    // Index lists of the block-pair drivers, kept so that repeated calls reuse their capacity.  Calls sharing one must not overlap.
+    struct block_pair_scratch
+    {
+        std::vector<std::array<size_t, 2>> pairs, items, assign;
+        std::vector<size_t> row_begin, row_id, item_offset, row_work, row_s1, row_s2, nw, base, task_begin;
+    };
+
     // The block pairs (row, ci) of a blocked contraction for which keep(row, col) holds, in row-major order.  col is the input block
     // the ci-th contraction of output block row reads.
     template <typename cinf_type, typename Keep>
@@ -68,7 +75,7 @@ namespace ttns
     }
 
     // Evaluate block pairs that accumulate into the output block of their row.  The pairs must be grouped by row, as
-    // build_block_pairs leaves them.  ops gives
+    // build_block_pairs leaves them in scratch.pairs.  ops gives
     //   block_items(row, ci), block_shape(row, ci)        the term count of a pair and the shape of its result
     //   reset_scratch(slot, s1, s2), reset_slot(...)      prepare the scratch, or the result slot, of a task
     //   output(row), slot_result(slot)                    what a task accumulates into
@@ -76,9 +83,13 @@ namespace ttns
     //   apply_item(row, ci, k, slot, acc)                 term k of a pair
     //   reduce(row, slot)                                 add a result slot to the output of its row
     template <typename backend, typename ops_type>
-    inline void run_block_pairs_accumulate(const std::vector<std::array<size_t, 2>> &blocks, size_t nworkers, ops_type &ops)
+    inline void run_block_pairs_accumulate(block_pair_scratch &scratch, size_t nworkers, ops_type &ops)
     {
         using size_type = typename linalg::traits<backend>::size_type;
+        const auto &blocks = scratch.pairs;
+        auto &row_begin = scratch.row_begin, &row_id = scratch.row_id, &item_offset = scratch.item_offset, &row_work = scratch.row_work;
+        auto &row_s1 = scratch.row_s1, &row_s2 = scratch.row_s2, &nw = scratch.nw, &base = scratch.base, &task_begin = scratch.task_begin;
+        auto &assign = scratch.assign; // (row index, stride offset j)
 
         const size_t nblocks = blocks.size();
         if (nblocks == 0)
@@ -88,8 +99,8 @@ namespace ttns
         nworkers = std::max<size_t>(size_t(1), nworkers);
 
         // 1. group the block list by output row.  The list is built row-major by every call site, so each row owns one contiguous stretch.
-        std::vector<size_t> row_begin;
-        std::vector<size_t> row_id;
+        row_begin.clear();
+        row_id.clear();
         for (size_t b = 0; b < nblocks; ++b)
         {
             if (b == 0 || blocks[b][0] != blocks[b - 1][0])
@@ -104,9 +115,10 @@ namespace ttns
         // 2. per row: the item count of each of its blocks (as offsets into
         //    the row's concatenated item list), the row's total item count,
         //    and the accumulator shape
-        std::vector<size_t> item_offset(nblocks, 0);
-        std::vector<size_t> row_work(nrows, 0);
-        std::vector<size_t> row_s1(nrows, 0), row_s2(nrows, 0);
+        item_offset.assign(nblocks, 0);
+        row_work.assign(nrows, 0);
+        row_s1.assign(nrows, 0);
+        row_s2.assign(nrows, 0);
         for (size_t r = 0; r < nrows; ++r)
         {
             size_t off = 0, s1 = 0, s2 = 0;
@@ -124,9 +136,9 @@ namespace ttns
         }
 
         // 3. hand the worker budget out over the rows, then build the task list.  Task t always owns accumulator slot t.
-        std::vector<size_t> nw(nrows, 1), base(nrows, 0);
-        std::vector<std::array<size_t, 2>> assign; // (row index, stride offset j)
-        std::vector<size_t> task_begin;
+        nw.assign(nrows, 1);
+        base.assign(nrows, 0);
+        assign.clear();
         size_t ntasks = 0;
 
         if (nworkers >= nrows)

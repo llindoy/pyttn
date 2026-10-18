@@ -66,7 +66,7 @@ def _configure(where, original):
     pyttn.set_host_svd_costs(original)
     if where == "device":
         pyttn.set_host_svd(False)
-        pyttn.set_host_svd_costs(node_host_elements=0.0)
+        pyttn.set_host_svd_costs(node_host_elements=0.0, host_svd_size=0.0)
     elif where == "host":
         pyttn.set_host_svd(True)
         pyttn.set_host_svd_costs(

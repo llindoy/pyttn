@@ -57,6 +57,9 @@ void initialise_cuda_backend(py::module &m)
 
     using size_type = typename linalg::traits<cuda_backend>::size_type;
 
+    // the placement crossovers are calibrated on the device the first time they are read
+    linalg::detail::host_svd_counter_data().placement_calibration = []() { return linalg::calibrate_placement(); };
+
     py::class_<cuda_environment>(m, "environment")
         .def(py::init(), "Default construct an empty cuda environment.")
         .def(py::init<int, int>(), R"mydelim(
@@ -138,6 +141,9 @@ void initialise_cuda_backend(py::module &m)
         .def_static("initialise", [](size_type device_id, size_type nstreams, bool non_blocking_streams, std::optional<bool> mixed_residency_decompositions, std::optional<py::dict> decomposition_costs)
                     {
                         cuda_backend::initialise(device_id, nstreams, non_blocking_streams);
+                        // the placement crossovers belong to the device: calibrate them again on this one
+                        auto &state = linalg::detail::host_svd_counter_data();
+                        if (state.placement_enabled){state.placement_pending.store(true);}
                         configure_mixed_residency_decompositions(mixed_residency_decompositions, decomposition_costs);
                     }, py::arg("device_id") = 0, py::arg("nstreams") = 1, py::arg("non_blocking_streams") = false, py::arg("mixed_residency_decompositions") = py::none(), py::arg("decomposition_costs") = py::none(), R"mydelim(
             Initialise cuda backend passing a user defined environment object.

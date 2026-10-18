@@ -751,7 +751,7 @@ namespace ttns
                 auto old_shape = this->as_rank_3(mode).shape();
                 matrix_type pad;
                 CALL_AND_HANDLE(pad.resize(iadd, old_shape[0] * old_shape[2]), "Failed to resize random padding buffer.");
-                for (size_type i = 0; i < iadd; ++i) rng.fill_normal(pad[i]);
+                rng.fill_normal(pad);
                 const size_type naccepted = prepare_bond_padding(mode, pad, iadd);
                 ASSERT(naccepted == iadd, "Random padding did not produce the requested numerical rank.");
                 CALL_AND_RETHROW(append_bond_padding(mode, iadd, temp, pad));
@@ -1658,8 +1658,8 @@ namespace ttns
         }
 
         // The side a decomposition step of a node runs on: the decompositions of its sets, their truncation and the application of
-        // the factors to the node.  A device node stays on the device unless the node is small (host_svd_costs().node_host_elements)
-        // or the host decomposition cost model has the host faster for the matrices of the step.  The decision is made once for the
+        // the factors to the node.  A device node stays on the device unless its largest set is small (node_host_elements) or the
+        // host decomposition cost model has the host faster for the matrices of the step.  The decision is made once for the
         // node, from its largest set, so that all of its sets cross to the host in one transfer of its buffer.  A step already inside
         // a host scope stays on the host.
         struct decomposition_scope
@@ -1672,19 +1672,17 @@ namespace ttns
                 if constexpr (!std::is_same<backend, linalg::blas_backend>::value)
                 {
                     if (linalg::computeScope::on_host()){return;}
-                    std::size_t elements = 0;
                     std::size_t largest = 0;
                     size_type largest_set = 0;
                     for (size_type i = 0; i < A.nset(); ++i)
                     {
                         const std::size_t ni = static_cast<std::size_t>(A.dataview(i).size());
-                        elements += ni;
                         if (ni > largest){largest = ni; largest_set = i;}
                     }
                     if (largest == 0){return;}
 
-                    const double limit = linalg::host_svd_costs().node_host_elements;
-                    if (limit > 0.0 && static_cast<double>(elements) <= limit){host.emplace(linalg::compute_side::host); return;}
+                    const double limit = linalg::placement_costs().node_host_elements;
+                    if (limit > 0.0 && static_cast<double>(largest) <= limit){host.emplace(linalg::compute_side::host); return;}
 
                     const auto &data = A.dataview(largest_set);
                     const std::size_t cols = static_cast<std::size_t>((mode && *mode < data.nmodes()) ? data.dim(*mode) : data.hrank());
