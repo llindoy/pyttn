@@ -74,6 +74,8 @@ namespace ttns
 
         //the side this node's work runs on, or none if no side has been assigned
         mutable std::optional<linalg::compute_side> m_compute_side;
+        //the measured size (largest set) up to which a decomposition of this device node is done on the host, if measured
+        mutable std::optional<std::size_t> m_host_decomposition_upto;
 
     public:
         std::ostream &output_bond_dimensions(std::ostream &os, size_type ind)
@@ -371,6 +373,12 @@ namespace ttns
         }
 
         std::optional<linalg::compute_side> compute_side() const{return m_compute_side;}
+
+        void set_host_decomposition_upto(std::optional<std::size_t> n) const
+        {
+            if constexpr (residency_backend()){m_host_decomposition_upto = n;}
+        }
+        std::optional<std::size_t> host_decomposition_upto() const{return m_host_decomposition_upto;}
 
     public:
     

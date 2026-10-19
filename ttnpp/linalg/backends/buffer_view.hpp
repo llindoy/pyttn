@@ -92,6 +92,13 @@ namespace linalg
         bool valid_on(compute_side side) const noexcept { return m_parent != nullptr && m_parent->valid_on(side); }
         bool initialised() const noexcept { return m_parent == nullptr || m_parent->initialised(); }
 
+        //make the parent's contents valid on side ahead of concurrent reads there (see buffer::prepare_read)
+        void prepare_read(compute_side side) const
+        {
+            if constexpr (!host_only){if (m_parent != nullptr){CALL_AND_RETHROW(m_parent->prepare_read(side));}}
+            else{(void)side;}
+        }
+
         //whether this view and another view of the same buffer share any elements
         template <typename U, typename B>
         bool overlaps(const buffer_view<U, B> &other) const noexcept

@@ -18,6 +18,7 @@
 #include <limits>
 #include <algorithm>
 #include <vector>
+#include <utility>
 
 #include "../../linalg_forward_decl.hpp"
 #include "../../algebra/algebra.hpp"
@@ -45,13 +46,14 @@ namespace linalg
         matrix<value_type, backend_type> m_Q; // the krylov subspace vectors.  Here the rows of the matrix Q form the orthonormal basis
         vector<value_type, backend_type> m_w;
         vector<value_type, backend_type> m_hov;
-        vector<value_type, blas_backend> m_hov_host;
         matrix<value_type> m_H;  // the upper hessenberg matrix representing the operator in the krylov subspace.  Here this is stored in column major order
                                  // this matrix is only the size of the active krylov subspace
         matrix<value_type> m_Hv; // a buffer for storing the upper hessenberg matrix representation in the krylov subspac.  This buffer allows for the maximum
                                  // krylov subspace dimension to be stored.
 
         real_type m_threshold;
+        // a breakdown threshold relative to the largest element of the Hessenberg matrix so far, used in place of m_threshold when nonzero
+        real_type m_relative_threshold = 0;
         bool m_deflated_restart = false;
         mutable vector<value_type, blas_backend> m_restart_host;
         // device restart: the trial directions after the first and after the second pass, their overlaps, their Gram matrices
@@ -62,6 +64,9 @@ namespace linalg
         bool m_overflowed = false;
         bool m_action_failed = false;
         real_type m_hscale_finite = 0;
+        // |v|^2 of the vector the next partial_krylov_step starts from, when the caller has already read it back (see set_first_norm2)
+        value_type m_first_norm2 = value_type(0);
+        bool m_has_first_norm2 = false;
         static constexpr real_type overflow_threshold() { return real_type(1e100); }
 
         // two quantities useful for setting the error estimate
@@ -78,6 +83,7 @@ namespace linalg
 #endif
         }
         bool chunked() const { return chunked_blas1_available() && m_nthreads > 1; }
+        static constexpr bool on_device() { return !std::is_same<backend_type, blas_backend>::value; }
 
         template <typename F>
         void for_each_chunk(size_type n, F &&f) const
@@ -195,6 +201,24 @@ namespace linalg
         }
 
     public:
+        // |v|^2 of the x.size() elements of x, computed (and read back) exactly as the first Krylov vector of a device iteration
+        // is normalised.  Uses the overlap scratch, so it must not be called while a subspace is being built.
+        template <typename vec_type>
+        value_type squared_norm(const vec_type &x)
+        {
+            CALL_AND_HANDLE(return device_squared_norm(x.read(), x.size()), "Failed to compute the squared norm of a vector.");
+        }
+
+        // Hand the next partial_krylov_step |v|^2 for the vector it starts from (from squared_norm), so that it need not read it back
+        // again.  The value is used by that call alone and only when it builds the first vector; the caller must not change v in
+        // between.  Ignored on the blas backend.
+        void set_first_norm2(value_type norm2)
+        {
+            m_first_norm2 = norm2;
+            m_has_first_norm2 = true;
+        }
+        void clear_first_norm2() { m_has_first_norm2 = false; }
+
         // number of threads used for the chunked level-1 passes over the Krylov vectors (blas backend only)
         size_type nthreads() const { return m_nthreads; }
         void set_nthreads(size_type n) { m_nthreads = (n < 1 ? 1 : n); }
@@ -248,7 +272,7 @@ namespace linalg
 
                 CALL_AND_HANDLE(m_Q.resize(krylov_dim + 1, dim), "Failed to resize the arnoldi vectors.");
                 CALL_AND_HANDLE(m_w.resize(dim), "Failed to resize the temporary arnoldi vector.");
-                CALL_AND_HANDLE(m_hov.resize(krylov_dim + 2), "Failed to resize the arnoldi overlap vector.");
+                CALL_AND_HANDLE(m_hov.resize(2 * krylov_dim + 1), "Failed to resize the arnoldi overlap vector.");
                 CALL_AND_HANDLE(m_H.resize(krylov_dim, krylov_dim), "Failed to resize the resultant upper hessenberg matrix storing the operator in the krylov subspace.");
                 CALL_AND_HANDLE(m_Hv.resize(krylov_dim, krylov_dim + 1), "Failed to resize the resultant upper hessenberg matrix storing the operator in the krylov subspace.");
             }
@@ -271,7 +295,7 @@ namespace linalg
 
                 CALL_AND_HANDLE(m_Q.reallocate(krylov_dim + 1, dim), "Failed to reallocate the arnoldi vectors.");
                 CALL_AND_HANDLE(m_w.reallocate(dim), "Failed to reallocate the temporary arnoldi vector.");
-                CALL_AND_HANDLE(m_hov.reallocate(krylov_dim + 2), "Failed to reallocate the arnoldi overlap vector.");
+                CALL_AND_HANDLE(m_hov.reallocate(2 * krylov_dim + 1), "Failed to reallocate the arnoldi overlap vector.");
                 CALL_AND_HANDLE(m_H.reallocate(krylov_dim, krylov_dim), "Failed to reallocate the resultant upper hessenberg matrix storing the operator in the krylov subspace.");
                 CALL_AND_HANDLE(m_Hv.reallocate(krylov_dim, krylov_dim + 1), "Failed to reallocate the resultant upper hessenberg matrix storing the operator in the krylov subspace.");
             }
@@ -313,7 +337,6 @@ namespace linalg
         {
             m_Q.set_scratch();
             m_w.set_scratch();
-            m_hov.set_scratch();
         }
 
         void reset_zeros()
@@ -341,6 +364,8 @@ namespace linalg
         template <typename vec_type, typename... Args>
         bool partial_krylov_step(const vec_type &vec, real_type scale, size_type istart, size_type iend, Args &&...args)
         {
+            // a squared norm handed over by set_first_norm2 is used by this call only, and only if it builds the first vector
+            const bool have_first_norm2 = std::exchange(m_has_first_norm2, false) && istart == 0;
             try
             {
                 ASSERT(m_krylov_dim != 0, "Failed to compute the partial krylov subspace. Cannot construct a krylov subspace with dim of 0.");
@@ -361,6 +386,7 @@ namespace linalg
                     if (i == 0)
                     {
                         if (use_chunked){chunked_set_first_row(vec);}
+                        else if constexpr (on_device()){CALL_AND_HANDLE(device_set_first_row(vec.read(), have_first_norm2 ? &m_first_norm2 : nullptr), "Failed to normalise the first krylov vector.");}
                         else
                         {
                             auto q0 = m_Q[0];
@@ -373,7 +399,6 @@ namespace linalg
                     else
                     {
                         auto qp = m_Q[i - 1]; // get the previous vector
-                        auto qi = m_Q[i];     // and the new vector we are trying to construct
 
                         auto rqp = qp.reinterpret_shape(vec.shape()); // get this object shaped correctly for apply the operator defined by args
 
@@ -399,7 +424,7 @@ namespace linalg
                         {
                             // if we have hit breakdwon we will restart from a new search direction
                             bool restarted = false;
-                            if (m_deflated_restart && i < iend)
+                            if (m_deflated_restart && i < iend && !below_breakdown_floor())
                             {
                                 m_Hv(i - 1, i) = value_type(0);
                                 CALL_AND_HANDLE(restarted = restart_from_fresh_direction(i, use_chunked), "Failed to restart the krylov iteration after a breakdown.");
@@ -408,7 +433,7 @@ namespace linalg
                             iteration_completed_early = !restarted;
                         }
                         else if (use_chunked){chunked_set_row_from_w(i, norm);}
-                        else{qi = m_w / norm;}
+                        else{set_row_from_w(i, norm);}
                     }
                 }
                 CALL_AND_HANDLE(finalise_krylov_rep(cur_krylov_dim), "Failed to compute partial krylov subspace.  Failed when finalising the iteration.");
@@ -445,6 +470,10 @@ namespace linalg
             using std::sqrt;
             using std::abs;
             real_type norm;
+            if constexpr (on_device())
+            {
+                if (!deflation){CALL_AND_RETHROW(return device_orthogonalise_w(i, true, scale));}
+            }
             if (use_chunked && !deflation){norm = chunked_orthogonalise_w(i, scale);}
             else
             {
@@ -487,13 +516,7 @@ namespace linalg
                 });
                 if (update_hessenberg)
                 {
-                    const value_type *h = nullptr;
-                    if constexpr (std::is_same<backend_type, blas_backend>::value){h = m_hov.read();}
-                    else
-                    {
-                        CALL_AND_HANDLE(m_hov_host = m_hov, "Failed to copy the arnoldi overlaps to the host.");
-                        h = m_hov_host.read();
-                    }
+                    const value_type *h = reinterpret_cast<const value_type *>(m_hov.read());
                     for (size_type j = 0; j < i; ++j){m_Hv(i - 1, j) += h[j];}
                 }
                 norm = wnorm();
@@ -509,48 +532,80 @@ namespace linalg
             return norm;
         }
 
-        // The same passes for a device, where every scalar read back is a stream synchronisation.  The squared norms of w before and
-        // after a pass are written next to its overlaps, m_hov = [|w|^2, <q_j|w> for j < i, |w|^2], and a pass is read back once.
-        real_type device_orthogonalise_w(size_type i, bool update_hessenberg)
+        // The overlaps and norms written to m_hov, read on the host side of its mirrored buffer
+        const value_type *host_hov() const { return reinterpret_cast<const value_type *>(m_hov.storage_buffer().read(compute_side::host)); }
+
+        // The passes for a device, where every scalar read back is a stream synchronisation.  A device always makes both passes (w
+        // enters scaled by scale), writes their overlaps and the squared norm of w after them to m_hov = [c_1, c_2, |w|^2] and
+        // reads them back once.
+        real_type device_orthogonalise_w(size_type i, bool update_hessenberg, real_type scale = real_type(1))
         {
             using std::sqrt;
             using std::abs;
             using dv = typename linalg::device_type<value_type, backend_type>::type;
             const size_type n = flat_dim();
-            auto norm2_to = [&](size_type slot) { dispatch<backend_type>([&](auto ops){ ops.gemv(backend_type::op_h, n, 1, dv(1), m_w.read(), n, m_w.read(), 1, dv(0), m_hov.read_write() + slot, 1); }); };
-            auto read_norm = [&](size_type slot) -> real_type { return sqrt(abs(std::real(m_hov_host[slot]))); };
-
-            norm2_to(0);
-            if (i == 0)
+            dispatch<backend_type>([&](auto ops)
             {
-                CALL_AND_HANDLE(m_hov_host = m_hov, "Failed to copy the norm of the arnoldi vector to the host.");
-                return read_norm(0);
-            }
-            for (size_type j = 0; update_hessenberg && j < i; ++j){m_Hv(i - 1, j) = value_type(0);}
-            const real_type eta = real_type(1) / sqrt(real_type(2));
-            real_type norm = 0;
-            for (size_type pass = 0; pass < 2; ++pass)
-            {
-                dispatch<backend_type>([&](auto ops)
+                dv *h = m_hov.write();
+                if (i == 0){if (scale != real_type(1)){ops.scal(n, dv(scale), m_w.read_write(), 1);}}
+                else
                 {
-                    ops.gemv(backend_type::op_h, n, i, dv(1), m_Q.read(), n, m_w.read(), 1, dv(0), m_hov.read_write() + 1, 1);
-                    ops.gemv(backend_type::op_n, n, i, dv(-1), m_Q.read(), n, m_hov.read() + 1, 1, dv(1), m_w.read_write(), 1);
-                });
-                norm2_to(i + 1);
-                CALL_AND_HANDLE(m_hov_host = m_hov, "Failed to copy the arnoldi overlaps to the host.");
-                const real_type before = (pass == 0 ? read_norm(0) : norm);
-                for (size_type j = 0; update_hessenberg && j < i; ++j){m_Hv(i - 1, j) += m_hov_host[1 + j];}
-                norm = read_norm(i + 1);
-                if (!(norm < eta * before)){break;}
-            }
+                    ops.gemv(backend_type::op_h, n, i, dv(scale), m_Q.read(), n, m_w.read(), 1, dv(0), h, 1);
+                    ops.gemv(backend_type::op_n, n, i, dv(-1), m_Q.read(), n, h, 1, dv(scale), m_w.read_write(), 1);
+                    ops.gemv(backend_type::op_h, n, i, dv(1), m_Q.read(), n, m_w.read(), 1, dv(0), h + i, 1);
+                    ops.gemv(backend_type::op_n, n, i, dv(-1), m_Q.read(), n, h + i, 1, dv(1), m_w.read_write(), 1);
+                }
+                ops.gemv(backend_type::op_h, n, 1, dv(1), m_w.read(), n, m_w.read(), 1, dv(0), h + 2 * i, 1);
+            });
+            const value_type *h;
+            CALL_AND_HANDLE(h = host_hov(), "Failed to copy the arnoldi overlaps to the host.");
             for (size_type j = 0; update_hessenberg && j < i; ++j)
             {
+                m_Hv(i - 1, j) = h[j] + h[i + j];
                 real_type hij = abs(m_Hv(i - 1, j));
                 if (!std::isfinite(hij) || hij > overflow_threshold()){m_overflowed = true;}
                 else if (hij > m_hscale_finite) { m_hscale_finite = hij; }
                 if (hij > m_hscale) { m_hscale = hij; }
             }
-            return norm;
+            return sqrt(abs(std::real(h[2 * i])));
+        }
+
+        // |v|^2 for the n elements at v, by the same product device_set_first_row normalises with, in one read back
+        template <typename P>
+        value_type device_squared_norm(P v, size_type n)
+        {
+            using dv = typename linalg::device_type<value_type, backend_type>::type;
+            dispatch<backend_type>([&](auto ops){ ops.gemv(backend_type::op_h, n, 1, dv(1), v, n, v, 1, dv(0), m_hov.write(), 1); });
+            return host_hov()[0];
+        }
+
+        // beta = |v| and q_0 = v / beta for a device, with one read back, or none when |v|^2 was read back already
+        template <typename P>
+        void device_set_first_row(P v, const value_type *known_norm2 = nullptr)
+        {
+            using std::sqrt;
+            using std::abs;
+            using dv = typename linalg::device_type<value_type, backend_type>::type;
+            const size_type n = flat_dim();
+            const value_type norm2 = (known_norm2 != nullptr) ? *known_norm2 : device_squared_norm(v, n);
+            m_beta = sqrt(abs(std::real(norm2)));
+            dispatch<backend_type>([&](auto ops){ ops.vector_scalar_product(n, dv(real_type(1) / m_beta), v, 1, m_Q.read_write(), 1); });
+        }
+
+        // q_i = w / norm, in one kernel on a device
+        void set_row_from_w(size_type i, real_type norm)
+        {
+            if constexpr (on_device())
+            {
+                using dv = typename linalg::device_type<value_type, backend_type>::type;
+                const size_type n = flat_dim();
+                dispatch<backend_type>([&](auto ops){ ops.vector_scalar_product(n, dv(real_type(1) / norm), m_w.read(), 1, m_Q.read_write() + i * n, 1); });
+            }
+            else
+            {
+                auto qi = m_Q[i];
+                qi = m_w / norm;
+            }
         }
 
         // The restart for a device.  The unit vectors are tried a batch at a time: every trial of a batch goes through both passes of
@@ -665,6 +720,7 @@ namespace linalg
         template <typename vecs_type, typename... Args>
         bool partial_krylov_step(const vecs_type &vec, size_type vindex, real_type scale, size_type istart, size_type iend, bool deflation, Args &&...args)
         {
+            m_has_first_norm2 = false;
             try
             {
                 ASSERT(m_krylov_dim != 0, "Failed to compute the partial krylov subspace. Cannot construct a krylov subspace with dim of 0.");
@@ -685,17 +741,20 @@ namespace linalg
                     if (i == 0)
                     {
                         auto q0 = m_Q[0];
-                        q0 = vec[vindex].reinterpret_shape(q0.size());
-                        real_type fnorm = sqrt(real(dot_product(conj(q0), q0)));
-                        m_beta = fnorm;
-                        q0 = q0 / fnorm;
+                        if constexpr (on_device()){CALL_AND_HANDLE(device_set_first_row(vec[vindex].read()), "Failed to normalise the first krylov vector.");}
+                        else
+                        {
+                            q0 = vec[vindex].reinterpret_shape(q0.size());
+                            real_type fnorm = sqrt(real(dot_product(conj(q0), q0)));
+                            m_beta = fnorm;
+                            q0 = q0 / fnorm;
+                        }
 
                         if (deflation){CALL_AND_HANDLE(deflation_step(q0, vec, vindex), "Deflation step failed.");}
                     }
                     else
                     {
                         auto qp = m_Q[i - 1]; // get the previous vector
-                        auto qi = m_Q[i];     // and the new vector we are trying to construct
 
                         auto rqp = qp.reinterpret_shape(vec.shape(1)); // get this object shaped correctly for apply the operator defined by args
 
@@ -721,7 +780,7 @@ namespace linalg
                         {
                             // handle breakdown conditions
                             bool restarted = false;
-                            if (m_deflated_restart && !deflation && i < iend)
+                            if (m_deflated_restart && !deflation && i < iend && !below_breakdown_floor())
                             {
                                 m_Hv(i - 1, i) = value_type(0);
                                 CALL_AND_HANDLE(restarted = restart_from_fresh_direction(i, use_chunked), "Failed to restart the krylov iteration after a breakdown.");
@@ -730,7 +789,7 @@ namespace linalg
                             iteration_completed_early = !restarted;
                         }
                         else if (use_chunked){chunked_set_row_from_w(i, norm);}
-                        else{qi = m_w / norm;}
+                        else{set_row_from_w(i, norm);}
                     }
                 }
                 CALL_AND_HANDLE(finalise_krylov_rep(cur_krylov_dim), "Failed to compute partial krylov subspace.  Failed when finalising the iteration.");
@@ -750,11 +809,22 @@ namespace linalg
 
         const real_type &beta() const { return m_beta; }
         real_type hk1k() const { return std::real(m_Hv(m_cur_krylov_dim - 1, m_cur_krylov_dim)); }
-        // the absolute breakdown criterion
-        real_type breakdown_threshold() const { return m_threshold * (m_hscale > real_type(1) ? m_hscale : real_type(1)); }
+        // The breakdown criterion: absolute (for operators of order one or larger, relative to the largest overlap) unless a relative
+        // threshold is set, which scales with the operator however small it is.  The smallest normal number keeps a zero operator a
+        // breakdown.
+        real_type breakdown_threshold() const
+        {
+            if (m_relative_threshold > real_type(0)){return std::max(m_relative_threshold * m_hscale_finite, std::numeric_limits<real_type>::min());}
+            return m_threshold * (m_hscale > real_type(1) ? m_hscale : real_type(1));
+        }
+        // Every element of the Hessenberg matrix so far is below the breakdown threshold, which for a relative threshold means that
+        // the operator is zero.  A fresh direction has no invariant subspace to find then: it breaks down at once too.
+        bool below_breakdown_floor() const { return m_hscale_finite < breakdown_threshold(); }
 
         real_type &threshold() { return m_threshold; }
         const real_type &threshold() const { return m_threshold; }
+        real_type &relative_threshold() { return m_relative_threshold; }
+        const real_type &relative_threshold() const { return m_relative_threshold; }
         bool &deflated_restart() { return m_deflated_restart; }
         const bool &deflated_restart() const { return m_deflated_restart; }
         const real_type &hscale() const { return m_hscale; }

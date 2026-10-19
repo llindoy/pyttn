@@ -38,6 +38,15 @@ namespace ttns
 
     protected:
         two_site_variations<T, backend> m_twosite;
+        // the grouped gemms of the two site variance contractions, on a backend that batches them (a copy starts empty)
+        expansion_contraction_batch<T, backend> m_expansion_batch;
+
+        // the batch the two site variance terms and the expansion eigensolver use, or nullptr on a backend that does not batch them
+        expansion_contraction_batch<T, backend> *expansion_batch()
+        {
+            if constexpr (batch_expansion_contractions<backend>::value){return &m_expansion_batch;}
+            else{return nullptr;}
+        }
 
         vec_type m_rvec;
         mat_type m_trvec;
@@ -124,6 +133,7 @@ namespace ttns
             CALL_AND_HANDLE(m_trvec2.clear(), "Failed to clear the rvec object.");
             CALL_AND_HANDLE(m_2s_1.clear(), "Failed to clear the rvec object.");
             CALL_AND_HANDLE(m_2s_2.clear(), "Failed to clear the rvec object.");
+            m_expansion_batch.clear();
             m_onesite_expansions = 0;
             m_twosite_expansions = 0;
             m_maxcapacity = 0;
@@ -140,7 +150,7 @@ namespace ttns
         // true when the norms of the two site terms rule out a spawn, whatever the eigensolver would return
         bool bound_rules_out_spawn(size_type nterms, real_type svd_scale)
         {
-            return twosite::bound_rules_out_spawn(m_coeffs, m_2s_1, m_2s_2, nterms, m_bound_norms, m_bound_norms_host, m_trunc_mode, svd_scale, m_spawning_threshold);
+            return twosite::bound_rules_out_spawn(m_coeffs, m_2s_1, m_2s_2, nterms, m_bound_norms, m_bound_norms_host, m_trunc_mode, svd_scale, m_spawning_threshold, expansion_batch());
         }
 
         // Compute the dominant eigenpairs of the two site variance operator
@@ -151,6 +161,16 @@ namespace ttns
             const size_type initial_krylov_dim = eigensolver.krylov_dim();
             const size_type max_request = m_rvec.size() < max_add ? m_rvec.size() : max_add;
             if (neigs_request > initial_krylov_dim){neigs_request = initial_krylov_dim;}
+
+            // the eigensolver applies m_twosite, which evaluates its action through the batch while this is attached
+            struct batch_attachment
+            {
+                twosite &op;
+                batch_attachment(twosite &o, expansion_contraction_batch<T, backend> *b) : op(o) { op.set_contraction_batch(b); }
+                ~batch_attachment() { op.set_contraction_batch(nullptr); }
+                batch_attachment(const batch_attachment &) = delete;
+                batch_attachment &operator=(const batch_attachment &) = delete;
+            } attachment(m_twosite, expansion_batch());
 
             size_type nadd = 0;
             for (size_type round = 0;; ++round)

@@ -35,6 +35,8 @@
 #include <new>
 #include "../multiset_helpers/multiset_action_selection.hpp"
 #include "../multiset_helpers/multiset_execution_context.hpp"
+#include "../placement_profile.hpp"
+#include "../../core/prepare_inputs.hpp"
 
 namespace ttns
 {
@@ -1242,6 +1244,8 @@ namespace ttns
         size_type nelems() const { return size(); }
 
         matrix_view_type as_matrix() const{return matrix_view_type(m_buffer, true, m_dimen, m_hrank);}
+        // make the viewed storage valid on side ahead of concurrent reads there (an unbound view of a set without a block has none)
+        void prepare_read(linalg::compute_side side) const { if (m_buffer.is_bound()){CALL_AND_RETHROW(m_buffer.prepare_read(side));} }
 
         linalg::reinterpreted_tensor<const T, 3, backend> as_rank_3(size_type mode, bool = false) const
         {
@@ -1324,6 +1328,8 @@ namespace ttns
         size_type nelems() const { return size(); }
 
         matrix_view_type as_matrix() const{return matrix_view_type(m_buffer, true, m_dimen, m_hrank);}
+        // make the viewed storage valid on side ahead of concurrent reads there (an unbound view of a set without a block has none)
+        void prepare_read(linalg::compute_side side) const { if (m_buffer.is_bound()){CALL_AND_RETHROW(m_buffer.prepare_read(side));} }
 
         void fill_zeros() { as_matrix().fill_zeros(); }
 
@@ -1592,6 +1598,20 @@ namespace ttns
         static PYTTN_FORCE_INLINE void for_each_bond_block(node_type &A, orthogonality_type &orth, std::optional<size_type> /*mode*/, const multiset_action_selection *selection, Function &&f)
         {
             size_type requested_nthreads = orth.parallelise() ? orth.nthreads() : 1;
+            // the sets of a node, of its parent and of its children share one buffer each, which every body reads, and the factors
+            // of a set's decomposition may be on the other side
+            if (may_race<backend>(std::min<std::size_t>(requested_nthreads, selection == nullptr ? A.nset() : selection->active_output_rows().size())))
+            {
+                const linalg::compute_side side = linalg::computeScope::active_compute_side();
+                CALL_AND_RETHROW(prepare_input(A(), side));
+                if (!A.is_root()){CALL_AND_RETHROW(prepare_input(A.parent()(), side));}
+                for (size_type c = 0; c < A.size(); ++c){CALL_AND_RETHROW(prepare_input(A[c](), side));}
+                for (size_type i = 0; i < A.nset(); ++i)
+                {
+                    CALL_AND_RETHROW(prepare_input(orth.R(i), side));
+                    CALL_AND_RETHROW(prepare_input(orth.U(i), side));
+                }
+            }
             if (selection == nullptr){dispatch_work_items<backend>(A.nset(), requested_nthreads, 0, std::forward<Function>(f)); return;}
             ASSERT(selection->bound(), "Cannot dispatch an unbound multiset selection.");
             const auto &ids = selection->active_output_rows();
@@ -1607,7 +1627,7 @@ namespace ttns
         template <typename Finish>
         static void decompose_sets(node_type &A, orthogonality_type &orth, std::optional<size_type> mode, real_type tol, size_type nchi, bool save_svd, std::optional<orthogonality::spectrum> needs, bool resize, const multiset_action_selection *selection, Finish &&finish)
         {
-            decomposition_scope side(A, orth, mode);
+            decomposition_scope side(A, orth, mode, is_qr(A, orth, mode, tol, nchi, save_svd, needs));
             if (resize){orth.resize_data(A);}
             for_each_bond_block(A, orth, mode, selection, [&](size_type i, size_type tid)
             {
@@ -1657,17 +1677,30 @@ namespace ttns
             return needs == orthogonality::spectrum::unused ? orthogonality::spectrum::unused : orthogonality::spectrum::norm_only;
         }
 
+        // whether the decomposition of the largest set of A is a QR (nothing reads its singular values)
+        static bool is_qr(const node_type &A, const orthogonality_type &orth, std::optional<size_type> mode, real_type tol, size_type nchi, bool save_svd, std::optional<orthogonality::spectrum> needs)
+        {
+            if (!needs || tol > real_type(0) || nchi > 0 || save_svd){return false;}
+            if (orth.decomposition_mode() == orthogonality::decomposition_mode::gesvd || orth.decomposition_mode() == orthogonality::decomposition_mode::gram){return false;}
+            size_type largest_set = 0;
+            for (size_type i = 1; i < A.nset(); ++i){if (A.dataview(i).size() > A.dataview(largest_set).size()){largest_set = i;}}
+            const bool at_capacity = mode ? bond_at_capacity_down(A, *mode, largest_set) : bond_at_capacity_up(A, largest_set);
+            return spectrum_needed(*needs, at_capacity) != orthogonality::spectrum::values;
+        }
+
         // The side a decomposition step of a node runs on: the decompositions of its sets, their truncation and the application of
-        // the factors to the node.  A device node stays on the device unless its largest set is small (node_host_elements) or the
-        // host decomposition cost model has the host faster for the matrices of the step.  The decision is made once for the
-        // node, from its largest set, so that all of its sets cross to the host in one transfer of its buffer.  A step already inside
-        // a host scope stays on the host.
+        // the factors to the node.  A device node measured by a placement profile follows it.  Otherwise a QR stays on the device
+        // unless its largest set is small (node_host_qr_elements), and an SVD unless its largest set is small (node_host_elements)
+        // or the host decomposition cost model has the host faster for the matrices of the step.  The decision is made once for the node, from its largest set, so that all of its
+        // sets cross to the host in one transfer of its buffer.  A step already inside a host scope stays on the host.
         struct decomposition_scope
         {
+            placement_timer<backend> timer;
             std::optional<linalg::computeScope> host;
+            const node_type *node;
 
             //mode is the child bond a downward decomposition is taken across, or none for the parent bond
-            decomposition_scope(const node_type &A, const orthogonality_type &orth, std::optional<size_type> mode)
+            decomposition_scope(const node_type &A, const orthogonality_type &orth, std::optional<size_type> mode, bool qr) : timer(&placement_recorder::decomposition, A.id()), node(&A)
             {
                 if constexpr (!std::is_same<backend, linalg::blas_backend>::value)
                 {
@@ -1681,8 +1714,14 @@ namespace ttns
                     }
                     if (largest == 0){return;}
 
-                    const double limit = linalg::placement_costs().node_host_elements;
+                    if (const auto measured = A.host_decomposition_upto())
+                    {
+                        if (largest <= *measured){host.emplace(linalg::compute_side::host);}
+                        return;
+                    }
+                    const double limit = qr ? linalg::placement_costs().node_host_qr_elements : linalg::placement_costs().node_host_elements;
                     if (limit > 0.0 && static_cast<double>(largest) <= limit){host.emplace(linalg::compute_side::host); return;}
+                    if (qr){return;}
 
                     const auto &data = A.dataview(largest_set);
                     const std::size_t cols = static_cast<std::size_t>((mode && *mode < data.nmodes()) ? data.dim(*mode) : data.hrank());
@@ -1691,23 +1730,32 @@ namespace ttns
                     const std::size_t k = std::min(rows, cols);
                     using value_type = typename node_type::value_type;
                     bool prefer_host = false;
-                    auto &counters = linalg::detail::host_svd_counter_data();
                     if (orth.decomposition_mode() == orthogonality::decomposition_mode::gram)
                     {
                         prefer_host = linalg::host_eig_preferred(k, sizeof(value_type), sizeof(real_type));
-                        (prefer_host ? counters.host_eig : counters.device_eig).fetch_add(1, std::memory_order_relaxed);
                     }
                     else
                     {
                         const std::size_t m = std::max(rows, cols);
                         const bool tall = static_cast<double>(m) >= 1.5 * static_cast<double>(k);
                         prefer_host = linalg::host_svd_preferred(m, k, k, tall, sizeof(value_type), sizeof(real_type));
-                        //the route is enabled but the model kept the decomposition on the device
-                        if (!prefer_host && linalg::host_svd_costs().enabled){counters.declined.fetch_add(1, std::memory_order_relaxed);}
                     }
                     if (prefer_host){host.emplace(linalg::compute_side::host);}
                 }
-                else{(void)A; (void)orth; (void)mode;}
+                else{(void)A; (void)orth; (void)mode; (void)qr;}
+            }
+
+            // while profiling, the host route of a device node includes bringing the node back
+            ~decomposition_scope()
+            {
+                if (!host || !placement_recorder::get().active){return;}
+                host.reset();
+                try
+                {
+                    linalg::computeScope device(linalg::compute_side::device);
+                    for (size_type i = 0; i < node->nset(); ++i){(void)node->dataview(i).as_matrix().read();}
+                }
+                catch (...){}
             }
         };
 
@@ -1863,6 +1911,8 @@ namespace ttns
 
         //the side this node's work runs on, or none if no side has been assigned
         mutable std::optional<linalg::compute_side> m_compute_side;
+        //the measured size (largest set) up to which a decomposition of this device node is done on the host, if measured
+        mutable std::optional<std::size_t> m_host_decomposition_upto;
 
 
     protected:
@@ -2081,6 +2131,12 @@ namespace ttns
         }
 
         std::optional<linalg::compute_side> compute_side() const{return m_compute_side;}
+
+        void set_host_decomposition_upto(std::optional<std::size_t> n) const
+        {
+            if constexpr (residency_backend()){m_host_decomposition_upto = n;}
+        }
+        std::optional<std::size_t> host_decomposition_upto() const{return m_host_decomposition_upto;}
     public:
         void set_node_identity(size_type /*  set_index */ = 0) { m_data.set_identity(); }
         void set_interior_identity_random(size_type /*  set_index */, linalg::random_engine<backend> &rng)

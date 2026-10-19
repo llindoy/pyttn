@@ -22,6 +22,10 @@
 #include <string>
 
 #include <linalg/backends/compute_scope.hpp>
+#include <ttns_lib/ttn/placement_profile.hpp>
+
+#include <memory>
+#include <vector>
 
 namespace py = pybind11;
 
@@ -60,7 +64,7 @@ void bind_residency_policy(Cls &cls)
                 }
             }
             o.gpu_threshold(v); },
-        "The number of tensor elements at or above which a node of this state is placed on the GPU.  Zero disables the policy entirely, so that every node is placed on the device.  A state that has not set it, or has set it to None, takes default_gpu_threshold of pyttn.get_host_svd_costs, calibrated on the device the first time it is needed.  (Small decompositions of a device node are still done on the host, see node_host_elements and host_svd_size of pyttn.set_host_svd_costs; with both set to 0 a zero threshold runs every operation on the device.)  Lowering it below the return threshold lowers that too, so setting 32768 on a fresh state gives the (32768, 16384) band.  On a backend with a single memory space this reads 0 and only 0 may be assigned. (Default: the calibrated default_gpu_threshold)");
+        "The number of tensor elements at or above which a node of this state is placed on the GPU.  Zero disables the policy entirely, so that every node is placed on the device.  A state that has not set it, or has set it to None, follows its placement_profile if it has one, and otherwise places a node on the device when it has at least default_gpu_threshold of pyttn.get_host_svd_costs elements (all of its sets together once its bonds are at capacity, its largest set while they can grow), calibrated on the device the first time it is needed.  (Small decompositions of a device node are still done on the host, see node_host_elements and host_svd_size of pyttn.set_host_svd_costs; with both set to 0 a zero threshold runs every operation on the device.)  Lowering it below the return threshold lowers that too, so setting 32768 on a fresh state gives the (32768, 16384) band.  On a backend with a single memory space this reads 0 and only 0 may be assigned. (Default: the calibrated default_gpu_threshold)");
 
     cls.def_property(
         "gpu_return_threshold", [](const obj_type &o)
@@ -73,6 +77,28 @@ void bind_residency_policy(Cls &cls)
         "gpu_only", [](const obj_type &o)
         { return o.gpu_only(); },
         "Whether the residency policy is off (gpu_threshold == 0), so that every node runs on the device.");
+
+    cls.def_property(
+        "placement_profile", [](const obj_type &o) -> py::object
+        {
+            const auto &p = o.get_placement_profile();
+            if (!p) { return py::none(); }
+            py::dict d;
+            d["device_from"] = p->device_from;
+            d["host_decomposition_upto"] = p->host_decomposition_upto;
+            return d; },
+        [](obj_type &o, py::object v)
+        {
+            if (v.is_none()) { o.set_placement_profile(nullptr); return; }
+            auto p = std::make_shared<ttns::placement_profile>();
+            p->device_from = v["device_from"].cast<std::vector<std::size_t>>();
+            p->host_decomposition_upto = v["host_decomposition_upto"].cast<std::vector<std::size_t>>();
+            if (p->device_from.size() != o.ntensors() || p->host_decomposition_upto.size() != o.ntensors())
+            {
+                throw std::invalid_argument("A placement profile needs one entry per node of the state.");
+            }
+            o.set_placement_profile(std::move(p)); },
+        "The measured placement of this state's nodes, set by pyttn.profile_placement, as a dict of per node lists: a node whose largest set has at least device_from[id] elements is placed on the device, and a decomposition of a device node whose largest set has at most host_decomposition_upto[id] elements is done on the host.  It is used only while gpu_threshold is unset, and copies of the state keep it.  None (the default) places nodes by the calibrated defaults.");
 
     cls.def(
         "apply_residency_policy", [](const obj_type &o)

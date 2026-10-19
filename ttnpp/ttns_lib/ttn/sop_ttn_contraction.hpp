@@ -337,6 +337,8 @@ namespace ttns
         {
             // allocate the HA matrix so that it is large enough to store contraction results
             linalg::matrix<T, backend> temp(a.as_matrix().shape());
+            // the leaves are contracted concurrently and copies of an operator share its site operators
+            linalg::vector<T, backend> opscratch;
 
             ASSERT(op.dense_width() == 0, "Failed to perform leaf contraction.  Leaf nodes carrying a dense section are not supported.");
 
@@ -366,7 +368,7 @@ namespace ttns
                     for (size_type i = 0; i < op[ind].nspf_terms(); ++i)
                     {
                         auto &indices = op[ind].spf_indexing()[i][0];
-                        CALL_AND_HANDLE(Op[indices[0]][indices[1]].apply(a.as_matrix(), temp), "Failed to apply leaf operator.");
+                        CALL_AND_HANDLE(Op[indices[0]][indices[1]].apply(a.as_matrix(), temp, opscratch), "Failed to apply leaf operator.");
                         HA[ind] += op[ind].spf_coeff(i) * temp;
                     }
                 }
@@ -831,6 +833,8 @@ namespace ttns
         static inline void sop_ttn_contraction_leaf(const sop_type &Op, const Optype &op, const Atype &a, Btype &b, bool include_constant_contribution)
         {
             linalg::matrix<T, backend> temp(a.as_matrix().shape());
+            // the leaves are contracted concurrently and copies of an operator share its site operators
+            linalg::vector<T, backend> opscratch;
 
             ASSERT(op.dense_width() == 0, "Failed to perform leaf contraction.  Leaf nodes carrying a dense section are not supported.");
 
@@ -856,7 +860,7 @@ namespace ttns
                     for (size_type i = 0; i < op[ind].nspf_terms(); ++i)
                     {
                         auto &indices = op[ind].spf_indexing()[i][0];
-                        CALL_AND_HANDLE(Op[indices[0]][indices[1]].apply(a.as_matrix(), temp), "Failed to apply leaf operator.");
+                        CALL_AND_HANDLE(Op[indices[0]][indices[1]].apply(a.as_matrix(), temp, opscratch), "Failed to apply leaf operator.");
                         HA[ind] += op[ind].spf_coeff(i) * temp;
                     }
                 }

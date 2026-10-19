@@ -21,6 +21,7 @@
 #include "../linalg_forward_decl.hpp"
 #include "blas/blas_algebra.hpp"
 #include "blas/mkl_gemm_batch.hpp"
+#include "grouped_gemm_plan.hpp"
 
 //batched gemm for pointer arrays - used for batched dispatch over Hamiltonian sums
 namespace linalg
@@ -102,6 +103,10 @@ namespace linalg
     // The pointer arrays of several pointer-array gemms, staged in one copy.  host(n) gives room for n pointers, filled with the
     // A, B and C arrays of each call one after the other; stage(n) makes them visible to the device, after which gemm() runs
     // the call whose arrays start at offset.  host() must not be called again before the calls are issued.
+    //
+    // A grouped gemm (grouped_gemm_plan) runs over the same table: host(plan.table_words()) gives room for the pointers and the
+    // plan's kernel records, and its first plan.nptr() entries are filled with the pointers; stage(plan.nptr(), plan) copies the
+    // records in behind them and stages both in one copy; grouped(plan, g) runs group g, in order; finish() follows the last group.
     template <typename backend>
     class ptr_batch_table;
 
@@ -126,6 +131,29 @@ namespace linalg
             CALL_AND_RETHROW((ptr_batch_algebra<blas_backend>::gemm_ptr_batch(opA, opB, m, n, k, alpha, reinterpret_cast<const T *const *>(p), lda,
                                                                              reinterpret_cast<const T *const *>(p + count), ldb, beta, reinterpret_cast<T *const *>(p + 2 * count), ldc, count)));
         }
+
+        // nothing to stage on the host: the plan's records are only read by the device kernel
+        template <typename T>
+        void stage(std::size_t, const grouped_gemm_plan<T, blas_backend> &) {}
+
+        // group g of plan: each batch through gemm(), each output as a loop of gemms that sums its products
+        template <typename T>
+        void grouped(const grouped_gemm_plan<T, blas_backend> &plan, std::size_t g)
+        {
+            const auto &gr = plan.group(g);
+            for (std::size_t i = plan.group_batch_begin(g); i < gr.batch_end; ++i)
+            {
+                const auto &x = plan.batch(i);
+                if (x.count == 0 || x.m == 0 || x.n == 0){continue;}
+                CALL_AND_RETHROW(gemm<T>(x.opA, x.opB, x.m, x.n, x.k, x.alpha, x.lda, x.ldb, x.beta, x.ldc, x.offset, x.count));
+            }
+            for (std::size_t o = plan.group_output_begin(g); o < gr.output_end; ++o)
+            {
+                CALL_AND_RETHROW(plan.loop_output(o, m_ptrs.data(), [](auto &&...a){backend_algebra<blas_backend>::gemm(a...);}));
+            }
+        }
+
+        void finish() {}
 
     private:
         std::vector<void *> m_ptrs;

@@ -35,6 +35,7 @@
 #include "../../core/sop_env_node.hpp"
 #include "../../core/multiset_sop_env_node.hpp"
 #include "../../core/block_pair_driver.hpp"
+#include "../../core/prepare_inputs.hpp"
 
 namespace ttns
 {
@@ -104,6 +105,8 @@ namespace ttns
         }
 
         view_type as_matrix() const { return view_type(m_buffer, true, m_rows, m_cols); }
+        // make the viewed storage valid on side ahead of concurrent reads there (an unbound view of a set without a block has none)
+        void prepare_read(linalg::compute_side side) const { if (m_buffer.is_bound()){CALL_AND_RETHROW(m_buffer.prepare_read(side));} }
     };
 
     template <typename T, typename backend>
@@ -141,6 +144,8 @@ namespace ttns
         }
 
         view_type as_matrix() const { return view_type(m_buffer, true, m_rows, m_cols); }
+        // make the viewed storage valid on side ahead of concurrent reads there (an unbound view of a set without a block has none)
+        void prepare_read(linalg::compute_side side) const { if (m_buffer.is_bound()){CALL_AND_RETHROW(m_buffer.prepare_read(side));} }
     };
 
     template <typename input_descriptor_type, typename output_descriptor_type>
@@ -209,6 +214,8 @@ namespace ttns
         mutable linalg::vector<T, backend> m_source;
         mutable T m_source_scale = T(1);
         mutable bool m_has_source = false;
+        // |x|^2 and |updated|^2 for scale_source on a device, read back together
+        mutable linalg::vector<T, backend> m_source_norms;
 
         void bind_layout(const block_layout &layout) const
         {
@@ -281,9 +288,30 @@ namespace ttns
             const size_t n = m_layout.total_size;
             const linalg::reinterpreted_tensor<T, 1, backend> updated(linalg::subview(y.storage(), 0, n), true, n);
             linalg::reinterpreted_tensor<T, 1, backend> coefficient(linalg::subview(y.storage(), n, 1), true, 1);
-            const real_type all = std::real(linalg::dot_product(linalg::conj(x), x));
+            real_type all, part;
+            if constexpr (std::is_same<backend, linalg::blas_backend>::value)
+            {
+                all = std::real(linalg::dot_product(linalg::conj(x), x));
+                part = std::real(linalg::dot_product(linalg::conj(updated), updated));
+            }
+            else
+            {
+                // both squared norms in one read back
+                using dv = typename linalg::device_type<T, backend>::type;
+                const size_t nx = x.size();
+                if (m_source_norms.size() != 2){CALL_AND_HANDLE(m_source_norms.resize(2), "Failed to resize the norms of the source of a multiset action.");}
+                CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops)
+                {
+                    dv *h = m_source_norms.write();
+                    ops.gemv(backend::op_h, nx, 1, dv(1), x.read(), nx, x.read(), 1, dv(0), h, 1);
+                    ops.gemv(backend::op_h, n, 1, dv(1), updated.read(), n, updated.read(), 1, dv(0), h + 1, 1);
+                }), "Failed to compute the norms of the source of a multiset action.");
+                const T *h = reinterpret_cast<const T *>(m_source_norms.storage_buffer().read(linalg::compute_side::host));
+                all = std::real(h[0]);
+                part = std::real(h[1]);
+            }
             // the difference loses the other sets to rounding when they are small; the floor keeps the coefficient above their norm
-            real_type rest = std::sqrt(std::max(all - std::real(linalg::dot_product(linalg::conj(updated), updated)), std::numeric_limits<real_type>::epsilon() * all));
+            real_type rest = std::sqrt(std::max(all - part, std::numeric_limits<real_type>::epsilon() * all));
             if (!(rest > real_type(0))){rest = real_type(1);}
             m_source_scale = T(real_type(1) / rest);
             CALL_AND_HANDLE(coefficient.fill_value(T(rest)), "Failed to set the coefficient of the source of a multiset action.");
@@ -441,6 +469,7 @@ namespace ttns
                 CALL_AND_RETHROW(reset_slot(buffer, i + tid * opsum_nthreads, shape[0], shape[1]));
             }
 
+            CALL_AND_RETHROW(prepare_inputs<typename vtype::backend_type>(opsum_nthreads, v, h));
             dispatch_work_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, [&](size_t indx, size_t ti)
                                                               { apply_item(v, h, cinf, Eshift, use_identity, buffer, indx, ti, buffer.res[ti]); });
 
@@ -511,7 +540,7 @@ namespace ttns
                                 {
                                     T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
                                     auto &indices = cinf[ind].spf_indexing()[i][0];
-                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t2), "Failed to apply leaf operator.");
+                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t2, buffer.op_scratch[ti]), "Failed to apply leaf operator.");
                                     CALL_AND_HANDLE(axpy_accumulate(coeff, t2, rb), "Failed to accumulate a leaf operator term.");
                                 }
                             }
@@ -527,7 +556,7 @@ namespace ttns
                                 {
                                     T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
                                     auto &indices = cinf[ind].spf_indexing()[i][0];
-                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1), "Failed to apply leaf operator.");
+                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1, buffer.op_scratch[ti]), "Failed to apply leaf operator.");
                                     CALL_AND_HANDLE(rb += coeff * t1 * trans(h.mf(ind)), "Failed to apply the mean field contribution.");
                                 }
                             }
@@ -595,7 +624,7 @@ namespace ttns
                                 {
                                     T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
                                     auto &indices = cinf[ind].spf_indexing()[i][0];
-                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1), "Failed to apply leaf operator.");
+                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1, buffer.op_scratch[ti]), "Failed to apply leaf operator.");
                                     CALL_AND_HANDLE(rb += coeff * t1 * trans(h.mf_id()), "Failed to apply the mean field contribution.");
                                 }
                             }
@@ -605,7 +634,7 @@ namespace ttns
                                 {
                                     T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
                                     auto &indices = cinf[ind].spf_indexing()[i][0];
-                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1), "Failed to apply leaf operator.");
+                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1, buffer.op_scratch[ti]), "Failed to apply leaf operator.");
                                     CALL_AND_HANDLE(rb += coeff * t1 * trans(h.mf(ind)), "Failed to apply the mean field contribution.");
                                 }
                             }
@@ -677,6 +706,7 @@ namespace ttns
                 CALL_AND_RETHROW(reset_slot(buffer, i + tid * opsum_nthreads, shape[0], shape[1], v.shape(1)));
             }
 
+            CALL_AND_RETHROW(prepare_inputs<typename vtype::backend_type>(opsum_nthreads, v, h, hprim));
             dispatch_work_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, [&](size_t indx, size_t ti)
                                                               { apply_item(v, h, cinf, hprim, Eshift, use_identity, buffer, indx, ti, buffer.res[ti]); });
 
@@ -920,6 +950,8 @@ namespace ttns
 
             CALL_AND_RETHROW(dense_step(v, h, cinf, buffer, tid * opsum_nthreads, buffer.res[tid * opsum_nthreads]));
 
+            CALL_AND_RETHROW(prepare_inputs<backend>(opsum_nthreads, v));
+            CALL_AND_RETHROW(prepare_environment<backend>(opsum_nthreads, h));
             const size_t kron_batch = clamp_kron_batch<buffer_type>(buffer.batch, v.shape(0) * v.shape(1));
             if (kron_batch > 1 && cinf.sparse().has_pattern_index())
             {
@@ -1065,6 +1097,8 @@ namespace ttns
 
             CALL_AND_RETHROW(dense_step(v, h, cinf, buffer, tid * opsum_nthreads, buffer.res[tid * opsum_nthreads], false));
 
+            CALL_AND_RETHROW(prepare_inputs<typename vtype::backend_type>(opsum_nthreads, v, vb));
+            CALL_AND_RETHROW(prepare_environment<typename vtype::backend_type>(opsum_nthreads, h));
             dispatch_work_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, [&](size_t indx, size_t ti)
                                                               { apply_item_cross(v, vb, h, cinf, Eshift, buffer, indx, ti, buffer.res[ti]); });
 
@@ -1371,7 +1405,9 @@ namespace ttns
                 }
                 else
                 {
-                    run_block_pair_action<bond_action_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads),
+                    const size_t nworkers = ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads);
+                    CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, v, h()));
+                    run_block_pair_action<bond_action_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, nworkers,
                         [&](size_t row, size_t ci){return bond_action_helper::result_shape(v[cinf[row][ci].col()].as_matrix(), h()[row][ci], cinf[row][ci], res[row].as_matrix());},
                         [](size_t, size_t, size_t, acc_type &){},
                         [&](size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc)
@@ -1444,7 +1480,9 @@ namespace ttns
                         return;
                     }
                 }
-                run_block_pair_action<site_action_leaf_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads),
+                const size_t nworkers = ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads);
+                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, v, h(), hprim.mode_operators()));
+                run_block_pair_action<site_action_leaf_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, nworkers,
                     [&](size_t row, size_t ci){return site_action_leaf_helper::result_shape(v[cinf[row][ci].col()].as_matrix(), h()[row][ci], cinf[row][ci], res[row].as_matrix());},
                     [](size_t, size_t, size_t, acc_type &){},
                     [&](size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc)
@@ -1517,6 +1555,8 @@ namespace ttns
                     site_action_branch_helper::dense_step(v[col], hslice, cinf[row][ci], buffer, slot, acc, row == col);
                 };
                 const size_t nworkers = ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads);
+                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, v));
+                CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h));
                 if constexpr (batch_multiset_actions<backend>::value)
                 {
                     // the dense sections pair by pair, then every sparse term of every pair in batched launches

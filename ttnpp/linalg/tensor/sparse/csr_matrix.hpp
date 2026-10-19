@@ -554,6 +554,14 @@ namespace linalg
 
         inline bool valid_on(compute_side side) const { return m_vals.valid_on(side); }
 
+        //make the values and the topology valid on side ahead of concurrent reads there
+        inline void prepare_read(compute_side side) const
+        {
+            CALL_AND_RETHROW(m_vals.prepare_read(side));
+            CALL_AND_RETHROW(m_topo.m_rowptr.prepare_read(side));
+            CALL_AND_RETHROW(m_topo.m_colind.prepare_read(side));
+        }
+
         ///////////////////////////////////////////////////////////////////////////////////////////
         // functions for initialising a csr matrix object from values, column indices and rowptr //
         //                                       arrays.                                         //

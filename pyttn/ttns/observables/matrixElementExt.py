@@ -15,10 +15,11 @@ from typing import Optional, Union
 
 import numpy as np
 
-from pyttn.ttnpp import matrix_element_complex, ms_ttn_complex, ttn_complex
+from pyttn.ttnpp import matrix_element_complex
+from pyttn.ttns.algorithms._state_kind import state_kind
 
 try:
-    from pyttn.ttnpp import matrix_element_real, ms_ttn_real, ttn_real
+    from pyttn.ttnpp import matrix_element_real
 
     _use_real_matel = True
 
@@ -27,19 +28,25 @@ except ImportError:
     
 try:
     from pyttn.ttnpp.cuda import matrix_element_complex as matrix_element_complex_cuda
-    from pyttn.ttnpp.cuda import ttn_complex as ttn_complex_cuda
-    from pyttn.ttnpp.cuda import ms_ttn_complex as ms_ttn_complex_cuda
 
     _cuda_import = True
 
     # and if we have imported real ttns we import the cuda versions
     if _use_real_matel:
         from pyttn.ttnpp.cuda import matrix_element_real as matrix_element_real_cuda
-        from pyttn.ttnpp.cuda import ttn_real as ttn_real_cuda
-        from pyttn.ttnpp.cuda import ms_ttn_real as ms_ttn_real_cuda
 
 except ImportError:
     _cuda_import = False
+
+# the matrix element class for each (backend, complex dtype)
+_MATRIX_ELEMENTS = {("blas", True): matrix_element_complex}
+if _use_real_matel:
+    _MATRIX_ELEMENTS[("blas", False)] = matrix_element_real
+if _cuda_import:
+    _MATRIX_ELEMENTS[("cuda", True)] = matrix_element_complex_cuda
+    if _use_real_matel:
+        _MATRIX_ELEMENTS[("cuda", False)] = matrix_element_real_cuda
+_MATRIX_ELEMENT_BACKENDS = ("blas", "cuda") if _cuda_import else ("blas",)
 
 class MatrixElement(metaclass=ABCMeta):
     """A class defining the general interface for the pybind11 wrappers generated for the MatrixElement object.  These wrapper classes are
@@ -76,57 +83,19 @@ class MatrixElement(metaclass=ABCMeta):
         :rtype: MatrixElement
         """
 
-        if _use_real_matel:
-            if args:
-                if isinstance(args[0], ttn_complex) or isinstance(args[0], ms_ttn_complex):
-                    return matrix_element_complex(*args, **kwargs)
-                elif _cuda_import and (isinstance(args[0], ttn_complex_cuda) or isinstance(args[0], ms_ttn_complex_cuda)):
-                    return matrix_element_complex_cuda(*args, **kwargs)
-                elif isinstance(args[0], ttn_real) or isinstance(args[0], ms_ttn_real):
-                    return matrix_element_real(*args, **kwargs)
-                elif _cuda_import and (isinstance(args[0], ttn_real_cuda) or isinstance(args[0], ms_ttn_real_cuda)):
-                    return matrix_element_real_cuda(*args, **kwargs)
-                else:
-                    raise RuntimeError("Invalid dtype for MatrixElement")
-            else:
-                if backend == 'blas':
-                    if dtype == np.complex128 or dtype is complex:
-                        return matrix_element_complex(**kwargs)
-                    elif dtype == np.float64 or dtype is float:
-                        return matrix_element_real(**kwargs)
-                    else:
-                        raise RuntimeError("Invalid dtype for MatrixElement")
-                elif _cuda_import and backend == 'cuda':
-                    if dtype == np.complex128 or dtype is complex:
-                        return matrix_element_complex_cuda(**kwargs)
-                    elif dtype == np.float64 or dtype is float:
-                        return matrix_element_real_cuda(**kwargs)
-                    else:
-                        raise RuntimeError("Invalid dtype for MatrixElement")    
-                else:
-                    raise RuntimeError("Invalid backend for MatrixElement")
-        else:
-            if args:
-                if isinstance(args[0], ttn_complex) or isinstance(args[0], ms_ttn_complex):
-                    return matrix_element_complex(*args, **kwargs)
-                elif _cuda_import and (isinstance(args[0], ttn_complex_cuda) or isinstance(args[0], ms_ttn_complex_cuda)):
-                    return matrix_element_complex_cuda(*args, **kwargs)
-                else:
-                    raise RuntimeError("Invalid dtype for MatrixElement")
-            else:
-                if backend == 'blas':
-                    if dtype == np.complex128 or dtype is complex:
-                        return matrix_element_complex(**kwargs)
-                    else:
-                        raise RuntimeError("Invalid dtype for MatrixElement")
-                elif _cuda_import and backend == 'cuda':
-                    if dtype == np.complex128 or dtype is complex:
-                        return matrix_element_complex_cuda(**kwargs)
-                    else:
-                        raise RuntimeError("Invalid dtype for MatrixElement")
-                else:
-                    raise RuntimeError("Invalid backend for MatrixElement")
-                
+        if args:
+            matel = _MATRIX_ELEMENTS.get((args[0].backend(), args[0].complex_dtype())) if state_kind(args[0]) else None
+            if matel is None:
+                raise RuntimeError("Invalid dtype for MatrixElement")
+            return matel(*args, **kwargs)
+        if backend not in _MATRIX_ELEMENT_BACKENDS:
+            raise RuntimeError("Invalid backend for MatrixElement")
+        is_complex = bool(dtype == np.complex128 or dtype is complex)
+        matel = _MATRIX_ELEMENTS.get((backend, is_complex)) if is_complex or dtype == np.float64 or dtype is float else None
+        if matel is None:
+            raise RuntimeError("Invalid dtype for MatrixElement")
+        return matel(**kwargs)
+
     @abstractmethod
     def assign(self, o):
         """Assign the value of this matrix element from another matrix element

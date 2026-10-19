@@ -15,6 +15,7 @@
 #include <linalg/linalg.cuh>
 #include "../../linalg/backend.hpp"
 #include "../../linalg/host_svd_cost_dict.hpp"
+#include "../../linalg/grouped_gemm_probe.hpp"
 #include <map>
 #include <optional>
 #include <sstream>
@@ -58,7 +59,7 @@ void initialise_cuda_backend(py::module &m)
     using size_type = typename linalg::traits<cuda_backend>::size_type;
 
     // the placement crossovers are calibrated on the device the first time they are read
-    linalg::detail::host_svd_counter_data().placement_calibration = []() { return linalg::calibrate_placement(); };
+    linalg::detail::host_svd_state_data().placement_calibration = []() { return linalg::calibrate_placement(); };
 
     py::class_<cuda_environment>(m, "environment")
         .def(py::init(), "Default construct an empty cuda environment.")
@@ -142,7 +143,7 @@ void initialise_cuda_backend(py::module &m)
                     {
                         cuda_backend::initialise(device_id, nstreams, non_blocking_streams);
                         // the placement crossovers belong to the device: calibrate them again on this one
-                        auto &state = linalg::detail::host_svd_counter_data();
+                        auto &state = linalg::detail::host_svd_state_data();
                         if (state.placement_enabled){state.placement_pending.store(true);}
                         configure_mixed_residency_decompositions(mixed_residency_decompositions, decomposition_costs);
                     }, py::arg("device_id") = 0, py::arg("nstreams") = 1, py::arg("non_blocking_streams") = false, py::arg("mixed_residency_decompositions") = py::none(), py::arg("decomposition_costs") = py::none(), R"mydelim(
@@ -308,4 +309,43 @@ void initialise_plan_cache_cuda(py::module &m)
         touch the hit/miss/eviction counters - see :func:`reset_plan_cache_stats` for
         those.
         )mydelim");
+}
+
+// the size limits under which the products of a grouped gemm (the batched multiset actions and environment updates) go to the
+// small-problem kernel rather than cuBLAS, and the test hook of the grouped gemm
+void initialise_grouped_gemm_cuda(py::module &m)
+{
+    m.def(
+        "set_grouped_gemm_limits", [](std::optional<std::size_t> max_dim, std::optional<std::size_t> max_work)
+        {
+            auto &l = linalg::grouped_gemm_small_limits();
+            if (max_dim.has_value()){l.max_dim = *max_dim;}
+            if (max_work.has_value()){l.max_work = *max_work;}
+        },
+        py::arg("max_dim") = py::none(), py::arg("max_work") = py::none(), R"mydelim(
+        Set the size limits under which a product of a grouped gemm (the batched multiset site and bond actions and environment
+        updates) is computed by the small-problem kernel, all such products of one step in one launch, rather than by cuBLAS.  A
+        product is small when each of m, n and k is at most max_dim and m*n*k is at most max_work; an output summing several
+        products is small when all of them are.  A limit left as None is unchanged.  0 for either sends every product to cuBLAS.
+
+        :param max_dim: The largest m, n and k of a small product (Default: 2**30, i.e. no cap)
+        :type max_dim: int, optional
+        :param max_work: The largest m*n*k of a small product (Default: 2097152)
+        :type max_work: int, optional
+        )mydelim");
+
+    m.def(
+        "get_grouped_gemm_limits", []()
+        {
+            const auto &l = linalg::grouped_gemm_small_limits();
+            std::map<std::string, std::size_t> r;
+            r["max_dim"] = l.max_dim;
+            r["max_work"] = l.max_work;
+            return r; },
+        R"mydelim(
+        :returns: The size limits of the small-problem grouped gemm kernel, as a dict with the keys "max_dim" and "max_work".
+        :rtype: dict
+        )mydelim");
+
+    pyttn_grouped_gemm_probe::bind<linalg::cuda_backend>(m);
 }

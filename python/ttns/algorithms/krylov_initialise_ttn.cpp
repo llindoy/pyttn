@@ -1,6 +1,6 @@
 /**
  * This files is part of the pyTTN package.
- * (C) Copyright 2026 NPL Management Limited
+ * (C) Copyright 2025 NPL Management Limited
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -13,13 +13,5 @@
  */
 
 #include "krylov_initialise.tpp"
-#include "../../pyttn_typedef.hpp"
 
-void initialise_krylov_initialise_ttn(py::module &m)
-{
-    using complex_type = std::complex<pyttn_real_type>;
-    init_krylov_initialise<complex_type, ttns::ttn, linalg::blas_backend>(m);
-#ifdef BUILD_REAL_TTN
-    init_krylov_initialise<pyttn_real_type, ttns::ttn, linalg::blas_backend>(m);
-#endif
-}
+template void initialise_krylov_initialise<ttns::ttn, linalg::blas_backend>(py::module &m);

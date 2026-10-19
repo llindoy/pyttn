@@ -18,6 +18,7 @@
 #include "ms_ttn.hpp"
 #include "residency_bindings.hpp"
 #include "../../../ttnpp/ttns_lib/observables/matrix_element.hpp"
+#include <ttns_lib/ttn/node_policy.hpp>
 namespace py = pybind11;
 
 template <typename T, typename backend>
@@ -405,6 +406,7 @@ void init_msttn(py::module &m, const std::string &label)
         .def("orthogonalise", &_msttn::orthogonalise, py::arg("force") = false)
         .def("truncate", &_msttn::truncate, py::arg("tol") = 0, py::arg("nchi") = 0, py::arg("include_frozen") = false)
 
+        .def("pad_to_bond_dimension", [](_msttn &o, size_t chi){ o.pad_to_bond_dimension(chi); }, py::arg("chi"), "Grow every bond of this state up to chi, or to its capacity where that is smaller, adding unoccupied orthonormal functions that leave the state unchanged.")
         .def("pad_to", [](_msttn &o, const ntree<size_t> &topology, bool collapse_bond_matrices)
              { o.pad_to(topology, collapse_bond_matrices); }, py::arg("topology"), py::arg("collapse_bond_matrices") = true)
         .def("pad_to", [](_msttn &o, const ntree<size_t> &topology, const ntree<size_t> &capacity, bool collapse_bond_matrices)
@@ -583,6 +585,8 @@ void init_msttn(py::module &m, const std::string &label)
         //ttn& apply_one_body_operator(const Op<T, backend>& op, bool shift_orthogonality = true)
         //ttn& apply_operator(const Op<T, backend>& op, real_type tol = real_type(0), size_type nchi=0)
         
+        .def_property_readonly("state_kind", [](const _msttn &)
+             { return std::string(node_policy<_msttn>::state_kind); }, "The kind of state, which the python layer dispatches on: \"dense\" for a ttn, \"multiset\" for an ms_ttn.")
         .def("backend", [](const _msttn &)
              { return linalg::traits<backend>::label(); })
 

@@ -56,6 +56,29 @@ namespace linalg
         static bool on_device() noexcept { return active_compute_side() == compute_side::device; }
     };
 
+    //marks the thread as running a body of a parallel loop whose bodies run concurrently.  DEBUG builds (which define
+    //PYTTN_CHECK_PARALLEL_READS) check that reads made there never allocate or copy a buffer, which the other bodies reading
+    //the same buffer would race on.
+    class parallel_body_scope
+    {
+#if defined(PYTTN_CHECK_PARALLEL_READS) && !defined(NOEXCEPT)
+    private:
+        bool m_engaged;
+        inline static thread_local unsigned depth = 0;
+
+    public:
+        explicit parallel_body_scope(bool engaged) noexcept : m_engaged(engaged) { if (m_engaged){++depth;} }
+        ~parallel_body_scope() { if (m_engaged){--depth;} }
+        static bool active() noexcept { return depth != 0; }
+#else
+    public:
+        explicit parallel_body_scope(bool) noexcept {}
+        static constexpr bool active() noexcept { return false; }
+#endif
+        parallel_body_scope(const parallel_body_scope &) = delete;
+        parallel_body_scope &operator=(const parallel_body_scope &) = delete;
+    };
+
     //open a computeScope on a side for a backend.  A missing side runs on the device.
     template <typename backend>
     class side_scope

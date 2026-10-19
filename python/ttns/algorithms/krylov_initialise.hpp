@@ -31,12 +31,9 @@
 
 namespace py = pybind11;
 
-void initialise_krylov_initialise_ttn(py::module &m);
-void initialise_krylov_initialise_msttn(py::module &m);
-
-#ifdef PYTTN_BUILD_CUDA
-void initialise_krylov_initialise_ttn_cuda(py::module &m);
-void initialise_krylov_initialise_msttn_cuda(py::module &m);
-#endif
+// The krylov_initialise overloads for one kind of state (ttns::ttn or ttns::ms_ttn) on one backend, explicitly instantiated
+// for each combination in its own translation unit.
+template <template <typename, typename> class ttn_class, typename backend>
+void initialise_krylov_initialise(py::module &m);
 
 #endif

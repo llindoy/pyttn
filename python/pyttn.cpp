@@ -98,6 +98,17 @@ namespace py = pybind11;
 template <typename... Args>
 using overload_cast_ = pybind11::detail::overload_cast_impl<Args...>;
 
+// The algorithms bound for each kind of state: one binding template per algorithm, instantiated per state and backend.
+template <template <typename, typename> class ttn_class, typename backend>
+void initialise_state_algorithms(py::module &m)
+{
+    initialise_dmrg_onesite<ttn_class, backend>(m);
+    initialise_dmrg_adaptive<ttn_class, backend>(m);
+    initialise_tdvp_onesite<ttn_class, backend>(m);
+    initialise_tdvp_adaptive<ttn_class, backend>(m);
+    initialise_krylov_initialise<ttn_class, backend>(m);
+}
+
 PYBIND11_MODULE(ttnpp, m)
 {
     m.doc() = R"mydelimiter(
@@ -209,6 +220,7 @@ PYBIND11_MODULE(ttnpp, m)
     // initialise the cuda environment objects
     initialise_cuda_backend(m_linalg_gpu);
     initialise_plan_cache_cuda(m_cuda);
+    initialise_grouped_gemm_cuda(m_cuda);
 
     // the GPU implementations
     initialise_tensors_cuda(m_linalg_gpu);
@@ -293,21 +305,12 @@ PYBIND11_MODULE(ttnpp, m)
     //
     // Wrap the core algorithms for operating on ttns
     //
-    initialise_dmrg_onesite_ttn(m);
+    initialise_truncation_mode(m);
+    initialise_state_algorithms<ttns::ttn, linalg::blas_backend>(m);
+    initialise_state_algorithms<ttns::ms_ttn, linalg::blas_backend>(m);
     initialise_shift_invert_dmrg_ttn(m);
-    initialise_dmrg_adaptive_ttn(m);
-    initialise_dmrg_onesite_msttn(m);
-    initialise_dmrg_adaptive_msttn(m);
-
-    initialise_tdvp_onesite_ttn(m);
-    initialise_tdvp_adaptive_ttn(m);
-    initialise_tdvp_onesite_msttn(m);
-    initialise_tdvp_adaptive_msttn(m);
 
     initialise_als_ttn(m);
-
-    initialise_krylov_initialise_ttn(m);
-    initialise_krylov_initialise_msttn(m);
 
     initialise_tci_ttn(m);
 
@@ -316,20 +319,10 @@ PYBIND11_MODULE(ttnpp, m)
     initialise_ttn_to_sop_ttn(m);
 #ifdef PYTTN_BUILD_CUDA
 
-    initialise_dmrg_onesite_ttn_cuda(m_cuda);
-    initialise_dmrg_adaptive_ttn_cuda(m_cuda);
-    initialise_dmrg_onesite_msttn_cuda(m_cuda);
-    initialise_dmrg_adaptive_msttn_cuda(m_cuda);
-
-    initialise_tdvp_onesite_ttn_cuda(m_cuda);
-    initialise_tdvp_adaptive_ttn_cuda(m_cuda);
-    initialise_tdvp_onesite_msttn_cuda(m_cuda);
-    initialise_tdvp_adaptive_msttn_cuda(m_cuda);
+    initialise_state_algorithms<ttns::ttn, linalg::cuda_backend>(m_cuda);
+    initialise_state_algorithms<ttns::ms_ttn, linalg::cuda_backend>(m_cuda);
 
     initialise_als_ttn_cuda(m_cuda);
-
-    initialise_krylov_initialise_ttn_cuda(m_cuda);
-    initialise_krylov_initialise_msttn_cuda(m_cuda);
 
     initialise_shift_invert_dmrg_ttn_cuda(m_cuda);
 

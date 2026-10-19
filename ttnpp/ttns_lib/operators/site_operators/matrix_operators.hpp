@@ -40,6 +40,7 @@ namespace ttns
             using typename base_type::resview;
             using typename base_type::size_type;
             using typename base_type::tensview;
+            using base_type::apply;
             using typename base_type::vector_ref;
             using typename base_type::vector_type;
             
@@ -113,6 +114,7 @@ namespace ttns
         public:
             void update(real_type /*t*/, real_type /*dt*/) final {}
             const matrix_type &mat() const { return m_operator; }
+            void prepare_read(linalg::compute_side side) const final { CALL_AND_RETHROW(m_operator.storage().prepare_read(side)); }
 
             std::string to_string() const final
             {
@@ -196,6 +198,7 @@ namespace ttns
             using typename base_type::resview;
             using typename base_type::size_type;
             using typename base_type::tensview;
+            using base_type::apply;
             using typename base_type::vector_ref;
             using typename base_type::vector_type;
 
@@ -269,6 +272,7 @@ namespace ttns
         public:
             void update(real_type /*t*/, real_type /*dt*/) final {}
             const linalg::csr_matrix<T, backend> &mat() const { return m_operator; }
+            void prepare_read(linalg::compute_side side) const final { CALL_AND_RETHROW(m_operator.prepare_read(side)); }
 
             std::string to_string() const final
             {
@@ -310,6 +314,7 @@ namespace ttns
             using typename base_type::resview;
             using typename base_type::size_type;
             using typename base_type::tensview;
+            using base_type::apply;
             using typename base_type::vector_ref;
             using typename base_type::vector_type;
 
@@ -384,6 +389,7 @@ namespace ttns
         public:
             void update(real_type /*t*/, real_type /*dt*/) final {}
             const linalg::diagonal_matrix<T, backend> &mat() const { return m_operator; }
+            void prepare_read(linalg::compute_side side) const final { CALL_AND_RETHROW(m_operator.prepare_read(side)); }
 
             std::string to_string() const final
             {

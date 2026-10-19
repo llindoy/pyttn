@@ -89,6 +89,11 @@ class BuildResult:
     opdict: object = None
     opdict_labels: Optional[Dict[int, str]] = None
 
+    @property
+    def state_kind(self) -> str:
+        """Return the kind of state this build runs on, "multiset" when it sets nset and "dense" otherwise."""
+        return "dense" if self.nset is None else "multiset"
+
     def jordan_wigner(self, op: Union[lSOP, lCSOP]) -> Union[lSOP, lCSOP]:
         """Jordan-Wigner transform a labelled operator (lSOP/lCSOP) using this build's ordering."""
         if self.jordan_wigner_ordering is None:

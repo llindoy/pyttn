@@ -22,6 +22,7 @@ from pyttn.ttnpp import (
     one_site_dmrg_complex,
     one_site_shift_invert_dmrg_complex,
 )
+from pyttn.ttns.algorithms._state_kind import select_engine
 from pyttn.ttns.algorithms._subspace_expansion_kwargs import (
     SUBSPACE_EXPANSION_DEFAULTS,
     pop_subspace_expansion_kwargs,
@@ -56,137 +57,57 @@ except ImportError:
     _cuda_import = False
 
 
-def _one_site_dmrg_blas(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return one_site_dmrg_complex(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        return multiset_one_site_dmrg_complex(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site dmrg")
+_ONE_SITE_DMRG = {("dense", "blas"): one_site_dmrg_complex, ("multiset", "blas"): multiset_one_site_dmrg_complex}
+_SUBSPACE_DMRG = {("dense", "blas"): adaptive_one_site_dmrg_complex, ("multiset", "blas"): multiset_adaptive_one_site_dmrg_complex}
+_SHIFT_INVERT_DMRG = {("dense", "blas"): one_site_shift_invert_dmrg_complex, ("multiset", "blas"): multiset_one_site_shift_invert_dmrg_complex}
+_SUBSPACE_SHIFT_INVERT_DMRG = {("dense", "blas"): adaptive_one_site_shift_invert_dmrg_complex}
+if _cuda_import:
+    _ONE_SITE_DMRG.update({("dense", "cuda"): one_site_dmrg_complex_cuda, ("multiset", "cuda"): multiset_one_site_dmrg_complex_cuda})
+    _SUBSPACE_DMRG.update({("dense", "cuda"): adaptive_one_site_dmrg_complex_cuda, ("multiset", "cuda"): multiset_adaptive_one_site_dmrg_complex_cuda})
+    _SHIFT_INVERT_DMRG.update({("dense", "cuda"): one_site_shift_invert_dmrg_complex_cuda, ("multiset", "cuda"): multiset_one_site_shift_invert_dmrg_complex_cuda})
+    _SUBSPACE_SHIFT_INVERT_DMRG[("dense", "cuda")] = adaptive_one_site_shift_invert_dmrg_complex_cuda
 
 
-def _one_site_dmrg_cuda(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return one_site_dmrg_complex_cuda(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        return multiset_one_site_dmrg_complex_cuda(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site dmrg")
+def _check_backends(A, H):
+    """Raise unless A and H share a backend that this build supports."""
+    if not (A.backend() == H.backend() == "blas" or (_cuda_import and A.backend() == H.backend() == "cuda")):
+        raise RuntimeError("Invalid backend arguments.")
 
 
 def _one_site_dmrg(A, H, **kwargs):
     reject_subspace_expansion_kwargs(kwargs, "onesite")
     resolve_set_var_num_threads(A, kwargs)
-    if A.backend() == "blas" and H.backend() == "blas":
-        obj = _one_site_dmrg_blas(A, H, **kwargs)
-    elif _cuda_import and A.backend() == "cuda" and H.backend() == "cuda":
-        obj = _one_site_dmrg_cuda(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid backend arguments.")
-    return obj
-
-
-def _subspace_dmrg_blas(A, H, **kwargs):
-    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        obj = adaptive_one_site_dmrg_complex(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        obj = multiset_adaptive_one_site_dmrg_complex(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site dmrg")
-    for name, value in subspace_kwargs.items():
-        setattr(obj, name, value)
-    return obj
-
-
-def _subspace_dmrg_cuda(A, H, **kwargs):
-    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        obj = adaptive_one_site_dmrg_complex_cuda(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        obj = multiset_adaptive_one_site_dmrg_complex_cuda(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site dmrg")
-    for name, value in subspace_kwargs.items():
-        setattr(obj, name, value)
-    return obj
+    _check_backends(A, H)
+    return select_engine(_ONE_SITE_DMRG, A, H, "Invalid inputs for one site dmrg")(A, H, **kwargs)
 
 
 def _subspace_dmrg(A, H, **kwargs):
     resolve_set_var_num_threads(A, kwargs)
-    if A.backend() == "blas":
-        obj = _subspace_dmrg_blas(A, H, **kwargs)
-    elif _cuda_import and A.backend() == "cuda":
-        obj = _subspace_dmrg_cuda(A, H, **kwargs)
-    else:
+    if not (A.backend() == "blas" or (_cuda_import and A.backend() == "cuda")):
         raise RuntimeError("Backend not recognised.")
+    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
+    obj = select_engine(_SUBSPACE_DMRG, A, H, "Invalid inputs for one site dmrg")(A, H, **kwargs)
+    for name, value in subspace_kwargs.items():
+        setattr(obj, name, value)
     return obj
-
-
-def _shift_invert_dmrg_blas(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return one_site_shift_invert_dmrg_complex(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        return multiset_one_site_shift_invert_dmrg_complex(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site shift invert dmrg")
-
-
-def _shift_invert_dmrg_cuda(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return one_site_shift_invert_dmrg_complex_cuda(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        return multiset_one_site_shift_invert_dmrg_complex_cuda(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site shift invert dmrg")
 
 
 def _shift_invert_dmrg(A, H, **kwargs):
     reject_subspace_expansion_kwargs(kwargs, "onesite")
     resolve_set_var_num_threads(A, kwargs)
-    if A.backend() == "blas" and H.backend() == "blas":
-        obj = _shift_invert_dmrg_blas(A, H, **kwargs)
-    elif _cuda_import and A.backend() == "cuda" and H.backend() == "cuda":
-        obj = _shift_invert_dmrg_cuda(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid backend arguments.")
-    return obj
-
-
-def _subspace_shift_invert_dmrg_blas(A, H, **kwargs):
-    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        obj = adaptive_one_site_shift_invert_dmrg_complex(A, H, **kwargs)
-    else:
-        raise RuntimeError(
-            "Invalid inputs for subspace expansion shift invert dmrg.  Only single set ttns are supported."
-        )
-    for name, value in subspace_kwargs.items():
-        setattr(obj, name, value)
-    return obj
-
-
-def _subspace_shift_invert_dmrg_cuda(A, H, **kwargs):
-    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        obj = adaptive_one_site_shift_invert_dmrg_complex_cuda(A, H, **kwargs)
-    else:
-        raise RuntimeError(
-            "Invalid inputs for subspace expansion shift invert dmrg.  Only single set ttns are supported."
-        )
-    for name, value in subspace_kwargs.items():
-        setattr(obj, name, value)
-    return obj
+    _check_backends(A, H)
+    return select_engine(_SHIFT_INVERT_DMRG, A, H, "Invalid inputs for one site shift invert dmrg")(A, H, **kwargs)
 
 
 def _subspace_shift_invert_dmrg(A, H, **kwargs):
     resolve_set_var_num_threads(A, kwargs)
-    if A.backend() == "blas" and H.backend() == "blas":
-        obj = _subspace_shift_invert_dmrg_blas(A, H, **kwargs)
-    elif _cuda_import and A.backend() == "cuda" and H.backend() == "cuda":
-        obj = _subspace_shift_invert_dmrg_cuda(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid backend arguments.")
+    _check_backends(A, H)
+    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
+    obj = select_engine(
+        _SUBSPACE_SHIFT_INVERT_DMRG, A, H, "Invalid inputs for subspace expansion shift invert dmrg.  Only single set ttns are supported."
+    )(A, H, **kwargs)
+    for name, value in subspace_kwargs.items():
+        setattr(obj, name, value)
     return obj
 
 

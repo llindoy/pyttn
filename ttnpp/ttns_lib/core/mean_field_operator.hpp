@@ -26,6 +26,7 @@
 #include "../ttn/multiset_helpers/multiset_action_selection.hpp"
 #include <common/work_dispatcher.hpp>
 #include "block_pair_driver.hpp"
+#include "prepare_inputs.hpp"
 
 namespace ttns
 {
@@ -115,6 +116,8 @@ namespace ttns
             auto &pairs = buffer.flat.pairs;
             build_block_pairs(hinf(), hinf().size(), [selection](size_t row, size_t col){return touches_active(selection, row, col);}, pairs);
             if (pairs.empty()){return;}
+            CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
+            CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h.parent()));
 
             bool batched = false;
             if constexpr (batch_multiset_actions<backend>::value)
@@ -242,6 +245,8 @@ namespace ttns
                 CALL_AND_HANDLE(_evaluate_term_setup(hinf, hinf_p, mode, A, buffer, h, 0), "Failed to set up the mean field operator evaluation.");
                 if (sparse[1] > sparse[0]){CALL_AND_HANDLE(conjugate_bra(A.as_matrix().storage(), A.as_matrix().size(), buffer), "Failed to conjugate the site tensor.");}
 
+                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A));
+                CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h.parent()));
                 dispatch_work_items<backend>(sparse[1] - sparse[0], nworkers, 0, [&](size_type sind, size_type ti)
                 {
                     CALL_AND_HANDLE(_evaluate_term_item(hinf, hinf_p, mode, A, buffer, h, sind + sparse[0], ti), "Failed to evaluate a mean field operator term.");
@@ -421,6 +426,8 @@ namespace ttns
                 CALL_AND_HANDLE(conjugate_bra(B.as_matrix().storage(), B.as_matrix().size(), buffer), "Failed to conjugate the bra site tensor.");
                 CALL_AND_HANDLE(_evaluate_term_setup(hinf, hinf_p, mode, B, A, buffer, h, 0), "Failed to set up the mean field operator evaluation.");
 
+                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A, B));
+                CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h.parent()));
                 dispatch_work_items<backend>(sparse[1] - sparse[0], nworkers, 0, [&](size_type sind, size_type ti)
                 {
                     CALL_AND_HANDLE(_evaluate_term_item(hinf, hinf_p, mode, B, A, buffer, h, sind + sparse[0], ti), "Failed to evaluate a mean field operator term.");

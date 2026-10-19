@@ -19,7 +19,8 @@ single particle and mean field updates.  Freezing restricts them to some
 sets (zero-size blocks for the frozen ones, a source term for the read-only
 ones), and a tree whose nodes have three children gives chains of three steps
 with the free leg of a mean field update in the middle; in every case the set
-weights must follow the blas run.
+weights must follow the blas run, both under the default placement and with
+every node on the device.
 """
 
 import os
@@ -29,6 +30,7 @@ import sys
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend_utils import requires_cuda  # noqa: E402
@@ -65,21 +67,23 @@ def _mixed_operator_model(nset, nbose):
     return modes, H
 
 
-def _weights(backend, topo=None, adaptive=True, model=_holstein_ring, nbose=NBOSE):
+def _weights(backend, topo=None, adaptive=True, model=_holstein_ring, nbose=NBOSE, device=False, krylov_dim=8):
     modes, H = model(NSET, nbose)
     topo = ntreeBuilder.mps_tree([nbose] * NSET, CHI_MAX) if topo is None else topo
     A = _ms_deterministic_state(NSET, nbose, topo, backend, populated_set=NSET // 2)
+    if device:
+        A.gpu_threshold = 0
     h = ms_sop_operator(H, A, modes)
     if adaptive:
         sweep = tdvp(
-            A, h, expansion="subspace", krylov_dim=8, subspace_krylov_dim=4, freeze_sets=True,
+            A, h, expansion="subspace", krylov_dim=krylov_dim, subspace_krylov_dim=4, freeze_sets=True,
             freeze_weight_absolute_tolerance=1e-6, freeze_predicted_absolute_tolerance=1e-6, freeze_estimator_actions=1,
         )
         sweep.spawning_threshold = 1e-4
         sweep.unoccupied_threshold = 1e-5
         sweep.minimum_unoccupied = 1
     else:
-        sweep = tdvp(A, h, krylov_dim=8)
+        sweep = tdvp(A, h, krylov_dim=krylov_dim)
     sweep.dt = 0.05
     sweep.coefficient = -1.0j
     out = []
@@ -134,5 +138,26 @@ def test_adaptive_unsaturated_leaves_cuda_matches_blas():
     topo = ntreeBuilder.mps_tree([LEAF_NBOSE] * NSET, LEAF_CHI)
     cpu = _weights("blas", topo, model=_mixed_operator_model, nbose=LEAF_NBOSE)
     gpu = _weights("cuda", topo, model=_mixed_operator_model, nbose=LEAF_NBOSE)
+    np.testing.assert_allclose(np.sum(gpu, axis=1), 1.0, atol=1e-8)
+    np.testing.assert_allclose(gpu, cpu, rtol=0, atol=1e-9)
+
+
+@requires_cuda
+@pytest.mark.parametrize("adaptive", [False, True])
+@pytest.mark.parametrize("children", [2, 3])
+def test_all_device_matches_blas(adaptive, children):
+    # every node on the device, with adapting and freezing sets changing the batched plans between steps
+    topo = ntreeBuilder.mps_tree([NBOSE] * NSET, CHI_MAX) if children == 2 else ntreeBuilder.mlmctdh_tree([NBOSE] * NSET, 3, CHI_MAX)
+    cpu = _weights("blas", topo, adaptive=adaptive, krylov_dim=16)
+    gpu = _weights("cuda", topo, adaptive=adaptive, krylov_dim=16, device=True)
+    np.testing.assert_allclose(np.sum(gpu, axis=1), 1.0, atol=1e-8)
+    np.testing.assert_allclose(gpu, cpu, rtol=0, atol=1e-9)
+
+
+@requires_cuda
+def test_all_device_mixed_leaf_operators_matches_blas():
+    topo = ntreeBuilder.mps_tree([LEAF_NBOSE] * NSET, LEAF_CHI)
+    cpu = _weights("blas", topo, model=_mixed_operator_model, nbose=LEAF_NBOSE, krylov_dim=16)
+    gpu = _weights("cuda", topo, model=_mixed_operator_model, nbose=LEAF_NBOSE, krylov_dim=16, device=True)
     np.testing.assert_allclose(np.sum(gpu, axis=1), 1.0, atol=1e-8)
     np.testing.assert_allclose(gpu, cpu, rtol=0, atol=1e-9)

@@ -30,7 +30,8 @@ namespace ttns
     // starts from A with its legs cycled to begin at f + 1 (one transpose per set when f < n) and leaves Y_i[a_f, rest].  The
     // chains of one bra set are stacked into Y_row[W, rest], so its bra contraction is the single gemm P_row = Y_row conj(B_row),
     // and each output is one gemm of its block of P_row with the stacked c_i I, which also sums its sub-terms.  Chains of equal
-    // shape form a run whose steps are each one pointer-array gemm.
+    // shape form a run.  Each batch is issued as a grouped gemm: one group per chain step across all runs, then one group of the bra
+    // contractions across the row shapes, then one group of the outputs across the output shapes.
     //
     // One plan is kept per environment node until the node, its layout generation, the operator or the set pairs change.
     template <typename T, typename backend>
@@ -79,6 +80,8 @@ namespace ttns
             bool cstack_valid = false;
             linalg::matrix<T, linalg::blas_backend> cstack_host;
             mat cstack;
+
+            std::vector<typename batch_launches<T, backend>::plan_type> grouped; // the grouped gemm of each batch, recorded on its first run
         };
 
     public:
@@ -217,7 +220,7 @@ namespace ttns
             pl.valid = false;
             pl.node = &A(); pl.generation = A().layout().generation; pl.env = env; pl.cinf = cinf; pl.free = free; pl.nlegs = L;
             pl.pairs.clear(); pl.outputs.clear(); pl.chains.clear(); pl.ops.clear(); pl.dims.clear();
-            pl.runs.clear(); pl.rows.clear(); pl.scatter.clear(); pl.batches.clear();
+            pl.runs.clear(); pl.rows.clear(); pl.scatter.clear(); pl.batches.clear(); pl.grouped.clear();
 
             size_type nsets = 0;
             for (const auto &pr : pairs)
@@ -341,6 +344,7 @@ namespace ttns
                 }
             }
 
+            pl.grouped.resize(pl.batches.size());
             pl.coeffs.assign(pl.chains.size(), T(0.0));
             pl.cstack_valid = false;
             pl.valid = true;
@@ -520,19 +524,26 @@ namespace ttns
                 }
                 auto set_data = [&](size_type s) -> const dvt * {return free == n ? static_cast<const dvt *>(A(s).as_matrix().read()) : sh + pl.shift[s];};
 
-                for (const auto &b : pl.batches)
+                for (size_type bi = 0; bi < pl.batches.size(); ++bi)
                 {
-                    void **p = m_launches.begin(b.nptr);
+                    const batch &b = pl.batches[bi];
+                    void **p = m_launches.begin(b.nptr, pl.grouped[bi]);
 
-                    // the operator products, one launch per leg and run
-                    for (size_type r = b.runs.begin; r < b.runs.end; ++r)
+                    // the operator products, one group per step across the runs
+                    for (size_type s = 0; s + 1 < L; ++s)
                     {
-                        const range run = pl.runs[r];
-                        const size_type cnt = run.end - run.begin, o0 = pl.chains[run.begin].out;
-                        size_type total = 1;
-                        for (size_type j = 0; j < L; ++j){total *= dim(pl, o0, j);}
-                        for (size_type s = 0; s + 1 < L; ++s)
+                        for (size_type r = b.runs.begin; r < b.runs.end; ++r)
                         {
+                            const range run = pl.runs[r];
+                            const size_type cnt = run.end - run.begin, o0 = pl.chains[run.begin].out;
+                            // the size of the chain before step s, whose earlier steps replaced their ket legs by bra legs
+                            size_type total = 1;
+                            for (size_type j = 0; j < L; ++j){total *= dim(pl, o0, j);}
+                            for (size_type t = 0; t < s; ++t)
+                            {
+                                const size_type jt = (free + 1 + t) % L;
+                                total = total / dim(pl, o0, jt) * dim(pl, o0, L + jt);
+                            }
                             const size_type j = (free + 1 + s) % L, a = dim(pl, o0, j), bd = dim(pl, o0, L + j), rest = total / a;
                             for (size_type c = run.begin; c < run.end; ++c)
                             {
@@ -544,11 +555,11 @@ namespace ttns
                                 p[at + 2 * cnt] = (s + 2 == L) ? y + ch.y : slots + ch.slot + (s % 2) * ch.S;
                             }
                             m_launches.record(backend::op_t, backend::op_t, bd, rest, a, a, rest, bd, false, cnt);
-                            total = rest * bd;
                         }
+                        m_launches.end_group();
                     }
 
-                    // P_row = Y_row conj(B_row), one launch per row shape
+                    // P_row = Y_row conj(B_row), one group across the row shapes
                     for (size_type r = b.rows.begin; r < b.rows.end;)
                     {
                         const row_block &r0 = pl.rows[r];
@@ -565,8 +576,9 @@ namespace ttns
                         m_launches.record(backend::op_t, backend::op_h, r0.W, r0.bf, r0.rest, r0.rest, r0.bf, r0.W, false, cnt);
                         r = e;
                     }
+                    m_launches.end_group();
 
-                    // each output from its block of P_row, one launch per output shape
+                    // each output from its block of P_row, one group across the output shapes
                     for (size_type k = b.outputs.begin; k < b.outputs.end;)
                     {
                         const output &q = pl.outputs[pl.scatter[k]];
@@ -590,10 +602,12 @@ namespace ttns
                         m_launches.record(backend::op_n, backend::op_n, q.af, q.bf, q.nchains * q.af, q.af, W, q.af, false, cnt);
                         k = e;
                     }
+                    m_launches.end_group();
                     ASSERT(m_launches.offset() == b.nptr, "The batched update pointer table does not match its plan.");
 
                     m_launches.stage();
-                    for (size_type l = 0; l < m_launches.size(); ++l){CALL_AND_RETHROW(m_launches.issue(l));}
+                    for (size_type g = 0; g < m_launches.ngroups(); ++g){CALL_AND_RETHROW(m_launches.issue(g));}
+                    CALL_AND_RETHROW(m_launches.finish());
                 }
             });
         }

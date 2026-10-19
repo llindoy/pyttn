@@ -16,6 +16,7 @@
 #define PYTHON_BINDING_KRYLOV_INITIALISE_TPP
 
 #include "krylov_initialise.hpp"
+#include "../../pyttn_typedef.hpp"
 
 namespace py = pybind11;
 
@@ -24,7 +25,7 @@ void init_krylov_initialise(py::module &m)
 {
     using namespace ttns;
     using _ttn = ttn_class<T, backend>;
-    using _op = typename krylov_initialise_detail::traits<_ttn>::op_type;
+    using _op = typename node_policy<_ttn>::operator_type;
     using real_type = typename linalg::get_real_type<T>::type;
 
     m.def(
@@ -57,6 +58,15 @@ void init_krylov_initialise(py::module &m)
         :param step_tol: The relative singular-value truncation tolerance applied after each application of H and each accumulation into the Taylor expansion. (Default: 1e-10)
         :type step_tol: float, optional
         )mydelim");
+}
+
+template <template <typename, typename> class ttn_class, typename backend>
+void initialise_krylov_initialise(py::module &m)
+{
+    init_krylov_initialise<std::complex<pyttn_real_type>, ttn_class, backend>(m);
+#ifdef BUILD_REAL_TTN
+    init_krylov_initialise<pyttn_real_type, ttn_class, backend>(m);
+#endif
 }
 
 #endif

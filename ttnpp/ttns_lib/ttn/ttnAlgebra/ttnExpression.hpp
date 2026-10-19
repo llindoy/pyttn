@@ -43,6 +43,7 @@
 #include "../../observables/matrix_element.hpp"
 #include "../../core/als_env_node.hpp"
 #include "../../core/matrix_element_buffer.hpp"
+#include "../../core/prepare_inputs.hpp"
 #include "../../core/single_particle_operator.hpp"
 #include "../../core/mean_field_operator.hpp"
 #include "../../core/kronecker_product_operator_helper.hpp"
@@ -117,7 +118,10 @@ namespace ttns
         ttnExpressionTermBase(const T &coeff) : m_coeff(coeff) {}
         virtual ~ttnExpressionTermBase() = default;
 
-        virtual void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &temp, linalg::matrix<T, backend> &_HA, linalg::matrix<T, backend> &r) = 0;
+        virtual void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &temp, linalg::matrix<T, backend> &_HA, linalg::matrix<T, backend> &r, linalg::vector<T, backend> &opscratch) = 0;
+        // Make the buffers this term only reads, and that other terms evaluated concurrently may share, valid on both sides, so
+        // that the reads in the concurrent evaluations never copy them.
+        virtual void prepare_shared_reads() const {}
         // This term's block of the raw merged tensor r at a branch node, every axis whole.  The dense section of its operator is left
         // out unless dense is set.
         virtual void evaluate_branch_node(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, linalg::reinterpreted_tensor<T, 2, backend> &r, bool dense) = 0;
@@ -338,9 +342,15 @@ namespace ttns
 
         void set_active_mask(std::vector<bool> mask) { m_active = std::move(mask); }
 
+        // copies of an operator share its site operators
+        void prepare_shared_reads() const override
+        {
+            for (auto side : {linalg::compute_side::host, linalg::compute_side::device}){CALL_AND_RETHROW(prepare_input(m_operator.mode_operators(), side));}
+        }
+
         bool is_node_active(size_type node_index) const override{return m_active.empty() || m_active[node_index];}
 
-        void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &temp, linalg::matrix<T, backend> &_HA, linalg::matrix<T, backend> &r) override
+        void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &temp, linalg::matrix<T, backend> &_HA, linalg::matrix<T, backend> &r, linalg::vector<T, backend> &opscratch) override
         {
             const auto &cinf = m_operator.contraction_info();
             const auto &a = m_ttn_ref[node_index].dataview(0);
@@ -369,7 +379,7 @@ namespace ttns
                     for (size_type i = 0; i < op[ind].nspf_terms(); ++i)
                     {
                         auto &indices = op[ind].spf_indexing()[i][0];
-                        CALL_AND_HANDLE(m_operator[indices[0]][indices[1]].apply(a.as_matrix(), temp), "Failed to apply leaf operator.");
+                        CALL_AND_HANDLE(m_operator[indices[0]][indices[1]].apply(a.as_matrix(), temp, opscratch), "Failed to apply leaf operator.");
                         HA[ind] += op[ind].spf_coeff(i) * temp;
                     }
                 }
@@ -500,6 +510,7 @@ namespace ttns
                 for (size_type i = 0; i < d; ++i){Ih(i, i) = T(1.0 / std::sqrt(static_cast<double>(d)));}
                 linalg::matrix<T, backend> I(Ih);
                 linalg::matrix<T, backend> L(d, d), temp(d, d);
+                linalg::vector<T, backend> opscratch;
                 linalg::matrix<T, backend> rows(w, d * d);
                 rows.fill_zeros();
                 for (size_type ind = 0; ind < w; ++ind)
@@ -511,7 +522,7 @@ namespace ttns
                         for (size_type i = 0; i < op[ind].nspf_terms(); ++i)
                         {
                             auto &indices = op[ind].spf_indexing()[i][0];
-                            CALL_AND_HANDLE(m_operator[indices[0]][indices[1]].apply(I, temp), "Failed to apply a leaf operator to the identity.");
+                            CALL_AND_HANDLE(m_operator[indices[0]][indices[1]].apply(I, temp, opscratch), "Failed to apply a leaf operator to the identity.");
                             L += op[ind].spf_coeff(i) * temp;
                         }
                     }
@@ -706,7 +717,7 @@ namespace ttns
     public:
         ttn_scal_op(const ttn_type &A, T coeff = T(1.0)) : base_type(A, coeff) {}
 
-        void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> & /*temp*/, linalg::matrix<T, backend> & /*_HA*/, linalg::matrix<T, backend> &r) override
+        void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> & /*temp*/, linalg::matrix<T, backend> & /*_HA*/, linalg::matrix<T, backend> &r, linalg::vector<T, backend> & /*opscratch*/) override
         {
             const auto &a = m_ttn_ref[node_index]().as_matrix();
             T c = m_ttn_ref[node_index].is_root() ? this->m_coeff : T(1.0);
@@ -1003,6 +1014,8 @@ namespace ttns
             linalg::matrix<T, backend> t1;
             linalg::matrix<T, backend> t2;
             linalg::matrix<T, backend> t3;
+            // scratch of the site operators applied at a leaf: the terms of concurrently evaluated sub-expressions can share them
+            linalg::vector<T, backend> op_scratch;
 
             // the decomposition engine used in the passes 
             orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value> decomp;
@@ -1460,7 +1473,7 @@ namespace ttns
                 ws.mark_buffers_scratch();
 
                 // evaluate the expression into t1
-                CALL_AND_HANDLE(term->evaluate_leaf_node(ni, ws.t3, ws.t2, ws.t1), "Failed to evaluate tensor network expression at leaf node.");
+                CALL_AND_HANDLE(term->evaluate_leaf_node(ni, ws.t3, ws.t2, ws.t1, ws.op_scratch), "Failed to evaluate tensor network expression at leaf node.");
 
                 // now copy t1 into the correct location in the temp array
                 linalg::dispatch<backend>([&](auto ops){ ops.copy(ws.t1.read(), ws.t1.size(), ws.temp1.read_write() + skip); });
@@ -1761,6 +1774,10 @@ namespace ttns
                     pair_exprs[i].m_terms.push_back(std::move(current[2 * i + 1]));
                 }
 
+                if (may_race<backend>(std::min(npairs, nthreads())))
+                {
+                    for (const auto &e : pair_exprs){for (const auto &term : e.m_terms){CALL_AND_RETHROW(term->prepare_shared_reads());}}
+                }
                 CALL_AND_HANDLE(
                     dispatch_work_items<backend>(npairs, nthreads(), 0, [&](size_type i, size_type){pair_exprs[i].evaluate(temporaries[base + i]);}),
                     "Failed to evaluate a pairwise sub-expression.");

@@ -244,6 +244,14 @@ namespace linalg
             return pointer_on(side);
         }
 
+        //make the contents valid on side, so that the reads made there by the concurrent bodies of a parallel loop do
+        //not allocate or copy this buffer.  Uninitialised contents and the other side of scratch contents are left alone.
+        void prepare_read(compute_side side) const
+        {
+            if (m_size == 0 || m_validity == validity::none || valid_on(side) || m_coherence != coherence_mode::mirrored){return;}
+            CALL_AND_RETHROW(prepare(side, access_mode::read_only));
+        }
+
     private:
         T *pointer_on(compute_side side) const noexcept { return side == compute_side::host ? m_host.data() : m_device.data(); }
 
@@ -296,6 +304,8 @@ namespace linalg
         void prepare(compute_side side, access_mode mode) const
         {
             if (m_size == 0){return;}
+            ASSERT(mode != access_mode::read_only || m_validity == validity::none || valid_on(side) || !parallel_body_scope::active(),
+                   "A read inside a parallel loop body would copy a buffer to the side it is read on, racing with the other bodies.  Prepare the loop's inputs before it starts.");
             CALL_AND_RETHROW(allocate_side(side));
 
             switch (mode)

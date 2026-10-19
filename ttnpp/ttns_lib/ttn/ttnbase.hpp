@@ -28,6 +28,7 @@
 
 #include "ttn_nodes/ms_ttn_node.hpp"
 #include "ttn_nodes/ttn_node.hpp"
+#include "placement_profile.hpp"
 
 #include "tree/ntree_builder.hpp"
 
@@ -125,6 +126,7 @@ namespace ttns
 
         std::optional<size_type> m_gpu_threshold;   // unset takes the calibrated default
         size_type m_gpu_return_threshold = size_type(1) << 14;
+        std::shared_ptr<const placement_profile> m_placement_profile;   // measured placement, used while no threshold is set
 
     public:
         const orthogonality_type &orthogonality_engine() const { return m_orthog; }
@@ -216,6 +218,7 @@ namespace ttns
         void _assign_ttn(const ttn_base<node_class, U, be> &other)
         {
             copy_residency_policy(other);
+            m_placement_profile = other.get_placement_profile();
 
             // first we check whether the current ttn object is capable of fitting the other one.  If it is then we don't need to attempt a reallocation at all
             if (has_same_structure(*this, other) && other.mode_dimensions() == this->mode_dimensions() && this->nset() == other.nset() && this->is_purification() == other.is_purification() && this->is_ttndo() == other.is_ttndo())
@@ -322,7 +325,16 @@ namespace ttns
             m_gpu_return_threshold = v;
         }
 
-        bool gpu_only() const { return gpu_threshold() == 0; }
+        bool gpu_only() const { return measured_placement() == nullptr && gpu_threshold() == 0; }
+
+        // The measured placement of a profiled workload (see placement_profile), used by a state that has not set a threshold
+        void set_placement_profile(std::shared_ptr<const placement_profile> p) { m_placement_profile = std::move(p); }
+        const std::shared_ptr<const placement_profile> &get_placement_profile() const { return m_placement_profile; }
+        const placement_profile *measured_placement() const
+        {
+            if (m_gpu_threshold || !m_placement_profile || m_placement_profile->device_from.size() != this->size()){return nullptr;}
+            return m_placement_profile.get();
+        }
 
         size_type return_threshold() const { return std::min(m_gpu_return_threshold, gpu_threshold()); }
 
@@ -354,6 +366,23 @@ namespace ttns
             else{return data.size();}
         }
 
+        // The number of tensor elements a node is placed by under the default threshold: all of its sets together when every bond
+        // of the node is at capacity (its work is then the fixed size work batched over its sets), and its largest set while a bond
+        // can still grow (its work then includes the expansions, which run set by set)
+        size_type node_default_elements(size_type id) const
+        {
+            const auto &node = m_nodes[id];
+            size_type total = 0;
+            for (size_type s = 0; s < node.nset(); ++s)
+            {
+                const auto &d = node.dataview(s);
+                if (d.hrank() < d.max_hrank()){return node_element_count(id);}
+                for (size_type m = 0; m < d.nmodes(); ++m){if (d.dim(m) < d.max_dim(m)){return node_element_count(id);}}
+                total += d.size();
+            }
+            return total;
+        }
+
         // The side a node with n tensor elements runs on, given the side it was on before.  None when the policy is off.
         std::optional<linalg::compute_side> side_for_count(size_type n, std::optional<linalg::compute_side> prior) const
         {
@@ -374,9 +403,22 @@ namespace ttns
             }
         }
 
+        // Place node id: by the measured placement if there is one, else by its largest set against an explicit threshold, or by
+        // node_default_elements against the default one
         void stamp_node(size_type id) const
         {
-            if constexpr (residency_backend()){m_nodes[id].set_compute_side(side_for_count(node_element_count(id), m_nodes[id].compute_side()));}
+            if constexpr (residency_backend())
+            {
+                const auto &node = m_nodes[id];
+                if (const auto *p = measured_placement())
+                {
+                    node.set_compute_side(node_element_count(id) >= p->device_from[id] ? linalg::compute_side::device : linalg::compute_side::host);
+                    node.set_host_decomposition_upto(p->host_decomposition_upto[id]);
+                    return;
+                }
+                node.set_compute_side(side_for_count(m_gpu_threshold ? node_element_count(id) : node_default_elements(id), node.compute_side()));
+                node.set_host_decomposition_upto(std::nullopt);
+            }
             else{(void)id;}
         }
 
@@ -1041,6 +1083,17 @@ namespace ttns
         {
             std::vector<size_type> target;
             CALL_AND_RETHROW(target = _pad_target(other));
+            CALL_AND_RETHROW(_pad_to(target));
+        }
+
+        // Grow every bond up to chi, or to its capacity where that is smaller
+        void pad_to_bond_dimension(size_type chi)
+        {
+            std::vector<size_type> target(m_nodes.size(), 0);
+            for (size_type i = 0; i < m_nodes.size(); ++i)
+            {
+                for (size_type s = 0; s < m_nodes[i].nset(); ++s){target[i] = std::max(target[i], std::min(chi, m_nodes[i].dataview(s).max_hrank()));}
+            }
             CALL_AND_RETHROW(_pad_to(target));
         }
 

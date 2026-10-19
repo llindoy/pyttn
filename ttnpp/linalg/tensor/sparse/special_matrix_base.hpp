@@ -309,6 +309,9 @@ namespace linalg
 
         inline bool valid_on(compute_side side) const { return m_vals.valid_on(side); }
 
+        //make the values valid on side ahead of concurrent reads there
+        inline void prepare_read(compute_side side) const { CALL_AND_RETHROW(m_vals.prepare_read(side)); }
+
         //scratch matrices are only ever valid on the side they were last written on
         inline void set_scratch() const { m_vals.set_scratch(); }
 

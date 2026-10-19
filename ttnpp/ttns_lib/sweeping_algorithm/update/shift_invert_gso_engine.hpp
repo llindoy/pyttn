@@ -31,7 +31,8 @@ namespace ttns
     class shift_invert_gso_engine;
 
     // for computing interior eigenstates using shift-invert arnoldi.  A multiset node is optimised as one vector of all of its
-    // sets: the set selections of a step are not used.
+    // sets, or, under a selection that leaves sets out, as one vector of the updated sets alone (see updated_sets_only), which is
+    // rescaled to the joint weight they held before the solve and written back.
     template <typename T, typename backend, template <typename, typename> class ttn_class>
     class shift_invert_gso_engine<T, backend, ttn_class, sop_environment>
     {
@@ -309,14 +310,30 @@ namespace ttns
             m_discarded_solve = false;
 
             // the eigensolver runs in place on the node tensor
-            decltype(auto) x = policy::solver_view(A());
             const auto solve = [&](const auto &action)
             {
-                action.set_pointer(&(A()));
                 inverse_action<std::decay_t<decltype(action)>> iact;
                 iact.eng = this;
                 iact.act = &action;
-                CALL_AND_HANDLE(ret = m_eigensolver(x, Einv, iact, h, op, env.buffer()), "Failed to update the coefficient matrix.");
+                const auto eigensolve = [&](auto &x){CALL_AND_HANDLE(ret = m_eigensolver(x, Einv, iact, h, op, env.buffer()), "Failed to update the coefficient matrix.");};
+                action.set_pointer(&(A()));
+                decltype(auto) x = policy::solver_view(A());
+                if constexpr (!policy::has_selection){eigensolve(x);}
+                else
+                {
+                    const auto *selection = A().active_selection();
+                    if (selection == nullptr || selection->all_active()){eigensolve(x);}
+                    else
+                    {
+                        action.bind_selection(updated_sets_only(A().layout(), *selection), x, h, op, env.buffer());
+                        // the solved sets keep the joint weight they held, so that the total norm is unchanged
+                        auto &y = mbuf.gather(A(), selection, true);
+                        const real_type weight = mbuf.gathered_weight();
+                        eigensolve(y);
+                        mbuf.rescale_gathered(weight);
+                        mbuf.scatter(A(), selection, true);
+                    }
+                }
                 action.unset_pointer();
             };
             if (!A.is_leaf()){solve(env.ceb);}

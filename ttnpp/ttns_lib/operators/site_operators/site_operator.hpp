@@ -254,6 +254,15 @@ namespace ttns
             CALL_AND_RETHROW(m_op->apply(A, HA, t, dt));
         }
 
+        // with a caller-owned scratch vector: the copies of a site operator share one primitive operator, so loop bodies that
+        // may apply it concurrently pass their own scratch
+        template <typename Atype, typename HAtype>
+        void apply(const Atype &A, HAtype &HA, vector_type &scratch) const
+        {
+            ASSERT(m_op != nullptr, "Cannot apply empty site operator.");
+            CALL_AND_RETHROW(m_op->apply(A, HA, scratch));
+        }
+
         // function for allowing you to update time-dependent Hamiltonians
         void update(real_type t, real_type dt)
         {
@@ -280,6 +289,7 @@ namespace ttns
         size_type mode_dimension() const { return m_op->size(); }
         size_type size() const { return m_op->size(); }
         bool is_identity() const { return m_op->is_identity(); }
+        void prepare_read(linalg::compute_side side) const { if (m_op){CALL_AND_RETHROW(m_op->prepare_read(side));} }
 
         std::shared_ptr<ops::primitive<T, backend>> op() { return m_op; }
         std::shared_ptr<ops::primitive<T, backend>> op() const { return m_op->clone(); }

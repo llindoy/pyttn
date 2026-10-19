@@ -29,6 +29,7 @@
 #include <linalg/backends/cuda/cusolver_wrapper.cuh>
 
 #include <array>
+#include <atomic>
 #include <iostream>
 #include <vector>
 #include <tuple>
@@ -38,11 +39,26 @@
 
 namespace linalg
 {
+    namespace
+    {
+        // the environment while it exists, cleared just before it is destroyed at exit
+        std::atomic<const cuda_environment *> g_live_environment{nullptr};
+
+        struct environment_exit_sentinel
+        {
+            ~environment_exit_sentinel(){g_live_environment.store(nullptr, std::memory_order_release);}
+        };
+    }
 
     // variable storing the cuda environment configuration
     cuda_environment &cuda_backend::environment()
     {
         static cuda_environment m_environment;
+        // constructed after the environment, so destroyed before it
+        static environment_exit_sentinel m_sentinel;
+        static const bool m_registered = (g_live_environment.store(&m_environment, std::memory_order_release), true);
+        (void)m_sentinel;
+        (void)m_registered;
         // if the user has not initialised the environment variable then we will create a new environment variable using the default
         // arguments defined above
         if (!m_environment.is_initialised())
@@ -54,6 +70,12 @@ namespace linalg
     }
 
     bool cuda_backend::is_initialised() { return environment().is_initialised(); }
+
+    bool cuda_backend::is_live() noexcept
+    {
+        const cuda_environment *env = g_live_environment.load(std::memory_order_acquire);
+        return env != nullptr && env->is_initialised();
+    }
 
     // the initialisation routines for the cuda_backend are not thread safe.
     void cuda_backend::initialise(cuda_environment &&env)

@@ -39,7 +39,7 @@ namespace pyttn_host_svd_costs
             {"real_scale_device", &c::real_scale_device}, {"real_scale_host", &c::real_scale_host},
             {"a_heevd", &c::a_heevd}, {"b_heevd", &c::b_heevd}, {"p_heevd", &c::p_heevd},
             {"a_heevd_host", &c::a_heevd_host}, {"b_heevd_host", &c::b_heevd_host}, {"p_heevd_host", &c::p_heevd_host},
-            {"default_gpu_threshold", &c::default_gpu_threshold}, {"node_host_elements", &c::node_host_elements}, {"host_svd_size", &c::host_svd_size}};
+            {"default_gpu_threshold", &c::default_gpu_threshold}, {"node_host_elements", &c::node_host_elements}, {"node_host_qr_elements", &c::node_host_qr_elements}, {"host_svd_size", &c::host_svd_size}};
         return e;
     }
 

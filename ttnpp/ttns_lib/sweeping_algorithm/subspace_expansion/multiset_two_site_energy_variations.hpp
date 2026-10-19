@@ -18,6 +18,7 @@
 #include "two_site_energy_variations.hpp"
 #include "../../ttn/multiset_helpers/multiset_action_selection.hpp"
 #include <common/work_dispatcher.hpp>
+#include "../../core/prepare_inputs.hpp"
 
 namespace ttns
 {
@@ -32,6 +33,7 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
 
         using single_set = two_site_variations<T, backend>;
+        using contraction_batch = typename single_set::contraction_batch;
 
         using ms_environment_type = sop_environment<T, backend, ms_ttn>;
         using spo_core = typename ms_environment_type::spo_core;
@@ -124,7 +126,7 @@ namespace ttns
         }
 
         template <typename RSetType>
-        static inline void construct_two_site_energy_terms_lower(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, const ms_env_type &hprim, triad &res, triad &HA, triad &temp, std::vector<dense_workspace> &dense, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, const RSetType &rset, const std::vector<real_type> &src_amp, const std::vector<uint8_t> &src_r_valid, size_type nworkers, bool apply_projector = true, const multiset_action_selection */*selection*/ = nullptr)
+        static inline void construct_two_site_energy_terms_lower(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, const ms_env_type &hprim, triad &res, triad &HA, triad &temp, std::vector<linalg::vector<T, backend>> &opscratch, std::vector<dense_workspace> &dense, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, const RSetType &rset, const std::vector<real_type> &src_amp, const std::vector<uint8_t> &src_r_valid, size_type nworkers, bool apply_projector = true, const multiset_action_selection */*selection*/ = nullptr, contraction_batch *batch = nullptr)
         {
 #ifdef TRACE_LOG
             logging::trace("constructing the multiset terms required to evaluate the two site energy terms on the node further from the root of the ttn.");
@@ -132,7 +134,7 @@ namespace ttns
             try
             {
                 const auto &a = A(row).as_matrix();
-                ASSERT(nworkers <= HA.size() && nworkers <= temp.size() && nworkers <= dense.size(), "Failed to construct the multiset two site energy terms.  More workers were requested than there are scratch buffer slots.");
+                ASSERT(nworkers <= HA.size() && nworkers <= temp.size() && nworkers <= opscratch.size() && nworkers <= dense.size(), "Failed to construct the multiset two site energy terms.  More workers were requested than there are scratch buffer slots.");
 
                 // the dense terms of a block: its ket with the children's spf stacks and the dense core, the parent bond left open.
                 // The terms of a block are contiguous and its dense terms come first.
@@ -141,6 +143,18 @@ namespace ttns
                 {
                     if ((r == 0 || cis[r - 1] != cis[r]) && hinds[r] < hinf()[row][cis[r]].dense_width()){dense_blocks.push_back(r);}
                 }
+                // batch: when set (on a backend that batches them) the projections of the terms are evaluated together after the terms are built
+                const bool batched = batch_expansion_contractions<backend>::value && batch != nullptr && apply_projector;
+                // apply the orthogonal complement projector to term r and reaccumulate it in res
+                auto project = [&](size_type r, size_type ti)
+                {
+                    CALL_AND_HANDLE(temp[ti].resize(A(row).size(1), res[r].shape(1)), "Failed to resize temporary array.");
+                    CALL_AND_HANDLE(temp[ti] = adjoint(a) * res[r], "Failed to compute matrix element.");
+                    CALL_AND_HANDLE(res[r] -= a * temp[ti], "Failed to subtract off the projected contribution to the Hamiltonian.");
+                    CALL_AND_HANDLE(temp[ti].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
+                };
+                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A(), rset, hprim.mode_operators()));
+                CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h));
                 dispatch_work_items<backend>(dense_blocks.size(), nworkers, 0, [&](size_type k, size_type ti)
                 {
                     const size_type ci = cis[dense_blocks[k]];
@@ -156,7 +170,31 @@ namespace ttns
                     }
                 });
 
-                dispatch_work_items<backend>(hinds.size(), nworkers, 0, [&](size_type r, size_type ti)
+                // the sparse terms of a branch node's diagonal block are built together (expansion_contraction_batch::kron_terms) when batched
+                const bool kron = batched && !A.is_leaf();
+                auto batches = [&](size_type r)
+                {
+                    const auto &hcinf = hinf()[row][cis[r]];
+                    return kron && hcinf.col() == row && hinds[r] >= hcinf.dense_width() && hinds[r] < hcinf.nterms() && !hcinf[hinds[r]].is_identity_spf() && hcinf[hinds[r]].nspf_terms() != 0;
+                };
+                if (kron)
+                {
+                    batch->kron_clear();
+                    const bool rvalid = src_r_valid.empty() || src_r_valid[row];
+                    for (size_type r = 0; r < hinds.size(); ++r)
+                    {
+                        if (!batches(r)){continue;}
+                        const auto &hc = hinf()[row][cis[r]][hinds[r]];
+                        ms_sop_env_slice<T, backend> hslice(h, row, cis[r]);
+                        CALL_AND_HANDLE(res[r].resize(A(row).size(0), rvalid ? rset[row].shape(1) : A(row).size(1)), "Failed to resize a two site energy term.");
+                        for (size_type i = 0; i < hc.nspf_terms(); ++i)
+                        {
+                            batch->kron_sub(r, (rvalid ? T(1) : T(src_amp[row])) * hc.spf_coeff(i), rvalid ? &rset[row] : nullptr);
+                            for (const auto &sp : hc.spf_indexing()[i]){batch->kron_step(sp[0], hslice[sp[0]]().spf(sp[1]));}
+                        }
+                    }
+                }
+                auto build = [&](size_type r, size_type ti)
                 {
                     size_type ind = hinds[r];
                     size_type ci = cis[r];
@@ -169,10 +207,12 @@ namespace ttns
                     size_type rawdim1 = diagonal ? A(row).size(1) : A(col).size(1);
                     CALL_AND_HANDLE(HA[ti].resize(A(row).size(0), rawdim1), "Failed to resize temporary array.");
                     CALL_AND_HANDLE(temp[ti].resize(A(row).size(0), rawdim1), "Failed to resize temporary array.");
+                    // a leaf term is summed in temp, which its operators do not use, so that the bond matrix writes res directly
+                    mat &acc = (A.is_leaf() && !is_dense_term) ? temp[ti] : res[r];
                     if (!is_dense_term)
                     {
                         CALL_AND_HANDLE(res[r].resize(A(row).size(0), rawdim1), "Failed to resize array.");
-                        CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
+                        CALL_AND_HANDLE(acc.fill_zeros(), "Failed to fill array with zeros.");
                     }
 
                     if (is_dense_term){}
@@ -181,7 +221,7 @@ namespace ttns
                         const auto &hprimblock = hprim.mode_operators(row, ci);
                         if (is_eshift_term)
                         {
-                            CALL_AND_HANDLE(res[r] += A(col).as_matrix(), "Failed to apply Eshift identity contribution.");
+                            CALL_AND_HANDLE(acc += A(col).as_matrix(), "Failed to apply Eshift identity contribution.");
                         }
                         else if (hcinf[ind].is_identity_spf())
                         {
@@ -191,15 +231,15 @@ namespace ttns
                             {
                                 coeff += hcinf[ind].spf_coeff(i);
                             }
-                            CALL_AND_HANDLE(res[r] += coeff * A(col).as_matrix(), "Failed to apply identity contribution.");
+                            CALL_AND_HANDLE(acc += coeff * A(col).as_matrix(), "Failed to apply identity contribution.");
                         }
                         else
                         {
                             for (size_type i = 0; i < hcinf[ind].nspf_terms(); ++i)
                             {
                                 auto &indices = hcinf[ind].spf_indexing()[i][0];
-                                CALL_AND_HANDLE(hprimblock[indices[0]][indices[1]].apply(A(col).as_matrix(), HA[ti]), "Failed to apply leaf operator.");
-                                CALL_AND_HANDLE(res[r] += hcinf[ind].spf_coeff(i) * HA[ti], "Failed to apply matrix product to obtain result.");
+                                CALL_AND_HANDLE(hprimblock[indices[0]][indices[1]].apply(A(col).as_matrix(), HA[ti], opscratch[ti]), "Failed to apply leaf operator.");
+                                CALL_AND_HANDLE(acc += hcinf[ind].spf_coeff(i) * HA[ti], "Failed to apply matrix product to obtain result.");
                             }
                         }
                     }
@@ -234,28 +274,27 @@ namespace ttns
                         }
                     }
 
-                    if (src_r_valid.empty() || src_r_valid[col])
+                    const bool rvalid = src_r_valid.empty() || src_r_valid[col];
+                    if (rvalid && &acc != &res[r]){CALL_AND_HANDLE(res[r] = acc * rset[col], "Failed to apply the source-set bond matrix.");}
+                    else if (rvalid)
                     {
                         CALL_AND_HANDLE(temp[ti] = res[r] * rset[col], "Failed to apply the source-set bond matrix.");
                         CALL_AND_HANDLE(res[r] = temp[ti], "Failed to copy the bond-matrix-weighted term back.");
                     }
-                    else
-                    {
-                        CALL_AND_HANDLE(temp[ti] = T(src_amp[col]) * res[r], "Failed to apply the source-set scalar amplitude.");
-                        CALL_AND_HANDLE(res[r] = temp[ti], "Failed to copy the amplitude-weighted term back.");
-                    }
+                    else if (&acc != &res[r]){CALL_AND_HANDLE(res[r] = T(src_amp[col]) * acc, "Failed to apply the source-set scalar amplitude.");}
+                    else{CALL_AND_HANDLE(res[r] *= T(src_amp[col]), "Failed to apply the source-set scalar amplitude.");}
 
 
                     // A cross-set term keeps the bond index of its source set: the two factors of a term are contracted over it
                     // (Eq. M-explicit), so that no environment matrix of the bond itself enters.
-                    if (apply_projector)
-                    {
-                        CALL_AND_HANDLE(temp[ti].resize(A(row).size(1), res[r].shape(1)), "Failed to resize temporary array.");
-                        CALL_AND_HANDLE(temp[ti] = adjoint(a) * res[r], "Failed to compute matrix element.");
-                        CALL_AND_HANDLE(res[r] -= a * temp[ti], "Failed to subtract off the projected contribution to the Hamiltonian.");
-                        CALL_AND_HANDLE(temp[ti].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
-                    }
-                });
+                    if (apply_projector && !batched){project(r, ti);}
+                };
+                dispatch_work_items<backend>(hinds.size(), nworkers, 0, [&](size_type r, size_type ti){if (!batches(r)){build(r, ti);}});
+                if constexpr (batch_expansion_contractions<backend>::value)
+                {
+                    if (kron){CALL_AND_HANDLE(batch->kron_terms(A(row), res, false, [&](size_type r){build(r, 0);}), "Failed to construct the multiset two site energy terms.");}
+                    if (batched){CALL_AND_HANDLE(batch->project_lower(a, res, hinds.size(), [&](size_type r){project(r, 0);}), "Failed to project the multiset two site energy terms.");}
+                }
             }
             catch (const std::exception &ex)
             {
@@ -264,7 +303,8 @@ namespace ttns
             }
         }
 
-        static inline void construct_two_site_energy_terms_upper(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, rank_4 &res, triad &HA, triad &temp, triad &temp2, std::vector<dense_workspace> &dense, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, size_type nworkers, bool apply_projector = true)
+        // batch: see construct_two_site_energy_terms_lower
+        static inline void construct_two_site_energy_terms_upper(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, rank_4 &res, triad &HA, triad &temp, triad &temp2, std::vector<dense_workspace> &dense, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, size_type nworkers, bool apply_projector = true, contraction_batch *batch = nullptr)
         {
 #ifdef TRACE_LOG
             logging::trace("constructing the multiset terms required to evaluate the two site energy terms on the node closer to the root of the ttn.");
@@ -289,6 +329,59 @@ namespace ttns
                 for (size_type r = 0; r < hinds.size(); ++r)
                 {
                     if ((r == 0 || cis[r - 1] != cis[r]) && hinds[r] < hinf()[row][cis[r]].dense_mf_width()){dense_blocks.push_back(r);}
+                }
+                const bool batched = batch_expansion_contractions<backend>::value && batch != nullptr && apply_projector;
+                // apply the orthogonal complement projector to term r and reaccumulate it in res
+                auto project = [&](size_type r, size_type ti)
+                {
+                    CALL_AND_HANDLE(temp[ti] = conj(A(row).as_matrix()), "Failed to compute conjugate of the A matrix.");
+                    try
+                    {
+                        auto _A = A(row).as_rank_3(mode);
+                        auto _temp = temp[ti].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
+
+                        CALL_AND_HANDLE(HA[ti].resize(res[r].shape(1), _A.shape(1)), "Failed to resize temporary array.");
+                        auto contract_val = linalg::tensordot(res[r], _temp, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
+                        {
+                            const size_type wsize = contract_val.bound_workspace_size();
+                            if (wsize != 0)
+                            {
+                                CALL_AND_HANDLE(temp2[ti].resize(1, wsize), "Failed to resize working buffer.");
+                            }
+                        }
+                        CALL_AND_HANDLE(HA[ti] = contract_val.bind_workspace(temp2[ti]), "Failed when evaluating the final contraction.");
+                        CALL_AND_HANDLE(res[r] -= contract_mode(HA[ti], _A), "Failed to contract the final res array with matrix.");
+                        CALL_AND_HANDLE(HA[ti].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
+                    }
+                    catch (const std::exception &ex)
+                    {
+                        logging::error(ex.what());
+                        RAISE_EXCEPTION("Failed to form temporary reinterpreted tensors and perform contraction over the outer indices to form the mean field Hamiltonian.");
+                    }
+                };
+                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
+                CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h.parent()));
+                // the sparse terms of the diagonal blocks are built together (expansion_contraction_batch::kron_terms) when batched
+                auto batches = [&](size_type r)
+                {
+                    const auto &hcinf = hinf()[row][cis[r]];
+                    return batched && hcinf.col() == row && hinds[r] >= hcinf.dense_mf_width() && hinds[r] < hcinf.nterms() && hcinf[hinds[r]].nmf_terms() != 0;
+                };
+                if (batched)
+                {
+                    batch->kron_clear();
+                    for (size_type r = 0; r < hinds.size(); ++r)
+                    {
+                        if (!batches(r)){continue;}
+                        const auto &hc = hinf()[row][cis[r]][hinds[r]];
+                        ms_sop_env_slice<T, backend> h_p(h.parent(), row, cis[r]);
+                        for (size_type it = 0; it < hc.nmf_terms(); ++it)
+                        {
+                            const size_type pi = hc.mf_indexing()[it].parent_index();
+                            batch->kron_sub(r, hc.mf_coeff(it), hinf_p()[row][cis[r]].is_identity_mf_at(pi) ? nullptr : &h_p().mf(pi));
+                            for (const auto &sp : hc.mf_indexing()[it].sibling_indices()){batch->kron_step(sp[0], h_p[sp[0]]().spf(sp[1]));}
+                        }
+                    }
                 }
                 dispatch_work_items<backend>(dense_blocks.size(), nworkers, 0, [&](size_type k, size_type ti)
                 {
@@ -317,7 +410,7 @@ namespace ttns
                     }
                 });
 
-                dispatch_work_items<backend>(hinds.size(), nworkers, 0, [&](size_type r, size_type ti)
+                auto build = [&](size_type r, size_type ti)
                 {
                     size_type ind = hinds[r];
                     size_type ci = cis[r];
@@ -394,34 +487,25 @@ namespace ttns
                         }
                     }
 
-                    if (apply_projector)
+                    if (apply_projector && !batched){project(r, ti);}
+                };
+                dispatch_work_items<backend>(hinds.size(), nworkers, 0, [&](size_type r, size_type ti){if (!batches(r)){build(r, ti);}});
+                if constexpr (batch_expansion_contractions<backend>::value)
+                {
+                    if (batched)
                     {
-                        CALL_AND_HANDLE(temp[ti] = conj(A(row).as_matrix()), "Failed to compute conjugate of the A matrix.");
-                        try
+                        CALL_AND_HANDLE(batch->kron_terms(A(row), res, true, [&](size_type r){build(r, 0);}), "Failed to construct the multiset two site energy terms.");
+                        // the terms too large for the grouped gemm are projected one by one, as above, in the first worker's buffers
+                        auto project_one = [&](size_type r)
                         {
-                            auto _A = A(row).as_rank_3(mode);
-                            auto _temp = temp[ti].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
-
-                            CALL_AND_HANDLE(HA[ti].resize(res[r].shape(1), _A.shape(1)), "Failed to resize temporary array.");
-                            auto contract_val = linalg::tensordot(res[r], _temp, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
-                            {
-                                const size_type wsize = contract_val.bound_workspace_size();
-                                if (wsize != 0)
-                                {
-                                    CALL_AND_HANDLE(temp2[ti].resize(1, wsize), "Failed to resize working buffer.");
-                                }
-                            }
-                            CALL_AND_HANDLE(HA[ti] = contract_val.bind_workspace(temp2[ti]), "Failed when evaluating the final contraction.");
-                            CALL_AND_HANDLE(res[r] -= contract_mode(HA[ti], _A), "Failed to contract the final res array with matrix.");
-                            CALL_AND_HANDLE(HA[ti].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
-                        }
-                        catch (const std::exception &ex)
-                        {
-                            logging::error(ex.what());
-                            RAISE_EXCEPTION("Failed to form temporary reinterpreted tensors and perform contraction over the outer indices to form the mean field Hamiltonian.");
-                        }
+                            CALL_AND_HANDLE(HA[0].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
+                            CALL_AND_HANDLE(temp[0].resize(A(row).size(0), A(row).size(1)), "Failed to resize temporary array.");
+                            project(r, 0);
+                        };
+                        const auto A3 = A(row).as_rank_3(mode);
+                        CALL_AND_HANDLE(batch->project_upper(A3, res, hinds.size(), project_one), "Failed to project the multiset two site energy terms.");
                     }
-                });
+                }
             }
             catch (const std::exception &ex)
             {

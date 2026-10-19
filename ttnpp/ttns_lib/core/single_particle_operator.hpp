@@ -30,6 +30,7 @@
 #include "dense_core_engine.hpp"
 #include "../ttn/multiset_helpers/multiset_action_selection.hpp"
 #include <common/work_dispatcher.hpp>
+#include "prepare_inputs.hpp"
 
 namespace ttns
 {
@@ -190,7 +191,7 @@ namespace ttns
                         for (size_type i = 0; i < cinf[ind].nspf_terms(); ++i)
                         {
                             auto &indices = cinf[ind].spf_indexing()[i][0];
-                            CALL_AND_HANDLE(h[indices[0]][indices[1]].apply(a, buffer.HA[ti]), "Failed to apply leaf operator.");
+                            CALL_AND_HANDLE(h[indices[0]][indices[1]].apply(a, buffer.HA[ti], buffer.op_scratch[ti]), "Failed to apply leaf operator.");
                             if (i == 0){CALL_AND_HANDLE(hspf.spf(ind) = cinf[ind].spf_coeff(i) * adjoint(b) * buffer.HA[ti], "Failed to apply matrix product to obtain result.");}
                             else{CALL_AND_HANDLE(hspf.spf(ind) += cinf[ind].spf_coeff(i) * adjoint(b) * buffer.HA[ti], "Failed to apply matrix product to obtain result.");}
                         }
@@ -217,6 +218,7 @@ namespace ttns
 #endif
             CALL_AND_RETHROW(_evaluate_leaf_setup(cinf, B, A, hspf, compute_identity, update_all));
 
+            CALL_AND_RETHROW(prepare_inputs<backend>(opsum_nthreads, A, B, h));
             dispatch_work_items<backend>(cinf.nterms(), opsum_nthreads, tid, [&](size_type ind, size_type ti)
             {
                 CALL_AND_HANDLE(_evaluate_leaf_item(h, cinf, B, A, buffer, hspf, ind, update_all, ti), "Failed to evaluate a single particle operator term.");
@@ -244,7 +246,9 @@ namespace ttns
         {
             auto &pairs = buffer.flat.pairs;
             build_block_pairs(cinf(), cinf().size(), [selection](size_t row, size_t col){return touches_active(selection, row, col);}, pairs);
-            run_block_pairs<backend>(pairs, buffer.flat.items, ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads),
+            const size_type nworkers = ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads);
+            CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A(), B(), h.mode_operators()));
+            run_block_pairs<backend>(pairs, buffer.flat.items, nworkers,
                 [&](size_t row, size_t ci){return std::array<size_t, 2>{{0, cinf()[row][ci].nterms()}};},
                 [&](size_t row, size_t ci, size_type)
                 {
@@ -329,6 +333,8 @@ namespace ttns
             const auto sparse = cinf.sparse_range();
             CALL_AND_RETHROW(_evaluate_branch_setup(cinf, A, buffer, hspf, update_all, static_cast<size_type>(tid * opsum_nthreads)));
 
+            CALL_AND_RETHROW(prepare_inputs<backend>(opsum_nthreads, A));
+            CALL_AND_RETHROW(prepare_environment<backend>(opsum_nthreads, hspf));
             dispatch_work_items<backend>(sparse[1] - sparse[0], opsum_nthreads, tid, [&](size_type sind, size_type ti)
             {
                 CALL_AND_HANDLE(_evaluate_branch_item(cinf, A, buffer, hspf, sind + sparse[0], update_all, ti), "Failed to evaluate a single particle operator term.");
@@ -418,6 +424,8 @@ namespace ttns
             const auto sparse = cinf.sparse_range();
             CALL_AND_RETHROW(_evaluate_branch_setup(cinf, B, A, buffer, hspf, update_all, static_cast<size_type>(tid * opsum_nthreads)));
 
+            CALL_AND_RETHROW(prepare_inputs<backend>(opsum_nthreads, A, B));
+            CALL_AND_RETHROW(prepare_environment<backend>(opsum_nthreads, hspf));
             dispatch_work_items<backend>(sparse[1] - sparse[0], opsum_nthreads, tid, [&](size_type sind, size_type ti2)
             {
                 CALL_AND_HANDLE(_evaluate_branch_item(cinf, B, A, buffer, hspf, sind + sparse[0], update_all, ti2), "Failed to evaluate a single particle operator term.");
@@ -484,6 +492,11 @@ namespace ttns
         {
             auto &pairs = buffer.flat.pairs;
             build_block_pairs(cinf(), cinf().size(), [selection](size_t row, size_t col){return touches_active(selection, row, col);}, pairs);
+            {
+                const size_type nworkers = ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads);
+                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A(), B()));
+                CALL_AND_RETHROW(prepare_environment<backend>(nworkers, hspf));
+            }
             if constexpr (batch_multiset_actions<backend>::value)
             {
                 if (update_all && !compute_identity && &A == &B)

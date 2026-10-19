@@ -243,8 +243,6 @@ namespace ttns
     class gso_engine;
     template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
     class tdvp_engine;
-    template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
-    class assignment_engine;
 
 }
 

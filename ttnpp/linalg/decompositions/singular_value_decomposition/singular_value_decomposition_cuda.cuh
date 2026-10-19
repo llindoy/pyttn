@@ -390,9 +390,6 @@ namespace linalg
                     const bool qr_mode = (mode == svd_mode::qr_only || mode == svd_mode::qr_no_values);
 
                     {
-                        //count the decomposition on the side it runs on
-                        auto &counters = detail::host_svd_counter_data();
-                        (computeScope::on_host() ? counters.host : counters.device).fetch_add(1, std::memory_order_relaxed);
                         size_type worksize;
                         CALL_AND_HANDLE(worksize = query_work_space(m_mat, S), "Failed to query the optimal worksize of the input array.");
                         CALL_AND_HANDLE(resize_work_space(worksize), "Failed tor resize workspace buffer.");
@@ -468,6 +465,9 @@ namespace linalg
                     ASSERT(ldvt == n && ldu == m && lda == m, "The QR-only route expects tightly packed results.");
                     CALL_AND_HANDLE(alg::transpose(false, n, n, Tp(1.0), m_r.read(), Tp(0.0), VTslot.write()), "Failed to store R.");
 
+                    // orgqr is queued before the placeholder norm (which only reads R) is read back, so that read back waits for the
+                    // whole factorisation and the status read back after it finds the stream drained
+                    CALL_AND_HANDLE(alg::orgqr(m, n, n, m_mat.read_write(), lda, m_tau.read(), m_work.write(), lwork, m_gpu_info.read_write() + 1), "orgqr failed.");
                     if (placeholder)
                     {
                         auto rr = alg::dot(true, static_cast<int_type>(n) * static_cast<int_type>(n), m_r.read(), 1, m_r.read(), 1);
@@ -476,7 +476,6 @@ namespace linalg
                     }
                     else{CALL_AND_HANDLE(alg::fill_n(Sv.read_write(), static_cast<size_type>(n), Rp(0.0)), "Failed to zero the unused singular values.");}
 
-                    CALL_AND_HANDLE(alg::orgqr(m, n, n, m_mat.read_write(), lda, m_tau.read(), m_work.write(), lwork, m_gpu_info.read_write() + 1), "orgqr failed.");
                     CALL_AND_HANDLE(m_cpu_info = m_gpu_info, "Failed to copy the geqrf and orgqr status to host.");
                     CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(0), "geqrf"), "Cusolver geqrf call failed.");
                     CALL_AND_HANDLE(cusolver::geqrf_error_handling(m_cpu_info(1), "orgqr"), "Cusolver orgqr call failed.");

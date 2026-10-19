@@ -139,6 +139,11 @@ namespace ttns
             site_product_operator &operator=(const site_product_operator &o) = default;
             site_product_operator &operator=(site_product_operator &&o) = default;
 
+            void prepare_read(linalg::compute_side side) const final
+            {
+                for (const auto &mode : m_operators){for (const auto &op : mode.second){if (op){CALL_AND_RETHROW(op->prepare_read(side));}}}
+            }
+
             bool is_resizable() const final { return false; }
             void resize(size_type /*n*/) { ASSERT(false, "This shouldn't be called."); }
 
@@ -236,23 +241,39 @@ namespace ttns
                 }
             }
 
-            void apply(const resview &A, resview &HA) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
-            void apply(const resview &A, resview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
-            void apply(const matview &A, resview &HA) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
-            void apply(const matview &A, resview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
+            // These use the operator's own scratch, so they must not run concurrently on one operator.  Parallel loop bodies pass
+            // their own scratch to the overloads below; DEBUG builds check that none of these is called inside one.
+            void apply(const resview &A, resview &HA) final { CALL_AND_RETHROW(apply_rank_2(A, HA, own_scratch())); }
+            void apply(const resview &A, resview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_2(A, HA, own_scratch())); }
+            void apply(const matview &A, resview &HA) final { CALL_AND_RETHROW(apply_rank_2(A, HA, own_scratch())); }
+            void apply(const matview &A, resview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_2(A, HA, own_scratch())); }
 
-            void apply(const_matrix_ref A, matrix_ref HA) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
-            void apply(const_matrix_ref A, matrix_ref HA, real_type /*t*/, real_type /*dt*/) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
-            void apply(const_vector_ref A, vector_ref HA) final { CALL_AND_RETHROW(apply_rank_1(A, HA)); }
-            void apply(const_vector_ref A, vector_ref HA, real_type /*t*/, real_type /*dt*/) final { CALL_AND_RETHROW(apply_rank_1(A, HA)); }
+            void apply(const_matrix_ref A, matrix_ref HA) final { CALL_AND_RETHROW(apply_rank_2(A, HA, own_scratch())); }
+            void apply(const_matrix_ref A, matrix_ref HA, real_type /*t*/, real_type /*dt*/) final { CALL_AND_RETHROW(apply_rank_2(A, HA, own_scratch())); }
+            void apply(const_vector_ref A, vector_ref HA) final { CALL_AND_RETHROW(apply_rank_1(A, HA, own_scratch())); }
+            void apply(const_vector_ref A, vector_ref HA, real_type /*t*/, real_type /*dt*/) final { CALL_AND_RETHROW(apply_rank_1(A, HA, own_scratch())); }
 
             // functions for applying the operator to rank 3 tensor views
-            void apply(const restensview &A, restensview &HA) final { CALL_AND_RETHROW(apply_rank_3(A, HA)); }
-            void apply(const restensview &A, restensview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_3(A, HA)); }
-            void apply(const tensview &A, restensview &HA) final { CALL_AND_RETHROW(apply_rank_3(A, HA)); }
-            void apply(const tensview &A, restensview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_3(A, HA)); }
+            void apply(const restensview &A, restensview &HA) final { CALL_AND_RETHROW(apply_rank_3(A, HA, own_scratch())); }
+            void apply(const restensview &A, restensview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_3(A, HA, own_scratch())); }
+            void apply(const tensview &A, restensview &HA) final { CALL_AND_RETHROW(apply_rank_3(A, HA, own_scratch())); }
+            void apply(const tensview &A, restensview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_3(A, HA, own_scratch())); }
+
+            // with a caller-owned scratch vector, safe to call concurrently on one operator
+            void apply(const_matrix_ref A, matrix_ref HA, vector_ref scratch) final { CALL_AND_RETHROW(apply_rank_2(A, HA, scratch)); }
+            void apply(const_vector_ref A, vector_ref HA, vector_ref scratch) final { CALL_AND_RETHROW(apply_rank_1(A, HA, scratch)); }
+            void apply(const resview &A, resview &HA, vector_ref scratch) final { CALL_AND_RETHROW(apply_rank_2(A, HA, scratch)); }
+            void apply(const matview &A, resview &HA, vector_ref scratch) final { CALL_AND_RETHROW(apply_rank_2(A, HA, scratch)); }
+            void apply(const restensview &A, restensview &HA, vector_ref scratch) final { CALL_AND_RETHROW(apply_rank_3(A, HA, scratch)); }
+            void apply(const tensview &A, restensview &HA, vector_ref scratch) final { CALL_AND_RETHROW(apply_rank_3(A, HA, scratch)); }
 
         protected:
+            vector_type &own_scratch()
+            {
+                ASSERT(!linalg::parallel_body_scope::active(), "site_product_operator applied with its own scratch inside a parallel loop body.  Pass a per-worker scratch vector.");
+                return m_temp;
+            }
+
             // The operator is square, so the output must take the INPUT's
             // shape.  Callers in cross-tree/cross-set contexts (ALS/CBC fits,
             // multiset coupling terms once per-set bond dimensions diverge)
@@ -277,47 +298,47 @@ namespace ttns
             }
 
             template <typename T1, typename T2>
-            void apply_rank_1(const T1 &A, T2 &HA)
+            void apply_rank_1(const T1 &A, T2 &HA, vector_type &scratch)
             {
-                CALL_AND_HANDLE(m_temp.resize(A.size()), "Failed to resize temporary array object.");
+                CALL_AND_HANDLE(scratch.resize(A.size()), "Failed to resize temporary array object.");
                 ASSERT(m_operators.size() > 0, "Invliad operator object.");
 
-                bool HA_set = apply_internal(A, HA);
+                bool HA_set = apply_internal(A, HA, scratch);
                 if (!HA_set)
                 {
-                    CALL_AND_HANDLE(HA = m_temp, "Failed to copy temp array.");
+                    CALL_AND_HANDLE(HA = scratch, "Failed to copy temp array.");
                 }
             }
 
             template <typename T1, typename T2>
-            void apply_rank_2(const T1 &A, T2 &HA)
+            void apply_rank_2(const T1 &A, T2 &HA, vector_type &scratch)
             {
-                CALL_AND_HANDLE(m_temp.resize(A.size()), "Failed to resize temporary array object.");
+                CALL_AND_HANDLE(scratch.resize(A.size()), "Failed to resize temporary array object.");
                 ASSERT(m_operators.size() > 0, "Invliad operator object.");
                 CALL_AND_HANDLE(conform_output(A, HA, 0), "Failed to conform output buffer to the input shape.");
 
-                bool HA_set = apply_internal(A, HA);
+                bool HA_set = apply_internal(A, HA, scratch);
                 if (!HA_set)
                 {
-                    CALL_AND_HANDLE(HA = m_temp.reinterpret_shape(HA.shape(0), HA.shape(1)), "Failed to copy temp array.");
+                    CALL_AND_HANDLE(HA = scratch.reinterpret_shape(HA.shape(0), HA.shape(1)), "Failed to copy temp array.");
                 }
             }
 
             template <typename T1, typename T2>
-            void apply_rank_3(const T1 &A, T2 &HA)
+            void apply_rank_3(const T1 &A, T2 &HA, vector_type &scratch)
             {
-                CALL_AND_HANDLE(m_temp.resize(A.size()), "Failed to resize temporary array object.");
+                CALL_AND_HANDLE(scratch.resize(A.size()), "Failed to resize temporary array object.");
                 ASSERT(m_operators.size() > 0, "Invliad operator object.");
 
-                bool HA_set = apply_internal(A, HA, A.shape(0));
+                bool HA_set = apply_internal(A, HA, scratch, A.shape(0));
                 if (!HA_set)
                 {
-                    CALL_AND_HANDLE(HA = m_temp.reinterpret_shape(HA.shape(0), HA.shape(1), HA.shape(2)), "Failed to copy temp array.");
+                    CALL_AND_HANDLE(HA = scratch.reinterpret_shape(HA.shape(0), HA.shape(1), HA.shape(2)), "Failed to copy temp array.");
                 }
             }
 
             template <typename T1, typename T2>
-            bool apply_internal(const T1 &A, T2 &HA, size_type d1 = 1)
+            bool apply_internal(const T1 &A, T2 &HA, vector_type &scratch, size_type d1 = 1)
             {
                 std::array<size_type, 3> mdims = {{d1, 1, A.size() / d1}};
 
@@ -341,7 +362,7 @@ namespace ttns
                             // and if it does we apply all of the operators as required
                             auto At = A.reinterpret_shape(mdims[0], mdims[1], mdims[2]);
                             auto HAt = HA.reinterpret_shape(mdims[0], mdims[1], mdims[2]);
-                            auto Tt = m_temp.reinterpret_shape(mdims[0], mdims[1], mdims[2]);
+                            auto Tt = scratch.reinterpret_shape(mdims[0], mdims[1], mdims[2]);
 
                             // now iterate over all of the modes acting on this term and apply them in reverse order
                             for (size_t j = 0; j < m_operators[counter].second.size(); ++j)

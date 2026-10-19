@@ -19,6 +19,7 @@ from pyttn.ttnpp import (
     multiset_one_site_tdvp_complex,
     one_site_tdvp_complex,
 )
+from pyttn.ttns.algorithms._state_kind import select_engine, state_kind
 from pyttn.ttns.algorithms._subspace_expansion_kwargs import (
     SUBSPACE_EXPANSION_DEFAULTS,
     pop_subspace_expansion_kwargs,
@@ -47,34 +48,19 @@ except ImportError:
     _cuda_import = False
 
 
-def _one_site_tdvp_blas(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return one_site_tdvp_complex(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        return multiset_one_site_tdvp_complex(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site tdvp")
-
-
-def _one_site_tdvp_cuda(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return one_site_tdvp_complex_cuda(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        return multiset_one_site_tdvp_complex_cuda(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site tdvp")
+_ONE_SITE_TDVP = {("dense", "blas"): one_site_tdvp_complex, ("multiset", "blas"): multiset_one_site_tdvp_complex}
+_SUBSPACE_TDVP = {("dense", "blas"): adaptive_one_site_tdvp_complex, ("multiset", "blas"): multiset_adaptive_one_site_tdvp_complex}
+if _cuda_import:
+    _ONE_SITE_TDVP.update({("dense", "cuda"): one_site_tdvp_complex_cuda, ("multiset", "cuda"): multiset_one_site_tdvp_complex_cuda})
+    _SUBSPACE_TDVP.update({("dense", "cuda"): adaptive_one_site_tdvp_complex_cuda, ("multiset", "cuda"): multiset_adaptive_one_site_tdvp_complex_cuda})
 
 
 def _one_site_tdvp(A, H, **kwargs):
     reject_subspace_expansion_kwargs(kwargs, "onesite")
     resolve_set_var_num_threads(A, kwargs)
-    if A.backend() == "blas" and H.backend() == "blas":
-        obj = _one_site_tdvp_blas(A, H, **kwargs)
-    elif A.backend() == "cuda" and H.backend() == "cuda":
-        obj = _one_site_tdvp_cuda(A, H, **kwargs)
-    else:
+    if A.backend() not in ("blas", "cuda") or A.backend() != H.backend():
         raise RuntimeError("Invalid backend arguments.")
-    return obj
+    return select_engine(_ONE_SITE_TDVP, A, H, "Invalid inputs for one site tdvp")(A, H, **kwargs)
 
 
 #: the largest order of the lookahead under ``freeze_estimator_actions="adaptive"``
@@ -91,56 +77,22 @@ def resolve_adaptive_freeze_estimator(freeze_kwargs):
         raise ValueError('freeze_estimator_actions must be an integer or "adaptive".')
 
 
-def _subspace_tdvp_blas(A, H, **kwargs):
-    freeze_kwargs = {name: kwargs.pop(name) for name in (
-        "freeze_sets", "freeze_weight_relative_tolerance", "freeze_weight_absolute_tolerance",
-        "freeze_predicted_relative_tolerance", "freeze_predicted_absolute_tolerance",
-        "freeze_safety_factor", "freeze_estimator_actions", "freeze_estimator_max_actions", "freeze_buffer_distance") if name in kwargs}
-    resolve_adaptive_freeze_estimator(freeze_kwargs)
-    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        obj = adaptive_one_site_tdvp_complex(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        obj = multiset_adaptive_one_site_tdvp_complex(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site tdvp")
-    for name, value in subspace_kwargs.items():
-        setattr(obj, name, value)
-    if isinstance(A, ms_ttn):
-        for name, value in freeze_kwargs.items():
-            setattr(obj, name, value)
-    return obj
-
-
-def _subspace_tdvp_cuda(A, H, **kwargs):
-    freeze_kwargs = {name: kwargs.pop(name) for name in (
-        "freeze_sets", "freeze_weight_relative_tolerance", "freeze_weight_absolute_tolerance",
-        "freeze_predicted_relative_tolerance", "freeze_predicted_absolute_tolerance",
-        "freeze_safety_factor", "freeze_estimator_actions", "freeze_estimator_max_actions", "freeze_buffer_distance") if name in kwargs}
-    resolve_adaptive_freeze_estimator(freeze_kwargs)
-    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        obj = adaptive_one_site_tdvp_complex_cuda(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        obj = multiset_adaptive_one_site_tdvp_complex_cuda(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site tdvp")
-    for name, value in subspace_kwargs.items():
-        setattr(obj, name, value)
-    if isinstance(A, ms_ttn):
-        for name, value in freeze_kwargs.items():
-            setattr(obj, name, value)
-    return obj
-
-
 def _subspace_tdvp(A, H, **kwargs):
     resolve_set_var_num_threads(A, kwargs)
-    if A.backend() == "blas":
-        obj = _subspace_tdvp_blas(A, H, **kwargs)
-    elif _cuda_import and A.backend() == "cuda":
-        obj = _subspace_tdvp_cuda(A, H, **kwargs)
-    else:
+    if A.backend() not in ("blas", "cuda") or (A.backend() == "cuda" and not _cuda_import):
         raise RuntimeError("Backend not recognised.")
+    freeze_kwargs = {name: kwargs.pop(name) for name in (
+        "freeze_sets", "freeze_weight_relative_tolerance", "freeze_weight_absolute_tolerance",
+        "freeze_predicted_relative_tolerance", "freeze_predicted_absolute_tolerance",
+        "freeze_safety_factor", "freeze_estimator_actions", "freeze_estimator_max_actions", "freeze_buffer_distance") if name in kwargs}
+    resolve_adaptive_freeze_estimator(freeze_kwargs)
+    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
+    obj = select_engine(_SUBSPACE_TDVP, A, H, "Invalid inputs for one site tdvp")(A, H, **kwargs)
+    for name, value in subspace_kwargs.items():
+        setattr(obj, name, value)
+    if state_kind(A) == "multiset":
+        for name, value in freeze_kwargs.items():
+            setattr(obj, name, value)
     return obj
 
 

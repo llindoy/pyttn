@@ -14,21 +14,6 @@
 
 #include <linalg/linalg.cuh>
 #include "../../../ttns/algorithms/tdvp.tpp"
-#include "../../../pyttn_typedef.hpp"
 
-void initialise_tdvp_adaptive_ttn(py::module &m)
-{
-    using complex_type = std::complex<pyttn_real_type>;
-    init_tdvp_adaptive<complex_type, ttns::ttn, linalg::blas_backend>(m, std::string("adaptive_one_site_tdvp_complex"));
-#ifdef BUILD_REAL_TTN
-    init_tdvp_adaptive<pyttn_real_type, ttns::ttn, linalg::blas_backend>(m, std::string("adaptive_one_site_tdvp_real"));
-#endif
-}
-void initialise_tdvp_adaptive_ttn_cuda(py::module &m)
-{
-    using complex_type = std::complex<pyttn_real_type>;
-    init_tdvp_adaptive<complex_type, ttns::ttn, linalg::cuda_backend>(m, std::string("adaptive_one_site_tdvp_complex"));
-#ifdef BUILD_REAL_TTN
-    init_tdvp_adaptive<pyttn_real_type, ttns::ttn, linalg::cuda_backend>(m, std::string("adaptive_one_site_tdvp_real"));
-#endif
-}
+template void initialise_tdvp_adaptive<ttns::ttn, linalg::blas_backend>(py::module &m);
+template void initialise_tdvp_adaptive<ttns::ttn, linalg::cuda_backend>(py::module &m);

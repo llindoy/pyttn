@@ -13,13 +13,5 @@
  */
 
 #include "tdvp.tpp"
-#include "../../pyttn_typedef.hpp"
 
-void initialise_tdvp_adaptive_msttn(py::module &m)
-{
-    using complex_type = std::complex<pyttn_real_type>;
-    init_tdvp_adaptive<complex_type, ttns::ms_ttn, linalg::blas_backend>(m, std::string("multiset_adaptive_one_site_tdvp_complex"));
-#ifdef BUILD_REAL_TTN
-    init_tdvp_adaptive<pyttn_real_type, ttns::ms_ttn, linalg::blas_backend>(m, std::string("multiset_adaptive_one_site_tdvp_real"));
-#endif
-}
+template void initialise_tdvp_adaptive<ttns::ms_ttn, linalg::blas_backend>(py::module &m);

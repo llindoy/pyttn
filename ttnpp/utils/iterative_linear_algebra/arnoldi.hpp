@@ -147,6 +147,8 @@ namespace utils
         const real_type &tol() const { return m_eps; }
         real_type &tol() { return m_eps; }
 
+        const real_type &breakdown_relative_threshold() const { return m_arnoldi.relative_threshold(); }
+        real_type &breakdown_relative_threshold() { return m_arnoldi.relative_threshold(); }
         const bool &deflated_restart() const { return m_arnoldi.deflated_restart(); }
         bool &deflated_restart() { return m_arnoldi.deflated_restart(); }
 

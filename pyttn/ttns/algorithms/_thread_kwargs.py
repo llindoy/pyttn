@@ -11,7 +11,7 @@
 # limitations under the License
 
 from pyttn.ttnpp import get_openmp_num_threads
-from pyttn.ttns.ttns.msttnExt import ms_ttn
+from pyttn.ttns.algorithms._state_kind import state_kind
 
 
 def resolve_set_var_num_threads(A, kwargs: dict) -> None:
@@ -24,7 +24,7 @@ def resolve_set_var_num_threads(A, kwargs: dict) -> None:
     """
     if kwargs.get("set_var_num_threads") is not None:
         return
-    if isinstance(A, ms_ttn) and A.backend() == "blas":
+    if state_kind(A) == "multiset" and A.backend() == "blas":
         kwargs["set_var_num_threads"] = max(1, int(get_openmp_num_threads()))
     else:
         kwargs["set_var_num_threads"] = 1

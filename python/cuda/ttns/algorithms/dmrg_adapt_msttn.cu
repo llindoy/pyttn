@@ -14,21 +14,6 @@
 
 #include <linalg/linalg.cuh>
 #include "../../../ttns/algorithms/dmrg.tpp"
-#include "../../../pyttn_typedef.hpp"
 
-void initialise_dmrg_adaptive_msttn(py::module &m)
-{
-    using complex_type = std::complex<pyttn_real_type>;
-    init_dmrg_adaptive<complex_type, ttns::ms_ttn, linalg::blas_backend>(m, std::string("multiset_adaptive_one_site_dmrg_complex"));
-#ifdef BUILD_REAL_TTN
-    init_dmrg_adaptive<pyttn_real_type, ttns::ms_ttn, linalg::blas_backend>(m, std::string("multiset_adaptive_one_site_dmrg_real"));
-#endif
-}
-void initialise_dmrg_adaptive_msttn_cuda(py::module &m)
-{
-    using complex_type = std::complex<pyttn_real_type>;
-    init_dmrg_adaptive<complex_type, ttns::ms_ttn, linalg::cuda_backend>(m, std::string("multiset_adaptive_one_site_dmrg_complex"));
-#ifdef BUILD_REAL_TTN
-    init_dmrg_adaptive<pyttn_real_type, ttns::ms_ttn, linalg::cuda_backend>(m, std::string("multiset_adaptive_one_site_dmrg_real"));
-#endif
-}
+template void initialise_dmrg_adaptive<ttns::ms_ttn, linalg::blas_backend>(py::module &m);
+template void initialise_dmrg_adaptive<ttns::ms_ttn, linalg::cuda_backend>(py::module &m);

@@ -14,10 +14,12 @@
 
 #include "backend.hpp"
 #include "host_svd_cost_dict.hpp"
+#include "grouped_gemm_probe.hpp"
 #include <linalg/linalg.hpp>
 #include <linalg/backends/compute_scope.hpp>
 #include <common/omp.hpp>
 #include <linalg/decompositions/singular_value_decomposition/singular_value_decomposition.hpp>
+#include <ttns_lib/ttn/placement_profile.hpp>
 #include <utils/iterative_linear_algebra/expmv.hpp>
 #include <utils/iterative_linear_algebra/arnoldi.hpp>
 #include <utils/iterative_linear_algebra/bicgstabl.hpp>
@@ -201,6 +203,7 @@ void initialise_blas_thread_control(py::module &m)
     bind_blas_gemm<std::complex<float>>(m);
     bind_blas_gemm<std::complex<double>>(m);
     bind_krylov_action_probe(m);
+    pyttn_grouped_gemm_probe::bind<linalg::blas_backend>(m);
 
     m.def("set_blas_num_threads", [](long long nthreads)
           { blas_backend::set_blas_num_threads(nthreads < 1 ? size_type(1) : static_cast<size_type>(nthreads)); }, py::arg("nthreads"), R"mydelim(
@@ -270,13 +273,16 @@ void initialise_host_svd_controls(py::module &m)
           { pyttn_host_svd_costs::apply_args(costs, kw); }, py::arg("costs") = py::none(), R"mydelim(
         Set up a cost model for determining where to dispatch decompositions to
 
-        Three constants are not part of the cost model but placement crossovers, calibrated on the device the first time they are
+        Four constants are not part of the cost model but placement crossovers, calibrated on the device the first time they are
         needed (see :func:`calibrate_placement`); values set here replace the calibrated ones.  ``default_gpu_threshold`` (shipped
-        4096) is the gpu_threshold of every cuda state that has not set its own.  ``node_host_elements`` (shipped 8000): a node placed
-        on the device whose largest set has at most that many tensor elements has its decompositions done by LAPACK on the host,
-        whether or not ``set_host_svd`` is enabled, its buffer copied to the host and back once.  ``host_svd_size`` (shipped 256): a
+        4096): a node of a cuda state that has set neither a gpu_threshold nor a placement profile is placed on the device when it has
+        at least that many tensor elements: all of its sets together once its bonds are at capacity, its largest set while they can
+        still grow.  ``node_host_elements`` (shipped 8000): a node placed on the
+        device whose largest set has at most that many tensor elements has its SVDs done by LAPACK on the host, whether or not
+        ``set_host_svd`` is enabled, its buffer copied to the host and back once; ``node_host_qr_elements`` (shipped 2000) is the
+        same for its QRs (the decompositions that read no singular values).  ``host_svd_size`` (shipped 256): a
         dense SVD or Hermitian eigendecomposition on the device whose matrix (the R factor of a tall matrix's QR) has no dimension
-        above it is done by LAPACK on the host, only that matrix and its factors crossing.  Setting the last two to 0 keeps every
+        above it is done by LAPACK on the host, only that matrix and its factors crossing.  Setting the last three to 0 keeps every
         decomposition of a device node on the device, so that a state with ``gpu_threshold == 0`` keeps no host copy of anything.
 
         :param costs: The constants to set, as the dict get_host_svd_costs returns - any subset of the keys, the ``enabled`` flag included. (Default: None)
@@ -293,37 +299,14 @@ void initialise_host_svd_controls(py::module &m)
         :rtype: dict
         )mydelim");
 
-    m.def("host_svd_statistics", []()
-          {
-              const auto s = linalg::host_svd_statistics();
-              py::dict d;
-              d["host"] = py::int_(static_cast<long long>(s.host));
-              d["device"] = py::int_(static_cast<long long>(s.device));
-              d["declined"] = py::int_(static_cast<long long>(s.declined));
-              d["host_eig"] = py::int_(static_cast<long long>(s.host_eig));
-              d["device_eig"] = py::int_(static_cast<long long>(s.device_eig));
-              return d;
-          }, R"mydelim(
-        Statistics on which svd approach was used for evaluation.
-
-
-        :returns: The per route decomposition counts
-        :rtype: dict
-        )mydelim");
-
-    m.def("reset_host_svd_statistics", []()
-          { linalg::reset_host_svd_statistics(); }, R"mydelim(
-        Reset the counters of host_svd_statistics to zero.
-        )mydelim");
-
     m.def("set_placement_calibration", [](bool enable)
           {
-              auto &state = linalg::detail::host_svd_counter_data();
+              auto &state = linalg::detail::host_svd_state_data();
               state.placement_enabled = enable;
               state.placement_pending.store(enable);
           }, py::arg("enable"), R"mydelim(
-        Whether the placement crossovers of the cuda backend (``default_gpu_threshold``, ``node_host_elements`` and ``host_svd_size``
-        of :func:`get_host_svd_costs`) are calibrated on the device.  They are by default, once per process and device, the first
+        Whether the placement crossovers of the cuda backend (``default_gpu_threshold``, ``node_host_elements``,
+        ``node_host_qr_elements`` and ``host_svd_size`` of :func:`get_host_svd_costs`) are calibrated on the device.  They are by default, once per process and device, the first
         time they are needed.  False keeps the values in force (the shipped ones unless set); True asks for a new calibration.
 
         :param enable: Whether to calibrate the crossovers when they are next needed
@@ -332,27 +315,45 @@ void initialise_host_svd_controls(py::module &m)
 
     m.def("calibrate_placement", []()
           {
-              auto &state = linalg::detail::host_svd_counter_data();
+              auto &state = linalg::detail::host_svd_state_data();
               if (state.placement_calibration == nullptr){throw std::runtime_error("calibrate_placement requires a pyTTN build with CUDA support.");}
               state.placement_pending.store(false);
               const auto r = state.placement_calibration();
               py::dict d;
               d["default_gpu_threshold"] = py::float_(r.costs.default_gpu_threshold);
               d["node_host_elements"] = py::float_(r.costs.node_host_elements);
+              d["node_host_qr_elements"] = py::float_(r.costs.node_host_qr_elements);
               d["host_svd_size"] = py::float_(r.costs.host_svd_size);
               d["calibration_ok"] = py::bool_(r.ok);
               d["calibration_seconds"] = py::float_(r.seconds);
               d["calibration_message"] = py::str(r.message);
               return d;
           }, R"mydelim(
-        Calibrate the placement crossovers of the cuda backend on the device now and install them.  Each comes from the host and
-        device times of the same work on device data: ``host_svd_size`` from a dense SVD at two sizes, ``default_gpu_threshold`` from
-        a chain of small dependent gemms with a scalar read back, and ``node_host_elements`` from the decomposition of a node, over a
-        sweep of node sizes.  It takes well under a second.  A failed calibration keeps the values in force.
+        Calibrate the placement crossovers of the cuda backend on the device now and install them.  Each comes from the medians of
+        the host and device times of the same work on device data, the device having to win by a margin: ``host_svd_size`` from a dense
+        SVD at two sizes, ``default_gpu_threshold`` from a chain of small gemms with a scalar read back, and ``node_host_elements``
+        and ``node_host_qr_elements`` from the SVD and the QR of a node including its route to the host and back, over a sweep of
+        node sizes.  A batched multiset shaped
+        chain (one launch over several sets and terms) is probed and reported alongside.  It takes well under a second.  A failed
+        calibration keeps the values in force.  The placement of a particular workload can instead be measured with
+        :func:`profile_placement`.
 
-        :returns: The three crossovers, plus ``calibration_ok``, ``calibration_seconds`` and ``calibration_message``
+        :returns: The four crossovers, plus ``calibration_ok``, ``calibration_seconds`` and ``calibration_message``
         :rtype: dict
         )mydelim");
+
+    m.def("_placement_recording", [](std::size_t nnodes){ttns::placement_recorder::get().start(nnodes);}, py::arg("nnodes"),
+          "Start recording the per node visit and decomposition times of the sweeps that follow (see pyttn.profile_placement).  Not public API.");
+    m.def("_placement_recorded", []()
+          {
+              auto &r = ttns::placement_recorder::get();
+              r.active = false;
+              py::dict d;
+              d["visit"] = r.visit;
+              d["decomposition"] = r.decomposition;
+              d["elements"] = r.elements;
+              return d;
+          }, "Stop recording and return the times (ms) and largest set sizes recorded per node.  Not public API.");
 
     m.def("_host_svd_state_address", []()
           { return reinterpret_cast<std::uintptr_t>(linalg::host_svd_state_address()); },

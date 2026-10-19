@@ -170,6 +170,7 @@ from .ttns import (  # noqa: I001,E402
     ms_sop_ttn_contraction_term,
 )
 from . import linalg, models, utils  # noqa: E402
+from .ttns.algorithms.placementExt import profile_placement  # noqa: E402
 
 from .lazy import lazy  # noqa: E402
 
@@ -184,8 +185,6 @@ from pyttn.ttnpp import (  # noqa: E402
     get_host_svd,
     set_host_svd_costs,
     get_host_svd_costs,
-    host_svd_statistics,
-    reset_host_svd_statistics,
     calibrate_placement,
     set_placement_calibration,
     compute_scope,
@@ -215,10 +214,9 @@ __all__: list[str] = [
     "get_host_svd",
     "set_host_svd_costs",
     "get_host_svd_costs",
-    "host_svd_statistics",
-    "reset_host_svd_statistics",
     "calibrate_placement",
     "set_placement_calibration",
+    "profile_placement",
     "compute_scope",
     "compute_side",
     "active_compute_side",

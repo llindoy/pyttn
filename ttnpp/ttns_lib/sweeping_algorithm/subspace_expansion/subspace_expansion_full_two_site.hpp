@@ -332,7 +332,7 @@ namespace ttns
                     twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                     // compute the one site objects that are used to compute the two site projected energy
-                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.dense[0], m_inds, r, twosite_workers(buf), true),
+                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.op_scratch, buf.dense[0], m_inds, r, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
                     CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.dense[0], m_inds, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
@@ -537,7 +537,7 @@ namespace ttns
                     // compute the one site objects that are used to compute the two site projected energy
                     CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.dense[0], m_inds, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
-                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.dense[0], m_inds, r, twosite_workers(buf), true),
+                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.op_scratch, buf.dense[0], m_inds, r, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
 
                     CALL_AND_HANDLE(m_twosite_energy.resize(A1().shape(0), A2tens.shape(0) * A2tens.shape(2)), "Failed to resize two site energy object.");

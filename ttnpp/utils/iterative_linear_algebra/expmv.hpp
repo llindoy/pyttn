@@ -640,12 +640,20 @@ namespace utils
         template <typename vec_type>
         void restore_state(vec_type &x){CALL_AND_HANDLE(linalg::copy_storage(x.storage(), m_xsave.storage(), m_xsave.size()), "Failed to restore the pre-step state.");}
 
+        static constexpr bool on_device() { return !std::is_same<backend_type, linalg::blas_backend>::value; }
+
+        // Whether x is finite, from its squared norm, which is returned in norm2.  On a device the squared norm is computed exactly as
+        // the next sub-step's first Krylov vector is normalised, so that sub-step can take it instead of reading it back again.
         template <typename vec_type>
-        bool output_finite(vec_type &x)
+        bool output_finite(vec_type &x, value_type &norm2)
         {
-            auto xv = x.reinterpret_shape(x.size());
-            value_type d = linalg::dot_product(linalg::conj(xv), xv);
-            return std::isfinite(std::real(d)) && std::isfinite(std::imag(d));
+            if constexpr (on_device()){CALL_AND_HANDLE(norm2 = base_type::m_arnoldi.squared_norm(x), "Failed to compute the norm of the propagated vector.");}
+            else
+            {
+                auto xv = x.reinterpret_shape(x.size());
+                norm2 = linalg::dot_product(linalg::conj(xv), xv);
+            }
+            return std::isfinite(std::real(norm2)) && std::isfinite(std::imag(norm2));
         }
 
     public:
@@ -664,6 +672,7 @@ namespace utils
                 // construct the krylov subspace and store the final matrix element required for computing error estimates and matrix exponentials
                 CALL_AND_HANDLE(base_type::m_tempr.resize(x.size()), "Failed to resize the working buffer.");
                 CALL_AND_HANDLE(base_type::m_arnoldi.resize(krylov_dim, size), "Failed to resize krylov subspace.");
+                base_type::m_arnoldi.clear_first_norm2();
 
                 if (dt == real_type(0)){return 0.0;}
 
@@ -693,13 +702,23 @@ namespace utils
                 {
                     return dt_completed == before || std::abs(dt - dt_completed) <= std::abs(dt) * real_type(16) * std::numeric_limits<real_type>::epsilon();
                 };
+                // |x|^2 read back by the last successful output_finite, while x has not changed since
+                value_type x_norm2(0);
+                bool x_norm2_known = false;
 
                 while (dt_completed / dt < 1)
                 {
                     real_type scale_factor = dt_trial * stab_scale;
                     bool nan_encountered;
                     real_type err_res;
+                    // determine_order starts the subspace from x, so it can normalise with the |x|^2 read back after the last sub-step
+                    if constexpr (on_device())
+                    {
+                        if (x_norm2_known){base_type::m_arnoldi.set_first_norm2(x_norm2);}
+                    }
+                    x_norm2_known = false;
                     CALL_AND_HANDLE(base_type::determine_order(x, dt_trial, coeff, scale_factor, nan_encountered, err_res, this_guess, std::forward<Args>(args)...), "Failed to determine order");
+                    base_type::m_arnoldi.clear_first_norm2();
                     nevals += base_type::m_cur_order;
                     if (count == 0){order_used = base_type::m_cur_order;}
                     this_guess = 2;
@@ -728,7 +747,7 @@ namespace utils
                         }
                         save_state(x);
                         CALL_AND_HANDLE(base_type::integrate_step_pade(x, dt_trial, coeff / scale_factor), "Failed to perform the Pade fallback integration step.");
-                        if (!output_finite(x))
+                        if (!output_finite(x, x_norm2))
                         {
                             restore_state(x);
                             if (++stab_retries > 2){RAISE_NUMERIC("Krylov sub-step lead to infinity that could not be stabilised.");}
@@ -736,6 +755,7 @@ namespace utils
                             ++count;
                             continue;
                         }
+                        x_norm2_known = true;
                         const real_type before = dt_completed;
                         dt_completed += dt_trial;
                         ++count;
@@ -791,7 +811,7 @@ namespace utils
                         CALL_AND_HANDLE(base_type::integrate_step_pade(x, dt_trial, coeff / scale_factor), "Failed to perform the Pade fallback integration step.");
                     }
                     else{CALL_AND_HANDLE(base_type::integrate_step(x, dt_trial, coeff / scale_factor), "Failed to perform the integration step.");}
-                    if (!output_finite(x))
+                    if (!output_finite(x, x_norm2))
                     {
                         restore_state(x);
                         if (++stab_retries > 2){RAISE_NUMERIC("Krylov sub-step lead to infinity that could not be stabilised.");}
@@ -799,6 +819,7 @@ namespace utils
                         ++count;
                         continue;
                     }
+                    x_norm2_known = true;
                     const real_type before = dt_completed;
                     dt_completed += dt_trial;
                     ++count;

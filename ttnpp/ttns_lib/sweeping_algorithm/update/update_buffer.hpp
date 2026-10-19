@@ -20,12 +20,24 @@
 #include "../../core/capacity_basis.hpp"
 #include "../../core/matrix_element_buffer.hpp"
 
+#include <cmath>
+
 #ifdef CEREAL_LIBRARY_FOUND
 #include <cereal/types/vector.hpp>
 #endif
 
 namespace ttns
 {
+
+  // The selection an eigenproblem is restricted to: the sets a selection updates, coupled to each other only.  An eigenproblem has no
+  // room for the constant source the sets that are read but not updated add to a time step, so they are left out, and the updated
+  // sets are solved for as if the state held them alone.
+  inline multiset_action_selection updated_sets_only(const block_layout &layout, const multiset_action_selection &selection)
+  {
+    multiset_action_selection updated;
+    updated.bind(layout, selection.output_active(), selection.output_active());
+    return updated;
+  }
 
   // The scratch of a multiset engine update: the vector the solver runs on when that is not the buffer of the node itself, which is
   // for the bond matrices, and for a node of which a selection updates only some sets.  A set that is not updated is never written.
@@ -71,6 +83,16 @@ protected:
         m_Abuf.set_scratch();
         for_each_updated(sets, selection, packed, [&](auto block, size_t n, size_t offset) { CALL_AND_HANDLE(linalg::copy_storage(linalg::subview(m_Abuf.storage(), offset, n), block, n), "Failed to gather the updated sets."); });
         return m_Abuf;
+    }
+
+    // The squared norm of the gathered sets: their joint weight when the node is the orthogonality centre.
+    typename linalg::get_real_type<T>::type gathered_weight() const {return std::real(linalg::dot_product(linalg::conj(m_Abuf), m_Abuf));}
+
+    // Scale the gathered sets to the joint weight w, unless they are zero.
+    void rescale_gathered(typename linalg::get_real_type<T>::type w)
+    {
+        const auto current = gathered_weight();
+        if (current > 0){m_Abuf *= T(std::sqrt(w / current));}
     }
 
     // Write the gathered sets back.

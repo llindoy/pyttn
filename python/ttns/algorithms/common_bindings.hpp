@@ -15,6 +15,7 @@
 #define PYTHON_BINDING_ALGORITHMS_COMMON_BINDINGS_HPP
 
 #include "../../common_bindings.hpp"
+#include <ttns_lib/ttn/node_policy.hpp>
 
 #include <cstdint>
 #include <map>
@@ -24,6 +25,14 @@
 
 namespace python_bindings
 {
+    // The prefix of the python names of the algorithm bindings for a kind of state: none for a ttn, "multiset_" for an ms_ttn.
+    template <typename ttn_type>
+    std::string state_binding_prefix()
+    {
+        const std::string kind = ttns::node_policy<ttn_type>::state_kind;
+        return kind == "dense" ? std::string() : kind + "_";
+    }
+
     inline void initialise_truncation_mode_enum(py::module &m)
     {
         using namespace ttns;
@@ -116,6 +125,11 @@ namespace python_bindings
         }
     }
 
+    template <typename U>
+    struct is_ms_ttn : std::false_type {};
+    template <typename T, typename B>
+    struct is_ms_ttn<ttns::ms_ttn<T, B>> : std::true_type {};
+
     template<typename Alg>
     void bind_lazy_allocation_diagnostics(py::class_<Alg>& cls)
     {
@@ -149,6 +163,17 @@ namespace python_bindings
             py::arg(), py::arg(), py::arg("update_env") = false, docs::step(alg_name).c_str());
         cls.def("prepare_environment", &Alg::prepare_environment, py::arg(), py::arg(), py::arg("attempt_expansion") = false, docs::prepare_environment(alg_name).c_str());
         cls.def("backend", [](const Alg &){ return linalg::traits<backend>::label(); });
+
+        if constexpr (is_ms_ttn<_ttn>::value)
+        {
+            cls.def("_select_sets", [](Alg &o, const std::vector<bool> &updated)
+                {
+                    ttns::multiset_action_selection::mask_type active(updated.size());
+                    for (size_t i = 0; i < updated.size(); ++i){active[i] = updated[i] ? 1 : 0;}
+                    o.select_sets_for_next_step(std::move(active));
+                }, py::arg("updated"),
+                "Restrict the next step to updating the sets flagged in updated, freezing the others through the set freezing bookkeeping whether or not freeze_sets is enabled; that step consumes it.  Not public API.");
+        }
 
         BIND_RW_PROPERTY(cls, Alg, bool, freeze_saturated_nodes, "Whether nodes whose bond dimension fully saturates the true Hilbert-space dimension of the subtree they root are treated as fixed, gauge-only basis transforms and skipped during sweeps (exact, not an approximation). (Default: True)");
 

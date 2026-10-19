@@ -16,6 +16,7 @@
 #define PYTHON_BINDING_TTNS_SOP_OPERATOR_TPP
 
 #include "sop_operator.hpp"
+#include <ttns_lib/ttn/node_policy.hpp>
 
 namespace py = pybind11;
 
@@ -70,6 +71,8 @@ void init_sop_operator(py::module &m, const std::string &label)
          .def_property_readonly("dtype", [](const _sop &){
                if constexpr (std::is_same<T, real_type>::value){return py::dtype::of<real_type>();}
                else{return py::dtype::of<T>();} })
+        .def_property_readonly("state_kind", [](const _sop &)
+             { return std::string(node_policy<ttn_type>::state_kind); }, "The kind of state this operator acts on, which the python layer dispatches on: \"dense\" for a ttn.")
         .def("backend", [](const _sop &)
              { return linalg::traits<backend>::label(); })
 #ifdef CEREAL_LIBRARY_FOUND
@@ -115,6 +118,8 @@ void init_sop_operator(py::module &m, const std::string &label)
                if constexpr (std::is_same<T, real_type>::value){return py::dtype::of<real_type>();}
                else{return py::dtype::of<T>();} })
         .def("nmodes", &_mssop::nmodes)
+        .def_property_readonly("state_kind", [](const _mssop &)
+             { return std::string(node_policy<ms_ttn_type>::state_kind); }, "The kind of state this operator acts on, which the python layer dispatches on: \"multiset\" for an ms_ttn.")
         .def("backend", [](const _mssop &)
              { return linalg::traits<backend>::label(); })
 #ifdef CEREAL_LIBRARY_FOUND

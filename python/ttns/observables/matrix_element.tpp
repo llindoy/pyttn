@@ -19,15 +19,86 @@
 
 namespace py = pybind11;
 
+// The matrix element overloads for one kind of state (a ttn, a slice of an ms_ttn or an ms_ttn) with the sum of product
+// operator that acts on it.  Each kind is bound in turn, so every overload set keeps its registration order.
+template <typename T, typename backend, typename state, typename sop_op>
+void bind_matrix_element_constructors(py::class_<ttns::matrix_element<T, backend>> &cls)
+{
+  cls.def(py::init<const state &, size_t, bool>(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
+      .def(py::init<const state &, const state &, size_t, bool>(), py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
+      .def(py::init<const state &, const sop_op &, size_t, bool>(), py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
+      .def(py::init<const state &, const state &, const sop_op &, size_t, bool>(), py::arg(), py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false);
+}
+
+// A multiset state has no overloads for a product of site operators without modes or for a product_operator, and
+// returns its norm as a T rather than a real.
+template <typename T, typename backend, typename state, typename sop_op>
+void bind_matrix_element_calls(py::class_<ttns::matrix_element<T, backend>> &cls)
+{
+  using namespace ttns;
+
+  using _T = typename linalg::numpy_converter<T>::type;
+  using siteop = site_operator<T, backend>;
+  using prodop = product_operator<T, backend>;
+  using matel = matrix_element<T, backend>;
+  constexpr bool multiset = std::is_same<sop_op, multiset_sop_operator<T, backend>>::value;
+
+  cls.def("resize", [](matel &o, const state &A, size_t nbuffers, bool use_capacity)
+          { o.resize(A, nbuffers, use_capacity); }, py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
+      .def("resize", [](matel &o, const state &A, const state &B, size_t nbuffers, bool use_capacity)
+           { o.resize(A, B, nbuffers, use_capacity); }, py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false);
+  if constexpr (multiset)
+  {
+    cls.def("__call__", [](matel &o, const state &A, bool use_sparsity)
+            { return _T(o(A, use_sparsity)); }, py::arg(), py::arg("use_sparsity") = true);
+  }
+  else
+  {
+    cls.def("__call__", [](matel &o, const state &A, bool use_sparsity)
+            { return o(A, use_sparsity); }, py::arg(), py::arg("use_sparsity") = true);
+  }
+  cls.def("__call__", [](matel &o, siteop &op, size_t mode, const state &A, bool use_sparsity)
+          { return _T(o(op, mode, A, use_sparsity)); }, py::arg(), py::arg(), py::arg(), py::arg("use_sparsity") = true);
+  if constexpr (!multiset)
+  {
+    cls.def("__call__", [](matel &o, std::vector<siteop> &ops, const state &A, bool use_sparsity)
+            { return _T(o(ops, A, use_sparsity)); }, py::arg(), py::arg(), py::arg("use_sparsity") = true);
+  }
+  cls.def("__call__", [](matel &o, std::vector<siteop> &ops, const std::vector<size_t> &modes, const state &A, bool use_sparsity)
+          { return _T(o(ops, modes, A, use_sparsity)); }, py::arg(), py::arg(), py::arg(), py::arg("use_sparsity") = true);
+  if constexpr (!multiset)
+  {
+    cls.def("__call__", [](matel &o, prodop &ops, const state &A, bool use_sparsity)
+            { return _T(o(ops, A, use_sparsity)); }, py::arg(), py::arg(), py::arg("use_sparsity") = true);
+  }
+  cls.def("__call__", [](matel &o, sop_op &sop, const state &A)
+          { return _T(o(sop, A)); })
+      .def("__call__", [](matel &o, const state &A, const state &B)
+           { return _T(o(A, B)); })
+      .def("__call__", [](matel &o, siteop &op, const state &A)
+           { return _T(o(op, A)); })
+      .def("__call__", [](matel &o, siteop &op, const state &A, const state &B)
+           { return _T(o(op, A, B)); })
+      .def("__call__", [](matel &o, siteop &op, size_t mode, const state &A, const state &B)
+           { return _T(o(op, mode, A, B)); })
+      .def("__call__", [](matel &o, std::vector<siteop> &ops, const state &A, const state &B)
+           { return _T(o(ops, A, B)); })
+      .def("__call__", [](matel &o, std::vector<siteop> &ops, const std::vector<size_t> &modes, const state &A, const state &B)
+           { return _T(o(ops, modes, A, B)); });
+  if constexpr (!multiset)
+  {
+    cls.def("__call__", [](matel &o, prodop &ops, const state &A, const state &B)
+            { return _T(o(ops, A, B)); });
+  }
+  cls.def("__call__", [](matel &o, sop_op &sop, const state &A, const state &B)
+          { return _T(o(sop, A, B)); });
+}
+
 template <typename T, typename backend>
 void init_matrix_element(py::module &m, const std::string &label)
 {
   using namespace ttns;
 
-  using _T = typename linalg::numpy_converter<T>::type;
-
-  using siteop = site_operator<T, backend>;
-  using prodop = product_operator<T, backend>;
   using matel = matrix_element<T, backend>;
   using _ttn = ttn<T, backend>;
   using _msttn = ms_ttn<T, backend>;
@@ -35,140 +106,26 @@ void init_matrix_element(py::module &m, const std::string &label)
   using ms_sop_op = multiset_sop_operator<T, backend>;
   using _msttn_slice = multiset_ttn_slice<T, backend, false>;
 
-  py::class_<matel>(m, (std::string("matrix_element_") + label).c_str())
-      .def(py::init())
-      .def(py::init<const _ttn &, size_t, bool>(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def(py::init<const _ttn &, const _ttn &, size_t, bool>(), py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def(py::init<const _ttn &, const sop_op &, size_t, bool>(), py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def(py::init<const _ttn &, const _ttn &, const sop_op &, size_t, bool>(), py::arg(), py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
+  auto cls = py::class_<matel>(m, (std::string("matrix_element_") + label).c_str());
+  cls.def(py::init());
+  bind_matrix_element_constructors<T, backend, _ttn, sop_op>(cls);
+  bind_matrix_element_constructors<T, backend, _msttn_slice, sop_op>(cls);
+  bind_matrix_element_constructors<T, backend, _msttn, ms_sop_op>(cls);
 
-      .def(py::init<const _msttn_slice &, size_t, bool>(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def(py::init<const _msttn_slice &, const _msttn_slice &, size_t, bool>(), py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def(py::init<const _msttn_slice &, const sop_op &, size_t, bool>(), py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def(py::init<const _msttn_slice &, const _msttn_slice &, const sop_op &, size_t, bool>(), py::arg(), py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-
-      .def(py::init<const _msttn &, size_t, bool>(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def(py::init<const _msttn &, const _msttn &, size_t, bool>(), py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def(py::init<const _msttn &, const ms_sop_op &, size_t, bool>(), py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def(py::init<const _msttn &, const _msttn &, const ms_sop_op &, size_t, bool>(), py::arg(), py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-
-      .def("assign", [](matel &op, const matel &o)
-           { return op = o; })
+  cls.def("assign", [](matel &op, const matel &o)
+          { return op = o; })
       .def("__copy__", [](const matel &o)
            { return matel(o); })
       .def("__deepcopy__", [](const matel &o, py::dict)
            { return matel(o); }, py::arg("memo"))
-      .def("clear", &matel::clear)
+      .def("clear", &matel::clear);
 
-      /*
-       *  Functions for handling ttns
-       */
-      .def("resize", [](matel &o, const _ttn &A, size_t nbuffers, bool use_capacity)
-           { o.resize(A, nbuffers, use_capacity); }, py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def("resize", [](matel &o, const _ttn &A, const _ttn &B, size_t nbuffers, bool use_capacity)
-           { o.resize(A, B, nbuffers, use_capacity); }, py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def("__call__", [](matel &o, const _ttn &A, bool use_sparsity)
-           { return o(A, use_sparsity); }, py::arg(), py::arg("use_sparsity") = true)
-      .def("__call__", [](matel &o, siteop &op, size_t mode, const _ttn &A, bool use_sparsity)
-           { return _T(o(op, mode, A, use_sparsity)); }, py::arg(), py::arg(), py::arg(), py::arg("use_sparsity") = true)
-      .def("__call__", [](matel &o, std::vector<siteop> &ops, const _ttn &A, bool use_sparsity)
-           { return _T(o(ops, A, use_sparsity)); }, py::arg(), py::arg(), py::arg("use_sparsity") = true)
-      .def("__call__", [](matel &o, std::vector<siteop> &ops, const std::vector<size_t> &modes, const _ttn &A, bool use_sparsity)
-           { return _T(o(ops, modes, A, use_sparsity)); }, py::arg(), py::arg(), py::arg(), py::arg("use_sparsity") = true)
-      .def("__call__", [](matel &o, prodop &ops, const _ttn &A, bool use_sparsity)
-           { return _T(o(ops, A, use_sparsity)); }, py::arg(), py::arg(), py::arg("use_sparsity") = true)
-      .def("__call__", [](matel &o, sop_op &sop, const _ttn &A)
-           { return _T(o(sop, A)); })
-      .def("__call__", [](matel &o, const _ttn &A, const _ttn &B)
-           { return _T(o(A, B)); })
-      .def("__call__", [](matel &o, siteop &op, const _ttn &A)
-           { return _T(o(op, A)); })
-      .def("__call__", [](matel &o, siteop &op, const _ttn &A, const _ttn &B)
-           { return _T(o(op, A, B)); })
-      .def("__call__", [](matel &o, siteop &op, size_t mode, const _ttn &A, const _ttn &B)
-           { return _T(o(op, mode, A, B)); })
-      // inline T operator()(one_body_operator<T, backend>& op, const state_type& bra, const state_type& ket)
-      .def("__call__", [](matel &o, std::vector<siteop> &ops, const _ttn &A, const _ttn &B)
-           { return _T(o(ops, A, B)); })
-      .def("__call__", [](matel &o, std::vector<siteop> &ops, const std::vector<size_t> &modes, const _ttn &A, const _ttn &B)
-           { return _T(o(ops, modes, A, B)); })
-      .def("__call__", [](matel &o, prodop &ops, const _ttn &A, const _ttn &B)
-           { return _T(o(ops, A, B)); })
-      .def("__call__", [](matel &o, sop_op &sop, const _ttn &A, const _ttn &B)
-           { return _T(o(sop, A, B)); })
+  bind_matrix_element_calls<T, backend, _ttn, sop_op>(cls);
+  bind_matrix_element_calls<T, backend, _msttn_slice, sop_op>(cls);
+  bind_matrix_element_calls<T, backend, _msttn, ms_sop_op>(cls);
 
-      /*
-       * Functions for working with multiset ttn slices
-       */
-      .def("resize", [](matel &o, const _msttn_slice &A, size_t nbuffers, bool use_capacity)
-           { o.resize(A, nbuffers, use_capacity); }, py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def("resize", [](matel &o, const _msttn_slice &A, const _msttn_slice &B, size_t nbuffers, bool use_capacity)
-           { o.resize(A, B, nbuffers, use_capacity); }, py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def("__call__", [](matel &o, const _msttn_slice &A, bool use_sparsity)
-           { return o(A, use_sparsity); }, py::arg(), py::arg("use_sparsity") = true)
-      .def("__call__", [](matel &o, siteop &op, size_t mode, const _msttn_slice &A, bool use_sparsity)
-           { return _T(o(op, mode, A, use_sparsity)); }, py::arg(), py::arg(), py::arg(), py::arg("use_sparsity") = true)
-      .def("__call__", [](matel &o, std::vector<siteop> &ops, const _msttn_slice &A, bool use_sparsity)
-           { return _T(o(ops, A, use_sparsity)); }, py::arg(), py::arg(), py::arg("use_sparsity") = true)
-      .def("__call__", [](matel &o, std::vector<siteop> &ops, const std::vector<size_t> &modes, const _msttn_slice &A, bool use_sparsity)
-           { return _T(o(ops, modes, A, use_sparsity)); }, py::arg(), py::arg(), py::arg(), py::arg("use_sparsity") = true)
-      .def("__call__", [](matel &o, prodop &ops, const _msttn_slice &A, bool use_sparsity)
-           { return _T(o(ops, A, use_sparsity)); }, py::arg(), py::arg(), py::arg("use_sparsity") = true)
-      .def("__call__", [](matel &o, sop_op &sop, const _msttn_slice &A)
-           { return _T(o(sop, A)); })
-      .def("__call__", [](matel &o, const _msttn_slice &A, const _msttn_slice &B)
-           { return _T(o(A, B)); })
-      .def("__call__", [](matel &o, siteop &op, const _msttn_slice &A)
-           { return _T(o(op, A)); })
-      .def("__call__", [](matel &o, siteop &op, const _msttn_slice &A, const _msttn_slice &B)
-           { return _T(o(op, A, B)); })
-      .def("__call__", [](matel &o, siteop &op, size_t mode, const _msttn_slice &A, const _msttn_slice &B)
-           { return _T(o(op, mode, A, B)); })
-      // inline T operator()(one_body_operator<T, backend>& op, const state_type& bra, const state_type& ket)
-      .def("__call__", [](matel &o, std::vector<siteop> &ops, const _msttn_slice &A, const _msttn_slice &B)
-           { return _T(o(ops, A, B)); })
-      .def("__call__", [](matel &o, std::vector<siteop> &ops, const std::vector<size_t> &modes, const _msttn_slice &A, const _msttn_slice &B)
-           { return _T(o(ops, modes, A, B)); })
-      .def("__call__", [](matel &o, prodop &ops, const _msttn_slice &A, const _msttn_slice &B)
-           { return _T(o(ops, A, B)); })
-      .def("__call__", [](matel &o, sop_op &sop, const _msttn_slice &A, const _msttn_slice &B)
-           { return _T(o(sop, A, B)); })
-
-      /*
-       *  Functions for handling multiset ttns
-       */
-      .def("resize", [](matel &o, const _msttn &A, size_t nbuffers, bool use_capacity)
-           { o.resize(A, nbuffers, use_capacity); }, py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def("resize", [](matel &o, const _msttn &A, const _msttn &B, size_t nbuffers, bool use_capacity)
-           { o.resize(A, B, nbuffers, use_capacity); }, py::arg(), py::arg(), py::arg("nbuffers") = 1, py::arg("use_capacity") = false)
-      .def("__call__", [](matel &o, const _msttn &A, bool use_sparsity)
-           { return _T(o(A, use_sparsity)); }, py::arg(), py::arg("use_sparsity") = true)
-      .def("__call__", [](matel &o, siteop &op, size_t mode, const _msttn &A, bool use_sparsity)
-           { return _T(o(op, mode, A, use_sparsity)); }, py::arg(), py::arg(), py::arg(), py::arg("use_sparsity") = true)
-      .def("__call__", [](matel &o, std::vector<siteop> &ops, const std::vector<size_t> &modes, const _msttn &A, bool use_sparsity)
-           { return _T(o(ops, modes, A, use_sparsity)); }, py::arg(), py::arg(), py::arg(), py::arg("use_sparsity") = true)
-      .def("__call__", [](matel &o, ms_sop_op &sop, const _msttn &A)
-           { return _T(o(sop, A)); })
-      .def("__call__", [](matel &o, const _msttn &A, const _msttn &B)
-           { return _T(o(A, B)); })
-      .def("__call__", [](matel &o, siteop &op, const _msttn &A)
-           { return _T(o(op, A)); })
-      .def("__call__", [](matel &o, siteop &op, const _msttn &A, const _msttn &B)
-           { return _T(o(op, A, B)); })
-      .def("__call__", [](matel &o, siteop &op, size_t mode, const _msttn &A, const _msttn &B)
-           { return _T(o(op, mode, A, B)); })
-      // inline T operator()(one_body_operator<T, backend>& op, const state_type& bra, const state_type& ket)
-      .def("__call__", [](matel &o, std::vector<siteop> &ops, const _msttn &A, const _msttn &B)
-           { return _T(o(ops, A, B)); })
-      .def("__call__", [](matel &o, std::vector<siteop> &ops, const std::vector<size_t> &modes, const _msttn &A, const _msttn &B)
-           { return _T(o(ops, modes, A, B)); })
-      .def("__call__", [](matel &o, ms_sop_op &sop, const _msttn &A, const _msttn &B)
-           { return _T(o(sop, A, B)); })
-      .def("backend", [](const matel &)
-           { return linalg::traits<backend>::label(); });
-
-  // inline typename std::enable_if<std::is_base_of<op_base, op_type>::value, std::vector<T>&>::type operator()(std::vector<site_operator<T, backend>>& op, size_type mode, const state_type& bra, const state_type& ket, std::vector<T>& res)
-  // inline std::vector<T>& operator()(std::vector<std::vector<site_operator<T, backend>>& ops, const std::vector<size_type>& modes, const state_type& bra, const state_type& ket, std::vector<T>& res)
+  cls.def("backend", [](const matel &)
+          { return linalg::traits<backend>::label(); });
 }
 
 template <typename real_type, typename backend>

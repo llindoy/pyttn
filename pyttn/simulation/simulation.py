@@ -428,7 +428,7 @@ class IntegratorSimulation(Simulation):
 
 def _state_from_build(build: BuildResult, initial_state=None, dtype=np.complex128, **initial_state_kwargs):
     """Construct the initial state of a build's topology, from an InitialState, a list of basis indices over every leaf (which ignores the InitialState options), or the build's own default."""
-    if build.nset is not None:
+    if build.state_kind == "multiset":
         raise NotImplementedError("Simulation.from_build does not support multiset builds (build.nset is set): a multiset state needs its own per-slice initialisation, and a promoted multiset observable is evaluated block by block through multiset_matrix_element rather than through Observable.evaluate. Drive a multiset build by hand, or pass an already constructed A= and multiset observables.")
 
     if initial_state is None:
@@ -564,7 +564,7 @@ class TDVPSimulation(IntegratorSimulation):
 
         :raises ValueError: If no timestep is given
         """
-        if build.nset is not None:
+        if build.state_kind == "multiset":
             from .multiset_simulation import MultisetTDVPSimulation
             return MultisetTDVPSimulation._from_build(build, dt=dt, A=A, initial_state=initial_state, observables=observables, dtype=dtype, opdict=opdict, krylov_init_order=krylov_init_order, normalise=normalise, initial_state_options=initial_state_options, **kwargs)
 
@@ -703,7 +703,7 @@ class DMRGSimulation(IntegratorSimulation):
 
         :raises ValueError: If no sweep count is given, or if both ``A`` and ``initial_state`` are given
         """
-        if build.nset is not None:
+        if build.state_kind == "multiset":
             from .multiset_simulation import MultisetDMRGSimulation
             return MultisetDMRGSimulation._from_build(build, nsweep=nsweep, A=A, initial_state=initial_state, observables=observables, dtype=dtype, opdict=opdict, normalise=normalise, initial_state_options=initial_state_options, **kwargs)
 

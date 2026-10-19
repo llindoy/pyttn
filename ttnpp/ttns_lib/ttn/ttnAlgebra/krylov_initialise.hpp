@@ -36,10 +36,9 @@ namespace ttns
         struct traits<ttn<T, backend>> : node_policy<ttn<T, backend>>
         {
             using ttn_type = ttn<T, backend>;
-            using op_type = sop_operator<T, backend>;
             using expr_type = ttnExpression<T, backend>;
 
-            static void add_apply(expr_type &e, const op_type &H, const ttn_type &psi) { e += sop_ttn_contraction<ttn_type>(H, psi); }
+            static void add_apply(expr_type &e, const sop_operator<T, backend> &H, const ttn_type &psi) { e += sop_ttn_contraction<ttn_type>(H, psi); }
             static void add_scaled(expr_type &e, const ttn_type &psi, T c) { e += ttn_scal_op<ttn_type>(psi, c); }
         };
 
@@ -47,10 +46,9 @@ namespace ttns
         struct traits<ms_ttn<T, backend>> : node_policy<ms_ttn<T, backend>>
         {
             using ttn_type = ms_ttn<T, backend>;
-            using op_type = multiset_sop_operator<T, backend>;
             using expr_type = msttnExpression<T, backend>;
 
-            static void add_apply(expr_type &e, const op_type &H, const ttn_type &psi) { e += ms_sop_ttn_contraction_term<T, backend>(H, psi); }
+            static void add_apply(expr_type &e, const multiset_sop_operator<T, backend> &H, const ttn_type &psi) { e += ms_sop_ttn_contraction_term<T, backend>(H, psi); }
             static void add_scaled(expr_type &e, const ttn_type &psi, T c) { e += ms_ttn_scal_op<T, backend>(psi, c); }
         };
 
@@ -184,7 +182,7 @@ namespace ttns
     //Each power and each partial sum is truncated to the relative tolerance step_tol, so that the intermediates stay at the bond
     //dimension the expansion needs.  The final states is then prepared as A + 0*phi with exact summation followed by orthogonalisation without truncation
     template <typename T, typename backend, template <typename, typename> class ttn_class>
-    void krylov_initialise(ttn_class<T, backend> &A, const typename krylov_initialise_detail::traits<ttn_class<T, backend>>::op_type &H, typename linalg::get_real_type<T>::type dt, std::size_t order = 2, typename linalg::get_real_type<T>::type tol = 1e-14, std::size_t max_chi = 0, typename linalg::get_real_type<T>::type step_tol = 1e-10)
+    void krylov_initialise(ttn_class<T, backend> &A, const typename node_policy<ttn_class<T, backend>>::operator_type &H, typename linalg::get_real_type<T>::type dt, std::size_t order = 2, typename linalg::get_real_type<T>::type tol = 1e-14, std::size_t max_chi = 0, typename linalg::get_real_type<T>::type step_tol = 1e-10)
     {
         using ttn_type = ttn_class<T, backend>;
         using tr = krylov_initialise_detail::traits<ttn_type>;

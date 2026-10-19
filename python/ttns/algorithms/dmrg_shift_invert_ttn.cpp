@@ -12,12 +12,7 @@
  * limitations under the License
  */
 
-#include "dmrg.hpp"
 #include "dmrg.tpp"
-
-#include "../../pyttn_typedef.hpp"
-
-#include "../../pyttn_typedef.hpp"
 
 void initialise_shift_invert_dmrg_ttn(py::module &m)
 {

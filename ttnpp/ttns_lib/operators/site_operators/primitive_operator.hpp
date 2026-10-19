@@ -96,6 +96,15 @@ namespace ttns
             virtual void apply(const tensview &A, restensview &HA) = 0;
             virtual void apply(const tensview &A, restensview &HA, real_type t, real_type dt) = 0;
 
+            // apply with a caller-owned scratch vector, so that concurrent applications of one operator never share storage.
+            // Operators that need no scratch ignore it.
+            virtual void apply(const_matrix_ref A, matrix_ref HA, vector_ref /*scratch*/) { CALL_AND_RETHROW(apply(A, HA)); }
+            virtual void apply(const_vector_ref A, vector_ref HA, vector_ref /*scratch*/) { CALL_AND_RETHROW(apply(A, HA)); }
+            virtual void apply(const resview &A, resview &HA, vector_ref /*scratch*/) { CALL_AND_RETHROW(apply(A, HA)); }
+            virtual void apply(const matview &A, resview &HA, vector_ref /*scratch*/) { CALL_AND_RETHROW(apply(A, HA)); }
+            virtual void apply(const restensview &A, restensview &HA, vector_ref /*scratch*/) { CALL_AND_RETHROW(apply(A, HA)); }
+            virtual void apply(const tensview &A, restensview &HA, vector_ref /*scratch*/) { CALL_AND_RETHROW(apply(A, HA)); }
+
             // function for allowing you to update time-dependent Hamiltonians
             virtual void update(real_type t, real_type dt) = 0;
 
@@ -103,6 +112,9 @@ namespace ttns
             virtual void resize(size_type n) { m_size = n; }
             virtual std::shared_ptr<primitive> clone() const = 0;
             virtual std::string to_string() const = 0;
+
+            // make the operator's buffers valid on side ahead of concurrent applications there
+            virtual void prepare_read(linalg::compute_side) const {}
 
             size_type size() const { return m_size; }
             bool is_identity() const { return m_is_identity; }
@@ -140,6 +152,7 @@ namespace ttns
             using typename base_type::resview;
             using typename base_type::size_type;
             using typename base_type::tensview;
+            using base_type::apply;
             using typename base_type::vector_ref;
             using typename base_type::vector_type;
 

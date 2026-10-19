@@ -27,9 +27,17 @@ namespace ttns
     template <typename T, typename backend, template <typename, typename> class ttn_class>
     class set_freezing;
 
+    template <typename T, typename backend>
+    class sop_operator;
+
+    template <typename T, typename backend>
+    class multiset_sop_operator;
+
     // What the algorithms need to know about a kind of state, resolved at compile time.
+    //   state_kind        the tag the python layer dispatches on: "dense" or "multiset"
     //   has_selection     whether updates can be restricted to a selection of the sets
     //   freezing_type     the set freezing mixin of the sweep
+    //   operator_type     the sum of product operator that acts on the state
     //   nset(A)           the number of sets
     //   data(A, ni, s)    set s of node ni as single set node data
     //   lazy(A, t, c)     an empty state with the sets of A on topology t with capacities c
@@ -45,6 +53,8 @@ namespace ttns
         using value_type = T;
         using size_type = typename backend::size_type;
         using freezing_type = no_set_freezing<T, backend, ttn>;
+        using operator_type = sop_operator<T, backend>;
+        static constexpr const char *state_kind = "dense";
         static constexpr bool has_selection = false;
 
         static PYTTN_FORCE_INLINE size_type nset(const ttn_type &) { return 1; }
@@ -62,6 +72,8 @@ namespace ttns
         using value_type = T;
         using size_type = typename backend::size_type;
         using freezing_type = set_freezing<T, backend, ms_ttn>;
+        using operator_type = multiset_sop_operator<T, backend>;
+        static constexpr const char *state_kind = "multiset";
         static constexpr bool has_selection = true;
 
         static PYTTN_FORCE_INLINE size_type nset(const ttn_type &A) { return A.nset(); }

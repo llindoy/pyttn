@@ -17,6 +17,7 @@
 
 #include "dmrg.hpp"
 #include "common_bindings.hpp"
+#include "../../pyttn_typedef.hpp"
 
 #include <pybind11/stl.h>
 #include <optional>
@@ -138,8 +139,27 @@ void init_dmrg_adaptive(py::module &m, const std::string &label)
     init_dmrg_adaptive_generic<T, ttn_class, backend, _adaptive_one_site_dmrg>(m, label);
 }
 
-
+template <template <typename, typename> class ttn_class, typename backend>
+void initialise_dmrg_onesite(py::module &m)
+{
+    using complex_type = std::complex<pyttn_real_type>;
+    const std::string name = python_bindings::state_binding_prefix<ttn_class<complex_type, backend>>() + "one_site_dmrg_";
+    init_dmrg_onesite<complex_type, ttn_class, backend>(m, name + "complex");
+#ifdef BUILD_REAL_TTN
+    init_dmrg_onesite<pyttn_real_type, ttn_class, backend>(m, name + "real");
 #endif
+}
+
+template <template <typename, typename> class ttn_class, typename backend>
+void initialise_dmrg_adaptive(py::module &m)
+{
+    using complex_type = std::complex<pyttn_real_type>;
+    const std::string name = python_bindings::state_binding_prefix<ttn_class<complex_type, backend>>() + "adaptive_one_site_dmrg_";
+    init_dmrg_adaptive<complex_type, ttn_class, backend>(m, name + "complex");
+#ifdef BUILD_REAL_TTN
+    init_dmrg_adaptive<pyttn_real_type, ttn_class, backend>(m, name + "real");
+#endif
+}
 
 template <typename T, template <typename, typename> class ttn_class, typename backend>
 void init_shift_invert_dmrg_onesite(py::module &m, const std::string &label)
@@ -214,3 +234,5 @@ void init_shift_invert_dmrg_adaptive(py::module &m, const std::string &label)
     bind_copyable(cls);
     bind_pickleable(cls);
 }
+
+#endif

@@ -17,6 +17,7 @@
 
 #include "tdvp.hpp"
 #include "common_bindings.hpp"
+#include "../../pyttn_typedef.hpp"
 #include <type_traits>
 #include <pybind11/stl.h>
 #include <optional>
@@ -132,7 +133,7 @@ void init_tdvp_adaptive_generic(py::module &m, const std::string &label)
     BIND_RW_PROPERTY(cls, atdvp, size_type, max_spawn_growth_rounds, "The maximum number of growth rounds performed by the adaptive spawn-rank loop; a round at most doubles the request, so this bounds the request at 2^max_spawn_growth_rounds times the configured value.");
     BIND_RW_PROPERTY(cls, atdvp, size_type, max_spawn_krylov_dim, "User-fixed ceiling on the krylov subspace dimension the adaptive spawn-rank growth loop may enlarge to. This bounds only that loop's enlargement, not the configured base krylov dimension.");
 
-    if constexpr (std::is_same<_ttn, ms_ttn<T, backend>>::value)
+    if constexpr (node_policy<_ttn>::has_selection)
     {
         BIND_RW_PROPERTY(cls, atdvp, bool, energy_variance_expansion_enabled, "Whether the two-site energy-variance subspace expansion criterion is applied (default: True). When False, only population/unoccupied-based expansion is used - useful for debugging bond-dimension growth, or for production runs that only want population-based expansion.");
         BIND_RW_PROPERTY(cls, atdvp, bool, freeze_sets, "Enable transient multiset set freezing for adaptive TDVP (disabled by default).");
@@ -170,6 +171,28 @@ void init_tdvp_adaptive(py::module &m, const std::string &label)
 {
     using namespace ttns;
     init_tdvp_adaptive_generic<T, ttn_class, backend, _adaptive_one_site_tdvp>(m, label);
+}
+
+template <template <typename, typename> class ttn_class, typename backend>
+void initialise_tdvp_onesite(py::module &m)
+{
+    using complex_type = std::complex<pyttn_real_type>;
+    const std::string name = python_bindings::state_binding_prefix<ttn_class<complex_type, backend>>() + "one_site_tdvp_";
+    init_tdvp_onesite<complex_type, ttn_class, backend>(m, name + "complex");
+#ifdef BUILD_REAL_TTN
+    init_tdvp_onesite<pyttn_real_type, ttn_class, backend>(m, name + "real");
+#endif
+}
+
+template <template <typename, typename> class ttn_class, typename backend>
+void initialise_tdvp_adaptive(py::module &m)
+{
+    using complex_type = std::complex<pyttn_real_type>;
+    const std::string name = python_bindings::state_binding_prefix<ttn_class<complex_type, backend>>() + "adaptive_one_site_tdvp_";
+    init_tdvp_adaptive<complex_type, ttn_class, backend>(m, name + "complex");
+#ifdef BUILD_REAL_TTN
+    init_tdvp_adaptive<pyttn_real_type, ttn_class, backend>(m, name + "real");
+#endif
 }
 
 template <typename T, template <typename, typename> class ttn_class, typename backend>

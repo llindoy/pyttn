@@ -76,11 +76,13 @@ namespace linalg
         // The placement crossovers, calibrated on the device by calibrate_placement.  Setting the last two to 0 keeps every
         // decomposition of a device node on the device.
         //   default_gpu_threshold - the gpu_threshold of a state that has not set one (elements of a node's largest set)
-        //   node_host_elements - a device node whose largest set has at most this many elements is decomposed on the host
+        //   node_host_elements - a device node whose largest set has at most this many elements has its SVDs done on the host
+        //   node_host_qr_elements - the same for its QRs (the decompositions that read no singular values)
         //   host_svd_size - a dense SVD or Hermitian eigendecomposition on the device whose matrix (the R factor of the QR first
         //                   route) has no dimension above this is done by LAPACK on the host
         double default_gpu_threshold = 4096.0;
         double node_host_elements = 8000.0;
+        double node_host_qr_elements = 2000.0;
         double host_svd_size = 256.0;
     };
 
@@ -93,24 +95,9 @@ namespace linalg
         host_svd_cost_constants costs; // the constants in force after the calibration
     };
 
-    // How many decompositions each route has performed
-    struct host_svd_counters
-    {
-        std::size_t host = 0;      // decompositions LAPACK performed
-        std::size_t device = 0;    // decompositions cuSOLVER performed
-        std::size_t declined = 0;  // host route wanted by the model but not take
-        std::size_t host_eig = 0;   // gram eigendecompositions LAPACK performed
-        std::size_t device_eig = 0; // gram eigendecompositions cuSOLVER performed
-    };
-
     struct host_svd_state
     {
         host_svd_cost_constants costs;
-        std::atomic<std::size_t> host{0};
-        std::atomic<std::size_t> device{0};
-        std::atomic<std::size_t> declined{0};
-        std::atomic<std::size_t> host_eig{0};
-        std::atomic<std::size_t> device_eig{0};
         // the calibration of the placement crossovers, registered by the cuda module and run once before they are first read
         host_svd_calibration_result (*placement_calibration)() = nullptr;
         std::atomic<bool> placement_pending{true};
@@ -129,7 +116,7 @@ namespace linalg
             static host_svd_state *p = &host_svd_state_storage();
             return p;
         }
-        inline host_svd_state &host_svd_counter_data() { return *host_svd_state_pointer(); }
+        inline host_svd_state &host_svd_state_data() { return *host_svd_state_pointer(); }
     } // namespace detail
 
     inline host_svd_cost_constants &host_svd_costs() { return detail::host_svd_state_pointer()->costs; }
@@ -137,7 +124,7 @@ namespace linalg
     // host_svd_costs, with the placement crossovers calibrated on this device first if that is still pending
     inline host_svd_cost_constants &placement_costs()
     {
-        auto &s = detail::host_svd_counter_data();
+        auto &s = detail::host_svd_state_data();
         if (s.placement_calibration != nullptr && s.placement_pending.load(std::memory_order_relaxed) && s.placement_pending.exchange(false)){s.placement_calibration();}
         return s.costs;
     }
@@ -154,28 +141,6 @@ namespace linalg
     inline void adopt_host_svd_state(void *p)
     {
         if (p != nullptr){detail::host_svd_state_pointer() = static_cast<host_svd_state *>(p);}
-    }
-
-    inline host_svd_counters host_svd_statistics()
-    {
-        auto &s = detail::host_svd_counter_data();
-        host_svd_counters c;
-        c.host = s.host.load(std::memory_order_relaxed);
-        c.device = s.device.load(std::memory_order_relaxed);
-        c.declined = s.declined.load(std::memory_order_relaxed);
-        c.host_eig = s.host_eig.load(std::memory_order_relaxed);
-        c.device_eig = s.device_eig.load(std::memory_order_relaxed);
-        return c;
-    }
-
-    inline void reset_host_svd_statistics()
-    {
-        auto &s = detail::host_svd_counter_data();
-        s.host.store(0, std::memory_order_relaxed);
-        s.device.store(0, std::memory_order_relaxed);
-        s.declined.store(0, std::memory_order_relaxed);
-        s.host_eig.store(0, std::memory_order_relaxed);
-        s.device_eig.store(0, std::memory_order_relaxed);
     }
 
     // estimate of device svd cost based on size.

@@ -65,6 +65,9 @@ namespace linalg
          */
         static cuda_environment &environment();
         static bool is_initialised();
+        // Whether the environment exists and is initialised, without creating or initialising it: safe from thread local destructors
+        // that may run at process exit after the environment has been destroyed.
+        static bool is_live() noexcept;
 
         // the initialisation routines for the cuda_backend are not thread safe.
         static void initialise(cuda_environment &&env);
@@ -123,11 +126,17 @@ namespace linalg
             const compute_side side = computeScope::active_compute_side();
             if (side == compute_side::host)
             {
+#ifdef USE_OPENMP
+                const bool concurrent = std::min(std::max<size_type>(size_type(1), requested_nthreads), nitems) > size_type(1);
+#else
+                const bool concurrent = false;
+#endif
                 blas_backend::parallel_for(nitems, requested_nthreads, worker_group, chunk_hint,
                     [&](size_type i, size_type worker)
                     {
                         cuda_backend::environment().ensure_worker_device();
                         computeScope inherited(side);
+                        parallel_body_scope body(concurrent);
                         std::invoke(function, i, worker);
                     });
                 return;
@@ -157,6 +166,7 @@ namespace linalg
                 cuda_backend::environment().set_device();
                 stream_scope scope(worker);
                 computeScope inherited(side);
+                parallel_body_scope body(true);
 
 #pragma omp for schedule(dynamic)
                 for (size_type i = 0; i < nitems; ++i)

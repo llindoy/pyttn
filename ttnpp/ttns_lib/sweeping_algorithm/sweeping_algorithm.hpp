@@ -780,6 +780,7 @@ namespace ttns
                 
                 //set the host device scope based on where A is located
                 side_scope node_scope(A.compute_side());
+                placement_timer<backend> _timer(&placement_recorder::visit, id, placement_recorder::get().active ? psi.node_element_count(id) : 0);
 
                 // If this isn't our last time visiting we will need to apply a root to leaf node decomposition to
                 // it so that we can propagate factors down the tree structure to its children.
@@ -900,6 +901,7 @@ namespace ttns
 
                 //set the host device scope based on where A is located
                 side_scope node_scope(A.compute_side());
+                placement_timer<backend> _timer(&placement_recorder::visit, id, placement_recorder::get().active ? psi.node_element_count(id) : 0);
 
                 // if it is not our last time visiting the node we only need to update the single hole decomposition and mean field Hamiltonian
                 if (!psi.euler_tour().last_visit(id))

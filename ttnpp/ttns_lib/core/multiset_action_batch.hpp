@@ -67,8 +67,16 @@ namespace ttns
         std::vector<linalg::matrix<T, backend>> m_ident;
     };
 
-    // An ordered list of pointer-array gemms whose pointer arrays share one table, staged in one copy.  begin(n) gives room for
-    // n pointers; the A, B and C arrays of each call are written at offset() before the call is recorded.
+    // An ordered list of pointer-array gemms whose pointer arrays share one table, staged in one copy, and run as a grouped gemm:
+    // the gemms recorded between two end_group() calls are independent of each other and are issued together (on the cuda backend
+    // the small ones in one kernel launch, see linalg::grouped_gemm_plan), group after group.  begin(n, plan) gives room for n
+    // pointers; the A, B and C arrays of each call are written at offset() before the call is recorded.  An output that sums
+    // several products (record_output, then record_product for each product) takes its C pointer, then the A and B pointers of
+    // each product, the same way.
+    //
+    // The plan is the caller's, kept with the caller's own plan.  The first call through an empty plan records it; later calls
+    // must record the same gemms (the shapes and offsets of a plan are fixed, only the pointers change) and only refill and
+    // restage the pointers.
     template <typename T, typename backend>
     class batch_launches
     {
@@ -76,47 +84,120 @@ namespace ttns
         using dvt = typename linalg::traits<linalg::matrix<T, backend>>::device_value_type;
         using transform_type = typename backend::transform_type;
         using int_type = typename linalg::traits<backend>::int_type;
+        using plan_type = linalg::grouped_gemm_plan<dvt, backend>;
 
-        void **begin(std::size_t n)
+        void **begin(std::size_t n, plan_type &plan)
         {
-            m_launches.clear();
+            m_plan = &plan;
             m_offset = 0;
             m_size = n;
-            return m_table.host(n);
+            m_count = 0;
+            m_noutputs = 0;
+            m_nproducts = 0;
+            m_recording = !plan.built();
+            if (m_recording)
+            {
+                // the size of the kernel records is only known once the plan is finalised, so the pointers of the recording call
+                // are written here and copied into the staging table in stage()
+                plan.clear();
+                if (m_record.size() < n){m_record.resize(n);}
+                return m_record.data();
+            }
+            if (plan.nptr() != n){RAISE_EXCEPTION("A batched launch plan does not match the size of its pointer table.");}
+            plan.ensure(linalg::grouped_gemm_small_limits());
+            return m_table.host(plan.table_words());
         }
         std::size_t offset() const { return m_offset; }
-        std::size_t size() const { return m_launches.size(); }
 
-        PYTTN_FORCE_INLINE void record(transform_type opA, transform_type opB, std::size_t m, std::size_t n, std::size_t k, std::size_t lda, std::size_t ldb, std::size_t ldc, bool accumulate, std::size_t count)
+        PYTTN_FORCE_INLINE void record(transform_type opA, transform_type opB, std::size_t m, std::size_t n, std::size_t k, std::size_t lda, std::size_t ldb, std::size_t ldc, bool accumulate, std::size_t count, const dvt &alpha = dvt(1.0))
         {
-            m_launches.push_back({opA, opB, int_type(m), int_type(n), int_type(k), int_type(lda), int_type(ldb), int_type(ldc), accumulate, m_offset, count});
+            const dvt one(1.0), zero(0.0);
+            if (m_recording)
+            {
+                m_plan->add_batch(opA, opB, int_type(m), int_type(n), int_type(k), int_type(lda), int_type(ldb), int_type(ldc), alpha, accumulate ? one : zero, m_offset, count);
+            }
+            else
+            {
+                const bool same = m_plan->same_batch(m_count, opA, opB, int_type(m), int_type(n), int_type(k), int_type(lda), int_type(ldb), int_type(ldc), alpha, accumulate ? one : zero, m_offset, count);
+                ASSERT(same, "A batched launch differs from the one its plan recorded.");
+                (void)same;
+            }
+            ++m_count;
             m_offset += 3 * count;
+        }
+
+        // C = alpha sum_p op(A_p) op(B_p) + beta C over the products recorded after it, with the C pointer at offset()
+        PYTTN_FORCE_INLINE void record_output(std::size_t m, std::size_t n, std::size_t ldc, const dvt &alpha, const dvt &beta)
+        {
+            if (m_recording)
+            {
+                m_plan->add_output(m_offset, int_type(m), int_type(n), int_type(ldc), alpha, beta);
+            }
+            else
+            {
+                const bool same = m_plan->same_output(m_noutputs, m_offset, int_type(m), int_type(n), int_type(ldc), alpha, beta);
+                ASSERT(same, "A batched output differs from the one its plan recorded.");
+                (void)same;
+            }
+            ++m_noutputs;
+            m_offset += 1;
+        }
+
+        // a product of the last output recorded, with the A pointer at offset() and the B pointer after it
+        PYTTN_FORCE_INLINE void record_product(transform_type opA, transform_type opB, std::size_t k, std::size_t lda, std::size_t ldb)
+        {
+            if (m_recording)
+            {
+                m_plan->add_product(m_offset, m_offset + 1, int_type(k), int_type(lda), int_type(ldb), opA, opB);
+            }
+            else
+            {
+                const bool same = m_plan->same_product(m_nproducts, m_offset, m_offset + 1, int_type(k), int_type(lda), int_type(ldb), opA, opB);
+                ASSERT(same, "A batched product differs from the one its plan recorded.");
+                (void)same;
+            }
+            ++m_nproducts;
+            m_offset += 2;
+        }
+
+        // the launches recorded since the last end_group() run before any recorded after it
+        void end_group()
+        {
+            if (m_recording){m_plan->end_group();}
         }
 
         void stage()
         {
-            ASSERT(m_offset <= m_size, "A batched launch list wrote past its pointer table.");
-            m_table.stage(m_offset);
+            if (m_offset > m_size){RAISE_EXCEPTION("A batched launch list wrote past its pointer table.");}
+            if (m_recording)
+            {
+                m_plan->finalise(m_offset, linalg::grouped_gemm_small_limits());
+                void **p = m_table.host(m_plan->table_words());
+                if (m_offset != 0){std::copy_n(m_record.data(), m_offset, p);}
+                m_recording = false;
+            }
+            if (m_count != m_plan->nbatches() || m_noutputs != m_plan->noutputs() || m_nproducts != m_plan->nproducts() || m_offset != m_plan->nptr()){RAISE_EXCEPTION("A batched launch list does not match its plan.");}
+            CALL_AND_RETHROW(m_table.stage(m_offset, *m_plan));
         }
 
-        void issue(std::size_t l)
+        std::size_t ngroups() const { return m_plan->ngroups(); }
+
+        void issue(std::size_t g)
         {
-            const dvt one(1.0), zero(0.0);
-            const launch &L = m_launches[l];
-            CALL_AND_HANDLE(m_table.template gemm<dvt>(L.opA, L.opB, L.m, L.n, L.k, one, L.lda, L.ldb, L.accumulate ? one : zero, L.ldc, L.offset, L.count),
-                            "Failed to evaluate a batched launch.");
+            CALL_AND_HANDLE(m_table.grouped(*m_plan, g), "Failed to evaluate a group of batched launches.");
+        }
+
+        // after the last group: the staging slot is not reused before the launches that read it are done
+        void finish()
+        {
+            CALL_AND_HANDLE(m_table.finish(), "Failed to release a batched launch table.");
         }
 
     private:
-        struct launch
-        {
-            transform_type opA, opB;
-            int_type m, n, k, lda, ldb, ldc;
-            bool accumulate;
-            std::size_t offset, count;
-        };
-        std::vector<launch> m_launches;
-        std::size_t m_offset = 0, m_size = 0;
+        plan_type *m_plan = nullptr;
+        bool m_recording = false;
+        std::size_t m_offset = 0, m_size = 0, m_count = 0, m_noutputs = 0, m_nproducts = 0;
+        std::vector<void *> m_record;
         linalg::ptr_batch_table<backend> m_table;
     };
 
@@ -246,12 +327,13 @@ namespace ttns
     //
     // with O the spf (or identity) operator of each child and M the mean field (or identity).  The mode products are taken one
     // child at a time as  Y[rest, b] = sum_a Y[a, rest] O[b, a],  which moves the contracted leg to the back, so every step is a
-    // single gemm and after the last child the chain holds X_t^T[K, R].  Chains with the same shapes form a run, whose steps are
-    // each one pointer-array gemm.  The X_t^T of one row are stacked into XT_row[W, R] and the c_t M_t^T into MT_row[W, P], so the
-    // sum over the terms of a row is the single gemm  rb += XT^T MT.
+    // single gemm and after the last child the chain holds X_t^T[K, R].  Chains with the same shapes form a run.  The X_t^T of one
+    // row are stacked into XT_row[W, R] and the c_t M_t^T into MT_row[W, P], so the sum over the terms of a row is the single gemm
+    // rb += XT^T MT.  Each batch is issued as a grouped gemm: one group per child step across all runs (the first also transposing
+    // the mean fields into MT), then, after the coefficient mask, one group of the closing gemms across all row shapes.
     //
-    // The plan (chains, runs, offsets) is kept until the node, its layout generation, the set pairs or their shapes change.
-    // Coefficients are read on every call.
+    // The plan (chains, runs, offsets, and the grouped gemm of each batch) is kept until the node, its layout generation, the set
+    // pairs or their shapes change.  Coefficients are read on every call.
     template <typename T, typename backend, typename terms>
     class multiset_action_batch
     {
@@ -296,7 +378,7 @@ namespace ttns
                 if (!matches(v, h, cinf, hprim, res, pairs, node, generation)){CALL_AND_RETHROW(build(v, h, cinf, hprim, res, pairs, node, generation));}
                 if (m_chains.empty()){return;}
                 CALL_AND_RETHROW(refresh_mask(cinf, hprim));
-                for (const auto &b : m_batches){CALL_AND_RETHROW(evaluate(b, v, h, cinf, hprim, res));}
+                for (size_type i = 0; i < m_batches.size(); ++i){CALL_AND_RETHROW(evaluate(m_batches[i], m_grouped[i], v, h, cinf, hprim, res));}
             }
             catch (const std::exception &ex)
             {
@@ -338,6 +420,7 @@ namespace ttns
         {
             m_node = node; m_generation = generation; m_env = &h; m_cinf = &cinf;
             m_pairs.clear(); m_chains.clear(); m_ops.clear(); m_dims.clear(); m_runs.clear(); m_rows.clear(); m_batches.clear();
+            m_grouped.clear();
             m_coeffs.clear();
             m_nmodes = terms::nmodes(v[cinf[pairs[0][0]][pairs[0][1]].col()]);
             const size_type n = m_nmodes;
@@ -441,6 +524,8 @@ namespace ttns
                 used += cost;
             }
 
+            // the grouped gemm of each batch is recorded on its first evaluation
+            m_grouped.resize(m_batches.size());
             size_type max_mt = 0;
             for (const auto &b : m_batches){max_mt = std::max(max_mt, b.mt);}
             CALL_AND_HANDLE(m_slots.resize(1, std::max<size_type>(max_slots, 1)), "Failed to resize the batched action slots.");
@@ -552,7 +637,7 @@ namespace ttns
         }
 
         template <typename vtype, typename hnode, typename cinf_type, typename env_type, typename rtype>
-        void evaluate(const batch &b, const vtype &v, hnode &h, const cinf_type &cinf, const env_type &hprim, rtype &res)
+        void evaluate(const batch &b, typename batch_launches<T, backend>::plan_type &plan, const vtype &v, hnode &h, const cinf_type &cinf, const env_type &hprim, rtype &res)
         {
             const size_type n = m_nmodes;
             linalg::dispatch<backend>([&](auto ops)
@@ -560,19 +645,21 @@ namespace ttns
                 dvt *slots = m_slots.write();
                 dvt *xt = m_xt.write();
                 dvt *mt = m_mt.write();
-                void **p = m_launches.begin(b.nptr);
+                void **p = m_launches.begin(b.nptr, plan);
 
-                // the mode products, one launch per child and run
-                for (size_type r = b.runs.begin; r < b.runs.end; ++r)
+                // the mode products, one group per child across the runs; the first group also transposes the mean fields into MT
+                const size_type nsteps = std::max<size_type>(n, 1);
+                for (size_type s = 0; s < nsteps; ++s)
                 {
-                    const range run = m_runs[r];
-                    const size_type cnt = run.end - run.begin;
-                    size_type rest = m_chains[run.begin].K;
-                    for (size_type s = 0; s < n; ++s){rest *= key(run.begin, s);}
-                    for (size_type s = 0; s < n; ++s)
+                    for (size_type r = b.runs.begin; r < b.runs.end && s < n; ++r)
                     {
+                        const range run = m_runs[r];
+                        const size_type cnt = run.end - run.begin;
+                        // the legs of the chain before step s: [a_s.., K, b_0..b_{s-1}], of which a_s is contracted
+                        size_type rest = m_chains[run.begin].K;
+                        for (size_type j = 0; j < s; ++j){rest *= key(run.begin, n + j);}
+                        for (size_type j = s + 1; j < n; ++j){rest *= key(run.begin, j);}
                         const size_type a = key(run.begin, s), bd = key(run.begin, n + s);
-                        rest /= a;
                         for (size_type i = run.begin; i < run.end; ++i)
                         {
                             const chain &c = m_chains[i];
@@ -582,29 +669,28 @@ namespace ttns
                             p[j + 2 * cnt] = (s + 1 == n) ? xt + c.xt : slots + c.slot + (s % 2) * c.S;
                         }
                         m_launches.record(backend::op_t, backend::op_t, bd, rest, a, a, rest, bd, false, cnt);
-                        rest *= bd;
                     }
-                }
 
-                // the mean fields, transposed into MT
-                for (size_type r = b.runs.begin; r < b.runs.end; ++r)
-                {
-                    const range run = m_runs[r];
-                    const size_type cnt = run.end - run.begin;
-                    for (size_type i = run.begin; i < run.end; ++i)
+                    // the mean fields, transposed into MT
+                    for (size_type r = b.runs.begin; r < b.runs.end && s == 0; ++r)
                     {
-                        const chain &c = m_chains[i];
-                        const size_type j = m_launches.offset() + i - run.begin;
-                        p[j] = const_cast<dvt *>(op_pointer(h, cinf, hprim, c, c.mf, n));
-                        p[j + cnt] = const_cast<dvt *>(static_cast<const dvt *>(m_ident[c.idK].read()));
-                        p[j + 2 * cnt] = mt + c.mt;
+                        const range run = m_runs[r];
+                        const size_type cnt = run.end - run.begin;
+                        for (size_type i = run.begin; i < run.end; ++i)
+                        {
+                            const chain &c = m_chains[i];
+                            const size_type j = m_launches.offset() + i - run.begin;
+                            p[j] = const_cast<dvt *>(op_pointer(h, cinf, hprim, c, c.mf, n));
+                            p[j + cnt] = const_cast<dvt *>(static_cast<const dvt *>(m_ident[c.idK].read()));
+                            p[j + 2 * cnt] = mt + c.mt;
+                        }
+                        const chain &c0 = m_chains[run.begin];
+                        m_launches.record(backend::op_t, backend::op_n, c0.P, c0.K, c0.K, c0.K, c0.K, c0.P, false, cnt);
                     }
-                    const chain &c0 = m_chains[run.begin];
-                    m_launches.record(backend::op_t, backend::op_n, c0.P, c0.K, c0.K, c0.K, c0.K, c0.P, false, cnt);
+                    m_launches.end_group();
                 }
-                const size_type nmixed = m_launches.size();
 
-                // rb += XT^T MT, one launch per row shape
+                // rb += XT^T MT, one group across the row shapes
                 for (size_type r = b.rows.begin; r < b.rows.end;)
                 {
                     size_type e = r + 1;
@@ -620,19 +706,17 @@ namespace ttns
                     m_launches.record(backend::op_n, backend::op_t, m_rows[r].P, m_rows[r].R, m_rows[r].W, m_rows[r].P, m_rows[r].R, m_rows[r].P, true, cnt);
                     r = e;
                 }
+                m_launches.end_group();
                 ASSERT(m_launches.offset() == b.nptr, "The batched action pointer table does not match its plan.");
 
                 m_launches.stage();
+                ASSERT(m_launches.ngroups() == nsteps + 1, "The batched action does not have a group per step and a closing group.");
+                for (size_type g = 0; g < nsteps; ++g){CALL_AND_RETHROW(m_launches.issue(g));}
                 const dvt one(1.0), zero(0.0);
-                for (size_type l = 0; l < m_launches.size(); ++l)
-                {
-                    if (l == nmixed)
-                    {
-                        CALL_AND_HANDLE(ops.dgmv(false, false, int_type(b.mt), int_type(b.mt), one, static_cast<const dvt *>(m_mask.read()) + b.mask, int_type(1), mt, int_type(1), zero, mt, int_type(1)),
-                                        "Failed to scale the batched mean fields by their coefficients.");
-                    }
-                    CALL_AND_RETHROW(m_launches.issue(l));
-                }
+                CALL_AND_HANDLE(ops.dgmv(false, false, int_type(b.mt), int_type(b.mt), one, static_cast<const dvt *>(m_mask.read()) + b.mask, int_type(1), mt, int_type(1), zero, mt, int_type(1)),
+                                "Failed to scale the batched mean fields by their coefficients.");
+                CALL_AND_RETHROW(m_launches.issue(nsteps));
+                CALL_AND_RETHROW(m_launches.finish());
             });
         }
 
@@ -661,6 +745,7 @@ namespace ttns
 
         mat m_slots, m_xt, m_mt;
         batch_launches<T, backend> m_launches;
+        std::vector<typename batch_launches<T, backend>::plan_type> m_grouped; // the grouped gemm of each batch
     };
 
     template <typename T, typename backend>

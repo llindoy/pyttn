@@ -20,6 +20,7 @@
 #include "../../lazy_context.hpp"
 #include "residency_bindings.hpp"
 #include <ttns_lib/operators/apply_op.hpp>
+#include <ttns_lib/ttn/node_policy.hpp>
 
 
 
@@ -523,6 +524,7 @@ void init_ttn(py::module &m, const std::string &label)
          .def("orthogonalise", &_ttn::orthogonalise, py::arg("force") = false, "For details see :meth:`pyttn.ttn_dtype.orthogonalise`")
          .def("truncate", &_ttn::truncate, py::arg("tol") = 0, py::arg("nchi") = 0, py::arg("include_frozen") = false, "For details see :meth:`pyttn.ttn_dtype.truncate`")
 
+         .def("pad_to_bond_dimension", [](_ttn &o, size_t chi){ o.pad_to_bond_dimension(chi); }, py::arg("chi"), "Grow every bond of this state up to chi, or to its capacity where that is smaller, adding unoccupied orthonormal functions that leave the state unchanged.")
          .def("pad_to", [](_ttn &o, const ntree<size_t> &topology, bool collapse_bond_matrices)
               { o.pad_to(topology, collapse_bond_matrices); }, py::arg("topology"), py::arg("collapse_bond_matrices") = true)
          .def("pad_to", [](_ttn &o, const ntree<size_t> &topology, const ntree<size_t> &capacity, bool collapse_bond_matrices)
@@ -810,6 +812,8 @@ void init_ttn(py::module &m, const std::string &label)
                     using contr = sop_ttn_contraction_engine<T, backend>;
                     CALL_AND_RETHROW(contr::sop_ttn_contraction(op, o, i));
                     return py::cast(i); }, "Returns o @ op.")
+         .def_property_readonly("state_kind", [](const _ttn &)
+              { return std::string(node_policy<_ttn>::state_kind); }, "The kind of state, which the python layer dispatches on: \"dense\" for a ttn, \"multiset\" for an ms_ttn.")
          .def("backend", [](const _ttn &)
               { return linalg::traits<backend>::label(); })
 #ifdef CEREAL_LIBRARY_FOUND

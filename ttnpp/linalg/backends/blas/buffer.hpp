@@ -156,6 +156,7 @@ namespace linalg
         T *read_write() noexcept { return m_ptr; }
 
         const T *read(compute_side) const noexcept { return m_ptr; }
+        void prepare_read(compute_side) const noexcept {}
         T *write(compute_side) noexcept { return m_ptr; }
         T *read_write(compute_side) noexcept { return m_ptr; }
 

@@ -22,15 +22,24 @@
 #include "../../core/dense_core_engine.hpp"
 #include "../environment/sum_of_product_operator_env.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
+#include "expansion_contraction_batch.hpp"
 #include <common/work_dispatcher.hpp>
+#include "../../core/prepare_inputs.hpp"
 #include <linalg/backends/dispatch.hpp>
 
 namespace ttns
 {
-    // The expansion eigensolver restarts from a fresh direction after a breakdown, so that every requested Ritz value is computed.
+    // The expansion eigensolver restarts from a fresh direction after a breakdown, so that every requested Ritz value is computed.  Its
+    // breakdown test is relative: the two site variance has no fixed scale, and an absolute floor of 1e-14 sits above the variances
+    // the spawning threshold keeps.  1e-8 clears the round-off residual of a converged direction and stays well below the smallest
+    // genuine Krylov direction.
+    static constexpr double subspace_expansion_breakdown_relative_threshold = 1e-8;
+
     template <typename solver_type>
     inline void configure_expansion_krylov(solver_type &solver)
     {
+        using real_type = std::remove_reference_t<decltype(solver.breakdown_relative_threshold())>;
+        solver.breakdown_relative_threshold() = static_cast<real_type>(subspace_expansion_breakdown_relative_threshold);
         solver.deflated_restart() = true;
     }
 
@@ -62,9 +71,12 @@ namespace ttns
         using triad = std::vector<mat>;
         using rank_4 = std::vector<linalg::tensor<value_type, 3, backend>>;
         using dmat_type = linalg::diagonal_matrix<real_type, backend>;
+        using contraction_batch = expansion_contraction_batch<T, backend>;
 
     protected:
         size_type m_nthreads = 1;
+        // set while an expansion eigensolve applies this operator on a backend that batches the action (see subspace_expansion_common)
+        contraction_batch *m_batch = nullptr;
 
         // Scatch space for two site energy varaince
         mutable triad m_wt2;
@@ -101,6 +113,7 @@ namespace ttns
 
     public:
         void set_nthreads(size_type n) { m_nthreads = n < 1 ? 1 : n; }
+        void set_contraction_batch(contraction_batch *batch) { m_batch = batch; }
         size_type nthreads() const { return m_nthreads; }
         void set_worker_reserve(size_type capacity, size_type workspace)
         {
@@ -147,8 +160,9 @@ namespace ttns
             return n;
         }
 
-        static inline void construct_two_site_energy_terms_lower(hnode &A, const sop_node_type &hinf, const env_node_type &h, const env_type &hprim, triad &res, triad &HA, triad &temp, dense_workspace &dense,
-                                                                  const linalg::vector<size_type> &hinds, const mat &rmat, size_type nworkers, bool apply_projector = true)
+        // batch: when set (on a backend that batches them) the projections of the terms are evaluated together after the terms are built
+        static inline void construct_two_site_energy_terms_lower(hnode &A, const sop_node_type &hinf, const env_node_type &h, const env_type &hprim, triad &res, triad &HA, triad &temp, std::vector<linalg::vector<T, backend>> &opscratch, dense_workspace &dense,
+                                                                  const linalg::vector<size_type> &hinds, const mat &rmat, size_type nworkers, bool apply_projector = true, contraction_batch *batch = nullptr)
         {
 #ifdef TRACE_LOG
             logging::trace("constructing terms required to evaluate the two site energy terms on the node further from the root of the ttn.");
@@ -173,7 +187,18 @@ namespace ttns
                     }
                 }
 
-                ASSERT(nworkers <= HA.size() && nworkers <= temp.size(), "Failed to construct the two site energy terms.  More workers were requested than there are scratch buffer slots.");
+                ASSERT(nworkers <= HA.size() && nworkers <= temp.size() && nworkers <= opscratch.size(), "Failed to construct the two site energy terms.  More workers were requested than there are scratch buffer slots.");
+                const bool batched = batch_expansion_contractions<backend>::value && batch != nullptr && apply_projector;
+                // apply the orthogonal complement projector to term r and reaccumulate it in res
+                auto project = [&](size_type r, size_type ti)
+                {
+                    CALL_AND_HANDLE(temp[ti].resize(A().size(1), A().size(1)), "Failed to resize temporary array.");
+                    CALL_AND_HANDLE(temp[ti] = adjoint(a) * res[r], "Failed to compute matrix element.");
+                    CALL_AND_HANDLE(res[r] -= a * temp[ti], "Failed to subtract off the projected contribution to the Hamiltonian.");
+                    CALL_AND_HANDLE(temp[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
+                };
+                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A(), rmat, hprim.mode_operators()));
+                CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h));
                 dispatch_work_items<backend>(hinds.size(), nworkers, 0, [&](size_type r, size_type ti)
                 {
                     size_type ind = hinds[r];
@@ -193,7 +218,7 @@ namespace ttns
                         for (size_type i = 0; i < hinf()[ind].nspf_terms(); ++i)
                         {
                             auto &indices = hinf()[ind].spf_indexing()[i][0];
-                            CALL_AND_HANDLE(hprim(indices[0], indices[1]).apply(a, HA[ti]), "Failed to apply leaf operator.");
+                            CALL_AND_HANDLE(hprim(indices[0], indices[1]).apply(a, HA[ti], opscratch[ti]), "Failed to apply leaf operator.");
                             CALL_AND_HANDLE(axpy_accumulate(hinf()[ind].spf_coeff(i), HA[ti], res[r]), "Failed to accumulate a leaf operator term.");
                         }
                     }
@@ -210,15 +235,12 @@ namespace ttns
                     CALL_AND_HANDLE(HA[ti] = res[r] * rmat, "Failed to apply r-tensor.");
                     CALL_AND_HANDLE(res[r] = HA[ti], "Failed to copy HA ti back to res.");
 
-                    if (apply_projector)
-                    {
-                        // now apply the orthogonal complement projector to this result and reaccumulate it in res
-                        CALL_AND_HANDLE(temp[ti].resize(A().size(1), A().size(1)), "Failed to resize temporary array.");
-                        CALL_AND_HANDLE(temp[ti] = adjoint(a) * res[r], "Failed to compute matrix element.");
-                        CALL_AND_HANDLE(res[r] -= a * temp[ti], "Failed to subtract off the projected contribution to the Hamiltonian.");
-                        CALL_AND_HANDLE(temp[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    }
+                    if (apply_projector && !batched){project(r, ti);}
                 });
+                if constexpr (batch_expansion_contractions<backend>::value)
+                {
+                    if (batched){CALL_AND_HANDLE(batch->project_lower(a, res, hinds.size(), [&](size_type r){project(r, 0);}), "Failed to project the two site energy terms.");}
+                }
             }
             catch (const std::exception &ex)
             {
@@ -227,9 +249,9 @@ namespace ttns
             }
         }
 
-        // `nworkers`: see construct_two_site_energy_terms_lower above.
+        // `nworkers`, `batch`: see construct_two_site_energy_terms_lower above.
         static inline void construct_two_site_energy_terms_upper(hnode &A, const sop_node_type &hinf, const env_node_type &h, rank_4 &res, triad &HA, triad &temp, triad &temp2, dense_workspace &dense,
-                                                                  const linalg::vector<size_type> &hinds, size_type nworkers, bool apply_projector = true)
+                                                                  const linalg::vector<size_type> &hinds, size_type nworkers, bool apply_projector = true, contraction_batch *batch = nullptr)
         {
 #ifdef TRACE_LOG
             logging::trace("constructing terms required to evaluate the two site energy terms on the node closer to the root of the ttn.");
@@ -257,6 +279,39 @@ namespace ttns
                 }
 
                 ASSERT(nworkers <= HA.size() && nworkers <= temp.size() && nworkers <= temp2.size(), "Failed to construct the two site energy terms.  More workers were requested than there are scratch buffer slots.");
+                const bool batched = batch_expansion_contractions<backend>::value && batch != nullptr && apply_projector;
+                // apply the orthogonal complement projector to term r and reaccumulate it in res
+                auto project = [&](size_type r, size_type ti)
+                {
+                    CALL_AND_HANDLE(temp[ti] = conj(A().as_matrix()), "Failed to compute conjugate of the A matrix.");
+
+                    // check that this is the correct projection
+                    try
+                    {
+                        auto _A = A().as_rank_3(mode);
+                        auto _temp = temp[ti].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
+
+                        CALL_AND_HANDLE(HA[ti].resize(_A.shape(1), _A.shape(1)), "Failed to resize temporary array.");
+                        auto contract_val = linalg::tensordot(res[r], _temp, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
+                        {
+                            const size_type wsize = contract_val.bound_workspace_size();
+                            if (wsize != 0)
+                            {
+                                CALL_AND_HANDLE(temp2[ti].resize(1, wsize), "Failed to resize working buffer.");
+                            }
+                        }
+                        CALL_AND_HANDLE(HA[ti] = contract_val.bind_workspace(temp2[ti]), "Failed when evaluating the final contraction.");
+                        CALL_AND_HANDLE(res[r] -= contract_mode(HA[ti], _A), "Failed to contract the final res array with matrix.");
+                        CALL_AND_HANDLE(HA[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
+                    }
+                    catch (const std::exception &ex)
+                    {
+                        logging::error(ex.what());
+                        RAISE_EXCEPTION("Failed to form temporary reinterpreted tensors and perform contraction over the outer indices to form the mean field Hamiltonian.");
+                    }
+                };
+                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
+                CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h_p));
                 dispatch_work_items<backend>(hinds.size(), nworkers, 0, [&](size_type r, size_type ti)
                 {
                     size_type ind = hinds[r];
@@ -286,37 +341,23 @@ namespace ttns
                         }
                     }
 
-                    if (apply_projector)
-                    {
-                        // now apply the orthogonal complement projector to this result and reaccumulate it in res
-                        CALL_AND_HANDLE(temp[ti] = conj(A().as_matrix()), "Failed to compute conjugate of the A matrix.");
-
-                        // check that this is the correct projection
-                        try
-                        {
-                            auto _A = A().as_rank_3(mode);
-                            auto _temp = temp[ti].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
-
-                            CALL_AND_HANDLE(HA[ti].resize(_A.shape(1), _A.shape(1)), "Failed to resize temporary array.");
-                            auto contract_val = linalg::tensordot(res[r], _temp, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
-                            {
-                                const size_type wsize = contract_val.bound_workspace_size();
-                                if (wsize != 0)
-                                {
-                                    CALL_AND_HANDLE(temp2[ti].resize(1, wsize), "Failed to resize working buffer.");
-                                }
-                            }
-                            CALL_AND_HANDLE(HA[ti] = contract_val.bind_workspace(temp2[ti]), "Failed when evaluating the final contraction.");
-                            CALL_AND_HANDLE(res[r] -= contract_mode(HA[ti], _A), "Failed to contract the final res array with matrix.");
-                            CALL_AND_HANDLE(HA[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                        }
-                        catch (const std::exception &ex)
-                        {
-                            logging::error(ex.what());
-                            RAISE_EXCEPTION("Failed to form temporary reinterpreted tensors and perform contraction over the outer indices to form the mean field Hamiltonian.");
-                        }
-                    }
+                    if (apply_projector && !batched){project(r, ti);}
                 });
+                if constexpr (batch_expansion_contractions<backend>::value)
+                {
+                    if (batched)
+                    {
+                        // the terms too large for the grouped gemm are projected one by one, as above, in the first worker's buffers
+                        auto project_one = [&](size_type r)
+                        {
+                            CALL_AND_HANDLE(HA[0].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
+                            CALL_AND_HANDLE(temp[0].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
+                            project(r, 0);
+                        };
+                        const auto A3 = A().as_rank_3(mode);
+                        CALL_AND_HANDLE(batch->project_upper(A3, res, hinds.size(), project_one), "Failed to project the two site energy terms.");
+                    }
+                }
             }
             catch (const std::exception &ex)
             {
@@ -378,6 +419,15 @@ namespace ttns
 #endif
             try
             {
+                if constexpr (batch_expansion_contractions<backend>::value)
+                {
+                    if (m_batch != nullptr && op2.size() != 0 && nterms != 0)
+                    {
+                        bool done = false;
+                        CALL_AND_HANDLE(done = m_batch->apply(v, hcoeff, op1, op2, nterms, MconjM, res), "Failed to apply the batched two site variance operator.");
+                        if (done){return;}
+                    }
+                }
                 if (op2.size() == 0 || nterms == 0)
                 {
                     res = T(0.0) * v;
@@ -386,6 +436,7 @@ namespace ttns
                 {
                     const size_type nworkers = std::min(m_nthreads, nterms);
                     CALL_AND_HANDLE(resize_worker_scratch(nworkers), "Failed to allocate the per-worker scratch buffers.");
+                    CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, v, op1, op2));
 
                     res = T(0.0) * v;
 
@@ -684,13 +735,15 @@ namespace ttns
         // vector that is read back once), and every Ritz value is at most T^2 (1 + eps), with eps of the order of the rounding of
         // the term by term matvec, which the margin covers: count_truncation_survivors then returns zero.
         static inline bool bound_rules_out_spawn(const linalg::vector<T> &hcoeff, const triad &op1, const rank_4 &op2, size_type nterms, linalg::vector<T, backend> &norms, linalg::vector<T, linalg::blas_backend> &norms_host,
-                                                 orthogonality::truncation_mode trunc_mode, real_type scale, real_type threshold)
+                                                 orthogonality::truncation_mode trunc_mode, real_type scale, real_type threshold, contraction_batch *batch = nullptr)
         {
             using dv = typename linalg::device_type<T, backend>::type;
             CALL_AND_HANDLE(norms.resize(2 * nterms), "Failed to resize the term norm buffer.");
             norms.set_scratch();
-            // every element of norms is written by the loop
-            linalg::dispatch<backend>([&](auto ops)
+            // every element of norms is written by the grouped gemm (one launch) or by the loop
+            bool done = false;
+            if (batch != nullptr){CALL_AND_HANDLE(done = batch->squared_norms(op1, op2, nterms, norms), "Failed to evaluate the term norms as a grouped gemm.");}
+            if (!done) linalg::dispatch<backend>([&](auto ops)
             {
                 auto *pn = norms.write();
                 for (size_type r = 0; r < nterms; ++r)

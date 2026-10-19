@@ -142,6 +142,8 @@ namespace ttns
         mutable triad_type res;
         // conj of the bra tensors of the node a mean field update is taken at: written once per update, read by every term
         mutable mat_type conj;
+        // scratch of the site operators applied by each slot, grown to the largest leaf on first use
+        mutable std::vector<linalg::vector<T, backend>> op_scratch;
 
         // Scratch space for the batched kronecker products
         mutable triad_type term_results;
@@ -211,6 +213,7 @@ namespace ttns
             CALL_AND_HANDLE(term_scratch.resize(nbuffers), "Failed to resize the term batch scratch.");
             CALL_AND_HANDLE(term_stack.resize(nbuffers), "Failed to resize the term batch term stack.");
             CALL_AND_HANDLE(dense.resize(nbuffers), "Failed to resize the dense section scratch.");
+            CALL_AND_HANDLE(op_scratch.resize(nbuffers), "Failed to resize the site operator scratch.");
 
             const size_t maxworkspace = workspace_size(maxcapacity);
             for (size_t i = 0; i < HA.size(); ++i)
@@ -314,6 +317,7 @@ namespace ttns
             CALL_AND_HANDLE(term_scratch.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(term_stack.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(dense.clear(), "Failed to clear a temporary working array tree.");
+            CALL_AND_HANDLE(op_scratch.clear(), "Failed to clear the site operator scratch.");
 
             CALL_AND_HANDLE(temp2.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(HA.clear(), "Failed to clear a temporary working array tree.");

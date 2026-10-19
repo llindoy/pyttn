@@ -111,8 +111,14 @@ namespace ttns
         multiset_action_selection::mask_type m_previous_frozen_mask;
         multiset_action_selection::mask_type m_revived_this_step;
         std::vector<std::vector<std::size_t>> m_set_adjacency;
+        // the sets the next step updates when they are chosen by hand: consumed by that step, and not archived
+        multiset_action_selection::mask_type m_requested_active;
 
     public:
+        // Restrict the next step to updating the sets flagged in active, through the bookkeeping of the set freezing: the others are
+        // frozen for that step whether or not freeze_sets is enabled.
+        void select_sets_for_next_step(multiset_action_selection::mask_type active) { m_requested_active = std::move(active); }
+
         bool freeze_sets_enabled() const { return m_set_freezing_policy.enabled; }
         bool set_freezing_was_active() const { return m_set_freezing_active; }
         void record_previous_step_frozen_state(bool completed_with_frozen_sets) { m_previous_step_had_frozen_sets = completed_with_frozen_sets; }
@@ -255,7 +261,10 @@ namespace ttns
             this->m_set_freezing_active = false;
             this->m_set_step_selection.clear();
             this->m_set_freezing_diagnostics.clear();
-            if (!this->m_set_freezing_policy.enabled)
+            multiset_action_selection::mask_type requested;
+            std::swap(requested, this->m_requested_active);
+            const bool by_hand = !requested.empty();
+            if (!this->m_set_freezing_policy.enabled && !by_hand)
             {
                 // do not carry stale budgets into a later re-enabling of freezing
                 this->m_accumulated_neglected.clear();
@@ -264,14 +273,15 @@ namespace ttns
                 this->m_set_bond_selection.clear();
                 return;
             }
-            this->m_set_freezing_policy.validate();
+            if (this->m_set_freezing_policy.enabled){this->m_set_freezing_policy.validate();}
             ASSERT(A.has_orthogonality_centre(), "Set freezing requires a common orthogonality centre.");
 
             const auto weights = trusted_canonical ? centre_set_weights(A) : A.set_weights();
             const auto layout = A[A.orthogonality_centre()]().layout();
             const bool finite_weights = !weights.empty() && std::all_of(weights.begin(), weights.end(), [](real_type w) { return std::isfinite(w) && w >= real_type(0); });
             const real_type total_weight = std::accumulate(weights.begin(), weights.end(), real_type(0));
-            if (!finite_weights || !std::isfinite(total_weight) || total_weight <= real_type(0))
+            ASSERT(!by_hand || requested.size() == weights.size(), "A selection of the sets to update needs one flag per set.");
+            if (!by_hand && (!finite_weights || !std::isfinite(total_weight) || total_weight <= real_type(0)))
             {
                 multiset_action_selection all_active;
                 all_active.bind_all_active(layout);
@@ -290,81 +300,88 @@ namespace ttns
                 A.begin_execution_selection(layout, all_active, this->m_set_selection_id);
                 return;
             }
-            const real_type scale = total_weight;
-            const real_type threshold = this->m_set_freezing_policy.weight_absolute_tolerance + this->m_set_freezing_policy.weight_relative_tolerance * scale;
             multiset_action_selection::mask_type active(weights.size(), 1);
-            const bool low = std::any_of(weights.begin(), weights.end(), [threshold](real_type w) { return w <= threshold; });
+            bool low = false;
             std::vector<real_type> predicted = weights;
             size_type executed = 0;
             bool estimator_ok = false;
-            const bool fast_path = !low && !this->m_previous_step_had_frozen_sets;
-            if (!fast_path)
-            {
-                // the sets the adaptive lookahead is converged on: those whose weight alone would let them be frozen
-                multiset_action_selection::mask_type candidates(weights.size(), 0);
-                for (size_type id = 0; id < weights.size(); ++id){candidates[id] = weights[id] <= threshold ? 1 : 0;}
-                const real_type term_tolerance = this->m_set_freezing_policy.predicted_absolute_tolerance + this->m_set_freezing_policy.predicted_relative_tolerance * total_weight;
-                executed = estimate(this->m_set_freezing_policy.estimator_actions, predicted, this->m_set_freezing_policy.estimator_max_actions, candidates, term_tolerance);
-                estimator_ok = executed >= this->m_set_freezing_policy.estimator_actions && predicted.size() == weights.size();
-            }
-
+            bool fast_path = false;
             if (this->m_accumulated_neglected.size() != weights.size())
             {
                 this->m_accumulated_neglected.assign(weights.size(), real_type(0));
                 this->m_previous_frozen_mask.assign(weights.size(), 0);
             }
-            if (!fast_path && estimator_ok)
+            // sets chosen by hand are taken as they are: the policy neither estimates nor overrides them
+            if (by_hand){for (size_type id = 0; id < active.size(); ++id){active[id] = requested[id] ? 1 : 0;}}
+            else
             {
-                const real_type predicted_threshold = this->m_set_freezing_policy.predicted_absolute_tolerance + this->m_set_freezing_policy.predicted_relative_tolerance * total_weight;
-                for (size_type id = 0; id < weights.size(); ++id)
+                const real_type scale = total_weight;
+                const real_type threshold = this->m_set_freezing_policy.weight_absolute_tolerance + this->m_set_freezing_policy.weight_relative_tolerance * scale;
+                low = std::any_of(weights.begin(), weights.end(), [threshold](real_type w) { return w <= threshold; });
+                fast_path = !low && !this->m_previous_step_had_frozen_sets;
+                if (!fast_path)
                 {
-                    if (weights[id] <= threshold)
-                    {
-                        const real_type step_flux = std::abs(predicted[id] - weights[id]);
-                        const real_type projected = this->m_accumulated_neglected[id] + step_flux;
-                        active[id] = (this->m_set_freezing_policy.safety_factor * projected > predicted_threshold) ? 1 : 0;
-                    }
+                    // the sets the adaptive lookahead is converged on: those whose weight alone would let them be frozen
+                    multiset_action_selection::mask_type candidates(weights.size(), 0);
+                    for (size_type id = 0; id < weights.size(); ++id){candidates[id] = weights[id] <= threshold ? 1 : 0;}
+                    const real_type term_tolerance = this->m_set_freezing_policy.predicted_absolute_tolerance + this->m_set_freezing_policy.predicted_relative_tolerance * total_weight;
+                    executed = estimate(this->m_set_freezing_policy.estimator_actions, predicted, this->m_set_freezing_policy.estimator_max_actions, candidates, term_tolerance);
+                    estimator_ok = executed >= this->m_set_freezing_policy.estimator_actions && predicted.size() == weights.size();
                 }
-            }
 
-            if (this->m_set_freezing_policy.buffer_distance > 0 && this->m_set_adjacency.size() == weights.size())
-            {
-                multiset_action_selection::mask_type reached(weights.size(), 0);
-                std::vector<size_type> frontier;
-                for (size_type id = 0; id < weights.size(); ++id)
+                if (!fast_path && estimator_ok)
                 {
-                    if (weights[id] > threshold)
+                    const real_type predicted_threshold = this->m_set_freezing_policy.predicted_absolute_tolerance + this->m_set_freezing_policy.predicted_relative_tolerance * total_weight;
+                    for (size_type id = 0; id < weights.size(); ++id)
                     {
-                        reached[id] = 1;
-                        frontier.push_back(id);
-                    }
-                }
-                for (size_type depth = 0; depth < this->m_set_freezing_policy.buffer_distance && !frontier.empty(); ++depth)
-                {
-                    std::vector<size_type> next;
-                    for (size_type i : frontier)
-                    {
-                        for (size_type j : this->m_set_adjacency[i])
+                        if (weights[id] <= threshold)
                         {
-                            if (!reached[j])
-                            {
-                                reached[j] = 1;
-                                active[j] = 1;
-                                next.push_back(j);
-                            }
+                            const real_type step_flux = std::abs(predicted[id] - weights[id]);
+                            const real_type projected = this->m_accumulated_neglected[id] + step_flux;
+                            active[id] = (this->m_set_freezing_policy.safety_factor * projected > predicted_threshold) ? 1 : 0;
                         }
                     }
-                    frontier = std::move(next);
                 }
-            }
-            if (this->m_set_freezing_policy.require_one_active_set && std::none_of(active.begin(), active.end(), [](std::uint8_t v) { return v != 0; }))
-            {
-                const auto keep = static_cast<size_type>(std::distance(weights.begin(), std::max_element(weights.begin(), weights.end())));
-                active[keep] = 1;
-            }
-            if (fast_path || !estimator_ok || !low)
-            {
-                std::fill(active.begin(), active.end(), 1);
+
+                if (this->m_set_freezing_policy.buffer_distance > 0 && this->m_set_adjacency.size() == weights.size())
+                {
+                    multiset_action_selection::mask_type reached(weights.size(), 0);
+                    std::vector<size_type> frontier;
+                    for (size_type id = 0; id < weights.size(); ++id)
+                    {
+                        if (weights[id] > threshold)
+                        {
+                            reached[id] = 1;
+                            frontier.push_back(id);
+                        }
+                    }
+                    for (size_type depth = 0; depth < this->m_set_freezing_policy.buffer_distance && !frontier.empty(); ++depth)
+                    {
+                        std::vector<size_type> next;
+                        for (size_type i : frontier)
+                        {
+                            for (size_type j : this->m_set_adjacency[i])
+                            {
+                                if (!reached[j])
+                                {
+                                    reached[j] = 1;
+                                    active[j] = 1;
+                                    next.push_back(j);
+                                }
+                            }
+                        }
+                        frontier = std::move(next);
+                    }
+                }
+                if (this->m_set_freezing_policy.require_one_active_set && std::none_of(active.begin(), active.end(), [](std::uint8_t v) { return v != 0; }))
+                {
+                    const auto keep = static_cast<size_type>(std::distance(weights.begin(), std::max_element(weights.begin(), weights.end())));
+                    active[keep] = 1;
+                }
+                if (fast_path || !estimator_ok || !low)
+                {
+                    std::fill(active.begin(), active.end(), 1);
+                }
             }
 
             this->m_revived_this_step.assign(weights.size(), 0);

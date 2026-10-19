@@ -47,8 +47,9 @@ namespace linalg
             void save(Archive &archive) const
             {
                 CALL_AND_HANDLE(archive(cereal::make_nvp("capacity", cap)), "Failed to serialise buffer.  Failed to save capacity.");
+                //a buffer that was never written (e.g. a mean field matrix the environment never computes) has no values to read, so it is stored as zeros
                 std::vector<T> val(data.size());
-                if (data.size() != 0)
+                if (data.size() != 0 && data.initialised())
                 {
                     const T *ptr = nullptr;
                     CALL_AND_HANDLE(ptr = data.read(compute_side::host), "Failed to serialise buffer.  Failed to access the host copy of the buffer.");

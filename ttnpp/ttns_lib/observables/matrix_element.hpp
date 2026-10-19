@@ -24,84 +24,32 @@
 #include "../operators/product_operator.hpp"
 #include "../operators/sop_operator.hpp"
 #include "../ttn/ttn_nodes/node_traits/bool_node_traits.hpp"
+#include "../ttn/node_policy.hpp"
+
+#include <type_traits>
 
 #include <linalg/backends/compute_scope.hpp>
 
 namespace ttns
 {
-    template <typename T, typename backend>
-    class ms_ttn;
-
     namespace helper
     {
+        // the whole state behind a matrix element argument: the state itself, or the multiset state a slice views
         template <typename state_type>
-        struct matel_buffers;
-
-        template <typename T, typename backend>
-        struct matel_buffers<ttn<T, backend>>
-        {
-            template <typename U>
-            static void resize(const ttn<T, backend> &a, U &r)
-            {
-                CALL_AND_HANDLE(r.construct_topology(a), "Failed to construct the topology.");
-            }
-        };
-
-        template <typename T, typename backend>
-        struct matel_buffers<ms_ttn<T, backend>>
-        {
-            template <typename U>
-            static void resize(const ms_ttn<T, backend> &a, U &r)
-            {
-                CALL_AND_HANDLE(r.construct_topology(a), "Failed to construct the topology.");
-            }
-        };
+        const state_type &underlying_state(const state_type &a) { return a; }
 
         template <typename T, typename backend, bool CONST>
-        struct matel_buffers<multiset_ttn_slice<T, backend, CONST>>
-        {
-            template <typename U>
-            static void resize(const multiset_ttn_slice<T, backend, CONST> &a, U &r)
-            {
-                CALL_AND_HANDLE(r.construct_topology(a.obj()), "Failed to construct the topology.");
-            }
-        };
-
-        template <typename state_type>
-        struct state_allocation_traits;
-
-        template <typename T, typename backend>
-        struct state_allocation_traits<ttn<T, backend>>
-        {
-            static bool allocate_full(const ttn<T, backend> &a) { return a.allocate_full(); }
-        };
-
-        template <typename T, typename backend>
-        struct state_allocation_traits<ms_ttn<T, backend>>
-        {
-            static bool allocate_full(const ms_ttn<T, backend> &a) { return a.allocate_full(); }
-        };
-
-        template <typename T, typename backend, bool CONST>
-        struct state_allocation_traits<multiset_ttn_slice<T, backend, CONST>>
-        {
-            static bool allocate_full(const multiset_ttn_slice<T, backend, CONST> &a) { return a.obj().allocate_full(); }
-        };
+        const ms_ttn<T, backend> &underlying_state(const multiset_ttn_slice<T, backend, CONST> &a) { return a.obj(); }
     }
 
+    // the sum of product operator of a state: its node policy's, and the single set operator for a slice of a multiset state
+    template <typename ttn_type, typename = void>
+    struct ttn_sop_type {};
+
     template <typename ttn_type>
-    struct ttn_sop_type;
-
-    template <typename T, typename backend>
-    struct ttn_sop_type<ttn<T, backend>>
+    struct ttn_sop_type<ttn_type, std::void_t<typename node_policy<ttn_type>::operator_type>>
     {
-        using sop_type = sop_operator<T, backend>;
-    };
-
-    template <typename T, typename backend>
-    struct ttn_sop_type<ms_ttn<T, backend>>
-    {
-        using sop_type = multiset_sop_operator<T, backend>;
+        using sop_type = typename node_policy<ttn_type>::operator_type;
     };
 
     template <typename T, typename backend, bool CONST>
@@ -252,6 +200,74 @@ namespace ttns
             }
         }
 
+        // Add the path from the orthogonality centre of psi to the root to inds, and flag the children of the nodes on
+        // inds as identity contractions unless they are on it themselves.
+        template <typename state_type>
+        void index_path_to_centre(const state_type &psi, ancestor_index &inds)
+        {
+            psi.ancestor_indexing(psi.orthogonality_centre(), inds);
+            for (const auto &pair : reverse(inds))
+            {
+                size_type ind = std::get<0>(pair);
+                if (!psi[ind].is_leaf())
+                {
+                    for (auto &c : m_is_identity[ind])
+                    {
+                        c() = true;
+                    }
+                }
+                m_is_identity[ind]() = false;
+            }
+        }
+
+        // Call f(ind) for the nodes of psi from the leaves up, in the scope of each node's side: only the nodes of inds
+        // when sparse, otherwise every node.
+        template <typename state_type, typename F>
+        static void visit_nodes(const state_type &psi, bool sparse, const ancestor_index &inds, F &&f)
+        {
+            if (sparse)
+            {
+                for (const auto &pair : inds)
+                {
+                    size_type ind = std::get<0>(pair);
+                    side_scope _side(psi.node_side(ind));
+                    f(ind);
+                }
+            }
+            else
+            {
+                for (size_type i = 0; i < psi.size(); ++i)
+                {
+                    size_type ind = psi.size() - (i + 1);
+                    side_scope _side(psi.node_side(ind));
+                    f(ind);
+                }
+            }
+        }
+
+        // Call f(set_index, <psi_s|psi_s>) for every set s of psi in turn.
+        template <typename state_type, typename F>
+        void for_each_set_norm(const state_type &psi, bool use_sparsity, F &&f)
+        {
+            CALL_AND_RETHROW(resize_to_fit(psi, psi));
+            CALL_AND_RETHROW(apply_policies(psi));
+
+            size_type r = 0;
+            ancestor_index inds;
+            const bool sparse = use_sparsity && psi.has_orthogonality_centre();
+            if (sparse)
+            {
+                index_path_to_centre(psi, inds);
+            }
+            for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
+            {
+                visit_nodes(psi, sparse, inds, [&](size_type ind)
+                            { update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf); });
+                side_scope _root(psi.node_side(0));
+                CALL_AND_HANDLE(f(set_index, gather_result(m_matel[0]()[r])), "Failed to return result.");
+            }
+        }
+
         template <typename state_type>
         void compute_norm_internal(const state_type &psi, bool use_sparsity, size_t set_index, size_t r = 0)
         {
@@ -264,33 +280,10 @@ namespace ttns
 
                 if (use_sparsity && psi.has_orthogonality_centre())
                 {
-                    // if we have an orthognality centre and have elected to use sparsity then we construct the indexing objec starting at the orthognality centre
                     ancestor_index inds;
-                    psi.ancestor_indexing(psi.orthogonality_centre(), inds);
-
-                    // first iterate through the nodes we plan on traversing and flag that the nodes are identity
-                    for (const auto &pair : reverse(inds))
-                    {
-                        size_type ind = std::get<0>(pair);
-                        if (!psi[ind].is_leaf())
-                        {
-                            for (auto &c : m_is_identity[ind])
-                            {
-                                c() = true;
-                            }
-                        }
-                        m_is_identity[ind]() = false;
-                    }
-
-                    for (const auto &pair : inds)
-                    {
-                        size_type ind = std::get<0>(pair);
-                        side_scope _side(psi.node_side(ind));
-                        const auto &p = psi[ind];
-                        auto &mel = m_matel[ind];
-                        auto &is_id = m_is_identity[ind];
-                        update_expectation_value(p, set_index, mel, r, is_id, m_buf);
-                    }
+                    index_path_to_centre(psi, inds);
+                    visit_nodes(psi, true, inds, [&](size_type ind)
+                                { update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf); });
                 }
                 else
                 {
@@ -322,62 +315,9 @@ namespace ttns
         {
             try
             {
-                CALL_AND_RETHROW(resize_to_fit(psi, psi));
-                CALL_AND_RETHROW(apply_policies(psi));
-
                 real_type retval = 0.0;
-                size_type r = 0;
-
-                if (use_sparsity && psi.has_orthogonality_centre())
-                {
-                    // if we have an orthognality centre and have elected to use sparsity then we construct the indexing objec starting at the orthognality centre
-                    ancestor_index inds;
-                    psi.ancestor_indexing(psi.orthogonality_centre(), inds);
-
-                    // first iterate through the nodes we plan on traversing and flag that the nodes are identity
-                    for (const auto &pair : reverse(inds))
-                    {
-                        size_type ind = std::get<0>(pair);
-                        if (!psi[ind].is_leaf())
-                        {
-                            for (auto &c : m_is_identity[ind])
-                            {
-                                c() = true;
-                            }
-                        }
-                        m_is_identity[ind]() = false;
-                    }
-
-                    for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
-                    {
-                        for (const auto &pair : inds)
-                        {
-                            size_type ind = std::get<0>(pair);
-                            side_scope _side(psi.node_side(ind));
-                            const auto &p = psi[ind];
-                            auto &mel = m_matel[ind];
-                            auto &is_id = m_is_identity[ind];
-                            update_expectation_value(p, set_index, mel, r, is_id, m_buf);
-                        }
-                        side_scope _root(psi.node_side(0));
-                        CALL_AND_HANDLE(retval += std::real(gather_result(m_matel[0]()[r])), "Failed to return result.");
-                    }
-                }
-                else
-                {
-                    for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
-                    {
-                        for (size_t i = 0; i < psi.size(); ++i)
-                        {
-                            size_t ind = psi.size() - (i + 1);
-                            side_scope _side(psi.node_side(ind));
-                            update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf);
-                        }
-                        side_scope _root(psi.node_side(0));
-                        CALL_AND_HANDLE(retval += std::real(gather_result(m_matel[0]()[r])), "Failed to return result.");
-                    }
-                }
-
+                for_each_set_norm(psi, use_sparsity, [&](size_type, T v)
+                                  { retval += std::real(v); });
                 return retval;
             }
             catch (const common::invalid_value &ex)
@@ -396,50 +336,9 @@ namespace ttns
         std::vector<real_type> set_norms(const state_type &psi)
         {
             ASSERT(psi.nset() > 0, "Cannot compute per-set norms for an empty multiset state.");
-            CALL_AND_RETHROW(resize_to_fit(psi, psi));
-            CALL_AND_RETHROW(apply_policies(psi));
-
             std::vector<real_type> result(psi.nset(), real_type(0));
-            size_type r = 0;
-            ancestor_index inds;
-            if (psi.has_orthogonality_centre())
-            {
-                psi.ancestor_indexing(psi.orthogonality_centre(), inds);
-                for (const auto &pair : reverse(inds))
-                {
-                    size_type ind = std::get<0>(pair);
-                    if (!psi[ind].is_leaf())
-                    {
-                        for (auto &c : m_is_identity[ind]) c() = true;
-                    }
-                    m_is_identity[ind]() = false;
-                }
-                for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
-                {
-                    for (const auto &pair : inds)
-                    {
-                        size_type ind = std::get<0>(pair);
-                        side_scope _side(psi.node_side(ind));
-                        update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf);
-                    }
-                    side_scope _root(psi.node_side(0));
-                    result[set_index] = std::real(gather_result(m_matel[0]()[r]));
-                }
-            }
-            else
-            {
-                for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
-                {
-                    for (size_type i = 0; i < psi.size(); ++i)
-                    {
-                        size_type ind = psi.size() - (i + 1);
-                        side_scope _side(psi.node_side(ind));
-                        update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf);
-                    }
-                    side_scope _root(psi.node_side(0));
-                    result[set_index] = std::real(gather_result(m_matel[0]()[r]));
-                }
-            }
+            for_each_set_norm(psi, true, [&](size_type set_index, T v)
+                              { result[set_index] = std::real(v); });
             for (auto &w : result)
             {
                 if (w < real_type(0)) w = real_type(0);
@@ -483,56 +382,21 @@ namespace ttns
             T retval = T(0.0) * 0.0;
 
             size_type r = 0;
-            if (use_sparsity && psi.has_orthogonality_centre())
+            ancestor_index inds;
+            const bool sparse = use_sparsity && psi.has_orthogonality_centre();
+            if (sparse)
             {
-                // if we have an orthognality centre and have elected to use sparsity then we construct the indexing objec starting at the orthognality centre
-                ancestor_index inds;
+                // only the paths from the operator's leaves and from the orthogonality centre to the root are not identities
                 psi.ancestor_indexing_leaf(mode, inds);
-                psi.ancestor_indexing(psi.orthogonality_centre(), inds);
-
-                // first iterate through the nodes we plan on traversing and flag that only some of the nodes associated with
-                // it are not the identity
-                for (const auto &pair : reverse(inds))
-                {
-                    size_type ind = std::get<0>(pair);
-                    if (!psi[ind].is_leaf())
-                    {
-                        for (auto &c : m_is_identity[ind])
-                        {
-                            c() = true;
-                        }
-                    }
-                    m_is_identity[ind]() = false;
-                }
-
-                for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
-                {
-                    for (const auto &pair : inds)
-                    {
-                        size_type ind = std::get<0>(pair);
-                        side_scope _side(psi.node_side(ind));
-                        const auto &p = psi[ind];
-                        auto &mel = m_matel[ind];
-                        auto &is_id = m_is_identity[ind];
-                        CALL_AND_HANDLE(update_expectation_value(p, set_index, mel, r, is_id, op, mode, m_buf), "Failed to update expectation value.");
-                    }
-                    side_scope _root(psi.node_side(0));
-                    CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
-                }
+                index_path_to_centre(psi, inds);
             }
-            else
+
+            for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
             {
-                for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
-                {
-                    for (size_t i = 0; i < psi.size(); ++i)
-                    {
-                        size_t ind = psi.size() - (i + 1);
-                        side_scope _side(psi.node_side(ind));
-                        CALL_AND_HANDLE(update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], std::forward<optype>(op), mode, m_buf), "Failed to update expectation value.");
-                    }
-                    side_scope _root(psi.node_side(0));
-                    CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
-                }
+                visit_nodes(psi, sparse, inds, [&](size_type ind)
+                            { CALL_AND_HANDLE(update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], op, mode, m_buf), "Failed to update expectation value."); });
+                side_scope _root(psi.node_side(0));
+                CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
             }
 
             return retval;
@@ -1058,16 +922,14 @@ namespace ttns
 
                 CALL_AND_RETHROW(apply_policies(A, B));
 
-                using alloc = helper::state_allocation_traits<state_type>;
-                use_capacity = use_capacity && alloc::allocate_full(A) && alloc::allocate_full(B);
+                use_capacity = use_capacity && helper::underlying_state(A).allocate_full() && helper::underlying_state(B).allocate_full();
 
-                using ibuf = helper::matel_buffers<state_type>;
                 if (!has_same_structure(A, m_matel))
                 {
                     m_matel.clear();
                     m_is_identity.clear();
-                    CALL_AND_HANDLE(ibuf::resize(B, m_matel), "Failed to construct the topology of the matrix element buffer tree.");
-                    CALL_AND_HANDLE(ibuf::resize(B, m_is_identity), "Failed to construct the topology of the is_identity matrix tree.");
+                    CALL_AND_HANDLE(m_matel.construct_topology(helper::underlying_state(B)), "Failed to construct the topology of the matrix element buffer tree.");
+                    CALL_AND_HANDLE(m_is_identity.construct_topology(helper::underlying_state(B)), "Failed to construct the topology of the is_identity matrix tree.");
                 }
 
                 size_t maxcapacity = 0;
@@ -1148,17 +1010,14 @@ namespace ttns
 
                 CALL_AND_RETHROW(apply_policies(A, B));
 
-                // See the identical reasoning in the sop-taking overload of resize_to_fit above.
-                using alloc = helper::state_allocation_traits<state_type>;
-                use_capacity = use_capacity && alloc::allocate_full(A) && alloc::allocate_full(B);
+                use_capacity = use_capacity && helper::underlying_state(A).allocate_full() && helper::underlying_state(B).allocate_full();
 
-                using ibuf = helper::matel_buffers<state_type>;
                 if (!has_same_structure(A, m_matel))
                 {
                     m_matel.clear();
                     m_is_identity.clear();
-                    CALL_AND_HANDLE(ibuf::resize(B, m_matel), "Failed to construct the topology of the matrix element buffer tree.");
-                    CALL_AND_HANDLE(ibuf::resize(B, m_is_identity), "Failed to construct the topology of the is_identity matrix tree.");
+                    CALL_AND_HANDLE(m_matel.construct_topology(helper::underlying_state(B)), "Failed to construct the topology of the matrix element buffer tree.");
+                    CALL_AND_HANDLE(m_is_identity.construct_topology(helper::underlying_state(B)), "Failed to construct the topology of the is_identity matrix tree.");
                 }
 
                 size_t maxcapacity = 0;

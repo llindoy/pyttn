@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-"""The calibrated placement crossovers of cuda states (default_gpu_threshold, node_host_elements, host_svd_size)."""
+"""The calibrated placement crossovers of cuda states (default_gpu_threshold, node_host_elements, node_host_qr_elements, host_svd_size)."""
 
 import subprocess
 import sys
@@ -22,7 +22,7 @@ import pyttn
 
 pytestmark = pytest.mark.skipif("cuda" not in pyttn.available_backends(), reason="cuda backend not available in this build")
 
-KEYS = ("default_gpu_threshold", "node_host_elements", "host_svd_size")
+KEYS = ("default_gpu_threshold", "node_host_elements", "node_host_qr_elements", "host_svd_size")
 
 
 def _state():
@@ -42,7 +42,7 @@ def test_calibration_is_sane(original_costs):
     r = pyttn.calibrate_placement()
     assert r["calibration_ok"], r["calibration_message"]
     assert r["calibration_seconds"] < 1.0, r["calibration_message"]
-    for key in ("default_gpu_threshold", "node_host_elements"):
+    for key in ("default_gpu_threshold", "node_host_elements", "node_host_qr_elements"):
         assert 64 <= r[key] <= 2 * 48**3, r["calibration_message"]
     assert 8 <= r["host_svd_size"] <= 8192, r["calibration_message"]
     costs = pyttn.get_host_svd_costs()
@@ -78,7 +78,7 @@ def test_explicit_threshold_wins(original_costs):
 def test_override_wins_over_a_new_calibration(original_costs):
     """A value set after the calibration is the one in force; recalibrating replaces it."""
     pyttn.calibrate_placement()
-    pyttn.set_host_svd_costs(host_svd_size=0.0, node_host_elements=0.0)
+    pyttn.set_host_svd_costs(host_svd_size=0.0, node_host_elements=0.0, node_host_qr_elements=0.0)
     costs = pyttn.get_host_svd_costs()
     assert costs["host_svd_size"] == 0.0 and costs["node_host_elements"] == 0.0
     r = pyttn.calibrate_placement()
@@ -97,9 +97,9 @@ def test_routes_give_the_same_truncation(original_costs):
     states = {}
     for where in ("device", "small_on_host"):
         if where == "device":
-            pyttn.set_host_svd_costs(host_svd_size=0.0, node_host_elements=0.0)
+            pyttn.set_host_svd_costs(host_svd_size=0.0, node_host_elements=0.0, node_host_qr_elements=0.0)
         else:
-            pyttn.set_host_svd_costs(host_svd_size=4096.0, node_host_elements=0.0)
+            pyttn.set_host_svd_costs(host_svd_size=4096.0, node_host_elements=0.0, node_host_qr_elements=0.0)
         A = ref.to_device(gpu_threshold=0)
         A.truncate(1e-8, 0)
         states[where] = A

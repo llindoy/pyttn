@@ -66,12 +66,12 @@ def _configure(where, original):
     pyttn.set_host_svd_costs(original)
     if where == "device":
         pyttn.set_host_svd(False)
-        pyttn.set_host_svd_costs(node_host_elements=0.0, host_svd_size=0.0)
+        pyttn.set_host_svd_costs(node_host_elements=0.0, node_host_qr_elements=0.0, host_svd_size=0.0)
     elif where == "host":
         pyttn.set_host_svd(True)
         pyttn.set_host_svd_costs(
             a_host=0.0, b_host=0.0, a_heevd_host=0.0, b_heevd_host=0.0,
-            pcie_bandwidth=1.0e12, copy_latency=0.0, node_host_elements=0.0,
+            pcie_bandwidth=1.0e12, copy_latency=0.0, node_host_elements=0.0, node_host_qr_elements=0.0,
         )
     elif where == "model":
         pyttn.set_host_svd(True)
@@ -84,7 +84,6 @@ def original_costs():
     original = dict(pyttn.get_host_svd_costs())
     yield original
     pyttn.set_host_svd_costs(original)
-    pyttn.reset_host_svd_statistics()
 
 
 def _overlap_and_norms(a, b):

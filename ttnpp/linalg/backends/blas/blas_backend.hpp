@@ -18,6 +18,7 @@
 #include "../../linalg_forward_decl.hpp"
 #include "../../utils/linalg_utils.hpp"
 #include "../backend.hpp"
+#include "../compute_scope.hpp"
 
 #include "extended_blas_functions.hpp"
 #include "blas_wrapper.hpp"
@@ -191,7 +192,11 @@ namespace linalg
                 for (size_type i = 0; i < nitems; ++i)
                 {
                     if (failed.load(std::memory_order_acquire)){continue;}
-                    try{f(i, static_cast<size_type>(omp_get_thread_num()) + worker_group * requested);}
+                    try
+                    {
+                        parallel_body_scope body(true);
+                        f(i, static_cast<size_type>(omp_get_thread_num()) + worker_group * requested);
+                    }
                     catch (...)
                     {
 #pragma omp critical(pyttn_blas_backend_parallel_for_exception)
