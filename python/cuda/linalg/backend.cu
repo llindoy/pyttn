@@ -15,7 +15,6 @@
 #include <linalg/linalg.cuh>
 #include "../../linalg/backend.hpp"
 #include "../../linalg/host_svd_cost_dict.hpp"
-#include "../../linalg/grouped_gemm_probe.hpp"
 #include <map>
 #include <optional>
 #include <sstream>
@@ -312,7 +311,7 @@ void initialise_plan_cache_cuda(py::module &m)
 }
 
 // the size limits under which the products of a grouped gemm (the batched multiset actions and environment updates) go to the
-// small-problem kernel rather than cuBLAS, and the test hook of the grouped gemm
+// small-problem kernel rather than cuBLAS
 void initialise_grouped_gemm_cuda(py::module &m)
 {
     m.def(
@@ -346,6 +345,4 @@ void initialise_grouped_gemm_cuda(py::module &m)
         :returns: The size limits of the small-problem grouped gemm kernel, as a dict with the keys "max_dim" and "max_work".
         :rtype: dict
         )mydelim");
-
-    pyttn_grouped_gemm_probe::bind<linalg::cuda_backend>(m);
 }

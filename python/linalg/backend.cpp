@@ -14,17 +14,11 @@
 
 #include "backend.hpp"
 #include "host_svd_cost_dict.hpp"
-#include "grouped_gemm_probe.hpp"
 #include <linalg/linalg.hpp>
 #include <linalg/backends/compute_scope.hpp>
 #include <common/omp.hpp>
 #include <linalg/decompositions/singular_value_decomposition/singular_value_decomposition.hpp>
 #include <ttns_lib/ttn/placement_profile.hpp>
-#include <utils/iterative_linear_algebra/expmv.hpp>
-#include <utils/iterative_linear_algebra/arnoldi.hpp>
-#include <utils/iterative_linear_algebra/bicgstabl.hpp>
-#include <pybind11/numpy.h>
-#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -62,118 +56,6 @@ void initialise_blas_backend(py::module &m)
             )mydelim");
 }
 
-template <typename T>
-struct gemm_scalar
-{
-    static T cast(const std::complex<double> &a) { return static_cast<T>(a.real()); }
-};
-template <typename T>
-struct gemm_scalar<std::complex<T>>
-{
-    static std::complex<T> cast(const std::complex<double> &a) { return std::complex<T>(static_cast<T>(a.real()), static_cast<T>(a.imag())); }
-};
-
-// C = alpha op(A) op(B) + beta C through the blas backend's gemm, on column major numpy buffers;
-// returns the seconds per product over the repeats.  For the tests and timings of the gemm paths.
-template <typename T>
-static void bind_blas_gemm(py::module &m)
-{
-    using array = py::array_t<T, py::array::f_style>;
-    m.def("_blas_gemm", [](char opa, char opb, std::complex<double> alpha, array A, array B, std::complex<double> beta, array C, size_t repeats)
-          {
-              using alg = linalg::backend_algebra<linalg::blas_backend>;
-              using int_type = alg::int_type;
-              if (A.ndim() != 2 || B.ndim() != 2 || C.ndim() != 2)
-              {
-                  throw std::invalid_argument("_blas_gemm: the three arrays must be matrices.");
-              }
-              const bool na = (opa == 'N'), nb = (opb == 'N');
-              const int_type M = static_cast<int_type>(C.shape(0)), N = static_cast<int_type>(C.shape(1));
-              const int_type K = static_cast<int_type>(na ? A.shape(1) : A.shape(0));
-              if ((na ? A.shape(0) : A.shape(1)) != M || (nb ? B.shape(1) : B.shape(0)) != N || (nb ? B.shape(0) : B.shape(1)) != K)
-              {
-                  throw std::invalid_argument("_blas_gemm: incompatible shapes.");
-              }
-              const T al = gemm_scalar<T>::cast(alpha), be = gemm_scalar<T>::cast(beta);
-              const T *a = A.data(), *b = B.data();
-              T *c = C.mutable_data();
-              const int_type lda = static_cast<int_type>(A.shape(0)), ldb = static_cast<int_type>(B.shape(0)), ldc = M;
-              const auto t0 = std::chrono::steady_clock::now();
-              for (size_t r = 0; r < repeats; ++r)
-              {
-                  alg::gemm(opa, opb, M, N, K, al, a, lda, b, ldb, be, c, ldc);
-              }
-              return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / static_cast<double>(repeats ? repeats : 1);
-          }, py::arg("opa"), py::arg("opb"), py::arg("alpha"), py::arg("A").noconvert(), py::arg("B").noconvert(), py::arg("beta"), py::arg("C").noconvert(), py::arg("repeats") = 1);
-}
-
-// The Krylov solvers on the hermitian matrix H with an action that raises on its fail_at-th application (0: never).  Returns the
-// solution and the number of applications.  For the tests of how the solvers treat a failing action against a true breakdown.
-static void bind_krylov_action_probe(py::module &m)
-{
-    using T = std::complex<double>;
-    using array = py::array_t<T, py::array::c_style | py::array::forcecast>;
-    m.def("_krylov_action_probe", [](const std::string &solver, array H, array x0, size_t krylov_dim, size_t fail_at)
-          {
-              using backend = linalg::blas_backend;
-              if (H.ndim() != 2 || x0.ndim() != 1 || H.shape(0) != H.shape(1) || H.shape(0) != x0.shape(0))
-              {
-                  throw std::invalid_argument("_krylov_action_probe: H must be square and x0 a vector of its dimension.");
-              }
-              const size_t n = static_cast<size_t>(x0.shape(0));
-              linalg::matrix<T, backend> Hm(n, n);
-              linalg::vector<T, backend> x(n), b(n);
-              for (size_t i = 0; i < n; ++i)
-              {
-                  x(i) = x0.at(i);
-                  b(i) = x0.at(i);
-                  for (size_t j = 0; j < n; ++j){Hm(i, j) = H.at(i, j);}
-              }
-              size_t napplied = 0;
-              auto action = [&](const auto &v, auto &r)
-              {
-                  ++napplied;
-                  if (napplied == fail_at){RAISE_EXCEPTION("_krylov_action_probe: the action failed.");}
-                  CALL_AND_RETHROW(r = Hm * v);
-              };
-              if (solver == "expmv" || solver == "expmv_fixed_step")
-              {
-                  const T coeff(0.0, -1.0);
-                  if (solver == "expmv")
-                  {
-                      utils::expmv<T, backend, true> integ(krylov_dim, n);
-                      size_t order_used = 0, steps_used = 0;
-                      integ(x, 1.0, coeff, size_t(2), order_used, steps_used, action);
-                  }
-                  else
-                  {
-                      utils::expmv<T, backend, false> integ(krylov_dim, n);
-                      integ(x, 1.0, coeff, action);
-                  }
-              }
-              else if (solver == "arnoldi")
-              {
-                  utils::arnoldi<T, backend> eig(krylov_dim, n);
-                  eig.mode() = utils::eigenvalue_target::smallest_real;
-                  T E(0);
-                  size_t order_used = 0, niters_used = 0;
-                  eig(x, E, size_t(2), order_used, niters_used, action);
-              }
-              else if (solver == "bicgstabl")
-              {
-                  utils::bicgstabl<T, utils::preconditioner::identity, backend> lin(2, n);
-                  lin(x, b, action);
-              }
-              else
-              {
-                  throw std::invalid_argument("_krylov_action_probe: unknown solver.");
-              }
-              py::array_t<T> out(n);
-              for (size_t i = 0; i < n; ++i){out.mutable_at(i) = x(i);}
-              return py::make_tuple(out, napplied);
-          }, py::arg("solver"), py::arg("H"), py::arg("x0"), py::arg("krylov_dim"), py::arg("fail_at") = 0);
-}
-
 void initialise_blas_thread_control(py::module &m)
 {
     using namespace linalg;
@@ -197,13 +79,6 @@ void initialise_blas_thread_control(py::module &m)
         :return: The minimum M*N*K per product
         :rtype: int
         )mydelim");
-
-    bind_blas_gemm<float>(m);
-    bind_blas_gemm<double>(m);
-    bind_blas_gemm<std::complex<float>>(m);
-    bind_blas_gemm<std::complex<double>>(m);
-    bind_krylov_action_probe(m);
-    pyttn_grouped_gemm_probe::bind<linalg::blas_backend>(m);
 
     m.def("set_blas_num_threads", [](long long nthreads)
           { blas_backend::set_blas_num_threads(nthreads < 1 ? size_type(1) : static_cast<size_type>(nthreads)); }, py::arg("nthreads"), R"mydelim(

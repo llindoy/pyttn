@@ -262,7 +262,8 @@ namespace linalg
 
         // The kernel of a vector group of a grouped gemm, whose outputs are all single columns: one block of 32 x 8 threads per 32
         // rows of an output.  Lane x owns row i0 + x and warp y sums every eighth term of the products taken in turn, starting from
-        // term y; the eight partial sums are then added in warp order, so the result is deterministic and needs no atomics.
+        // term y; the eight partial sums are then added in warp order, so the result is deterministic and needs no atomics.  The
+        // single element of a one row output (a dot product) is instead split across all W R threads of its block, in thread order.
         template <typename T>
         __global__ void __launch_bounds__(256) grouped_gemv_kernel(void *const *__restrict__ table, const grouped_gemm_detail::output_record *__restrict__ outs,
                                                                    const T *__restrict__ coefs, const grouped_gemm_detail::product_record *__restrict__ prods, int nout)
@@ -274,23 +275,25 @@ namespace linalg
             const int b = static_cast<int>(blockIdx.x);
             const grouped_gemm_detail::output_record o = outs[grouped_output(outs, nout, b)];
             const int tx = static_cast<int>(threadIdx.x), ty = static_cast<int>(threadIdx.y);
-            const int i = (b - o.tbegin) * R + tx;
+            const bool dot = o.m == 1;
+            const int i = dot ? 0 : (b - o.tbegin) * R + tx;
+            const int S = dot ? W * R : W, s = dot ? ty * R + tx : ty;
 
             T acc = T(0);
             if (i < o.m)
             {
-                // the terms of the products in order, every W-th from term ty on, with base the number of earlier terms mod W
+                // the terms of the products in order, every S-th from term s on, with base the number of earlier terms mod S
                 for (int p = o.pbegin, base = 0; p < o.pend; ++p)
                 {
                     const grouped_gemm_detail::product_record q = prods[p];
-                    const int l0 = ((ty - base) % W + W) % W;
-                    base = (base + q.k) % W;
+                    const int l0 = ((s - base) % S + S) % S;
+                    base = (base + q.k) % S;
                     if (l0 >= q.k){continue;}
                     const T *A = static_cast<const T *>(table[q.a]);
                     const T *B = static_cast<const T *>(table[q.b]);
                     const int opA = q.ops & 3, opB = (q.ops >> 2) & 3;
 #pragma unroll 4
-                    for (int l = l0; l < q.k; l += W)
+                    for (int l = l0; l < q.k; l += S)
                     {
                         T a = opA == grouped_gemm_detail::gop_n ? A[i + static_cast<std::size_t>(l) * q.lda] : A[l + static_cast<std::size_t>(i) * q.lda];
                         if (opA == grouped_gemm_detail::gop_h){a = cuda_conj<T>::eval(a);}
@@ -303,9 +306,9 @@ namespace linalg
             part[ty * R + tx] = acc;
             __syncthreads();
 
-            if (ty == 0 && i < o.m)
+            if (dot ? s == 0 : ty == 0 && i < o.m)
             {
-                for (int w = 1; w < W; ++w){acc += part[w * R + tx];}
+                for (int w = 1; w < S; ++w){acc += part[dot ? w : w * R + tx];}
                 T *C = static_cast<T *>(table[o.c]) + i;
                 const T alpha = coefs[2 * o.coef], beta = coefs[2 * o.coef + 1];
                 *C = beta == T(0) ? alpha * acc : alpha * acc + beta * (*C);

@@ -482,8 +482,7 @@ namespace ttns
 
     public:
         size_type nthreads() const { return m_orthog.nthreads(); }
-        size_type &nthreads() { return m_orthog.nthreads(); }
-        void set_nthreads(size_t nthreads) const{const_cast<typename ms_ttn<T, backend>::orthogonality_type &>(m_orthog).nthreads() = nthreads;}
+        void set_nthreads(size_t nthreads) const{const_cast<typename ms_ttn<T, backend>::orthogonality_type &>(m_orthog).set_nthreads(*this, nthreads);}
 
         size_type maximum_bond_dimension() const
         {

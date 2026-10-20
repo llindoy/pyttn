@@ -48,7 +48,7 @@ void initialise_compute_scope(py::module &m);
 #ifdef PYTTN_BUILD_CUDA
 void initialise_cuda_backend(py::module &m);
 void initialise_plan_cache_cuda(py::module &m);
-// the size limits of the small-problem grouped gemm kernel, and its test hook
+// the size limits of the small-problem grouped gemm kernel
 void initialise_grouped_gemm_cuda(py::module &m);
 #endif
 

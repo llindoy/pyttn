@@ -125,6 +125,8 @@ namespace linalg
         const value_type *row(size_type i) const { return m_Q.read() + i * m_Q.shape(1); }
         size_type flat_dim() const { return m_Q.shape(1); }
 
+        // classical_orthogonalise_w with every pass split over chunks of the vectors: each thread forms the overlaps and squared
+        // norm of its chunk, one thread sums them, and each thread updates its own chunk.
         real_type chunked_orthogonalise_w(size_type i, real_type scale)
         {
             if constexpr (chunked_blas1_available())
@@ -133,10 +135,22 @@ namespace linalg
                 using std::abs;
                 const size_type n = flat_dim();
                 const size_type nt = std::min(m_nthreads, n);
+                const value_type *Q = m_Q.read();
                 value_type *w = m_w.read_write();
-                std::vector<value_type> partial(nt, value_type(0.0));
-                value_type h(0.0);
-                real_type norm(0.0);
+                // the overlaps (i) and the squared norm (1) of each thread's chunk, and their sums
+                std::vector<value_type> partial(nt * (i + 1)), h(i + 1);
+                const real_type eta = real_type(1) / sqrt(real_type(2));
+                real_type before(0), norm(0);
+                bool again = true;
+                for (size_type j = 0; j < i; ++j){m_Hv(i - 1, j) = value_type(0);}
+                auto sum_partials = [&](size_type k0, size_type k1)
+                {
+                    for (size_type k = k0; k < k1; ++k)
+                    {
+                        h[k] = value_type(0);
+                        for (size_type c = 0; c < nt; ++c){h[k] += partial[c * (i + 1) + k];}
+                    }
+                };
 
                 blas_backend::scoped_single_thread blas_guard;
 #pragma omp parallel num_threads(static_cast<int>(nt)) default(shared)
@@ -145,34 +159,40 @@ namespace linalg
                     const size_type chunk = (n + nteam - 1) / nteam;
                     const size_type c = static_cast<size_type>(omp_get_thread_num());
                     const size_type s = std::min(n, c * chunk);
-                    const blas_int_type m = static_cast<blas_int_type>(std::min(n, s + chunk) - s);
-                    if (m > 0) { backend_algebra<blas_backend>::scal(m, value_type(scale), w + s, blas_int_type(1)); }
-                    for (size_type j = 0; j < i; ++j)
+                    const size_type m = std::min(n, s + chunk) - s;
+                    value_type *pc = partial.data() + c * (i + 1);
+                    auto chunk_norm2 = [&]() { pc[i] = (m > 0 ? backend_algebra<blas_backend>::dot(true, static_cast<blas_int_type>(m), w + s, blas_int_type(1), w + s, blas_int_type(1)) : value_type(0)); };
+                    if (m > 0 && scale != real_type(1)) { backend_algebra<blas_backend>::scal(static_cast<blas_int_type>(m), value_type(scale), w + s, blas_int_type(1)); }
+                    chunk_norm2();
+#pragma omp barrier
+#pragma omp single
                     {
-                        partial[c] = (m > 0 ? backend_algebra<blas_backend>::dot(true, m, row(j) + s, blas_int_type(1), w + s, blas_int_type(1)) : value_type(0.0));
+                        sum_partials(i, i + 1);
+                        norm = sqrt(abs(real(h[i])));
+                    }
+                    for (size_type pass = 0; pass < 2 && again; ++pass)
+                    {
+                        for (size_type k = 0; k < i; ++k){pc[k] = value_type(0);}
+                        dispatch<blas_backend>([&](auto ops){ if (m > 0){ops.gemv(blas_backend::op_h, m, i, value_type(1), Q + s, n, w + s, 1, value_type(0), pc, 1);} });
 #pragma omp barrier
 #pragma omp single
                         {
-                            h = value_type(0.0);
-                            for (const auto &p : partial) { h += p; }
-                            m_Hv(i - 1, j) = h;
-                            const real_type hij = abs(h);
-                            if (!std::isfinite(hij) || hij > overflow_threshold()) { m_overflowed = true; }
-                            else if (hij > m_hscale_finite) { m_hscale_finite = hij; }
-                            if (hij > m_hscale) { m_hscale = hij; }
+                            sum_partials(0, i);
+                            for (size_type j = 0; j < i; ++j){m_Hv(i - 1, j) += h[j];}
                         }
-                        // implicit barrier before reads
-                        if (m > 0) { backend_algebra<blas_backend>::axpy(m, -h, row(j) + s, blas_int_type(1), w + s, blas_int_type(1)); }
-                    }
-                    partial[c] = (m > 0 ? backend_algebra<blas_backend>::dot(true, m, w + s, blas_int_type(1), w + s, blas_int_type(1)) : value_type(0.0));
+                        dispatch<blas_backend>([&](auto ops){ if (m > 0){ops.gemv(blas_backend::op_n, m, i, value_type(-1), Q + s, n, h.data(), 1, value_type(1), w + s, 1);} });
+                        chunk_norm2();
 #pragma omp barrier
 #pragma omp single
-                    {
-                        value_type nrm2(0.0);
-                        for (const auto &p : partial) { nrm2 += p; }
-                        norm = sqrt(real(nrm2));
+                        {
+                            before = norm;
+                            sum_partials(i, i + 1);
+                            norm = sqrt(abs(real(h[i])));
+                            again = (norm < eta * before);
+                        }
                     }
                 }
+                track_overlaps(i);
                 return norm;
             }
             else
@@ -522,14 +542,20 @@ namespace linalg
                 norm = wnorm();
                 if (!(norm < eta * before)){break;}
             }
-            for (size_type j = 0; update_hessenberg && j < i; ++j)
+            if (update_hessenberg){track_overlaps(i);}
+            return norm;
+        }
+
+        // the scale of the overlaps in row i - 1 of the Hessenberg matrix, and whether any overflowed
+        void track_overlaps(size_type i)
+        {
+            for (size_type j = 0; j < i; ++j)
             {
-                real_type hij = abs(m_Hv(i - 1, j));
+                const real_type hij = std::abs(m_Hv(i - 1, j));
                 if (!std::isfinite(hij) || hij > overflow_threshold()){m_overflowed = true;}
                 else if (hij > m_hscale_finite) { m_hscale_finite = hij; }
                 if (hij > m_hscale) { m_hscale = hij; }
             }
-            return norm;
         }
 
         // The overlaps and norms written to m_hov, read on the host side of its mirrored buffer
@@ -559,13 +585,10 @@ namespace linalg
             });
             const value_type *h;
             CALL_AND_HANDLE(h = host_hov(), "Failed to copy the arnoldi overlaps to the host.");
-            for (size_type j = 0; update_hessenberg && j < i; ++j)
+            if (update_hessenberg)
             {
-                m_Hv(i - 1, j) = h[j] + h[i + j];
-                real_type hij = abs(m_Hv(i - 1, j));
-                if (!std::isfinite(hij) || hij > overflow_threshold()){m_overflowed = true;}
-                else if (hij > m_hscale_finite) { m_hscale_finite = hij; }
-                if (hij > m_hscale) { m_hscale = hij; }
+                for (size_type j = 0; j < i; ++j){m_Hv(i - 1, j) = h[j] + h[i + j];}
+                track_overlaps(i);
             }
             return sqrt(abs(std::real(h[2 * i])));
         }

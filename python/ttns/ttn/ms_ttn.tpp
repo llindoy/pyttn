@@ -349,7 +349,7 @@ void init_msttn(py::module &m, const std::string &label)
              { return py::make_iterator(s.begin(), s.end()); }, py::keep_alive<0, 1>())
 
         .def_property("nthreads", static_cast<size_type (_msttn::*)() const>(&_msttn::nthreads), [](_msttn &o, const size_type &i)
-                      { o.nthreads() = i; })
+                      { o.set_nthreads(i); })
         .def("mode_dimensions", [](const _msttn &o)
              { return o.mode_dimensions(); })
         .def("dim", [](const _msttn &o, size_t i)

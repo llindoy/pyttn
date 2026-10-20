@@ -294,6 +294,15 @@ namespace ttns
 
         void apply_residency_policy() const override { m_ttn_ref.apply_residency_policy(); }
 
+        // the node tensors of the state, which terms evaluated concurrently may share
+        void prepare_shared_reads() const override
+        {
+            for (size_type ni = 0; ni < m_ttn_ref.size(); ++ni)
+            {
+                for (auto side : {linalg::compute_side::host, linalg::compute_side::device}){CALL_AND_RETHROW(prepare_input(m_ttn_ref[ni].dataview(0), side));}
+            }
+        }
+
         void copy_node(size_type node_index, ttn<T, backend> &r) const override
         {
             const auto &a = m_ttn_ref[node_index].dataview(0);
@@ -342,10 +351,16 @@ namespace ttns
 
         void set_active_mask(std::vector<bool> mask) { m_active = std::move(mask); }
 
-        // copies of an operator share its site operators
+        // the state's node tensors, and the site operators and dense sections that copies of an operator share
         void prepare_shared_reads() const override
         {
-            for (auto side : {linalg::compute_side::host, linalg::compute_side::device}){CALL_AND_RETHROW(prepare_input(m_operator.mode_operators(), side));}
+            CALL_AND_RETHROW(base_type::prepare_shared_reads());
+            const auto &cinf = m_operator.contraction_info();
+            for (auto side : {linalg::compute_side::host, linalg::compute_side::device})
+            {
+                CALL_AND_RETHROW(prepare_input(m_operator.mode_operators(), side));
+                for (size_type ni = 0; ni < cinf.size(); ++ni){if (cinf[ni]().dense_width() != 0){CALL_AND_RETHROW(prepare_input(cinf[ni]().dense_tensor(), side));}}
+            }
         }
 
         bool is_node_active(size_type node_index) const override{return m_active.empty() || m_active[node_index];}
@@ -1776,6 +1791,8 @@ namespace ttns
 
                 if (may_race<backend>(std::min(npairs, nthreads())))
                 {
+                    // the placement crossovers are calibrated when first read, which must not happen in the concurrent bodies
+                    linalg::placement_costs();
                     for (const auto &e : pair_exprs){for (const auto &term : e.m_terms){CALL_AND_RETHROW(term->prepare_shared_reads());}}
                 }
                 CALL_AND_HANDLE(

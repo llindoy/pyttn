@@ -455,12 +455,11 @@ namespace ttns
                             CALL_AND_HANDLE(m_wacc1[w].fill_zeros(), "Failed to zero per-worker accumulator.");
                         }
 
-                        // t1 = M v
-                        dispatch_work_items<backend>(nterms, nworkers, 0, [&](size_type r, size_type w)
+                        // t1 = M v, a reduction in the middle of the matvec: the second phase needs all of t1
+                        dispatch_reduce<backend>(nterms, nworkers, [&](size_type w){return m_wacc1[w].reinterpret_shape(m_wacc1[w].shape(0));}, t1vec, [&](size_type r, size_type w, auto &&accvecw)
                         {
                             CALL_AND_HANDLE(m_wt2[w].resize(op2[r].shape(1), 1), "Failed to resize per-worker t2 buffer.");
                             auto t2vecw = m_wt2[w].reinterpret_shape(m_wt2[w].shape(0));
-                            auto accvecw = m_wacc1[w].reinterpret_shape(m_wacc1[w].shape(0));
 
                             auto contract_val = linalg::tensordot(op2[r], vtens, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                             {
@@ -474,12 +473,6 @@ namespace ttns
                             CALL_AND_HANDLE(accvecw += hcoeff[r] * op1[r] * t2vecw, "Failed to compute the t1 vector.");
                         });
 
-                        CALL_AND_HANDLE(t1.fill_zeros(), "Failed to zero the t1 vector.");
-                        for (size_type w = 0; w < nworkers; ++w)
-                        {
-                            CALL_AND_HANDLE(t1vec += m_wacc1[w].reinterpret_shape(m_wacc1[w].shape(0)), "Failed to reduce the per-worker t1 accumulators.");
-                        }
-
                         for (size_type w = 0; w < nworkers; ++w)
                         {
                             CALL_AND_HANDLE(m_wacc2[w].resize(op2[0].shape(0) * op2[0].shape(2), 1), "Failed to resize per-worker accumulator.");
@@ -487,20 +480,14 @@ namespace ttns
                         }
 
                         // res = M^dagger t1, accumulated as its conjugate M^T conj(t1) (coefficients unconjugated) and conjugated at the end
-                        dispatch_work_items<backend>(nterms, nworkers, 0, [&](size_type r, size_type w)
+                        dispatch_reduce<backend>(nterms, nworkers, [&](size_type w){return m_wacc2[w].reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));}, rtens, [&](size_type r, size_type w, auto &&acctensw)
                         {
                             CALL_AND_HANDLE(m_wt2[w].resize(op1[r].shape(1), 1), "Failed to resize per-worker t2 buffer.");
                             CALL_AND_HANDLE(m_wtemp2[w].resize(op1[r].shape(0), op1[r].shape(1)), "Failed to reshape per-worker temporary array.");
                             auto t2vecw = m_wt2[w].reinterpret_shape(m_wt2[w].shape(0));
-                            auto acctensw = m_wacc2[w].reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
                             CALL_AND_HANDLE(t2vecw = hcoeff[r] * (linalg::trans(op1[r]) * linalg::conj(t1vec)).bind_conjugate_workspace(m_wtemp2[w]), "Failed to compute the t2prime vector.");
                             CALL_AND_HANDLE(acctensw += contract_mode(op2[r], m_wt2[w], 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
                         });
-
-                        for (size_type w = 0; w < nworkers; ++w)
-                        {
-                            CALL_AND_HANDLE(rtens += m_wacc2[w].reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2)), "Failed to reduce the per-worker result accumulators.");
-                        }
                         res = linalg::conj(res);
                     }
                     // M Mconj
@@ -516,21 +503,14 @@ namespace ttns
                             CALL_AND_HANDLE(m_wacc1[w].fill_zeros(), "Failed to zero per-worker accumulator.");
                         }
 
-                        // t1 = v M
-                        dispatch_work_items<backend>(nterms, nworkers, 0, [&](size_type r, size_type w)
+                        // t1 = v M, a reduction in the middle of the matvec: the second phase needs all of t1
+                        dispatch_reduce<backend>(nterms, nworkers, [&](size_type w){return m_wacc1[w].reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));}, t1tens, [&](size_type r, size_type w, auto &&acctensw)
                         {
                             CALL_AND_HANDLE(m_wt2[w].resize(op1[r].shape(1), 1), "Failed to resize per-worker t2 buffer.");
                             auto t2vecw = m_wt2[w].reinterpret_shape(m_wt2[w].shape(0));
-                            auto acctensw = m_wacc1[w].reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
                             CALL_AND_HANDLE(t2vecw = hcoeff[r] * linalg::trans(op1[r]) * v, "Failed to apply op1 to the input vector.");
                             CALL_AND_HANDLE(acctensw += contract_mode(op2[r], m_wt2[w], 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
                         });
-
-                        CALL_AND_HANDLE(t1.fill_zeros(), "Failed to zero the t1 vector.");
-                        for (size_type w = 0; w < nworkers; ++w)
-                        {
-                            CALL_AND_HANDLE(t1tens += m_wacc1[w].reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2)), "Failed to reduce the per-worker t1 accumulators.");
-                        }
 
                         for (size_type w = 0; w < nworkers; ++w)
                         {
@@ -539,11 +519,10 @@ namespace ttns
                         }
 
                         // r = t1 Mconj
-                        dispatch_work_items<backend>(nterms, nworkers, 0, [&](size_type r, size_type w)
+                        dispatch_reduce<backend>(nterms, nworkers, [&](size_type w){return m_wacc2[w].reinterpret_shape(m_wacc2[w].shape(0));}, res, [&](size_type r, size_type w, auto &&accvecw)
                         {
                             CALL_AND_HANDLE(m_wt2[w].resize(op2[r].shape(1), 1), "Failed to resize per-worker t2 buffer.");
                             auto t2vecw = m_wt2[w].reinterpret_shape(m_wt2[w].shape(0));
-                            auto accvecw = m_wacc2[w].reinterpret_shape(m_wacc2[w].shape(0));
 
                             auto contract_val = linalg::tensordot(linalg::conj(op2[r]), t1tens, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
                             {
@@ -556,11 +535,6 @@ namespace ttns
                             CALL_AND_HANDLE(m_wt2[w] = contract_val.bind_workspace(m_wtemp3[w]), "Failed to contract op2 with the tensor representation of the input array.");
                             CALL_AND_HANDLE(accvecw += linalg::conj(hcoeff[r]) * (linalg::conj(op1[r]) * t2vecw), "Failed to contract op1 with temporary array.");
                         });
-
-                        for (size_type w = 0; w < nworkers; ++w)
-                        {
-                            CALL_AND_HANDLE(res += m_wacc2[w].reinterpret_shape(m_wacc2[w].shape(0)), "Failed to reduce the per-worker result accumulators.");
-                        }
                     }
                 }
                 else

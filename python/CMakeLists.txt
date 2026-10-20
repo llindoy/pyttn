@@ -249,4 +249,7 @@ if(PYTTN_BUILD_SELFTEST)
         TARGETS _svd_selftest
         DESTINATION ${CMAKE_INSTALL_PREFIX}
     )
+
+    # further local test modules and the checks of the local selftest build
+    include(${CMAKE_CURRENT_SOURCE_DIR}/selftest/selftest.cmake OPTIONAL)
 endif()

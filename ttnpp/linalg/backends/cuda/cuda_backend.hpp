@@ -126,17 +126,11 @@ namespace linalg
             const compute_side side = computeScope::active_compute_side();
             if (side == compute_side::host)
             {
-#ifdef USE_OPENMP
-                const bool concurrent = std::min(std::max<size_type>(size_type(1), requested_nthreads), nitems) > size_type(1);
-#else
-                const bool concurrent = false;
-#endif
                 blas_backend::parallel_for(nitems, requested_nthreads, worker_group, chunk_hint,
                     [&](size_type i, size_type worker)
                     {
                         cuda_backend::environment().ensure_worker_device();
                         computeScope inherited(side);
-                        parallel_body_scope body(concurrent);
                         std::invoke(function, i, worker);
                     });
                 return;
@@ -166,7 +160,7 @@ namespace linalg
                 cuda_backend::environment().set_device();
                 stream_scope scope(worker);
                 computeScope inherited(side);
-                parallel_body_scope body(true);
+                PYTTN_PARALLEL_BODY();
 
 #pragma omp for schedule(dynamic)
                 for (size_type i = 0; i < nitems; ++i)
@@ -201,13 +195,32 @@ namespace linalg
 #else
             for (size_type i = 0; i < nitems; ++i)
             {
-                const size_type sid = worker_group + (i % effective_streams);
-                stream_scope scope(sid);
-                std::invoke(function, i, sid);
+                const size_type worker = worker_group * requested + (i % effective_streams);
+                stream_scope scope(worker);
+                std::invoke(function, i, worker);
             }
             synchronise();
             return;
 #endif
+        }
+
+        // f(slot) for every slot in [0, nslots), the slots scheduled dynamically onto at most nthreads threads.  On the device slot s
+        // runs on stream s % nstreams() with at most one thread per stream, and the streams are synchronised at the end.
+        template <typename Function>
+        static void parallel_slots(size_type nslots, size_type nthreads, Function &&f)
+        {
+            const compute_side side = computeScope::active_compute_side();
+            const bool device = side == compute_side::device;
+            const size_type streams = device ? nstreams() : size_type(1);
+            const size_type nthr = std::min(std::max<size_type>(nthreads, 1), device ? streams : nthreads);
+            blas_backend::parallel_for(nslots, nthr, size_type(0), size_type(1), [&](size_type s, size_type)
+            {
+                cuda_backend::environment().ensure_worker_device();
+                computeScope inherited(side);
+                stream_scope scope(device ? s % streams : stream_id());
+                std::invoke(f, s);
+            });
+            if (device && streams > 1 && nslots > 1){synchronise();}
         }
     }; // cuda_backend
 

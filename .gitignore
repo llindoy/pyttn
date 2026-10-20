@@ -173,6 +173,8 @@ src/test/
 tests/pyttn/local/
 # the opt-in C++ selftest modules (PYTTN_BUILD_SELFTEST) are a local development test setup only
 python/selftest/
+# and the checks of the local selftest build
+ttnpp/selftest/
 !tests/ttns/*
 !tests/ttns/**
 !tests/utils/*

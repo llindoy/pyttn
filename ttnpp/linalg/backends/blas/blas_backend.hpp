@@ -194,7 +194,7 @@ namespace linalg
                     if (failed.load(std::memory_order_acquire)){continue;}
                     try
                     {
-                        parallel_body_scope body(true);
+                        PYTTN_PARALLEL_BODY();
                         f(i, static_cast<size_type>(omp_get_thread_num()) + worker_group * requested);
                     }
                     catch (...)
@@ -212,6 +212,13 @@ namespace linalg
 #endif
             const size_type worker = worker_group * requested;
             for (size_type i = 0; i < nitems; ++i){std::invoke(function, i, worker);}
+        }
+
+        // f(slot) for every slot in [0, nslots), the slots scheduled dynamically onto at most nthreads threads
+        template <typename Function>
+        static void parallel_slots(size_type nslots, size_type nthreads, Function &&f)
+        {
+            parallel_for(nslots, nthreads, size_type(0), size_type(1), [&](size_type s, size_type){std::invoke(f, s);});
         }
 
     public:

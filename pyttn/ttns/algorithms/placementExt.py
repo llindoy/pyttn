@@ -24,6 +24,8 @@ NEVER = 2**62
 FLOOR = 0.05
 #: a node whose sets together have more than this many default_gpu_threshold elements is not measured on the host
 HOST_CANDIDATES = 16
+#: the (max_dim, max_work) grouped gemm limits tried by the scan: smaller, default and larger small-kernel work, and cuBLAS only
+GROUPED_GEMM_LIMITS = [(2**30, 2**18), (2**30, 2**21), (2**30, 2**23), (0, 2**21)]
 
 
 def _host_wins(h, d, margin):
@@ -103,7 +105,30 @@ def _measure(B, H, dt, coefficient, margin, kwargs):
     return out
 
 
-def profile_placement(A, H, dt, chis=None, nchi=3, coefficient=-1.0j, margin=0.1, **kwargs):
+def _scan_grouped_gemm(A, H, dt, coefficient, kwargs):
+    """The time of a sweep step of a copy of A under each of GROUPED_GEMM_LIMITS, as (max_dim, max_work, seconds); leaves the limits
+    as they were."""
+    from pyttn.ttns.algorithms.tdvpExt import tdvp
+
+    cuda = ttnpp.cuda
+    previous = cuda.get_grouped_gemm_limits()
+    out = []
+    try:
+        for max_dim, max_work in GROUPED_GEMM_LIMITS:
+            cuda.set_grouped_gemm_limits(max_dim, max_work)
+            B = copy.copy(A)
+            sweep = tdvp(B, H, **kwargs)
+            sweep.dt, sweep.coefficient = dt, coefficient
+            sweep.prepare_environment(B, H)
+            t = time.perf_counter()
+            sweep.step(B, H)
+            out.append((max_dim, max_work, time.perf_counter() - t))
+    finally:
+        cuda.set_grouped_gemm_limits(previous["max_dim"], previous["max_work"])
+    return out
+
+
+def profile_placement(A, H, dt, chis=None, nchi=3, coefficient=-1.0j, margin=0.1, scan_grouped_gemm=True, **kwargs):
     """Measure where each node of a cuda workload runs fastest and register the result on its state.
 
     The workload is the state A swept by ``tdvp(A, H, **kwargs)`` with time step dt.  For each class of nodes (those of the same size)
@@ -116,7 +141,9 @@ def profile_placement(A, H, dt, chis=None, nchi=3, coefficient=-1.0j, margin=0.1
     the sizes a node can grow into are known.  From these each node gets the size of its largest set from which it is placed on the
     device, and up to which its decompositions on the device are done on the host, the host having to win by the margin, with the
     crossings between measured sizes interpolated.  They are installed as ``A.placement_profile``, which A and its copies use while
-    their ``gpu_threshold`` is unset, so that an explicit threshold still wins.
+    their ``gpu_threshold`` is unset, so that an explicit threshold still wins.  With ``scan_grouped_gemm`` a sweep step of a copy of A
+    under the profile is then timed for several grouped gemm limits (see :func:`pyttn.ttnpp.cuda.set_grouped_gemm_limits`), and the
+    fastest are set for the process.
 
     :param A: The state of the workload, on the cuda backend
     :type A: ttn | ms_ttn
@@ -132,9 +159,12 @@ def profile_placement(A, H, dt, chis=None, nchi=3, coefficient=-1.0j, margin=0.1
     :type coefficient: complex, optional
     :param margin: The relative margin by which the host must be faster to be chosen. (Default: 0.1)
     :type margin: float, optional
+    :param scan_grouped_gemm: Whether to choose the grouped gemm limits. (Default: True)
+    :type scan_grouped_gemm: bool, optional
     :param `**kwargs`: The arguments of the workload's tdvp engine (see :class:`pyttn.TDVP`)
     :returns: The profile installed on A, plus the ``chis`` measured, the ``seconds`` the measurement took, and per node the
-        ``measured`` (largest set elements, host, device, host decomposition route, device decomposition route) times in ms
+        ``measured`` (largest set elements, host, device, host decomposition route, device decomposition route) times in ms, and
+        with the scan the ``grouped_gemm_limits`` chosen and the ``grouped_gemm_times`` (max_dim, max_work, seconds) of each setting
     :rtype: dict
     """
     if A.backend() != "cuda":
@@ -170,4 +200,11 @@ def profile_placement(A, H, dt, chis=None, nchi=3, coefficient=-1.0j, margin=0.1
         profile["host_decomposition_upto"].append(_crossover([(e, h, d, w) for e, (_, _, h, d, _, w) in points], margin))
     A.placement_profile = profile
     measured = [[(e, *t[:4]) for e, t in sorted(samples[i].items())] for i in range(n)]
-    return dict(profile, chis=list(chis), seconds=time.perf_counter() - start, measured=measured)
+    result = dict(profile, chis=list(chis), measured=measured)
+    if scan_grouped_gemm:
+        times = _scan_grouped_gemm(A, H, dt, coefficient, kwargs)
+        max_dim, max_work, _ = min(times, key=lambda x: x[2])
+        ttnpp.cuda.set_grouped_gemm_limits(max_dim, max_work)
+        result.update(grouped_gemm_limits={"max_dim": max_dim, "max_work": max_work}, grouped_gemm_times=times)
+    result["seconds"] = time.perf_counter() - start
+    return result

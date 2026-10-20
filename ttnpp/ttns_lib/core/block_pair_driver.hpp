@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <numeric>
 #include <vector>
 
 #include <linalg/linalg_forward_decl.hpp>
@@ -28,8 +29,9 @@ namespace ttns
     // Index lists of the block-pair drivers, kept so that repeated calls reuse their capacity.  Calls sharing one must not overlap.
     struct block_pair_scratch
     {
-        std::vector<std::array<size_t, 2>> pairs, items, assign;
-        std::vector<size_t> row_begin, row_id, item_offset, row_work, row_s1, row_s2, nw, base, task_begin;
+        std::vector<std::array<size_t, 2>> pairs, items;
+        std::vector<std::array<size_t, 3>> units;
+        std::vector<size_t> row_begin, row_id, item_offset, row_work, row_s1, row_s2, nw, base, owner, slot_begin, order;
     };
 
     // The block pairs (row, ci) of a blocked contraction for which keep(row, col) holds, in row-major order.  col is the input block
@@ -77,19 +79,21 @@ namespace ttns
     // Evaluate block pairs that accumulate into the output block of their row.  The pairs must be grouped by row, as
     // build_block_pairs leaves them in scratch.pairs.  ops gives
     //   block_items(row, ci), block_shape(row, ci)        the term count of a pair and the shape of its result
-    //   reset_scratch(slot, s1, s2), reset_slot(...)      prepare the scratch, or the result slot, of a task
-    //   output(row), slot_result(slot)                    what a task accumulates into
+    //   reset_scratch(slot, s1, s2), reset_slot(...)      prepare the scratch, or the result, of a slot
+    //   output(row), slot_result(slot)                    what a slot accumulates into
     //   block_step(row, ci, slot, acc)                    the dense part of a pair
     //   apply_item(row, ci, k, slot, acc)                 term k of a pair
-    //   reduce(row, slot)                                 add a result slot to the output of its row
+    // The work items are the dense part of each pair and the terms of each pair, in row-major order.  A row split over several
+    // slots is accumulated in their results and summed into its output in slot order, so the order of the sums does not depend
+    // on which thread ran which slot.
     template <typename backend, typename ops_type>
     inline void run_block_pairs_accumulate(block_pair_scratch &scratch, size_t nworkers, ops_type &ops)
     {
-        using size_type = typename linalg::traits<backend>::size_type;
         const auto &blocks = scratch.pairs;
         auto &row_begin = scratch.row_begin, &row_id = scratch.row_id, &item_offset = scratch.item_offset, &row_work = scratch.row_work;
-        auto &row_s1 = scratch.row_s1, &row_s2 = scratch.row_s2, &nw = scratch.nw, &base = scratch.base, &task_begin = scratch.task_begin;
-        auto &assign = scratch.assign; // (row index, stride offset j)
+        auto &row_s1 = scratch.row_s1, &row_s2 = scratch.row_s2, &nw = scratch.nw, &base = scratch.base;
+        auto &units = scratch.units; // (row index, block, term or npos)
+        auto &owner = scratch.owner, &slot_begin = scratch.slot_begin, &order = scratch.order;
 
         const size_t nblocks = blocks.size();
         if (nblocks == 0)
@@ -135,11 +139,10 @@ namespace ttns
             row_s2[r] = s2;
         }
 
-        // 3. hand the worker budget out over the rows, then build the task list.  Task t always owns accumulator slot t.
+        // 3. hand the worker budget out over the rows.  A row r owns slots [base[r], base[r] + nw[r]).
         nw.assign(nrows, 1);
         base.assign(nrows, 0);
-        assign.clear();
-        size_t ntasks = 0;
+        size_t nslots = 0;
 
         if (nworkers >= nrows)
         {
@@ -161,104 +164,90 @@ namespace ttns
                 }
                 ++nw[best];
             }
-
-            size_t slot = 0;
             for (size_t r = 0; r < nrows; ++r)
             {
-                base[r] = slot;
-                slot += nw[r];
+                base[r] = nslots;
+                nslots += nw[r];
             }
-            ntasks = slot;
-            task_begin.resize(ntasks + 1);
-            assign.reserve(ntasks);
-            for (size_t r = 0; r < nrows; ++r)
-            {
-                for (size_t j = 0; j < nw[r]; ++j)
-                {
-                    task_begin[base[r] + j] = assign.size();
-                    assign.push_back({{r, j}});
-                }
-            }
-            task_begin[ntasks] = assign.size();
         }
         else
         {
-            // Fewer workers than rows: one slot per worker
-            ntasks = nworkers;
-            task_begin.resize(ntasks + 1);
-            assign.reserve(nrows);
-            for (size_t t = 0; t < ntasks; ++t)
-            {
-                task_begin[t] = assign.size();
-                for (size_t r = t; r < nrows; r += ntasks)
-                {
-                    base[r] = t;
-                    nw[r] = 1;
-                    assign.push_back({{r, size_t(0)}});
-                }
-            }
-            task_begin[ntasks] = assign.size();
+            // Fewer workers than rows: the rows go round robin over one slot per worker
+            nslots = nworkers;
+            for (size_t r = 0; r < nrows; ++r){base[r] = r % nslots;}
         }
 
-        // 4. Dispatch.  One task per slot, so a chunk hint of one is exactly right.  The caller has zeroed the outputs.
-        dispatch_work_items<backend>(static_cast<size_type>(ntasks), static_cast<size_type>(nworkers), size_type(0), size_type(1), [&](size_type t, size_type)
-                                     {
-            const size_t slot = t;
-            for (size_t a = task_begin[t]; a < task_begin[t + 1]; ++a)
+        // one slot: the rows in order, each accumulated straight into its output, the dense part of each block before its terms
+        if (nslots == 1)
+        {
+            for (size_t r = 0; r < nrows; ++r)
             {
-                const size_t r = assign[a][0];
-                const size_t j = assign[a][1];
-
-                if (nw[r] == 1)
+                ops.reset_scratch(0, row_s1[r], row_s2[r]);
+                auto out = ops.output(row_id[r]);
+                for (size_t b = row_begin[r]; b < row_begin[r + 1]; ++b)
                 {
-                    // this task is the only writer of the row: every item accumulates straight into the output
-                    auto out = ops.output(row_id[r]);
-                    ops.reset_scratch(slot, row_s1[r], row_s2[r]);
-                    for (size_t b = row_begin[r]; b < row_begin[r + 1]; ++b)
-                    {
-                        ops.block_step(blocks[b][0], blocks[b][1], slot, out);
-                        const size_t nitems = (b + 1 < row_begin[r + 1] ? item_offset[b + 1] : row_work[r]) - item_offset[b];
-                        for (size_t k = 0; k < nitems; ++k)
-                        {
-                            ops.apply_item(blocks[b][0], blocks[b][1], k, slot, out);
-                        }
-                    }
-                    continue;
+                    ops.block_step(blocks[b][0], blocks[b][1], 0, out);
+                    const size_t end = (b + 1 < row_begin[r + 1] ? item_offset[b + 1] : row_work[r]);
+                    for (size_t k = item_offset[b]; k < end; ++k){ops.apply_item(blocks[b][0], blocks[b][1], k - item_offset[b], 0, out);}
                 }
+            }
+            return;
+        }
 
-                // a row split over several tasks: each accumulates in its own slot, summed into the output in step 5
-                ops.reset_slot(slot, row_s1[r], row_s2[r]);
-                auto acc = ops.slot_result(slot);
-
-                // the dense-section pass of every block of this row is done once, by the row's first task, into its slot.
-                if (j == 0)
-                {
-                    for (size_t b = row_begin[r]; b < row_begin[r + 1]; ++b)
-                    {
-                        ops.block_step(blocks[b][0], blocks[b][1], slot, acc);
-                    }
-                }
-
-                size_t b = row_begin[r];
-                for (size_t k = j; k < row_work[r]; k += nw[r])
-                {
-                    while (b + 1 < row_begin[r + 1] && item_offset[b + 1] <= k)
-                    {
-                        ++b;
-                    }
-                    ops.apply_item(blocks[b][0], blocks[b][1], k - item_offset[b], slot, acc);
-                }
-            } });
-
-        // 5. reduce the rows that were split across several tasks.
+        // 4. the work items and their slots.  A row on one slot interleaves the dense part of each block with its terms; a split
+        //    row's first slot takes the dense parts of all of its blocks, then its terms go round robin over its slots.
+        const size_t npos = size_t(-1);
+        units.clear();
+        owner.clear();
         for (size_t r = 0; r < nrows; ++r)
         {
             if (nw[r] > 1)
             {
-                for (size_t j = 0; j < nw[r]; ++j)
+                for (size_t b = row_begin[r]; b < row_begin[r + 1]; ++b){units.push_back({{r, b, npos}}); owner.push_back(base[r]);}
+            }
+            size_t k = 0;
+            for (size_t b = row_begin[r]; b < row_begin[r + 1]; ++b)
+            {
+                if (nw[r] == 1){units.push_back({{r, b, npos}}); owner.push_back(base[r]);}
+                const size_t end = (b + 1 < row_begin[r + 1] ? item_offset[b + 1] : row_work[r]);
+                for (; k < end; ++k){units.push_back({{r, b, k - item_offset[b]}}); owner.push_back(base[r] + k % nw[r]);}
+            }
+        }
+
+        // 5. the units of each slot in ascending order: those of slot s are units[order[slot_begin[s] .. slot_begin[s + 1])]
+        slot_begin.assign(nslots + 1, 0);
+        for (size_t o : owner){++slot_begin[o + 1];}
+        std::partial_sum(slot_begin.begin(), slot_begin.end(), slot_begin.begin());
+        order.resize(owner.size());
+        for (size_t i = 0; i < owner.size(); ++i){order[slot_begin[owner[i]]++] = i;}
+        for (size_t s = nslots; s > 0; --s){slot_begin[s] = slot_begin[s - 1];}
+        slot_begin[0] = 0;
+
+        // 6. run the slots: each prepares its scratch, or its result, as it starts a row.  The caller has zeroed the outputs.
+        backend::parallel_slots(nslots, nworkers, [&](size_t slot)
+        {
+            for (size_t k = slot_begin[slot]; k < slot_begin[slot + 1];)
+            {
+                const size_t r = units[order[k]][0];
+                if (nw[r] == 1){ops.reset_scratch(slot, row_s1[r], row_s2[r]);}
+                else {ops.reset_slot(slot, row_s1[r], row_s2[r]);}
+                auto acc = nw[r] == 1 ? ops.output(row_id[r]) : ops.slot_result(slot);
+                for (; k < slot_begin[slot + 1] && units[order[k]][0] == r; ++k)
                 {
-                    ops.reduce(row_id[r], base[r] + j);
+                    const auto &u = units[order[k]];
+                    if (u[2] == npos){ops.block_step(blocks[u[1]][0], blocks[u[1]][1], slot, acc);}
+                    else {ops.apply_item(blocks[u[1]][0], blocks[u[1]][1], u[2], slot, acc);}
                 }
+            }
+        });
+
+        // 7. sum the rows split over several slots
+        for (size_t r = 0; r < nrows; ++r)
+        {
+            if (nw[r] > 1)
+            {
+                auto out = ops.output(row_id[r]);
+                reduce_slots(nw[r], [&](size_t j){return ops.slot_result(base[r] + j);}, out);
             }
         }
     }

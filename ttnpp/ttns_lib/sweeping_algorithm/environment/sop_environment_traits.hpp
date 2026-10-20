@@ -36,6 +36,7 @@
 #include "../../core/multiset_sop_env_node.hpp"
 #include "../../core/block_pair_driver.hpp"
 #include "../../core/prepare_inputs.hpp"
+#include <common/work_dispatcher.hpp>
 
 namespace ttns
 {
@@ -318,6 +319,16 @@ namespace ttns
         }
     };
 
+    // f(item, buffer slot, acc) for the items [0, nitems) of a single-set action, split into contiguous blocks over opsum_nthreads
+    // slots whose result buffers buffer.res[tid * opsum_nthreads + s] are summed into res in slot order
+    template <typename backend, typename buffer_type, typename rtype, typename Function>
+    inline void reduce_action_items(size_t nitems, size_t opsum_nthreads, size_t tid, buffer_type &buffer, rtype &res, Function &&f)
+    {
+        const size_t base = tid * opsum_nthreads;
+        dispatch_reduce<backend>(nitems, opsum_nthreads, [&](size_t s) -> auto & { return buffer.res[base + s]; }, res,
+                                 [&](size_t item, size_t s, auto &acc){ f(item, base + s, acc); });
+    }
+
     class bond_action_helper
     {
     protected:
@@ -470,19 +481,8 @@ namespace ttns
             }
 
             CALL_AND_RETHROW(prepare_inputs<typename vtype::backend_type>(opsum_nthreads, v, h));
-            dispatch_work_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, [&](size_t indx, size_t ti)
-                                                              { apply_item(v, h, cinf, Eshift, use_identity, buffer, indx, ti, buffer.res[ti]); });
-
-            // Sum over the result buffers.  The caller no longer pre-zeros
-            // res (see bond_action::operator()): the first partial sum is
-            // assigned rather than accumulated, which is equivalent to
-            // zeroing res first and dropping one fill_zeros launch.
-            ASSERT(opsum_nthreads > 0, "evaluate requires at least one result buffer slot.");
-            res = buffer.res[tid * opsum_nthreads];
-            for (size_t i = 1; i < opsum_nthreads; ++i)
-            {
-                res += buffer.res[i + tid * opsum_nthreads];
-            }
+            CALL_AND_RETHROW(reduce_action_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, buffer, res, [&](size_t indx, size_t ti, auto &rb)
+                                                                               { apply_item(v, h, cinf, Eshift, use_identity, buffer, indx, ti, rb); }));
         }
     };
 
@@ -707,19 +707,8 @@ namespace ttns
             }
 
             CALL_AND_RETHROW(prepare_inputs<typename vtype::backend_type>(opsum_nthreads, v, h, hprim));
-            dispatch_work_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, [&](size_t indx, size_t ti)
-                                                              { apply_item(v, h, cinf, hprim, Eshift, use_identity, buffer, indx, ti, buffer.res[ti]); });
-
-            // Sum over the result buffers.  The caller no longer pre-zeros
-            // res (see site_action_leaf::operator()): the first partial sum
-            // is assigned rather than accumulated, dropping one fill_zeros
-            // launch relative to zeroing res then accumulating every slot.
-            ASSERT(opsum_nthreads > 0, "evaluate requires at least one result buffer slot.");
-            res = buffer.res[tid * opsum_nthreads];
-            for (size_t i = 1; i < opsum_nthreads; ++i)
-            {
-                res += buffer.res[i + tid * opsum_nthreads];
-            }
+            CALL_AND_RETHROW(reduce_action_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, buffer, res, [&](size_t indx, size_t ti, auto &rb)
+                                                                               { apply_item(v, h, cinf, hprim, Eshift, use_identity, buffer, indx, ti, rb); }));
         }
     };
 
@@ -957,32 +946,20 @@ namespace ttns
             {
                 const term_partition partition = cinf.sparse().partition(kron_batch);
                 const size_t nadd = (Eshift != T(0.0)) ? 1 : 0;
-                dispatch_work_items<backend>(partition.chunks.size() + nadd, opsum_nthreads, tid, [&](size_t indx, size_t ti)
-                                             {
-                                                 if (nadd == 1 && indx == 0)
-                                                 {
-                                                     CALL_AND_HANDLE(axpy_accumulate(Eshift, v.as_matrix(), buffer.res[ti]), "Failed to apply the Eshift contribution.");
-                                                     return;
-                                                 }
-                                                 apply_chunk(v, h, cinf, buffer, partition.chunks[indx - nadd], ti);
-                                             });
+                CALL_AND_RETHROW(reduce_action_items<backend>(partition.chunks.size() + nadd, opsum_nthreads, tid, buffer, res, [&](size_t indx, size_t ti, auto &rb)
+                                                              {
+                                                                  if (nadd == 1 && indx == 0)
+                                                                  {
+                                                                      CALL_AND_HANDLE(axpy_accumulate(Eshift, v.as_matrix(), rb), "Failed to apply the Eshift contribution.");
+                                                                      return;
+                                                                  }
+                                                                  apply_chunk(v, h, cinf, buffer, partition.chunks[indx - nadd], ti);
+                                                              }));
             }
             else
             {
-                dispatch_work_items<backend>(item_count(cinf, Eshift), opsum_nthreads, tid, [&](size_t indx, size_t ti)
-                                             { apply_item(v, h, cinf, Eshift, buffer, indx, ti, buffer.res[ti]); });
-            }
-
-            // Sum over the result buffers.  The caller no longer pre-zeros
-            // res (see site_action_branch::operator()): the first partial
-            // sum is assigned rather than accumulated, dropping one
-            // fill_zeros launch relative to zeroing res then accumulating
-            // every slot.
-            ASSERT(opsum_nthreads > 0, "evaluate requires at least one result buffer slot.");
-            res = buffer.res[tid * opsum_nthreads];
-            for (size_t i = 1; i < opsum_nthreads; ++i)
-            {
-                res += buffer.res[i + tid * opsum_nthreads];
+                CALL_AND_RETHROW(reduce_action_items<backend>(item_count(cinf, Eshift), opsum_nthreads, tid, buffer, res, [&](size_t indx, size_t ti, auto &rb)
+                                                              { apply_item(v, h, cinf, Eshift, buffer, indx, ti, rb); }));
             }
         }
 
@@ -1099,19 +1076,8 @@ namespace ttns
 
             CALL_AND_RETHROW(prepare_inputs<typename vtype::backend_type>(opsum_nthreads, v, vb));
             CALL_AND_RETHROW(prepare_environment<typename vtype::backend_type>(opsum_nthreads, h));
-            dispatch_work_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, [&](size_t indx, size_t ti)
-                                                              { apply_item_cross(v, vb, h, cinf, Eshift, buffer, indx, ti, buffer.res[ti]); });
-
-            // Sum over the result buffers.  The caller no longer pre-zeros
-            // res (see the ttnExpression.hpp als_env_tensor cross-site
-            // caller): the first partial sum is assigned rather than
-            // accumulated, dropping one fill_zeros launch.
-            ASSERT(opsum_nthreads > 0, "evaluate requires at least one result buffer slot.");
-            res = buffer.res[tid * opsum_nthreads];
-            for (size_t i = 1; i < opsum_nthreads; ++i)
-            {
-                res += buffer.res[i + tid * opsum_nthreads];
-            }
+            CALL_AND_RETHROW(reduce_action_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, buffer, res, [&](size_t indx, size_t ti, auto &rb)
+                                                                               { apply_item_cross(v, vb, h, cinf, Eshift, buffer, indx, ti, rb); }));
         }
     };
 
@@ -1143,11 +1109,6 @@ namespace ttns
         acc_type slot_result(size_t slot) const { return buffer.res[slot].reinterpret_shape(buffer.res[slot].shape(0), buffer.res[slot].shape(1)); }
         PYTTN_FORCE_INLINE void block_step(size_t row, size_t ci, size_t slot, acc_type &acc) const { step(row, ci, slot, acc); }
         PYTTN_FORCE_INLINE void apply_item(size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc) const { item(row, ci, indx, slot, acc); }
-        void reduce(size_t row, size_t slot) const
-        {
-            auto output_view = res[row].as_matrix();
-            output_view += buffer.res[slot];
-        }
     };
 
     // The block pairs of cinf whose output set the selection updates and whose input set it reads.

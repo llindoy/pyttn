@@ -33,6 +33,14 @@ NSET, NBOSE, CHI = 4, 4, 8
 NEVER = 2**62
 
 
+@pytest.fixture(autouse=True)
+def _keep_grouped_gemm_limits():
+    # profile_placement sets the process's grouped gemm limits; the tests that follow keep the defaults
+    previous = pyttn.ttnpp.cuda.get_grouped_gemm_limits()
+    yield
+    pyttn.ttnpp.cuda.set_grouped_gemm_limits(previous["max_dim"], previous["max_work"])
+
+
 def _workload(chi0=CHI, backend="cuda"):
     from pyttn import multiset_sop_operator, ntreeBuilder
 
@@ -148,3 +156,16 @@ def test_pad_to_bond_dimension_keeps_the_state():
         a, b = pyttn.ttn(A.slice(i)), pyttn.ttn(B.slice(i))
         ov = complex(pyttn.matrix_element(a, b)(a, b))
         assert abs(ov - a.norm() ** 2) < 1e-10
+
+
+def test_grouped_gemm_scan_sets_and_records_limits():
+    cuda = pyttn.ttnpp.cuda
+    previous = cuda.get_grouped_gemm_limits()
+    C, hc = _workload()
+    expected = _weights(C, hc)
+    A, h = _workload()
+    assert "grouped_gemm_limits" not in pyttn.profile_placement(A, h, 0.05, scan_grouped_gemm=False, krylov_dim=8)
+    assert cuda.get_grouped_gemm_limits() == previous
+    r = pyttn.profile_placement(A, h, 0.05, krylov_dim=8)
+    assert len(r["grouped_gemm_times"]) == 4 and cuda.get_grouped_gemm_limits() == r["grouped_gemm_limits"]
+    np.testing.assert_allclose(_weights(A, h), expected, rtol=0, atol=1e-10)

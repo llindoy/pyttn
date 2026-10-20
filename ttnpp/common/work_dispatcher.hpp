@@ -20,6 +20,7 @@
 #include <utility>
 
 #include <linalg/linalg_forward_decl.hpp>
+#include <common/exception_handling.hpp>
 
 namespace ttns
 {
@@ -54,6 +55,39 @@ namespace ttns
                                     Function &&function)
     {
         backend::parallel_for(nitems, requested_nthreads, worker_group, chunk_hint, std::forward<Function>(function));
+    }
+
+    // out = slot(0) + slot(1) + ... + slot(nslots - 1) in ascending slot order, the first assigned
+    template <typename Slot, typename Out>
+    inline void reduce_slots(std::size_t nslots, Slot &&slot, Out &out)
+    {
+        const auto &first = slot(0); // a copy, also when slot returns a view by value
+        out = first;
+        for (std::size_t s = 1; s < nslots; ++s){out += slot(s);}
+    }
+
+    // f(item, s, acc) for the items [0, nitems) split into contiguous blocks over nslots slots (sizes differing by at most one, the
+    // larger first), adding each item's contribution to acc = slot(s), the accumulator of its slot as prepared by the caller; then
+    // out = slot(0) + slot(1) + ... in ascending slot order.  The slots run concurrently and each runs its items in ascending order,
+    // so the order of the sums depends on nslots alone, never on which thread ran which slot.  With one slot the items run on the
+    // calling thread.  A blas library whose small gemms are history dependent (MKL's JIT path) can still vary at rounding level
+    // from run to run with several threads.
+    template <typename backend, typename Slot, typename Out, typename Function>
+    inline void dispatch_reduce(std::size_t nitems, std::size_t nslots, Slot &&slot, Out &out, Function &&f)
+    {
+        if (nslots <= 1)
+        {
+            for (std::size_t i = 0; i < nitems; ++i){f(i, std::size_t(0), slot(0));}
+            reduce_slots(1, slot, out);
+            return;
+        }
+        const std::size_t q = nitems / nslots, r = nitems % nslots;
+        backend::parallel_slots(nslots, nslots, [&](std::size_t s)
+        {
+            const std::size_t begin = s * q + std::min(s, r), end = begin + q + (s < r ? 1 : 0);
+            for (std::size_t i = begin; i < end; ++i){f(i, s, slot(s));}
+        });
+        reduce_slots(nslots, slot, out);
     }
 }
 

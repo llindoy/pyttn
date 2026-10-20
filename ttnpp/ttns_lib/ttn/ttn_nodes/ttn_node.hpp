@@ -1430,21 +1430,25 @@ namespace ttns
                     m_S[i].resize(m_R[i].shape(0), m_R[i].shape(1));
                 }
             }
-            for (auto &e : m_ortho_engine)
-            {
-                try
-                {
-                    if constexpr (blocked){e.template resize<r2l_core>(nodes, m_U, m_R, use_capacity);}
-                    else{e.template resize<r2l_core>(nodes, m_U[0], m_R[0], use_capacity);}
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to resize the decomposition engine object.");
-                }
-                e.minimum_truncated_bond() = m_min_bond;
-            }
+            for (auto &e : m_ortho_engine){CALL_AND_RETHROW(init_engine(e, nodes));}
             m_initialised = true;
+        }
+
+        // Set the number of threads the bond blocks of a node are decomposed over.  An initialised workspace keeps its factors (the
+        // populations of the sets a selection leaves out are read later) and only sizes an engine for each new thread.
+        template <typename tree>
+        void set_nthreads(tree &nodes, size_type nthreads)
+        {
+            m_nthreads = std::min<size_type>(std::max<size_type>(nthreads, 1), nodes.nset());
+            if constexpr (blocked)
+            {
+                if (!m_initialised){return;}
+                for (size_type t = m_ortho_engine.size(); t < m_nthreads; ++t)
+                {
+                    m_ortho_engine.emplace_back();
+                    CALL_AND_RETHROW(init_engine(m_ortho_engine.back(), nodes));
+                }
+            }
         }
 
         // Point the U and workspace matrices at the node about to be decomposed.
@@ -1518,13 +1522,8 @@ namespace ttns
             for (auto &e : m_ortho_engine){e.minimum_truncated_bond() = m_min_bond;}
         }
 
-        // the threads the bond blocks of a node are decomposed over; changing it requires a new init
+        // the threads the bond blocks of a node are decomposed over
         size_type nthreads() const { return m_nthreads; }
-        size_type &nthreads()
-        {
-            m_initialised = false;
-            return m_nthreads;
-        }
         bool parallelise() const { return m_nthreads > 1; }
 
         size_type most_recent_node() const { return m_most_recent_node; }
@@ -1558,6 +1557,22 @@ namespace ttns
         PYTTN_FORCE_INLINE const dmat_type &S(size_type i) const { return m_S[i]; }
 
     protected:
+        template <typename tree>
+        void init_engine(engine_type &e, tree &nodes)
+        {
+            try
+            {
+                if constexpr (blocked){e.template resize<r2l_core>(nodes, m_U, m_R, nodes.allocate_full());}
+                else{e.template resize<r2l_core>(nodes, m_U[0], m_R[0], nodes.allocate_full());}
+            }
+            catch (const std::exception &ex)
+            {
+                logging::error(ex.what());
+                RAISE_EXCEPTION("Failed to resize the decomposition engine object.");
+            }
+            e.minimum_truncated_bond() = m_min_bond;
+        }
+
         store<engine_type> m_ortho_engine;
         typename engine_type::randomised_statistics m_rsvd_stats;
         store<matrix_type> m_U;

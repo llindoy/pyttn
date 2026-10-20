@@ -270,7 +270,7 @@ namespace ttns
         protected:
             vector_type &own_scratch()
             {
-                ASSERT(!linalg::parallel_body_scope::active(), "site_product_operator applied with its own scratch inside a parallel loop body.  Pass a per-worker scratch vector.");
+                PYTTN_ASSERT_IN_PARALLEL_BODY(false, "site_product_operator applied with its own scratch inside a parallel loop body.  Pass a per-worker scratch vector.");
                 return m_temp;
             }
 

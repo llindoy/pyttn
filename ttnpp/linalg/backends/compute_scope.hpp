@@ -20,6 +20,16 @@
 
 #include <optional>
 
+// Hooks for the checks of the local selftest build, which defines PYTTN_SELFTEST_CHECKS: PYTTN_PARALLEL_BODY() marks the rest of
+// a scope as a body of a parallel loop whose bodies run concurrently, and PYTTN_ASSERT_IN_PARALLEL_BODY(cond, msg) asserts cond in
+// such a body.  Otherwise they compile to nothing.
+#ifdef PYTTN_SELFTEST_CHECKS
+#include <selftest/parallel_checks.hpp>
+#else
+#define PYTTN_PARALLEL_BODY()
+#define PYTTN_ASSERT_IN_PARALLEL_BODY(cond, msg)
+#endif
+
 namespace linalg
 {
     //a thread local scope that sets the side on which heterogeneous buffer operations are performed.  Scopes nest, and
@@ -54,29 +64,6 @@ namespace linalg
 
         static bool on_host() noexcept { return active_compute_side() == compute_side::host; }
         static bool on_device() noexcept { return active_compute_side() == compute_side::device; }
-    };
-
-    //marks the thread as running a body of a parallel loop whose bodies run concurrently.  DEBUG builds (which define
-    //PYTTN_CHECK_PARALLEL_READS) check that reads made there never allocate or copy a buffer, which the other bodies reading
-    //the same buffer would race on.
-    class parallel_body_scope
-    {
-#if defined(PYTTN_CHECK_PARALLEL_READS) && !defined(NOEXCEPT)
-    private:
-        bool m_engaged;
-        inline static thread_local unsigned depth = 0;
-
-    public:
-        explicit parallel_body_scope(bool engaged) noexcept : m_engaged(engaged) { if (m_engaged){++depth;} }
-        ~parallel_body_scope() { if (m_engaged){--depth;} }
-        static bool active() noexcept { return depth != 0; }
-#else
-    public:
-        explicit parallel_body_scope(bool) noexcept {}
-        static constexpr bool active() noexcept { return false; }
-#endif
-        parallel_body_scope(const parallel_body_scope &) = delete;
-        parallel_body_scope &operator=(const parallel_body_scope &) = delete;
     };
 
     //open a computeScope on a side for a backend.  A missing side runs on the device.
