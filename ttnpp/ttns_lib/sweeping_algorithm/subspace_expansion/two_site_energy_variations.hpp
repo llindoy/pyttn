@@ -26,6 +26,7 @@
 #include <common/work_dispatcher.hpp>
 #include "../../core/prepare_inputs.hpp"
 #include <linalg/backends/dispatch.hpp>
+#include <linalg/algebra/indexed/indexed.hpp>
 
 namespace ttns
 {
@@ -75,33 +76,9 @@ namespace ttns
 
     protected:
         size_type m_nthreads = 1;
-        // set while an expansion eigensolve applies this operator on a backend that batches the action (see subspace_expansion_common)
-        contraction_batch *m_batch = nullptr;
-
-        // Scatch space for two site energy varaince
-        mutable triad m_wt2;
-        mutable triad m_wtemp2;
-        mutable triad m_wtemp3;
-        mutable triad m_wacc1;
-        mutable triad m_wacc2;
-        size_type m_worker_capacity = 0;
-        size_type m_worker_workspace = 0;
-
-        void reserve_worker_slots() const
-        {
-            auto reserve = [](triad &buffers, size_type n)
-            {
-                for (auto &b : buffers)
-                {
-                    if (b.capacity() < n){b.reallocate(n);}
-                }
-            };
-            reserve(m_wt2, m_worker_capacity);
-            reserve(m_wtemp2, m_worker_capacity);
-            reserve(m_wacc1, m_worker_capacity);
-            reserve(m_wacc2, m_worker_capacity);
-            reserve(m_wtemp3, m_worker_workspace);
-        }
+        // evaluation context of the indexed matvec and its intermediate t1
+        mutable linalg::indexed::context<T, backend> m_ctx;
+        mutable mat m_t1;
 
     public:
         two_site_variations() {}
@@ -112,15 +89,10 @@ namespace ttns
         two_site_variations &operator=(two_site_variations &&o) = default;
 
     public:
-        void set_nthreads(size_type n) { m_nthreads = n < 1 ? 1 : n; }
-        void set_contraction_batch(contraction_batch *batch) { m_batch = batch; }
+        void set_nthreads(size_type n) { m_nthreads = n < 1 ? 1 : n; m_ctx.set_nthreads(m_nthreads); }
         size_type nthreads() const { return m_nthreads; }
-        void set_worker_reserve(size_type capacity, size_type workspace)
-        {
-            if (capacity > m_worker_capacity){m_worker_capacity = capacity;}
-            if (workspace > m_worker_workspace){m_worker_workspace = workspace;}
-            reserve_worker_slots();
-        }
+        // preallocate the matvec scratch for nodes of up to capacity elements (and contraction workspaces of workspace elements)
+        void reserve_scratch(size_type capacity, size_type workspace) { m_ctx.reserve(std::max(capacity, workspace)); }
 
     public:
         static inline size_type get_nterms(const sttn_node_data<T, backend> &h)
@@ -398,227 +370,36 @@ namespace ttns
             }
         }
 
-        inline void resize_worker_scratch(size_type nworkers) const
-        {
-            if (m_wt2.size() < nworkers)
-            {
-                m_wt2.resize(nworkers);
-                m_wtemp2.resize(nworkers);
-                m_wtemp3.resize(nworkers);
-                m_wacc1.resize(nworkers);
-                m_wacc2.resize(nworkers);
-                reserve_worker_slots();
-            }
-        }
-
+        // res = M^dagger M v (MconjM) or conj(M M^dagger) v, with M = sum_r c_r op1_r (x) op2_r: Eq. (M-apply).  M^dagger M v is
+        // accumulated as its conjugate M^T conj(t1) and conjugated at the end.
         template <typename vtype, typename rtype>
-        inline void operator()(const vtype &v, const linalg::vector<T> &hcoeff, triad &op1, rank_4 &op2, size_type nterms, mat &t1, mat &t2, mat &temp2, mat& temp3, bool MconjM, rtype &res) const
+        inline void operator()(const vtype &v, const linalg::vector<T> &hcoeff, triad &op1, rank_4 &op2, size_type nterms, bool MconjM, rtype &res) const
         {
-#ifdef TRACE_LOG
-            logging::trace("evaluating the action of the projected two site hamiltonian on a vector.");
-#endif
+            using namespace linalg::indexed;
             try
             {
-                if constexpr (batch_expansion_contractions<backend>::value)
+                if (op2.size() == 0 || nterms == 0){res = T(0.0) * v; return;}
+
+                const index_set r{nterms};
+                const auto O1 = family(r, op1);
+                const auto O2 = family(r, op2);
+                const auto c = coefficients(r, hcoeff);
+                const size_type d0 = op2[0].shape(0), d2 = op2[0].shape(2);
+                if (MconjM)
                 {
-                    if (m_batch != nullptr && op2.size() != 0 && nterms != 0)
-                    {
-                        bool done = false;
-                        CALL_AND_HANDLE(done = m_batch->apply(v, hcoeff, op1, op2, nterms, MconjM, res), "Failed to apply the batched two site variance operator.");
-                        if (done){return;}
-                    }
-                }
-                if (op2.size() == 0 || nterms == 0)
-                {
-                    res = T(0.0) * v;
-                }
-                else if (std::min(m_nthreads, nterms) > 1)
-                {
-                    const size_type nworkers = std::min(m_nthreads, nterms);
-                    CALL_AND_HANDLE(resize_worker_scratch(nworkers), "Failed to allocate the per-worker scratch buffers.");
-                    CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, v, op1, op2));
-
-                    res = T(0.0) * v;
-
-                    if (MconjM)
-                    {
-                        const size_type n1 = op1[0].shape(0);
-                        CALL_AND_HANDLE(t1.resize(n1, 1), "Failed to resize t1 vector to the required size");
-                        auto t1vec = t1.reinterpret_shape(t1.shape(0));
-
-                        auto vtens = v.reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
-                        auto rtens = res.reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
-
-                        for (size_type w = 0; w < nworkers; ++w)
-                        {
-                            CALL_AND_HANDLE(m_wacc1[w].resize(n1, 1), "Failed to resize per-worker accumulator.");
-                            CALL_AND_HANDLE(m_wacc1[w].fill_zeros(), "Failed to zero per-worker accumulator.");
-                        }
-
-                        // t1 = M v, a reduction in the middle of the matvec: the second phase needs all of t1
-                        dispatch_reduce<backend>(nterms, nworkers, [&](size_type w){return m_wacc1[w].reinterpret_shape(m_wacc1[w].shape(0));}, t1vec, [&](size_type r, size_type w, auto &&accvecw)
-                        {
-                            CALL_AND_HANDLE(m_wt2[w].resize(op2[r].shape(1), 1), "Failed to resize per-worker t2 buffer.");
-                            auto t2vecw = m_wt2[w].reinterpret_shape(m_wt2[w].shape(0));
-
-                            auto contract_val = linalg::tensordot(op2[r], vtens, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
-                            {
-                                const size_type wsize = contract_val.bound_workspace_size();
-                                if (wsize != 0)
-                                {
-                                    CALL_AND_HANDLE(m_wtemp3[w].resize(1, wsize), "Failed to resize working buffer.");
-                                }
-                            }
-                            CALL_AND_HANDLE(m_wt2[w] = contract_val.bind_workspace(m_wtemp3[w]), "Failed to contract op2 with the tensor representation of the input array.");
-                            CALL_AND_HANDLE(accvecw += hcoeff[r] * op1[r] * t2vecw, "Failed to compute the t1 vector.");
-                        });
-
-                        for (size_type w = 0; w < nworkers; ++w)
-                        {
-                            CALL_AND_HANDLE(m_wacc2[w].resize(op2[0].shape(0) * op2[0].shape(2), 1), "Failed to resize per-worker accumulator.");
-                            CALL_AND_HANDLE(m_wacc2[w].fill_zeros(), "Failed to zero per-worker accumulator.");
-                        }
-
-                        // res = M^dagger t1, accumulated as its conjugate M^T conj(t1) (coefficients unconjugated) and conjugated at the end
-                        dispatch_reduce<backend>(nterms, nworkers, [&](size_type w){return m_wacc2[w].reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));}, rtens, [&](size_type r, size_type w, auto &&acctensw)
-                        {
-                            CALL_AND_HANDLE(m_wt2[w].resize(op1[r].shape(1), 1), "Failed to resize per-worker t2 buffer.");
-                            CALL_AND_HANDLE(m_wtemp2[w].resize(op1[r].shape(0), op1[r].shape(1)), "Failed to reshape per-worker temporary array.");
-                            auto t2vecw = m_wt2[w].reinterpret_shape(m_wt2[w].shape(0));
-                            CALL_AND_HANDLE(t2vecw = hcoeff[r] * (linalg::trans(op1[r]) * linalg::conj(t1vec)).bind_conjugate_workspace(m_wtemp2[w]), "Failed to compute the t2prime vector.");
-                            CALL_AND_HANDLE(acctensw += contract_mode(op2[r], m_wt2[w], 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
-                        });
-                        res = linalg::conj(res);
-                    }
-                    // M Mconj
-                    else
-                    {
-                        const size_type n1 = op2[0].shape(0) * op2[0].shape(2);
-                        CALL_AND_HANDLE(t1.resize(n1, 1), "Failed to resize t1 vector to the required size");
-                        auto t1tens = t1.reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
-
-                        for (size_type w = 0; w < nworkers; ++w)
-                        {
-                            CALL_AND_HANDLE(m_wacc1[w].resize(n1, 1), "Failed to resize per-worker accumulator.");
-                            CALL_AND_HANDLE(m_wacc1[w].fill_zeros(), "Failed to zero per-worker accumulator.");
-                        }
-
-                        // t1 = v M, a reduction in the middle of the matvec: the second phase needs all of t1
-                        dispatch_reduce<backend>(nterms, nworkers, [&](size_type w){return m_wacc1[w].reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));}, t1tens, [&](size_type r, size_type w, auto &&acctensw)
-                        {
-                            CALL_AND_HANDLE(m_wt2[w].resize(op1[r].shape(1), 1), "Failed to resize per-worker t2 buffer.");
-                            auto t2vecw = m_wt2[w].reinterpret_shape(m_wt2[w].shape(0));
-                            CALL_AND_HANDLE(t2vecw = hcoeff[r] * linalg::trans(op1[r]) * v, "Failed to apply op1 to the input vector.");
-                            CALL_AND_HANDLE(acctensw += contract_mode(op2[r], m_wt2[w], 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
-                        });
-
-                        for (size_type w = 0; w < nworkers; ++w)
-                        {
-                            CALL_AND_HANDLE(m_wacc2[w].resize(op1[0].shape(0), 1), "Failed to resize per-worker accumulator.");
-                            CALL_AND_HANDLE(m_wacc2[w].fill_zeros(), "Failed to zero per-worker accumulator.");
-                        }
-
-                        // r = t1 Mconj
-                        dispatch_reduce<backend>(nterms, nworkers, [&](size_type w){return m_wacc2[w].reinterpret_shape(m_wacc2[w].shape(0));}, res, [&](size_type r, size_type w, auto &&accvecw)
-                        {
-                            CALL_AND_HANDLE(m_wt2[w].resize(op2[r].shape(1), 1), "Failed to resize per-worker t2 buffer.");
-                            auto t2vecw = m_wt2[w].reinterpret_shape(m_wt2[w].shape(0));
-
-                            auto contract_val = linalg::tensordot(linalg::conj(op2[r]), t1tens, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
-                            {
-                                const size_type wsize = contract_val.bound_workspace_size();
-                                if (wsize != 0)
-                                {
-                                    CALL_AND_HANDLE(m_wtemp3[w].resize(1, wsize), "Failed to resize working buffer.");
-                                }
-                            }
-                            CALL_AND_HANDLE(m_wt2[w] = contract_val.bind_workspace(m_wtemp3[w]), "Failed to contract op2 with the tensor representation of the input array.");
-                            CALL_AND_HANDLE(accvecw += linalg::conj(hcoeff[r]) * (linalg::conj(op1[r]) * t2vecw), "Failed to contract op1 with temporary array.");
-                        });
-                    }
+                    m_t1.resize(op1[0].shape(0), 1);
+                    auto t1 = m_t1.reinterpret_shape(m_t1.size());
+                    auto V = v.reinterpret_shape(d0, 1, d2);
+                    auto R = res.reinterpret_shape(d0, 1, d2);
+                    evaluate(m_ctx, into(t1) = sum(r, c[r] * O1[r] * as_vector(tensordot(O2[r], V, axes(0, 2), axes(0, 2)))),
+                                    into(R) = conj(sum(r, mode_product(O2[r], c[r] * (trans(O1[r]) * linalg::conj(t1)), 0))));
                 }
                 else
                 {
-                    res = T(0.0) * v;
-                    // the two factors of a term are contracted over the bond of its source set: t2 is sized term by term
-                    if (MconjM)
-                    {
-                        CALL_AND_HANDLE(t1.resize(op1[0].shape(0), 1), "Failed to resize t2 vector to the required size");
-                        t1.fill_zeros();
-                        auto t1vec = t1.reinterpret_shape(t1.shape(0));
-
-                        auto vtens = v.reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
-                        auto rtens = res.reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
-                        // t1 = M v
-
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            auto contract_val = linalg::tensordot(op2[r], vtens, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
-                            {
-                                const size_type wsize = contract_val.bound_workspace_size();
-                                if (wsize != 0)
-                                {
-                                    CALL_AND_HANDLE(temp3.resize(1, wsize), "Failed to resize working buffer.");
-                                }
-                            }
-
-                            // first apply op2 to the v matrix
-                            CALL_AND_HANDLE(t2.resize(op2[r].shape(1), 1), "Failed to resize the t2 vector to the required size");
-                            auto t2vec = t2.reinterpret_shape(t2.shape(0));
-                            CALL_AND_HANDLE(t2 = contract_val.bind_workspace(temp3), "Failed to contract op2 with the tensor representation of the input array.");
-
-                            // now apply op1 to the t2 vector. This is simply a matrix vector product and we add the result to t1
-                            CALL_AND_HANDLE(t1vec += hcoeff[r] * op1[r] * t2vec, "Failed to compute the t1 vector.");
-                        }
-
-                        // res = M^dagger t1, accumulated as its conjugate M^T conj(t1) (coefficients unconjugated) and conjugated at the end
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            CALL_AND_HANDLE(t2.resize(op1[r].shape(1), 1), "Failed to resize the t2 vector to the required size");
-                            CALL_AND_HANDLE(temp2.resize(op1[r].shape(0), op1[r].shape(1)), "Failed to reshape temp array.");
-                            auto t2vec = t2.reinterpret_shape(t2.shape(0));
-                            CALL_AND_HANDLE(t2vec = hcoeff[r] * (linalg::trans(op1[r]) * linalg::conj(t1vec)).bind_conjugate_workspace(temp2), "Failed to compute the t2prime vector.");
-                            CALL_AND_HANDLE(rtens += contract_mode(op2[r], t2, 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
-                        }
-                        res = linalg::conj(res);
-                    }
-                    // M Mconj
-                    else
-                    {
-                        CALL_AND_HANDLE(t1.resize(op2[0].shape(0) * op2[0].shape(2), 1), "Failed to resize t2 vector to the required size");
-                        auto t1tens = t1.reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
-
-                        t1.fill_zeros();
-
-                        // t1 = v M
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            CALL_AND_HANDLE(t2.resize(op1[r].shape(1), 1), "Failed to resize the t2 vector to the required size");
-                            auto t2vec = t2.reinterpret_shape(t2.shape(0));
-                            CALL_AND_HANDLE(t2vec = hcoeff[r] * linalg::trans(op1[r]) * v, "Failed to apply op1 to the input vector.");
-                            CALL_AND_HANDLE(t1tens += contract_mode(op2[r], t2, 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
-                        }
-
-                        // r = t1 Mconj
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            auto contract_val = linalg::tensordot(linalg::conj(op2[r]), t1tens, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
-                            {
-                                const size_type wsize = contract_val.bound_workspace_size();
-                                if (wsize != 0)
-                                {
-                                    CALL_AND_HANDLE(temp3.resize(1, wsize), "Failed to resize working buffer.");
-                                }
-                            }
-                            // first apply op2 to the v matrix
-                            CALL_AND_HANDLE(t2.resize(op2[r].shape(1), 1), "Failed to resize the t2 vector to the required size");
-                            auto t2vec = t2.reinterpret_shape(t2.shape(0));
-                            CALL_AND_HANDLE(t2 = contract_val.bind_workspace(temp3), "Failed to contract op2 with the tensor representation of the input array.");
-
-                            // now apply op1 to the t2 vector. This is simply a matrix vector product and we add the result to t1
-                            CALL_AND_HANDLE(res += linalg::conj(hcoeff[r]) * (linalg::conj(op1[r]) * t2vec), "Failed to contract op1 with temporary array.");
-                        }
-                    }
+                    m_t1.resize(d0 * d2, 1);
+                    auto t1 = m_t1.reinterpret_shape(d0, 1, d2);
+                    evaluate(m_ctx, into(t1) = sum(r, mode_product(O2[r], c[r] * trans(O1[r]) * v, 0)),
+                                    into(res) = sum(r, conj(c[r]) * (conj(O1[r]) * as_vector(tensordot(conj(O2[r]), t1, axes(0, 2), axes(0, 2))))));
                 }
             }
             catch (const std::exception &ex)

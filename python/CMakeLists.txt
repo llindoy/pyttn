@@ -18,7 +18,7 @@ endif()
 
 if(NOT USE_CUDA)
     set(BINDING_SRC
-        pyttn.cpp
+        pyttn.cpp logging.cpp linalg_blas_instantiation.cpp
         linalg/tensor.cpp linalg/backend.cpp linalg/sparseMatrix.cpp linalg/orthogonal_vector_gen.cpp
         utils/orthopol.cpp utils/discretisation.cpp
         ttns/sop/sSOP.cpp ttns/sop/SOP.cpp ttns/sop/system_information.cpp ttns/sop/models/models.cpp
@@ -46,8 +46,8 @@ else()
     set(CMAKE_CUDA_STANDARD 17)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
     set(BINDING_SRC
-        pyttn.cpp
-        cuda/linalg/tensor.cu cuda/linalg/backend.cu linalg/backend.cpp cuda/linalg/sparseMatrix.cu cuda/linalg/orthogonal_vector_gen.cu 
+        pyttn.cpp logging.cpp linalg_blas_instantiation.cpp
+        cuda/linalg/tensor.cu cuda/linalg/backend.cu linalg/backend.cpp cuda/linalg/sparseMatrix.cu cuda/linalg/orthogonal_vector_gen.cu cuda/linalg/linalg_cuda_instantiation.cu
 
         utils/orthopol.cpp utils/discretisation.cpp
         ttns/sop/sSOP.cpp ttns/sop/SOP.cpp ttns/sop/system_information.cpp ttns/sop/models/models.cpp
@@ -96,6 +96,10 @@ set_target_properties(ttnpp PROPERTIES CXX_VISIBILITY_PRESET hidden
                                        VISIBILITY_INLINES_HIDDEN ON)
 
 target_include_directories(ttnpp PUBLIC ${CMAKE_SOURCE_DIR}/ttnpp  ${PYBIND11_INCLUDE_DIRS} ${CEREAL_INCLUDE_DIRS})
+
+# The logging backend (spdlog/fmt) and the common instantiations of the heaviest linalg kernels are compiled once
+# (logging.cpp, linalg_*_instantiation.cpp) rather than in every binding file.
+target_compile_definitions(ttnpp PRIVATE PYTTN_EXTERN_LOGGING PYTTN_EXTERN_LINALG)
 
 if(USE_SPDLOG)
 target_include_directories(ttnpp PUBLIC ${SPDLOG_INCLUDE_DIRS})

@@ -418,7 +418,7 @@ namespace ttns
     } // namespace ops
 } // namespace ttns
 
-#ifdef CEREAL_LIBRARY_FOUND
+#ifdef TTNS_SERIALISATION_REGISTRATION_TU
 #include <cereal/archives/binary.hpp>
 #include <cereal/archives/json.hpp>
 

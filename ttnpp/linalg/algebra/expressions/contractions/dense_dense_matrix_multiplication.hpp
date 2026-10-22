@@ -16,6 +16,7 @@
 #define PYTTN_LINALG_ALGEBRA_EXPRESSIONS_CONTRACTIONS_DENSE_DENSE_MATRIX_MULTIPLICATION_HPP_
 
 #include "matrix_multiplication_base.hpp"
+#include "dense_matrix_product.hpp"
 #include <type_traits>
 
 namespace linalg
@@ -120,91 +121,8 @@ namespace linalg
                 try
                 {
                     ASSERT(!res.storage().overlaps(m_Astorage) && !res.storage().overlaps(m_Bstorage), "The matrix matrix product does not support inplace products.");
-
-                    value_type _coeff(m_coeff * coeff_scale);
-                    if (m_opA == backend_type::op_c && m_opB == backend_type::op_c)
-                    {
-                        if (is_complex<value_type>::value)
-                        {
-                            _coeff = conj(_coeff);
-                            device_value_type coeff(_coeff);
-                            if (_beta != value_type(0.0))
-                            {
-                                _beta = conj(_beta);
-                                device_value_type beta(_beta);
-                                dispatch<backend_type>([&](auto ops)
-                                {
-                                    CALL_AND_HANDLE(ops.complex_conjugate(res.size(), res.read_write(), res.read_write()), "Failed to compute complex conjugate of result");
-                                    CALL_AND_HANDLE(ops.gemm(backend_type::op_n, backend_type::op_n, m_m, m_n, m_k, coeff, m_Bstorage.read(), m_ldB, m_Astorage.read(), m_ldA, beta, res.read_write(), res.shape(1)), "Failed to compute matrix product.  Error when calling gemm.");
-                                    CALL_AND_HANDLE(ops.complex_conjugate(res.size(), res.read_write(), res.read_write()), "Failed to compute complex conjugate of result");
-                                });
-                            }
-                            else
-                            {
-                                device_value_type beta(_beta);
-                                dispatch<backend_type>([&](auto ops)
-                                {
-                                    CALL_AND_HANDLE(ops.gemm(backend_type::op_n, backend_type::op_n, m_m, m_n, m_k, coeff, m_Bstorage.read(), m_ldB, m_Astorage.read(), m_ldA, beta, res.write(), res.shape(1)), "Failed to compute matrix product.  Error when calling gemm.");
-                                    CALL_AND_HANDLE(ops.complex_conjugate(res.size(), res.read_write(), res.read_write()), "Failed to compute complex conjugate of result");
-                                });
-                            }
-                        }
-                        else
-                        {
-                            device_value_type beta(_beta);
-                            device_value_type coeff(_coeff);
-                            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.gemm(backend_type::op_n, backend_type::op_n, m_m, m_n, m_k, coeff, m_Bstorage.read(), m_ldB, m_Astorage.read(), m_ldA, beta, base_type::result_pointer(res, _beta), res.shape(1)); }), "Failed to compute matrix product.  Error when calling gemm.");
-                        }
-                    }
-                    else
-                    {
-                        ttype opA = m_opA;
-                        ttype opB = m_opB;
-                        device_value_type coeff(_coeff);
-                        bool conj_A = false;
-                        bool conj_B = false;
-
-                        if (m_opA == backend_type::op_c && m_opB != backend_type::op_c)
-                        {
-                            opA = backend_type::op_n;
-                            if (is_complex<value_type>::value)
-                            {
-                                ASSERT(m_working_storage.is_bound(), "The workspace array has not been bound.");
-                                ASSERT(m_working_size >= m_Asize, "The workspace array is not large enough to store temporary objects.");
-                                conj_A = true;
-                            }
-                        }
-                        else if (m_opA != backend_type::op_c && m_opB == backend_type::op_c)
-                        {
-                            opB = backend_type::op_n;
-                            if (is_complex<value_type>::value)
-                            {
-                                ASSERT(m_working_storage.is_bound(), "The workspace array has not been bound.");
-                                ASSERT(m_working_size >= m_Bsize, "The workspace array is not large enough to store temporary objects.");
-                                conj_B = true;
-                            }
-                        }
-                        device_value_type beta(_beta);
-
-                        dispatch<backend_type>([&](auto ops)
-                        {
-                            value_ptr Abuffer = m_Astorage.read();
-                            value_ptr Bbuffer = m_Bstorage.read();
-                            if (conj_A)
-                            {
-                                device_value_type *working = this->working_pointer(m_Asize);
-                                CALL_AND_HANDLE(ops.complex_conjugate(m_Asize, Abuffer, working), "Failed to compute complex conjugate array value.");
-                                Abuffer = static_cast<value_ptr>(working);
-                            }
-                            else if (conj_B)
-                            {
-                                device_value_type *working = this->working_pointer(m_Bsize);
-                                CALL_AND_HANDLE(ops.complex_conjugate(m_Bsize, Bbuffer, working), "Failed to compute complex conjugate array value.");
-                                Bbuffer = static_cast<value_ptr>(working);
-                            }
-                            CALL_AND_HANDLE(ops.gemm(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, Abuffer, m_ldA, beta, base_type::result_pointer(res, _beta), res.shape(1)), "Error when calling gemm.");
-                        });
-                    }
+                    dense_product_operands<value_type, backend_type> operands{m_coeff, m_opA, m_opB, m_m, m_n, m_k, m_Astorage, m_Bstorage, m_Asize, m_Bsize, m_ldA, m_ldB, m_working_storage, m_working_size};
+                    evaluate_dense_product(operands, dense_product_result<value_type, backend_type>::of(res), _beta, coeff_scale);
                 }
                 catch (const std::exception &ex)
                 {

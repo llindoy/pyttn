@@ -43,13 +43,12 @@ namespace ttns
     // mode.  The stages are
     //   - project_upper: the projection of each upper term onto the orthogonal complement of the ket, R_r -= A x (A^dagger R_r);
     //   - project_lower: the same for each lower term, R_r -= a (a^dagger R_r);
-    //   - apply: the action of the two site variance operator on a vector, called once per step of the expansion eigensolver;
     //   - kron_terms: the sparse terms themselves, R_r = sum_i c_ri K_ri(X) M_ri (see there);
     //   - squared_norms: the squared norms of the terms that bound the two site variance.
     // A contraction is batched when each of its slice products is small and its total work m n k (with k summed over the slices) is
     // within the grouped gemm limits (linalg::grouped_gemm_small_limits); larger ones keep their per term path, which tensordot
-    // gives to cuTENSOR.  The plan of each stage is kept while its shapes, coefficients and the limits stay the same, which holds over
-    // the eigensolver steps of one solve; each call then only refills and restages the pointers.
+    // gives to cuTENSOR.  The plan of each stage is kept while its shapes and the limits stay the same; each call then only refills
+    // and restages the pointers.  (The action of the two site variance operator is an indexed program, see two_site_variations.)
     template <typename T, typename backend>
     class expansion_contraction_batch
     {
@@ -71,12 +70,10 @@ namespace ttns
         {
             m_upper = stage();
             m_lower = stage();
-            m_apply = stage();
             m_kron = stage();
             m_norms = stage();
             m_work.clear();
             m_key.clear();
-            m_ckey.clear();
         }
 
         // Whether a contraction of nslices slice products, each m x n x k, goes to the grouped gemm: every product must be small and
@@ -102,9 +99,9 @@ namespace ttns
                 for (size_type r = 0; r < nterms; ++r){m_key.push_back(res[r].shape(0)); m_key.push_back(res[r].shape(1)); m_key.push_back(res[r].shape(2));}
 
                 stage &s = m_upper;
-                if (!s.matches(m_key, nullptr, 0, lim))
+                if (!s.matches(m_key, lim))
                 {
-                    s.reset(m_key, nullptr, 0, lim);
+                    s.reset(m_key, lim);
                     for (size_type r = 0; r < nterms; ++r)
                     {
                         const size_type d1r = res[r].shape(1);
@@ -182,9 +179,9 @@ namespace ttns
                 for (size_type r = 0; r < nterms; ++r){m_key.push_back(res[r].shape(0)); m_key.push_back(res[r].shape(1));}
 
                 stage &s = m_lower;
-                if (!s.matches(m_key, nullptr, 0, lim))
+                if (!s.matches(m_key, lim))
                 {
-                    s.reset(m_key, nullptr, 0, lim);
+                    s.reset(m_key, lim);
                     for (size_type r = 0; r < nterms; ++r)
                     {
                         const size_type d1r = res[r].shape(1);
@@ -241,178 +238,6 @@ namespace ttns
             }
         }
 
-        // The action of the two site variance operator of two_site_variations on v as a grouped gemm of four groups, with
-        // M = sum_r c_r op1_r x op2_r, op1_r (n1 x d1r) and op2_r (d0, d1r, d2):
-        //   mconjm (res = M^dagger M v, the move down):  t2_r = c_r op2_r(v), t1 = sum_r op1_r t2_r, u_r = c_r op1_r^T conj(t1),
-        //       res = conj(sum_r op2_r^T(u_r)), with op2_r(v)_j = sum_{i,k} op2_r(i, j, k) v(i, k) and op2_r^T(u)(i, k) = sum_j op2_r(i, j, k) u_j;
-        //   otherwise (res = conj(M M^dagger) v, the move up):  t2_r = c_r op1_r^T v, t1 = sum_r op2_r^T(t2_r),
-        //       u_r = conj(c_r) conj(op2_r)(t1), res = sum_r conj(op1_r) u_r.
-        // These are the products of the term by term evaluation, summed in another order.  Returns false, and leaves res
-        // alone, when the terms do not fit the grouped gemm (a contraction over the slices of op2 is too large, or the shapes are not
-        // those of the operator): the caller then evaluates the action term by term.
-        template <typename vtype, typename O1, typename O2, typename rtype>
-        bool apply(const vtype &v, const linalg::vector<T> &hcoeff, const O1 &op1, const O2 &op2, size_type nterms, bool mconjm, rtype &res)
-        {
-            try
-            {
-                if (nterms == 0 || op1.size() < nterms || op2.size() < nterms){return false;}
-                const linalg::grouped_gemm_limits lim = linalg::grouped_gemm_small_limits();
-                const size_type n1 = op1[0].shape(0), d0 = op2[0].shape(0), d2 = op2[0].shape(2);
-                const size_type nv = mconjm ? d0 * d2 : n1;
-                if (v.size() != nv || res.size() != nv){return false;}
-
-                m_key.assign({size_type(mconjm ? 1 : 0), n1, d0, d2, nterms});
-                m_ckey.resize(nterms);
-                for (size_type r = 0; r < nterms; ++r)
-                {
-                    if (op1[r].shape(0) != n1 || op2[r].shape(0) != d0 || op2[r].shape(2) != d2 || op1[r].shape(1) != op2[r].shape(1)){return false;}
-                    m_key.push_back(op2[r].shape(1));
-                    m_ckey[r] = hcoeff[r];
-                }
-
-                stage &s = m_apply;
-                if (!s.matches(m_key, m_ckey.data(), nterms, lim))
-                {
-                    s.reset(m_key, m_ckey.data(), nterms, lim);
-                    bool fits = n1 != 0;
-                    size_type sum = 0;
-                    for (size_type r = 0; r < nterms; ++r)
-                    {
-                        const size_type d1r = op2[r].shape(1);
-                        // the contractions over the slices of op2 (one way and the other): as one cuBLAS gemm per slice they would
-                        // cost more launches than the per term tensordot, so the whole action stays term by term unless they fit
-                        fits = fits && small_contraction(lim, d1r, 1, d2, d0) && small_contraction(lim, d2, 1, d1r, d0);
-                        s.offsets.push_back(sum);
-                        sum += d1r;
-                    }
-                    s.batched = fits;
-                    s.split = sum;
-                    s.work = 2 * sum + (mconjm ? n1 : d0 * d2);
-                    s.nptr = nterms * (1 + 2 * d0) + (1 + 2 * nterms) + 3 * nterms + d0 * (1 + 2 * nterms);
-                }
-                if (!s.batched){return false;}
-                CALL_AND_RETHROW(reserve_work(s.work));
-
-                linalg::dispatch<backend>([&](auto)
-                {
-                    dvt *work = m_work.write();
-                    dvt *t2 = work;
-                    dvt *u = work + s.split;
-                    dvt *t1 = work + 2 * s.split;
-                    const dvt *pv = static_cast<const dvt *>(v.read());
-                    dvt *pr = static_cast<dvt *>(res.write());
-                    void **p = m_launches.begin(s.nptr, s.plan);
-                    const dvt zero(0.0), one(1.0);
-
-                    auto output = [&](dvt *c, size_type m, size_type ldc, const dvt &alpha)
-                    {
-                        p[m_launches.offset()] = c;
-                        m_launches.record_output(m, 1, ldc, alpha, zero);
-                    };
-                    auto product = [&](const dvt *a, const dvt *b, typename backend::transform_type opA, typename backend::transform_type opB, size_type k, size_type lda, size_type ldb)
-                    {
-                        const size_type j = m_launches.offset();
-                        p[j] = const_cast<dvt *>(a);
-                        p[j + 1] = const_cast<dvt *>(b);
-                        m_launches.record_product(opA, opB, k, lda, ldb);
-                    };
-                    auto o1 = [&](size_type r){return static_cast<const dvt *>(op1[r].read());};
-                    auto o2 = [&](size_type r, size_type i){return static_cast<const dvt *>(op2[r].read()) + i * op2[r].shape(1) * d2;};
-
-                    if (mconjm)
-                    {
-                        // t2_r = c_r sum_i S_ri^T v_i, with S_ri the slice i of op2_r (d2 x d1r column major) and v_i the slice i of v
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            const size_type d1r = op2[r].shape(1);
-                            output(t2 + s.offsets[r], d1r, d1r, dvt(s.coeffs[r]));
-                            for (size_type i = 0; i < d0; ++i){product(o2(r, i), pv + i * d2, backend::op_t, backend::op_n, d2, d2, d2);}
-                        }
-                        m_launches.end_group();
-
-                        // t1 = sum_r op1_r t2_r  (op1_r read column major is op1_r^T)
-                        output(t1, n1, n1, one);
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            const size_type d1r = op2[r].shape(1);
-                            product(o1(r), t2 + s.offsets[r], backend::op_t, backend::op_n, d1r, d1r, d1r);
-                        }
-                        m_launches.end_group();
-
-                        // u_r = c_r op1_r^T conj(t1)  (conj(t1) as the conjugate transpose of the 1 x n1 row t1)
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            const size_type d1r = op2[r].shape(1);
-                            output(u + s.offsets[r], d1r, d1r, dvt(s.coeffs[r]));
-                            product(o1(r), t1, backend::op_n, backend::op_h, n1, d1r, 1);
-                        }
-                        m_launches.end_group();
-
-                        // res_i = sum_r S_ri u_r, conjugated below
-                        for (size_type i = 0; i < d0; ++i)
-                        {
-                            output(pr + i * d2, d2, d2, one);
-                            for (size_type r = 0; r < nterms; ++r)
-                            {
-                                const size_type d1r = op2[r].shape(1);
-                                product(o2(r, i), u + s.offsets[r], backend::op_n, backend::op_n, d1r, d2, d1r);
-                            }
-                        }
-                        m_launches.end_group();
-                    }
-                    else
-                    {
-                        // t2_r = c_r op1_r^T v
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            const size_type d1r = op2[r].shape(1);
-                            output(t2 + s.offsets[r], d1r, d1r, dvt(s.coeffs[r]));
-                            product(o1(r), pv, backend::op_n, backend::op_n, n1, d1r, n1);
-                        }
-                        m_launches.end_group();
-
-                        // t1_i = sum_r S_ri t2_r
-                        for (size_type i = 0; i < d0; ++i)
-                        {
-                            output(t1 + i * d2, d2, d2, one);
-                            for (size_type r = 0; r < nterms; ++r)
-                            {
-                                const size_type d1r = op2[r].shape(1);
-                                product(o2(r, i), t2 + s.offsets[r], backend::op_n, backend::op_n, d1r, d2, d1r);
-                            }
-                        }
-                        m_launches.end_group();
-
-                        // u_r = conj(c_r) sum_i S_ri^H t1_i
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            const size_type d1r = op2[r].shape(1);
-                            output(u + s.offsets[r], d1r, d1r, dvt(linalg::conj(s.coeffs[r])));
-                            for (size_type i = 0; i < d0; ++i){product(o2(r, i), t1 + i * d2, backend::op_h, backend::op_n, d2, d2, d2);}
-                        }
-                        m_launches.end_group();
-
-                        // res = sum_r conj(op1_r) u_r
-                        output(pr, n1, n1, one);
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            const size_type d1r = op2[r].shape(1);
-                            product(o1(r), u + s.offsets[r], backend::op_h, backend::op_n, d1r, d1r, d1r);
-                        }
-                        m_launches.end_group();
-                    }
-                    CALL_AND_RETHROW(issue_all(s));
-                });
-                if (mconjm){CALL_AND_HANDLE(res = linalg::conj(res), "Failed to conjugate the batched two site variance action.");}
-                return true;
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to apply the two site variance operator as a grouped gemm.");
-            }
-        }
-
         // The terms R_r = sum_i c_ri K_ri(X) M_ri of the ket X (n0 x n1): K_ri is the product of the steps of sub-term i, each a d x d
         // operator on mode nu of X (as_rank_3(nu)), and M_ri an n1 x m matrix (its transpose when trans, the identity when null).
         // After kron_clear, kron_sub adds a sub-term of term r (those of a term together) and kron_step a step of the last one added;
@@ -440,7 +265,7 @@ namespace ttns
                 auto mcols = [&](const sub &u){return u.M == nullptr ? n1 : (trans ? u.M->shape(0) : u.M->shape(1));};
 
                 stage &s = m_kron;
-                s.reset({}, nullptr, 0, lim);
+                s.reset({}, lim);
                 size_type maxsteps = 0;
                 for (size_type i = 0, j = 0; i < m_subs.size(); i = j)
                 {
@@ -527,7 +352,7 @@ namespace ttns
         bool squared_norms(const O1 &op1, const O2 &op2, size_type nterms, linalg::vector<T, backend> &norms)
         {
             for (size_type r = 0; r < nterms; ++r){if (op1[r].size() == 0 || op2[r].size() == 0){return false;}}
-            m_norms.reset({}, nullptr, 0, linalg::grouped_gemm_small_limits());
+            m_norms.reset({}, linalg::grouped_gemm_small_limits());
             m_norms.nptr = 6 * nterms;
             linalg::dispatch<backend>([&](auto)
             {
@@ -558,32 +383,21 @@ namespace ttns
         {
             bool valid = false;
             std::vector<size_type> key;
-            std::vector<T> coeffs;
             linalg::grouped_gemm_limits limits;
-            bool batched = false;            // apply: whether the action is batched
             std::vector<size_type> terms;    // project: the terms the plan computes
-            std::vector<size_type> offsets;  // the scratch offset of each of them (apply: of each term)
-            size_type split = 0;             // apply: the length of each stack of per term vectors
+            std::vector<size_type> offsets;  // the scratch offset of each of them
             size_type nptr = 0, work = 0;
             plan_type plan;
 
-            bool matches(const std::vector<size_type> &k, const T *c, size_type nc, const linalg::grouped_gemm_limits &l) const
-            {
-                if (!valid || k != key || l != limits || nc != coeffs.size()){return false;}
-                for (size_type i = 0; i < nc; ++i){if (!(c[i] == coeffs[i])){return false;}}
-                return true;
-            }
+            bool matches(const std::vector<size_type> &k, const linalg::grouped_gemm_limits &l) const {return valid && k == key && l == limits;}
 
-            void reset(const std::vector<size_type> &k, const T *c, size_type nc, const linalg::grouped_gemm_limits &l)
+            void reset(const std::vector<size_type> &k, const linalg::grouped_gemm_limits &l)
             {
                 valid = true;
                 key = k;
-                coeffs.assign(c, c + nc);
                 limits = l;
-                batched = false;
                 terms.clear();
                 offsets.clear();
-                split = 0;
                 nptr = 0;
                 work = 0;
                 plan.clear();
@@ -616,13 +430,12 @@ namespace ttns
             CALL_AND_RETHROW(m_launches.finish());
         }
 
-        stage m_upper, m_lower, m_apply, m_kron, m_norms;
+        stage m_upper, m_lower, m_kron, m_norms;
         std::vector<sub> m_subs;
         std::vector<step_ref> m_steps;
         batch_identities<T, backend> m_ident;
         mat m_work;
         std::vector<size_type> m_key;
-        std::vector<T> m_ckey;
         launches_type m_launches;
     };
 } // namespace ttns

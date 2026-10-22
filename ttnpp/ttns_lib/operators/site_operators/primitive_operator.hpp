@@ -22,16 +22,16 @@
 #include <linalg/linalg.hpp>
 #include <common/tmp_funcs.hpp>
 
+#include "serialisation_helper.hpp"
+
 #ifdef CEREAL_LIBRARY_FOUND
 #include <cereal/types/polymorphic.hpp>
+#endif
+#ifdef TTNS_SERIALISATION_REGISTRATION_TU
 #include <cereal/archives/portable_binary.hpp>
 #include <cereal/archives/binary.hpp>
 #include <cereal/archives/json.hpp>
-
-
 #endif
-
-#include "serialisation_helper.hpp"
 
 
 
@@ -210,12 +210,10 @@ namespace ttns
     } // namespace ops
 } // namespace ttns
 
-#ifdef CEREAL_LIBRARY_FOUND
+#ifdef TTNS_SERIALISATION_REGISTRATION_TU
 #ifdef PYTTN_BUILD_CUDA
 #define SERIALIZE_CUDA_TYPES
 #endif
-#include <cereal/archives/binary.hpp>
-#include <cereal/archives/json.hpp>
 TTNS_REGISTER_SERIALIZATION(ttns::ops::identity, ttns::ops::primitive)
 #endif
 

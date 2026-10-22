@@ -62,17 +62,17 @@ namespace linalg
         }
 
         // accessor operator[] for returning slices
-        inline typename slice_traits::slice_type operator[](size_type i) { return slice_traits::make(m_tensor, i); }
-        inline typename const_slice_traits::slice_type operator[](size_type i) const { return const_slice_traits::make(m_tensor, i); }
+        inline typename slice_traits::slice_type operator[](size_type i) { return slice_traits::make(m_tensor, m_storage, i); }
+        inline typename const_slice_traits::slice_type operator[](size_type i) const { return const_slice_traits::make(m_tensor, m_storage, i); }
         inline typename slice_traits::slice_type slice(size_type i)
         {
             ASSERT(internal::compare_bounds(i, slice_base::shape(0)), "Unable to return slice of array.  Slice index out of bounds.");
-            return slice_traits::make(m_tensor, i);
+            return slice_traits::make(m_tensor, m_storage, i);
         }
         inline typename const_slice_traits::slice_type slice(size_type i) const
         {
             ASSERT(internal::compare_bounds(i, slice_base::shape(0)), "Unable to return slice of array.  Slice index out of bounds.");
-            return const_slice_traits::make(m_tensor, i);
+            return const_slice_traits::make(m_tensor, m_storage, i);
         }
 
         //element access reads the host side of the buffer, transferring from the device if required

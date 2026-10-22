@@ -20,6 +20,13 @@
 
 #define TTNS_COMMA ,
 
+// Polymorphic type registration (and the archive headers it needs) is compiled only in a translation unit that opts in
+// by defining one of the TTNS_REGISTER_* macros before including pyttn headers (python/pyttn.cpp for the bindings).
+#if defined(CEREAL_LIBRARY_FOUND) && (defined(TTNS_REGISTER_REAL_FLOAT) || defined(TTNS_REGISTER_REAL_DOUBLE) || \
+                                      defined(TTNS_REGISTER_COMPLEX_FLOAT) || defined(TTNS_REGISTER_COMPLEX_DOUBLE))
+#define TTNS_SERIALISATION_REGISTRATION_TU
+#endif
+
 #ifdef CEREAL_LIBRARY_FOUND
 #define TTNS_REGISTER_POLYMORPHIC_SERIALIZATION(op_name, base_name, type, backend) \
     CEREAL_REGISTER_TYPE(op_name<type TTNS_COMMA backend>)                         \

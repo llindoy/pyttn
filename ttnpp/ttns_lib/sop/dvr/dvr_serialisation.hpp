@@ -21,7 +21,9 @@
 #include "legendre_dvr.hpp"
 #include "sine_dvr.hpp"
 
-#ifdef CEREAL_LIBRARY_FOUND
+// Registered only in the translation unit that registers serialisation (see site_operators/serialisation_helper.hpp).
+#include <ttns_lib/operators/site_operators/serialisation_helper.hpp>
+#ifdef TTNS_SERIALISATION_REGISTRATION_TU
 #include <cereal/archives/binary.hpp>
 #include <cereal/archives/json.hpp>
 #include <cereal/archives/portable_binary.hpp>
@@ -35,6 +37,6 @@ PYTTN_REGISTER_DVR_BASIS(sine_dvr, double)
 PYTTN_REGISTER_DVR_BASIS(legendre_dvr, double)
 PYTTN_REGISTER_DVR_BASIS(exponential_dvr, double)
 
-#endif // CEREAL_LIBRARY_FOUND
+#endif // TTNS_SERIALISATION_REGISTRATION_TU
 
 #endif // PYTTN_TTNS_LIB_SOP_DVR_DVR_SERIALISATION_HPP_

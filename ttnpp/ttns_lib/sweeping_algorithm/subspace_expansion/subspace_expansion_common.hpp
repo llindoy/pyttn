@@ -114,7 +114,7 @@ namespace ttns
             CALL_AND_HANDLE(m_rvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
             CALL_AND_HANDLE(m_trvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
             CALL_AND_HANDLE(m_trvec2.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
-            CALL_AND_HANDLE(m_twosite.set_worker_reserve(maxcapacity, matrix_element_buffer<T, backend>::workspace_size(maxcapacity)), "Failed to reserve the two site variance object's per-worker scratch.");
+            CALL_AND_HANDLE(m_twosite.reserve_scratch(maxcapacity, matrix_element_buffer<T, backend>::workspace_size(maxcapacity)), "Failed to reserve the two site variance object's per-worker scratch.");
             m_maxcapacity = maxcapacity;
         }
 
@@ -162,16 +162,6 @@ namespace ttns
             const size_type max_request = m_rvec.size() < max_add ? m_rvec.size() : max_add;
             if (neigs_request > initial_krylov_dim){neigs_request = initial_krylov_dim;}
 
-            // the eigensolver applies m_twosite, which evaluates its action through the batch while this is attached
-            struct batch_attachment
-            {
-                twosite &op;
-                batch_attachment(twosite &o, expansion_contraction_batch<T, backend> *b) : op(o) { op.set_contraction_batch(b); }
-                ~batch_attachment() { op.set_contraction_batch(nullptr); }
-                batch_attachment(const batch_attachment &) = delete;
-                batch_attachment &operator=(const batch_attachment &) = delete;
-            } attachment(m_twosite, expansion_batch());
-
             size_type nadd = 0;
             for (size_type round = 0;; ++round)
             {
@@ -182,7 +172,7 @@ namespace ttns
                 for (size_type i = 0; i < neigs_request; ++i){CALL_AND_HANDLE(vecs[i] = m_rvec, "Failed to copy rvec.");}
 
                 size_type neigs_evaluated = 0;
-                CALL_AND_HANDLE(neigs_evaluated = eigensolver(vecs, m_S, m_twosite, m_coeffs, m_2s_1, m_2s_2, nterms, m_trvec, m_trvec2, buf.temp[0], buf.temp2[0], mconjm), "Failed to compute sparse svd.");
+                CALL_AND_HANDLE(neigs_evaluated = eigensolver(vecs, m_S, m_twosite, m_coeffs, m_2s_1, m_2s_2, nterms, mconjm), "Failed to compute sparse svd.");
                 if (neigs_evaluated > m_S.shape(0)){neigs_evaluated = m_S.shape(0);}
                 nadd = twosite::count_truncation_survivors(m_S, neigs_evaluated, m_trunc_mode, svd_scale, m_spawning_threshold);
 

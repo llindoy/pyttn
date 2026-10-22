@@ -28,6 +28,7 @@
 #include "../permutations/tensor_transpose.hpp"
 #include "../../../backends/buffer_view.hpp"
 #include "../../../backends/dispatch.hpp"
+#include "tensordot_plan.hpp"
 
 namespace linalg
 {
@@ -114,12 +115,6 @@ namespace linalg
         };
 
         //how the tensordot is performed 
-        enum class tensordot_strategy
-        {
-            materialise_gemm,   //transpose to use gemm
-            batched_gemm        //use a batched contraction
-        };
-
         //view into tensordot workspace
         template <typename T, typename backend>
         class tensordot_workspace_view : public dense_type
@@ -303,64 +298,7 @@ namespace linalg
 
         public:
             //how the contraction will be performed
-            struct contraction_plan
-            {
-                bool evaluated = false;
-                bool needs_transpose_a = true;
-                bool needs_transpose_b = true;
-                ttype opA = backend_type::op_t;
-                ttype opB = backend_type::op_n;
-                size_type m = 0;
-                size_type n = 0;
-                size_type k = 0;
-
-                // whether each term enters the gemm transposed
-                bool transA = true;
-                bool transB = false;
-                size_type arows = 0;
-                size_type acols = 0;
-                size_type brows = 0;
-                size_type bcols = 0;
-
-                // the number of elements of each term
-                size_type asize = 0;
-                size_type bsize = 0;
-
-                //the startegy for performing the contraction
-                tensordot_strategy strategy = tensordot_strategy::materialise_gemm;
-                size_type batch = 0;
-                size_type kbatch = 0;
-                size_type stride_a = 0;
-                size_type stride_b = 0;
-
-                // transpose free batched description for cuda backend (cutensor)
-                bool host_batched = false;
-                ttype hb_opA = backend_type::op_n;
-                ttype hb_opB = backend_type::op_t;
-                size_type hb_batch = 0;
-                size_type hb_kbatch = 0;
-                size_type hb_stride_a = 0;
-                size_type hb_stride_b = 0;
-
-                // whether a workspace is required for evaluating conjugates
-                bool conj_workspace = false;
-                bool conj_workspace_on_a = false;
-
-                std::vector<size_type> aperm;
-                std::vector<size_type> bperm;
-                std::vector<size_type> ashape;
-                std::vector<size_type> bshape;
-                std::vector<size_type> astride;
-                std::vector<size_type> bstride;
-
-                //The equivalent cutensor description of the plan
-                std::vector<std::int64_t> cextA, cstrA;
-                std::vector<std::int32_t> cmodeA;
-                std::vector<std::int64_t> cextB, cstrB;
-                std::vector<std::int32_t> cmodeB;
-                std::vector<std::int64_t> cextC, cstrC;
-                std::vector<std::int32_t> cmodeC;
-            };
+            using contraction_plan = tensordot_plan<backend_type>;
 
             const contraction_plan &plan() const { return m_plan; }
 
@@ -495,221 +433,16 @@ namespace linalg
             }
 
         protected:
-            //functions to see whether we can avoid performing the transpose
-            static bool block_order(const inds_type &cinds, size_type D, size_type offset, std::vector<size_type> &order)
-            {
-                order.assign(D, 0);
-                std::vector<bool> filled(D, false);
-                for (size_type i = 0; i < D; ++i)
-                {
-                    const size_type c = cinds[i];
-                    if (c < offset || (c - offset) >= D){return false;}
-                    const size_type slot = c - offset;
-                    if (filled[slot]){return false;}
-                    filled[slot] = true;
-                    order[slot] = i;
-                }
-                return true;
-            }
-
-            static bool is_block(const inds_type &cinds, const std::vector<size_type> &order, size_type D, size_type offset)
-            {
-                for (size_type i = 0; i < D; ++i){if (cinds[order[i]] != offset + i){return false;}}
-                return true;
-            }
-
-            //function for splitting for use with batched gemm
-            static size_type split_block(const inds_type &cinds, size_type D, size_type trank)
-            {
-                if (D < 2 || trank < D + 1){return 0;}
-
-                std::vector<size_type> sorted(D);
-                for (size_type i = 0; i < D; ++i){sorted[i] = cinds[i];}
-                std::sort(sorted.begin(), sorted.end());
-
-                size_type p = 0;
-                while (p < D && sorted[p] == p){++p;}
-                if (p == 0 || p == D){return 0;}
-
-                const size_type q = D - p;
-                for (size_type i = 0; i < q; ++i){if (sorted[p + i] != trank - q + i){return 0;}}
-                return p;
-            }
-
-            //whether the two tensor splits agree for the batching
-            static bool splits_agree(const inds_type &acinds, const inds_type &bcinds, size_type D, size_type p, size_type arank, size_type brank)
-            {
-                for (size_type i = 0; i < D; ++i)
-                {
-                    const bool alead = (acinds[i] < p);
-                    const bool blead = (bcinds[i] < p);
-                    if (alead != blead){return false;}
-                    if (alead){if (acinds[i] != bcinds[i]){return false;}}
-                    else{if (arank - acinds[i] != brank - bcinds[i]){return false;}}
-                }
-                return true;
-            }
-
-            static constexpr bool batched_strategy_available()
-            {
-#ifdef PYTTN_BUILD_CUDA
-                if constexpr (std::is_same<backend_type, cuda_backend>::value){return false;}
-#endif
-                return true;
-            }
-
-            // The permutation that brings the contracted indices of an term to the front of the tensor
-            static std::vector<size_type> contraction_first_order(const inds_type &cinds, const std::vector<size_type> &order, size_type D, size_type trank)
-            {
-                std::vector<size_type> perm;
-                perm.reserve(trank);
-                for (size_type i = 0; i < D; ++i){perm.push_back(cinds[order[i]]);}
-                for (size_type i = 0; i < trank; ++i)
-                {
-                    if (std::find(perm.begin(), perm.end(), i) == perm.end()){perm.push_back(i);}
-                }
-                return perm;
-            }
-
             void compute_plan(size_type arank, size_type brank)
             {
-                size_type k = 1;
-                for (size_type i = 0; i < _D; ++i){k *= _A.shape(_Ainds[i]);}
-
-                m_plan.k = k;
-                m_plan.asize = _A.size();
-                m_plan.bsize = _B.size();
-                m_plan.m = (k == 0 ? 0 : m_plan.asize / k);
-                m_plan.n = (k == 0 ? 0 : m_plan.bsize / k);
-
-                const size_type m = m_plan.m;
-                const size_type n = m_plan.n;
-
-                // how the contracetd modes are ordered
-                std::vector<size_type> order(_D);
-                for (size_type i = 0; i < _D; ++i){order[i] = i;}
-
-                //can we skip transpose
-                std::vector<size_type> aorder, border;
-                const bool a_can_skip_transpose = block_order(_Ainds, _D, 0, aorder) || block_order(_Ainds, _D, arank - _D, aorder);
-                const bool b_can_skip_transpose = block_order(_Binds, _D, 0, border) || block_order(_Binds, _D, brank - _D, border);
-
-                if (a_can_skip_transpose && b_can_skip_transpose){order = (aorder == border || m >= n) ? aorder : border;}
-                else if (a_can_skip_transpose){order = aorder;}
-                else if (b_can_skip_transpose){order = border;}
-
-                // layout of each term given the ordering
-                const bool a_front = is_block(_Ainds, order, _D, 0);
-                const bool a_back = !a_front && is_block(_Ainds, order, _D, arank - _D);
-                const bool b_front = is_block(_Binds, order, _D, 0);
-                const bool b_back = !b_front && is_block(_Binds, order, _D, brank - _D);
-
-                m_plan.needs_transpose_a = !(a_front || a_back);
-                m_plan.needs_transpose_b = !(b_front || b_back);
-
-                m_plan.transA = !a_back;
-                m_plan.transB = b_back;
-
-                m_plan.arows = m_plan.transA ? k : m;
-                m_plan.acols = m_plan.transA ? m : k;
-                m_plan.brows = m_plan.transB ? n : k;
-                m_plan.bcols = m_plan.transB ? k : n;
-
-                m_plan.strategy = tensordot_strategy::materialise_gemm;
-                m_plan.batch = 0;
-                m_plan.kbatch = 0;
-                m_plan.stride_a = 0;
-                m_plan.stride_b = 0;
-                // batch the contraction if possible
-                if constexpr (batched_strategy_available())
-                {
-                    const size_type ap = split_block(_Ainds, _D, arank);
-                    const size_type bp = (ap == 0) ? 0 : split_block(_Binds, _D, brank);
-                    if (ap != 0 && ap == bp && splits_agree(_Ainds, _Binds, _D, ap, arank, brank))
-                    {
-                        size_type nbatch = 1;
-                        for (size_type i = 0; i < ap; ++i){nbatch *= _A.shape(i);}
-
-                        if (nbatch != 0 && k % nbatch == 0)
-                        {
-                            m_plan.strategy = tensordot_strategy::batched_gemm;
-                            m_plan.batch = nbatch;
-                            m_plan.kbatch = k / nbatch;
-                            m_plan.needs_transpose_a = false;
-                            m_plan.needs_transpose_b = false;
-                            m_plan.transA = false;
-                            m_plan.transB = true;
-                            m_plan.arows = m;
-                            m_plan.acols = m_plan.kbatch;
-                            m_plan.brows = n;
-                            m_plan.bcols = m_plan.kbatch;
-                            m_plan.stride_a = m * m_plan.kbatch;
-                            m_plan.stride_b = n * m_plan.kbatch;
-                        }
-                    }
-                }
+                std::vector<std::size_t> ashape(arank), bshape(brank);
+                for (size_type i = 0; i < arank; ++i){ashape[i] = _A.shape(i);}
+                for (size_type i = 0; i < brank; ++i){bshape[i] = _B.shape(i);}
+                plan_tensordot(m_plan, ashape, bshape, _Ainds.data(), _Binds.data(), _D, _conjA, _conjB, is_complex<value_type>::value);
 
 #ifdef PYTTN_BUILD_CUDA
-                if constexpr (std::is_same<backend_type, cuda_backend>::value)
-                {
-                    const size_type ap = split_block(_Ainds, _D, arank);
-                    const size_type bp = (ap == 0) ? 0 : split_block(_Binds, _D, brank);
-                    if (ap != 0 && ap == bp && splits_agree(_Ainds, _Binds, _D, ap, arank, brank) && m_plan.asize != 0 && m_plan.bsize != 0)
-                    {
-                        size_type nbatch = 1;
-                        for (size_type i = 0; i < ap; ++i){nbatch *= _A.shape(i);}
-                        if (nbatch != 0 && k % nbatch == 0)
-                        {
-                            m_plan.host_batched = true;
-                            m_plan.hb_batch = nbatch;
-                            m_plan.hb_kbatch = k / nbatch;
-                            m_plan.hb_stride_a = m * m_plan.hb_kbatch;
-                            m_plan.hb_stride_b = n * m_plan.hb_kbatch;
-                            m_plan.hb_opA = _conjA ? backend_type::op_c : backend_type::op_n;
-                            m_plan.hb_opB = _conjB ? backend_type::op_h : backend_type::op_t;
-                        }
-                    }
-                }
-#endif
-
-                // operation flags
-                m_plan.opA = m_plan.transA ? (_conjA ? backend_type::op_h : backend_type::op_t) : (_conjA ? backend_type::op_c : backend_type::op_n);
-                m_plan.opB = m_plan.transB ? (_conjB ? backend_type::op_h : backend_type::op_t) : (_conjB ? backend_type::op_c : backend_type::op_n);
-
-                const bool a_needs_workspace = (m_plan.opA == backend_type::op_c);
-                const bool b_needs_workspace = (m_plan.opB == backend_type::op_c);
-                m_plan.conj_workspace = is_complex<value_type>::value && (a_needs_workspace != b_needs_workspace);
-                m_plan.conj_workspace_on_a = a_needs_workspace;
-
-                // now get the permutations ready
-                m_plan.aperm.clear();
-                m_plan.ashape.clear();
-                m_plan.astride.clear();
-                m_plan.bperm.clear();
-                m_plan.bshape.clear();
-                m_plan.bstride.clear();
-                if (m_plan.needs_transpose_a)
-                {
-                    CALL_AND_HANDLE(m_plan.aperm = contraction_first_order(_Ainds, order, _D, arank), "Failed to compute tensordot.  Failed to construct the permutation of the left term.");
-                    m_plan.ashape.resize(arank);
-                    for (size_type i = 0; i < arank; ++i){m_plan.ashape[i] = _A.shape(m_plan.aperm[i]);}
-                    m_plan.astride = workspace_view_type::contiguous_stride(m_plan.ashape);
-                }
-                if (m_plan.needs_transpose_b)
-                {
-                    CALL_AND_HANDLE(m_plan.bperm = contraction_first_order(_Binds, order, _D, brank), "Failed to compute tensordot.  Failed to construct the permutation of the right term.");
-                    m_plan.bshape.resize(brank);
-                    for (size_type i = 0; i < brank; ++i){m_plan.bshape[i] = _B.shape(m_plan.bperm[i]);}
-                    m_plan.bstride = workspace_view_type::contiguous_stride(m_plan.bshape);
-                }
-
-#ifdef PYTTN_BUILD_CUDA
-                // cutensor description if performing the contraction on the GPU
-                if constexpr (std::is_same<backend_type, cuda_backend>::value)
-                {
-                    // the cutensor description is built lazily
-                    m_cdesc_ready = false;
-                }
+                // the cutensor description is built lazily
+                if constexpr (std::is_same<backend_type, cuda_backend>::value){m_cdesc_ready = false;}
 #endif
             }
 
