@@ -248,18 +248,20 @@ namespace ttns
             build_block_pairs(cinf(), cinf().size(), [selection](size_t row, size_t col){return touches_active(selection, row, col);}, pairs);
             const size_type nworkers = ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads);
             CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A(), B(), h.mode_operators()));
-            run_block_pairs<backend>(pairs, buffer.flat.items, nworkers,
-                [&](size_t row, size_t ci){return std::array<size_t, 2>{{0, cinf()[row][ci].nterms()}};},
-                [&](size_t row, size_t ci, size_type)
+            // the sizes and the zero fills pair by pair, then every term of every pair as one statement
+            dispatch_work_items<backend>(size_type(pairs.size()), nworkers, size_type(0), [&](size_type p, size_type)
+            {
+                const size_t row = pairs[p][0], ci = pairs[p][1];
+                const auto &c = cinf()[row][ci];
+                auto &&e = hspf()[row][ci];
+                CALL_AND_HANDLE(e.resize_matrices(B(row).size(1), A(c.col()).size(1)), "Failed to resize the single-particle Hamiltonian operator matrices.");
+                for (size_type ind = 0; ind < c.nterms(); ++ind)
                 {
-                    CALL_AND_HANDLE(_evaluate_leaf_setup(cinf()[row][ci], B(row), A(cinf()[row][ci].col()), hspf()[row][ci], compute_identity, update_all),
-                                    "Failed to set up the single particle operator evaluation for a multiset block.");
-                },
-                [&](size_t row, size_t ci, size_t ind, size_type ti)
-                {
-                    CALL_AND_HANDLE(_evaluate_leaf_item(h.mode_operators()[row][ci], cinf()[row][ci], B(row), A(cinf()[row][ci].col()), buffer, hspf()[row][ci], ind, update_all, ti),
-                                    "Failed to evaluate a single particle operator term of a multiset block.");
-                });
+                    if ((update_all || c[ind].is_time_dependent()) && !c[ind].is_identity_spf() && c[ind].nspf_terms() == 0){e.spf(ind).fill_zeros();}
+                }
+            });
+            buffer.action_ctx.set_nthreads(nworkers);
+            CALL_AND_RETHROW(buffer.env_terms.apply_spo_leaf(buffer.action_ctx, h, cinf(), hspf, B, A, pairs, {&A != &B || compute_identity, !update_all}));
         }
 
     protected:
@@ -497,42 +499,26 @@ namespace ttns
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A(), B()));
                 CALL_AND_RETHROW(prepare_environment<backend>(nworkers, hspf));
             }
-            if constexpr (batch_multiset_actions<backend>::value)
+            // the sizes, the dense sections and the zero fills pair by pair, then every sparse term of every pair as one statement
+            const size_type nworkers = ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads);
+            dispatch_work_items<backend>(size_type(pairs.size()), nworkers, size_type(0), [&](size_type p, size_type ti)
             {
-                if (update_all && !compute_identity && &A == &B)
+                const size_t row = pairs[p][0], ci = pairs[p][1];
+                const auto &c = cinf()[row][ci];
+                ms_sop_env_slice<T, backend> hslice(hspf, row, ci);
+                CALL_AND_HANDLE(hslice().resize_matrices(B(row).size(1), A(c.col()).size(1)), "Failed to resize the single-particle Hamiltonian operator matrices.");
+                if (c.dense_width() > 0 && update_all)
                 {
-                    // the sizes and the dense sections pair by pair, then every sparse term of every pair in batched launches
-                    dispatch_work_items<backend>(size_type(pairs.size()), size_type(ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads)), size_type(0), [&](size_type p, size_type ti)
-                    {
-                        const size_t row = pairs[p][0], ci = pairs[p][1];
-                        const auto &c = cinf()[row][ci];
-                        ms_sop_env_slice<T, backend> hslice(hspf, row, ci);
-                        CALL_AND_HANDLE(hslice().resize_matrices(B(row).size(1), A(c.col()).size(1)), "Failed to resize the single-particle Hamiltonian operator matrices.");
-                        if (c.dense_width() > 0)
-                        {
-                            CALL_AND_HANDLE(dense_engine::single_particle(c, B(row), A(c.col()), hslice, buffer.dense[ti]), "Failed to evaluate the dense section of the single particle operator.");
-                        }
-                        const auto sparse = c.sparse_range();
-                        for (size_type ind = sparse[0]; ind < sparse[1]; ++ind){if (!c[ind].is_identity_spf() && c[ind].nspf_terms() == 0){hslice().spf(ind).fill_zeros();}}
-                    });
-                    CALL_AND_RETHROW(buffer.spo_batch.apply_spo(cinf(), hspf, A, pairs));
-                    return;
+                    CALL_AND_HANDLE(dense_engine::single_particle(c, B(row), A(c.col()), hslice, buffer.dense[ti]), "Failed to evaluate the dense section of the single particle operator.");
                 }
-            }
-            run_block_pairs<backend>(pairs, buffer.flat.items, ttns::total_worker_count(buffer.buf, opsum_nthreads, set_var_nthreads),
-                [&](size_t row, size_t ci){return cinf()[row][ci].sparse_range();},
-                [&](size_t row, size_t ci, size_type ti)
+                const auto sparse = c.sparse_range();
+                for (size_type ind = sparse[0]; ind < sparse[1]; ++ind)
                 {
-                    ms_sop_env_slice<T, backend> hslice(hspf, row, ci);
-                    CALL_AND_HANDLE(evaluate_branch_setup(cinf()[row][ci], B(row), A(cinf()[row][ci].col()), buffer, hslice, compute_identity, update_all, ti),
-                                    "Failed to set up the single particle operator evaluation for a multiset block.");
-                },
-                [&](size_t row, size_t ci, size_t ind, size_type ti)
-                {
-                    ms_sop_env_slice<T, backend> hslice(hspf, row, ci);
-                    CALL_AND_HANDLE(evaluate_branch_item(cinf()[row][ci], B(row), A(cinf()[row][ci].col()), buffer, hslice, ind, compute_identity, update_all, ti),
-                                    "Failed to evaluate a single particle operator term of a multiset block.");
-                });
+                    if ((update_all || c[ind].is_time_dependent()) && !c[ind].is_identity_spf() && c[ind].nspf_terms() == 0){hslice().spf(ind).fill_zeros();}
+                }
+            });
+            buffer.action_ctx.set_nthreads(nworkers);
+            CALL_AND_RETHROW(buffer.env_terms.apply_spo(buffer.action_ctx, cinf(), hspf, B, A, pairs, {&A != &B || compute_identity, !update_all}));
         }
 
     public:

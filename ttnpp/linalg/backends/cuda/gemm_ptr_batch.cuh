@@ -315,6 +315,23 @@ namespace linalg
             }
         }
 
+        // the diagonals of a group, one thread an element: record of element e by a binary search of the records' first elements
+        template <typename T>
+        __global__ void __launch_bounds__(256) grouped_diagonal_kernel(void *const *__restrict__ table, const grouped_gemm_detail::diagonal_record *__restrict__ recs,
+                                                                       const T *__restrict__ coefs, int nrec, std::int64_t nelem)
+        {
+            for (std::int64_t e = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; e < nelem; e += static_cast<std::int64_t>(gridDim.x) * blockDim.x)
+            {
+                int lo = 0, hi = nrec - 1;
+                while (lo < hi){const int mid = (lo + hi + 1) / 2; if (recs[mid].begin <= e){lo = mid;} else{hi = mid - 1;}}
+                const grouped_gemm_detail::diagonal_record x = recs[lo];
+                const std::int64_t l = e - x.begin;
+                const std::int64_t j = (l / x.npost) % x.d;
+                const T v = coefs[2 * x.coef] * static_cast<const T *>(table[x.diag])[j] * static_cast<const T *>(table[x.in])[l];
+                static_cast<T *>(table[x.out])[x.rotate ? (l % x.npost) * x.d + j : l] = v;
+            }
+        }
+
     } // namespace ptr_batch_detail
 
     template <>
@@ -478,6 +495,7 @@ namespace linalg
                 {
                     CALL_AND_RETHROW(plan.loop_output(o, m_host, [](auto &&...a){cuda_host_ops::gemm(a...);}));
                 }
+                for (std::size_t i = plan.group_diagonal_begin(g); i < gr.diagonal_end; ++i){plan.loop_diagonal(i, m_host);}
                 return;
             }
 
@@ -495,11 +513,21 @@ namespace linalg
                 }
             }
 
-            if (gr.tiles == 0){return;}
+            if (gr.tiles == 0 && gr.elements == 0){return;}
             if (m_device == nullptr || m_device == m_host){RAISE_EXCEPTION("A grouped gemm group was run before its pointer table was staged.");}
             using output_record = grouped_gemm_detail::output_record;
             using product_record = grouped_gemm_detail::product_record;
             const unsigned char *rec = reinterpret_cast<const unsigned char *>(m_device + plan.record_offset());
+            if (gr.elements != 0)
+            {
+                const auto *diags = reinterpret_cast<const grouped_gemm_detail::diagonal_record *>(rec + plan.diagonal_offset()) + plan.group_diagonal_begin(g);
+                const int nrec = static_cast<int>(gr.diagonal_end - plan.group_diagonal_begin(g));
+                const std::int64_t nelem = static_cast<std::int64_t>(gr.elements);
+                const unsigned int blocks = static_cast<unsigned int>(std::min<std::int64_t>((nelem + 255) / 256, 65535));
+                ptr_batch_detail::grouped_diagonal_kernel<T><<<blocks, 256, 0, hCuda()>>>(m_device, diags, reinterpret_cast<const T *>(rec + plan.coef_offset()), nrec, nelem);
+                CALL_AND_HANDLE(cuda_safe_call(cudaPeekAtLastError()), "Failed to launch the grouped diagonal kernel.");
+            }
+            if (gr.tiles == 0){return;}
             const output_record *outs = reinterpret_cast<const output_record *>(rec) + gr.small_begin;
             const T *coefs = reinterpret_cast<const T *>(rec + plan.coef_offset());
             const product_record *prods = reinterpret_cast<const product_record *>(rec + plan.product_offset());

@@ -136,7 +136,7 @@ namespace linalg
         template <typename T>
         void stage(std::size_t, const grouped_gemm_plan<T, blas_backend> &) {}
 
-        // group g of plan: each batch through gemm(), each output as a loop of gemms that sums its products
+        // group g of plan: each batch through gemm(), each output as a loop of gemms that sums its products, each diagonal as a loop
         template <typename T>
         void grouped(const grouped_gemm_plan<T, blas_backend> &plan, std::size_t g)
         {
@@ -151,6 +151,7 @@ namespace linalg
             {
                 CALL_AND_RETHROW(plan.loop_output(o, m_ptrs.data(), [](auto &&...a){backend_algebra<blas_backend>::gemm(a...);}));
             }
+            for (std::size_t i = plan.group_diagonal_begin(g); i < gr.diagonal_end; ++i){plan.loop_diagonal(i, m_ptrs.data());}
         }
 
         void finish() {}

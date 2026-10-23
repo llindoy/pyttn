@@ -504,9 +504,9 @@ namespace ttns
 
                     ms_twosite::set_indices(hinf_node(), alpha, m_inds, m_cis, m_coeffs, op, selection, in_transit);
 
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, buf.HA, buf.temp, buf.op_scratch, buf.dense, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, selection, this->expansion_batch()),
+                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, buf.HA, buf.temp, buf.op_scratch, buf.dense, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, selection, &this->m_projection_ctx),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, buf.HA, buf.temp, buf.temp2, buf.dense, m_inds, m_cis, twosite_workers(buf), true, this->expansion_batch()),
+                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, buf.HA, buf.temp, buf.dense, m_inds, m_cis, twosite_workers(buf), true, &this->m_projection_ctx),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
 
                     auto &grown = down ? a2 : a1;

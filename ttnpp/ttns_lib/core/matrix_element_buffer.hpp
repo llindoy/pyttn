@@ -31,8 +31,8 @@
 #include <linalg/backends/dispatch.hpp>
 
 #include "block_pair_driver.hpp"
-#include "multiset_action_batch.hpp"
-#include "multiset_env_batch.hpp"
+#include "multiset_action_program.hpp"
+#include "multiset_env_program.hpp"
 #include "dense_core_engine.hpp"
 
 namespace ttns
@@ -156,12 +156,13 @@ namespace ttns
         // Index lists of the block-pair drivers
         mutable block_pair_scratch flat;
 
-        // Plans and scratch of the batched sparse terms of the multiset branch site action and of the terms of the bond and leaf actions
-        mutable multiset_branch_action_batch<T, backend> branch_batch;
-        mutable multiset_bond_action_batch<T, backend> bond_batch;
-        mutable multiset_leaf_action_batch<T, backend> leaf_batch;
+        // The terms of the multiset actions (the branch action past its dense section) and their evaluation context
+        mutable multiset_branch_action_program<T, backend> branch_terms;
+        mutable multiset_bond_action_program<T, backend> bond_terms;
+        mutable multiset_leaf_action_program<T, backend> leaf_terms;
+        mutable linalg::indexed::context<T, backend> action_ctx;
         // Plans and scratch of the batched sparse terms of the multiset single particle and mean field updates
-        mutable multiset_env_update_batch<T, backend> spo_batch, mfo_batch;
+        mutable multiset_env_program<T, backend> env_terms;
 
         mutable size_t cap = 0;
         mutable size_t buf = 0;
@@ -325,11 +326,11 @@ namespace ttns
             CALL_AND_HANDLE(res.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(conj.clear(), "Failed to clear a temporary working array tree.");
             flat = block_pair_scratch();
-            branch_batch.clear();
-            bond_batch.clear();
-            leaf_batch.clear();
-            spo_batch.clear();
-            mfo_batch.clear();
+            branch_terms = multiset_branch_action_program<T, backend>();
+            bond_terms = multiset_bond_action_program<T, backend>();
+            leaf_terms = multiset_leaf_action_program<T, backend>();
+            action_ctx = linalg::indexed::context<T, backend>();
+            env_terms.clear();
             cap = 0;
             buf = 0;
             batch = 1;

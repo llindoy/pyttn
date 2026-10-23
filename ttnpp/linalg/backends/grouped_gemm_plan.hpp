@@ -59,6 +59,10 @@ namespace linalg
         struct output_record { std::int32_t c, m, n, ldc, pbegin, pend, tbegin, coef; };
         // One product: A = table[a], B = table[b], the contraction length k, and ops = op(A) + 4 op(B).
         struct product_record { std::int32_t a, b, k, lda, ldb, ops; };
+        // One diagonal item: out = alpha diag in, the diagonal applied to the middle index of in read as (npre, d, npost), out in
+        // the same layout or (rotate, with npre = 1) as the (npost, d) transpose.  Its elements are begin, begin + 1, ... of its
+        // group's diagonal launch, and alpha is the coef-th coefficient (as a pair with beta zero).
+        struct diagonal_record { std::int32_t out, diag, in, npre, d, npost, rotate, coef; std::int64_t begin; };
 
         static constexpr std::size_t tile = 16;
         static constexpr std::size_t vector_rows = 32;
@@ -70,7 +74,8 @@ namespace linalg
     // each other within a group.  An item is either
     //   - a batch: count equal-shaped gemms C_i = alpha op(A_i) op(B_i) + beta C_i whose pointers are at table[offset + i],
     //     table[offset + count + i] and table[offset + 2 count + i] (the layout ptr_batch_table::gemm reads), or
-    //   - an output: C = table[c] becomes alpha sum_p op(A_p) op(B_p) + beta C over the products added after it (at least one).
+    //   - an output: C = table[c] becomes alpha sum_p op(A_p) op(B_p) + beta C over the products added after it (at least one), or
+    //   - a diagonal: table[out] = alpha diag(table[diag]) table[in] on a middle index (diagonal_record), always run by its kernel.
     // finalise() routes each item: the small ones (grouped_gemm_limits) become records of the small-problem kernel, staged behind the
     // pointers in the same copy, and the rest are left to cuBLAS.  The records hold indices into the table rather than pointers, so a
     // plan stays valid while the pointers change from call to call; only the shapes must not change.  op_c (conjugate without
@@ -83,10 +88,12 @@ namespace linalg
         using int_type = typename traits<backend>::int_type;
         using output_record = grouped_gemm_detail::output_record;
         using product_record = grouped_gemm_detail::product_record;
+        using diagonal_record = grouped_gemm_detail::diagonal_record;
 
         struct batch_item { transform_type opA, opB; int_type m, n, k, lda, ldb, ldc; T alpha, beta; std::size_t offset, count; };
         struct output_item { std::size_t c; int_type m, n, ldc; T alpha, beta; std::size_t pbegin, pend; };
         struct product_item { std::size_t a, b; int_type k, lda, ldb; transform_type opA, opB; };
+        struct diagonal_item { std::size_t out, diag, in, npre, d, npost; bool rotate; T alpha; };
         struct large_item { bool batch; std::size_t index; };
         struct group_info
         {
@@ -94,6 +101,8 @@ namespace linalg
             std::size_t small_begin = 0, small_end = 0, tiles = 0; // its outputs among the kernel records, and their tile (or vector block) count
             std::size_t large_begin = 0, large_end = 0;            // its items left to cuBLAS, in large()
             bool vector = false;                                   // its small outputs are all single columns, run by the vector kernel
+            std::size_t diagonal_end = 0;                          // the diagonals added up to the end of the group
+            std::size_t elements = 0;                              // the elements of its diagonals, one launch
         };
 
         void clear(){*this = grouped_gemm_plan();}
@@ -107,6 +116,8 @@ namespace linalg
         const group_info &group(std::size_t g) const {return m_groups[g];}
         std::size_t group_batch_begin(std::size_t g) const {return g == 0 ? 0 : m_groups[g - 1].batch_end;}
         std::size_t group_output_begin(std::size_t g) const {return g == 0 ? 0 : m_groups[g - 1].output_end;}
+        std::size_t group_diagonal_begin(std::size_t g) const {return g == 0 ? 0 : m_groups[g - 1].diagonal_end;}
+        std::size_t ndiagonals() const {return m_diagonals.size();}
         const batch_item &batch(std::size_t i) const {return m_batches[i];}
         const output_item &output(std::size_t i) const {return m_outputs[i];}
         const large_item &large(std::size_t i) const {return m_large[i];}
@@ -123,6 +134,7 @@ namespace linalg
         std::size_t record_bytes() const {return m_records.size();}
         std::size_t coef_offset() const {return m_coef_offset;}
         std::size_t product_offset() const {return m_product_offset;}
+        std::size_t diagonal_offset() const {return m_diagonal_offset;}
 
         void add_batch(transform_type opA, transform_type opB, int_type m, int_type n, int_type k, int_type lda, int_type ldb, int_type ldc, T alpha, T beta, std::size_t offset, std::size_t count)
         {
@@ -174,6 +186,12 @@ namespace linalg
             return x.a == a && x.b == b && x.k == k && x.lda == lda && x.ldb == ldb && x.opA == opA && x.opB == opB;
         }
 
+        void add_diagonal(std::size_t out, std::size_t diag, std::size_t in, std::size_t npre, std::size_t d, std::size_t npost, bool rotate, T alpha)
+        {
+            m_built = false;
+            m_diagonals.push_back({out, diag, in, npre, d, npost, rotate, alpha});
+        }
+
         // close the group: the items added since the last end_group run after the earlier groups, in any order among themselves
         void end_group()
         {
@@ -181,13 +199,14 @@ namespace linalg
             group_info g;
             g.batch_end = m_batches.size();
             g.output_end = m_outputs.size();
+            g.diagonal_end = m_diagonals.size();
             m_groups.push_back(g);
         }
 
         // Route the items for a table of nptr pointers, closing an open group, and lay out the kernel records.
         void finalise(std::size_t nptr, const grouped_gemm_limits &limits)
         {
-            if (m_batches.size() != group_batch_begin(m_groups.size()) || m_outputs.size() != group_output_begin(m_groups.size())){end_group();}
+            if (m_batches.size() != group_batch_begin(m_groups.size()) || m_outputs.size() != group_output_begin(m_groups.size()) || m_diagonals.size() != group_diagonal_begin(m_groups.size())){end_group();}
             m_built = false;
             m_nptr = nptr;
             m_limits = limits;
@@ -195,6 +214,7 @@ namespace linalg
 
             std::vector<output_record> outs;
             std::vector<product_record> prods;
+            std::vector<diagonal_record> diags;
             std::vector<T> coefs;
             for (std::size_t g = 0; g < m_groups.size(); ++g)
             {
@@ -265,16 +285,27 @@ namespace linalg
                 gr.small_end = outs.size();
                 gr.tiles = tiles_used;
                 gr.large_end = m_large.size();
+
+                gr.elements = 0;
+                for (std::size_t i = group_diagonal_begin(g); i < gr.diagonal_end; ++i)
+                {
+                    const diagonal_item &x = m_diagonals[i];
+                    if (x.rotate && x.npre != 1){RAISE_EXCEPTION("A rotating grouped gemm diagonal must have npre = 1.");}
+                    diags.push_back({index(x.out), index(x.diag), index(x.in), narrow(x.npre), narrow(x.d), narrow(x.npost), x.rotate ? 1 : 0, coefficient(coefs, x.alpha, T(0.0)), static_cast<std::int64_t>(gr.elements)});
+                    gr.elements += x.npre * x.d * x.npost;
+                }
             }
             m_nsmall = outs.size();
 
             static_assert(16 % sizeof(void *) == 0, "The grouped gemm records are laid out in 16 byte units of the pointer table.");
             m_coef_offset = grouped_gemm_detail::align16(outs.size() * sizeof(output_record));
             m_product_offset = m_coef_offset + grouped_gemm_detail::align16(coefs.size() * sizeof(T));
-            m_records.assign(m_product_offset + grouped_gemm_detail::align16(prods.size() * sizeof(product_record)), static_cast<unsigned char>(0));
+            m_diagonal_offset = m_product_offset + grouped_gemm_detail::align16(prods.size() * sizeof(product_record));
+            m_records.assign(m_diagonal_offset + grouped_gemm_detail::align16(diags.size() * sizeof(diagonal_record)), static_cast<unsigned char>(0));
             if (!outs.empty()){std::memcpy(m_records.data(), static_cast<const void *>(outs.data()), outs.size() * sizeof(output_record));}
             if (!coefs.empty()){std::memcpy(m_records.data() + m_coef_offset, static_cast<const void *>(coefs.data()), coefs.size() * sizeof(T));}
             if (!prods.empty()){std::memcpy(m_records.data() + m_product_offset, static_cast<const void *>(prods.data()), prods.size() * sizeof(product_record));}
+            if (!diags.empty()){std::memcpy(m_records.data() + m_diagonal_offset, static_cast<const void *>(diags.data()), diags.size() * sizeof(diagonal_record));}
             m_built = true;
         }
 
@@ -297,6 +328,20 @@ namespace linalg
                 const product_item &q = m_products[p];
                 const T beta = p == x.pbegin ? x.beta : T(1.0);
                 gemm(q.opA, q.opB, x.m, x.n, q.k, x.alpha, static_cast<const T *>(table[q.a]), q.lda, static_cast<const T *>(table[q.b]), q.ldb, beta, C, x.ldc);
+            }
+        }
+
+        // diagonal i over table, which holds pointers on the host
+        void loop_diagonal(std::size_t i, void *const *table) const
+        {
+            const diagonal_item &x = m_diagonals[i];
+            T *out = static_cast<T *>(table[x.out]);
+            const T *diag = static_cast<const T *>(table[x.diag]);
+            const T *in = static_cast<const T *>(table[x.in]);
+            for (std::size_t l = 0; l < x.npre * x.d * x.npost; ++l)
+            {
+                const std::size_t j = (l / x.npost) % x.d;
+                out[x.rotate ? (l % x.npost) * x.d + j : l] = x.alpha * diag[j] * in[l];
             }
         }
 
@@ -331,10 +376,11 @@ namespace linalg
         std::vector<batch_item> m_batches;
         std::vector<output_item> m_outputs;
         std::vector<product_item> m_products;
+        std::vector<diagonal_item> m_diagonals;
         std::vector<group_info> m_groups;
         std::vector<large_item> m_large;
         std::vector<unsigned char> m_records;
-        std::size_t m_nptr = 0, m_nsmall = 0, m_coef_offset = 0, m_product_offset = 0;
+        std::size_t m_nptr = 0, m_nsmall = 0, m_coef_offset = 0, m_product_offset = 0, m_diagonal_offset = 0;
         grouped_gemm_limits m_limits;
         bool m_built = false;
     };

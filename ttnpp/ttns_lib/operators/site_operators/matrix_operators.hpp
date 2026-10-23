@@ -71,6 +71,7 @@ namespace ttns
             dense_matrix_operator &operator=(dense_matrix_operator &&o) = default;
 
             bool is_resizable() const final { return false; }
+            primitive_kind kind() const final { return primitive_kind::dense; }
             void resize(size_type /*n*/) { ASSERT(false, "This shouldn't be called."); }
 
             std::shared_ptr<base_type> clone() const { return std::make_shared<dense_matrix_operator>(m_operator); }
@@ -223,6 +224,7 @@ namespace ttns
             }
 
             bool is_resizable() const final { return false; }
+            primitive_kind kind() const final { return primitive_kind::sparse; }
             void resize(size_type /*n*/) { ASSERT(false, "This shouldn't be called."); }
 
             linalg::matrix<T> todense() const
@@ -345,6 +347,7 @@ namespace ttns
             diagonal_matrix_operator &operator=(diagonal_matrix_operator &&o) = default;
 
             bool is_resizable() const final { return false; }
+            primitive_kind kind() const final { return primitive_kind::diagonal; }
             void resize(size_type /* n */) { ASSERT(false, "This shouldn't be called."); }
 
             std::shared_ptr<base_type> clone() const { return std::make_shared<diagonal_matrix_operator>(m_operator); }

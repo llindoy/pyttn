@@ -38,15 +38,8 @@ namespace ttns
 
     protected:
         two_site_variations<T, backend> m_twosite;
-        // the grouped gemms of the two site variance contractions, on a backend that batches them (a copy starts empty)
-        expansion_contraction_batch<T, backend> m_expansion_batch;
-
-        // the batch the two site variance terms and the expansion eigensolver use, or nullptr on a backend that does not batch them
-        expansion_contraction_batch<T, backend> *expansion_batch()
-        {
-            if constexpr (batch_expansion_contractions<backend>::value){return &m_expansion_batch;}
-            else{return nullptr;}
-        }
+        // the evaluation context of the construction and projections of the two site variance terms
+        linalg::indexed::context<T, backend> m_projection_ctx;
 
         vec_type m_rvec;
         mat_type m_trvec;
@@ -80,8 +73,8 @@ namespace ttns
         bool m_eval_but_dont_apply = false;
         bool m_energy_variance_expansion_enabled = true;
         bool m_adaptive_spawn_rank = true;
-        linalg::vector<T, backend> m_bound_norms;
-        linalg::vector<T, linalg::blas_backend> m_bound_norms_host;
+        linalg::tensor<T, 3, backend> m_bound_norms;
+        linalg::tensor<T, 3, linalg::blas_backend> m_bound_norms_host;
         size_type m_max_spawn_growth_rounds = 6;
         size_type m_max_spawn_krylov_dim = 64;
 
@@ -133,7 +126,6 @@ namespace ttns
             CALL_AND_HANDLE(m_trvec2.clear(), "Failed to clear the rvec object.");
             CALL_AND_HANDLE(m_2s_1.clear(), "Failed to clear the rvec object.");
             CALL_AND_HANDLE(m_2s_2.clear(), "Failed to clear the rvec object.");
-            m_expansion_batch.clear();
             m_onesite_expansions = 0;
             m_twosite_expansions = 0;
             m_maxcapacity = 0;
@@ -150,7 +142,7 @@ namespace ttns
         // true when the norms of the two site terms rule out a spawn, whatever the eigensolver would return
         bool bound_rules_out_spawn(size_type nterms, real_type svd_scale)
         {
-            return twosite::bound_rules_out_spawn(m_coeffs, m_2s_1, m_2s_2, nterms, m_bound_norms, m_bound_norms_host, m_trunc_mode, svd_scale, m_spawning_threshold, expansion_batch());
+            return m_twosite.bound_rules_out_spawn(m_coeffs, m_2s_1, m_2s_2, nterms, m_bound_norms, m_bound_norms_host, m_trunc_mode, svd_scale, m_spawning_threshold);
         }
 
         // Compute the dominant eigenpairs of the two site variance operator

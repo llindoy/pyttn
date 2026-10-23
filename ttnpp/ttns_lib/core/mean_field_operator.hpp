@@ -120,9 +120,8 @@ namespace ttns
             CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h.parent()));
 
             bool batched = false;
-            if constexpr (batch_multiset_actions<backend>::value)
             {
-                // the zero fills pair by pair, then every sparse term of every pair in batched launches
+                // the zero fills pair by pair, then every sparse term of every pair as one statement
                 dispatch_work_items<backend>(size_type(pairs.size()), nworkers, 0, [&](size_type p, size_type)
                 {
                     const auto &c = hinf()[pairs[p][0]][pairs[p][1]];
@@ -131,7 +130,8 @@ namespace ttns
                     const auto sparse = c.sparse_range();
                     for (size_type ind = sparse[0]; ind < sparse[1]; ++ind){if (!c[ind].is_identity_mf() && c[ind].nmf_terms() == 0){hslice().mf(ind).fill_zeros();}}
                 });
-                CALL_AND_RETHROW(buffer.mfo_batch.apply_mfo(hinf(), hinf_p(), h, A, mode, pairs));
+                buffer.action_ctx.set_nthreads(nworkers);
+                CALL_AND_RETHROW(buffer.env_terms.apply_mfo(buffer.action_ctx, hinf(), hinf_p(), h, A, mode, pairs));
                 batched = true;
             }
             if (!batched)

@@ -40,6 +40,9 @@ namespace ttns
     namespace ops
     {
 
+        // what a primitive operator is, for code that applies some kinds other than through apply() (other: only through it)
+        enum class primitive_kind { dense, diagonal, sparse, other };
+
         template <typename T, typename backend = linalg::blas_backend>
         class primitive
         {
@@ -108,6 +111,7 @@ namespace ttns
             // function for allowing you to update time-dependent Hamiltonians
             virtual void update(real_type t, real_type dt) = 0;
 
+            virtual primitive_kind kind() const { return primitive_kind::other; }
             virtual bool is_resizable() const { return true; }
             virtual void resize(size_type n) { m_size = n; }
             virtual std::shared_ptr<primitive> clone() const = 0;
