@@ -41,6 +41,7 @@ namespace linalg
                     if (m_gpu_info.size() == 0)
                     {
                         m_gpu_info.resize(1);
+                        m_gpu_info.fill_zeros();
                         m_cpu_info.resize(1);
                     }
                 }

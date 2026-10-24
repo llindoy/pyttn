@@ -61,6 +61,8 @@ namespace ttns
     protected:
         tree<observable_node_data<T, backend>> m_matel;
         matrix_element_buffer<T, backend> m_buf;
+        // the plans of the blocks of m_matel, invalidated whenever its blocks move
+        plan_store<T, backend> m_core_store;
         linalg::matrix<T> m_hmat;
         size_type m_subtree_size = 0; // number of nodes in one branch, not counting the shared root
 
@@ -78,6 +80,7 @@ namespace ttns
         void clear()
         {
             CALL_AND_HANDLE(m_matel.clear(), "Failed to clear ttndo_trace object.");
+            m_core_store = plan_store<T, backend>();
             m_buf.clear();
             m_hmat.clear();
             m_subtree_size = 0;
@@ -95,8 +98,10 @@ namespace ttns
 
                 use_capacity = use_capacity && A.allocate_full();
 
+                bool touched = false;
                 if (!has_same_structure(A, m_matel))
                 {
+                    touched = true;
                     m_matel.clear();
                     CALL_AND_HANDLE(m_matel.construct_topology(A), "Failed to construct the topology of the matrix element buffer tree.");
                 }
@@ -108,16 +113,19 @@ namespace ttns
                     {
                         if (m_matel[ind]().size() == 0)
                         {
+                            touched = true;
                             CALL_AND_HANDLE(m_matel[ind]().resize(numbuff), "Failed to resize matrix element container.");
                         }
                         else
                         {
+                            touched = true;
                             CALL_AND_HANDLE(m_matel[ind]().expand_buffer(numbuff), "Failed to resize matrix element container.");
                         }
                     }
                     size_t ncap = A[ind].maxhrank(use_capacity) * A[ind].maxhrank(use_capacity);
                     if (m_matel[ind]().matrix_capacity() < ncap)
                     {
+                        touched = true;
                         CALL_AND_HANDLE(m_matel[ind]().reallocate_matrices(ncap), "Failed to reallocate mel tensors.");
                     }
                     auto melsize = m_matel[ind]().matrix_size();
@@ -137,6 +145,9 @@ namespace ttns
                     m_buf.reallocate(maxcapacity, numbuff);
                     m_buf.resize(1, maxcapacity);
                 }
+                if (touched){m_core_store.invalidate();}
+                m_core_store.resize(A.size());
+                m_buf.core_plans = &m_core_store;
             }
             catch (const std::exception &ex)
             {
@@ -185,7 +196,7 @@ namespace ttns
 
                     CALL_AND_RETHROW(m_buf.resize(s(0).shape(0), s(0).shape(1)));
 
-                    if (!s.is_leaf()){CALL_AND_HANDLE(compute_branch_ttndo(s(0), t(0), m_buf.HA, m_buf.temp, m_matel[ind], r), "Failed to compute branch contraction.");}
+                    if (!s.is_leaf()){CALL_AND_HANDLE(compute_branch_ttndo(s(0), t(0), m_buf, m_matel[ind], r), "Failed to compute branch contraction.");}
                     else if (op != nullptr && s.leaf_index() == mode){CALL_AND_HANDLE(compute_leaf_ttndo(op, s(0), t(0), m_buf.temp, m_matel[ind], r), "Failed to compute leaf contraction.");}
                     else{CALL_AND_HANDLE(compute_leaf_ttndo(s(0), t(0), m_matel[ind], r), "Failed to compute leaf contraction.");}
                 }
@@ -240,23 +251,12 @@ namespace ttns
             CALL_AND_HANDLE(res()[r] = linalg::trans(HA) * t.as_matrix(), "Failed to apply the leaf node contraction.");
         }
 
-        static inline void compute_branch_ttndo(const hdata &s, const hdata &t, triad_type &HA, triad_type &temp, observable_node &res, size_type r)
+        static inline void compute_branch_ttndo(const hdata &s, const hdata &t, matrix_element_buffer<T, backend> &buf, observable_node &res, size_type r)
         {
             ASSERT(!res.is_leaf(), "Cannot apply branch contraction to a leaf node.");
             CALL_AND_HANDLE(res()[r].resize(s.hrank(), t.hrank()), "Failed to resize matel object.");
-
-            using kpo = kronecker_product_operator_mel<T, backend>;
-            size_type ti = thread_slot(temp);
-            if (s.dims() == t.dims())
-            {
-                CALL_AND_HANDLE(kpo::apply(res, r, t, temp[ti], HA[ti]), "Failed to apply kronecker product operator.");
-            }
-            else
-            {
-                CALL_AND_HANDLE(kpo::apply_rectangular(res, r, t, temp[ti], HA[ti]), "Failed to apply kronecker product operator.");
-            }
-            auto _HA = HA[ti].reinterpret_shape(s.shape(0), t.shape(1));
-            CALL_AND_HANDLE(res()[r] = linalg::trans(s.as_matrix()) * _HA, "Failed to apply matrix product to obtain result.");
+            using engine = matrix_element_engine<T, backend>;
+            CALL_AND_RETHROW(engine::contract_branch(buf, false, s, t, res, r, nullptr));
         }
     };
 

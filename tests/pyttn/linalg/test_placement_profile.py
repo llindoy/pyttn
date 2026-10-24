@@ -38,7 +38,7 @@ def _keep_grouped_gemm_limits():
     # profile_placement sets the process's grouped gemm limits; the tests that follow keep the defaults
     previous = pyttn.ttnpp.cuda.get_grouped_gemm_limits()
     yield
-    pyttn.ttnpp.cuda.set_grouped_gemm_limits(previous["max_dim"], previous["max_work"])
+    pyttn.ttnpp.cuda.set_grouped_gemm_limits(**previous)
 
 
 def _workload(chi0=CHI, backend="cuda"):

@@ -19,9 +19,9 @@
 #include <atomic>
 #include <array>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <type_traits>
-#include <deque>
 #include <vector>
 #include <utility>
 
@@ -126,6 +126,35 @@ namespace linalg
             std::size_t m_capacity;
         };
 
+        // the recorded program of a backend: a grouped gemm where the backend lowers statements, nothing otherwise
+        struct no_program {};
+        template <typename T, typename backend>
+        using program_t = std::conditional_t<lowers_to_grouped_gemm<backend>::value, gemm_program<T, backend>, no_program>;
+
+        // o += e, with a scalar times a tensor (the expression a scaled instance hands on) added by one axpy rather than an
+        // element by element loop of complex products
+        template <typename E> struct is_scaled_tensor : std::false_type {};
+        template <typename V, typename R, typename B, std::size_t D>
+        struct is_scaled_tensor<expression_templates::expression_tree<expression_templates::binary_expression<expression_templates::literal_type<V, B>, R, expression_templates::multiplication_op, B>, D, B>>
+            : std::integral_constant<bool, is_tensor<R>::value> {};
+
+        template <typename O, typename E>
+        PYTTN_FORCE_INLINE void accumulate(O &o, E &&e)
+        {
+            using Ed = std::decay_t<E>;
+            if constexpr (is_scaled_tensor<Ed>::value)
+            {
+                using value_type = typename traits<std::decay_t<O>>::value_type;
+                using backend = typename traits<std::decay_t<O>>::backend_type;
+                using dvt = typename device_type<value_type, backend>::type;
+                const auto &x = e.right();
+                const value_type c = static_cast<value_type>(typename Ed::value_type(e.left()));
+                ASSERT(x.size() == o.size(), "Failed to accumulate a scaled tensor.  The two do not have the same size.");
+                dispatch<backend>([&](auto ops){ ops.axpy(o.size(), dvt(c), static_cast<const dvt *>(static_cast<const void *>(x.read())), 1, static_cast<dvt *>(static_cast<void *>(o.read_write())), 1); });
+            }
+            else{o += e;}
+        }
+
         // Owns the per-slot scratch and accumulators of indexed evaluations and decides how they are run: as one grouped gemm
         // where the backend lowers programs (gemm_program), otherwise statement by statement.  Copies start empty.
         template <typename T, typename backend>
@@ -143,16 +172,15 @@ namespace linalg
             // do not allocate.
             void reserve(std::size_t capacity) { m_capacity = std::max(m_capacity, capacity); }
 
-            // key: see gemm_program::run (zero when the caller does not track the structure of its statements); slot: the program
-            // that records and replays them (see structure_key)
-            template <typename... Statements>
-            void run_all(std::size_t key, std::size_t slot, Statements &&...statements)
+            // The statements as one lowered program where the backend lowers them: program (a plan's, replayed while key, its
+            // structure, is unchanged), or a transient one of the context (null, never replayed); otherwise statement by statement.
+            template <typename Program, typename... Statements>
+            void run_all(Program *program, std::size_t key, Statements &&...statements)
             {
                 // the host side of a device backend runs the instances like the cpu does
                 if constexpr (lowers_to_grouped_gemm<backend>::value)
                 {
-                    if (m_programs.size() <= slot){m_programs.resize(slot + 1);}
-                    if (!computeScope::on_host() && m_programs[slot].run(*this, key, statements...)){return;}
+                    if (!computeScope::on_host() && (program != nullptr ? *program : m_transient).run(*this, program != nullptr ? key : 0, statements...)){return;}
                 }
                 (run(std::move(statements)), ...);
             }
@@ -174,7 +202,7 @@ namespace linalg
                 {
                     slot_scratch<T, backend> &scratch = m_slots[w];
                     scratch.reset();
-                    s.a.eval(r, scratch, [&](auto &&e){ acc += e; });
+                    s.a.eval(r, scratch, [&](auto &&e){ accumulate(acc, e); });
                 };
 
                 if (nslots <= 1)
@@ -227,7 +255,7 @@ namespace linalg
                                 st.s.a.eval(p, m_slots[slot], [&](auto &&e)
                                 {
                                     if (!started){m_acc[slot].resize(e.shape()[0], e.shape()[1]); m_acc[slot].fill_zeros(); started = true;}
-                                    m_acc[slot] += e;
+                                    accumulate(m_acc[slot], e);
                                 });
                             }
                             if (!started){m_acc[slot].resize(0, 0);}
@@ -257,7 +285,7 @@ namespace linalg
                 for (std::size_t r : rs)
                 {
                     m_slots[0].reset();
-                    st.expr.a.eval(r, m_slots[0], [&](auto &&e){ st.out += e; });
+                    st.expr.a.eval(r, m_slots[0], [&](auto &&e){ accumulate(st.out, e); });
                 }
             }
 
@@ -283,12 +311,17 @@ namespace linalg
                 const std::size_t first = st.seg.offset[g], last = st.seg.offset[g + 1];
                 if constexpr (std::is_same<F, no_factor>::value)
                 {
+                    // the first instance is assigned (zeros when there is none), the rest added
                     auto &&o = st.out[st.seg.key[g]];
-                    if (!st.accumulate){o.fill_zeros();}
+                    if (!st.accumulate && first == last){o.fill_zeros();}
                     for (std::size_t p = first; p < last; ++p)
                     {
                         scratch.reset();
-                        st.s.a.eval(p, scratch, [&](auto &&e){ o += e; });
+                        st.s.a.eval(p, scratch, [&](auto &&e)
+                        {
+                            if (p == first && !st.accumulate){o = e;}
+                            else{accumulate(o, e);}
+                        });
                     }
                 }
                 else
@@ -300,7 +333,7 @@ namespace linalg
                         st.s.a.eval(p, scratch, [&](auto &&e)
                         {
                             if (p == first){acc.resize(e.shape()[0], e.shape()[1]); acc.fill_zeros();}
-                            acc += e;
+                            accumulate(acc, e);
                         });
                     }
                     finish_segment(st, g, acc, scratch);
@@ -398,33 +431,77 @@ namespace linalg
             std::vector<linalg::matrix<T, backend>> m_acc;
             std::vector<std::size_t> m_split, m_base;   // the slots of each segment of a segmented statement
             std::size_t m_nslot_used = 1;
-            struct no_program {};
-            std::deque<std::conditional_t<lowers_to_grouped_gemm<backend>::value, gemm_program<T, backend>, no_program>> m_programs;
+            program_t<T, backend> m_transient;
             linalg::matrix<T, backend> m_arena;
         };
 
-        // Evaluate the statements in order.
+        // The recorded evaluations of statements of a few structures (their instances, shapes and coefficients, as the owner
+        // describes them): select(structure) before each evaluation picks the program recorded for that structure, or records one
+        // afresh in the least recently used slot, and evaluate(ctx, plan, ...) replays it, only its pointers taken afresh.  So
+        // statements that change only in the data they point at, or alternate between a few structures, are not recorded again.
+        // The owner decides its lifetime, so nothing is cached that it did not ask for; a copy starts empty.
+        template <typename T, typename backend>
+        class plan
+        {
+        public:
+            static constexpr std::size_t default_slots = 4;
+
+            plan() = default;
+            explicit plan(std::size_t nslots) : m_nslots(std::max<std::size_t>(nslots, 1)) {}
+            plan(const plan &o) : m_nslots(o.m_nslots) {}
+            plan &operator=(const plan &o) { m_nslots = o.m_nslots; m_slots.clear(); m_current = 0; return *this; }
+
+            void select(const std::vector<std::size_t> &structure)
+            {
+                slot *oldest = nullptr;
+                for (auto &s : m_slots)
+                {
+                    if (s.key != 0 && s.structure == structure){s.used = ++m_clock; m_current = std::size_t(&s - m_slots.data()); return;}
+                    if (oldest == nullptr || s.used < oldest->used){oldest = &s;}
+                }
+                // the slots are made as needed and never move (a program's copy starts empty)
+                if (m_slots.size() < m_nslots){m_slots.reserve(m_nslots); m_slots.emplace_back(); oldest = &m_slots.back();}
+                oldest->structure = structure;
+                oldest->key = next_key();
+                oldest->used = ++m_clock;
+                m_current = std::size_t(oldest - m_slots.data());
+            }
+            void clear() { for (auto &s : m_slots){s.key = 0; s.structure.clear();} }
+
+            program_t<T, backend> &program() { ASSERT(m_current < m_slots.size(), "A plan must select a structure before it is evaluated."); return m_slots[m_current].program; }
+            std::size_t key() const { return m_current < m_slots.size() ? m_slots[m_current].key : 0; }
+
+        private:
+            struct slot { std::vector<std::size_t> structure; program_t<T, backend> program; std::size_t key = 0, used = 0; };
+            static std::size_t next_key() { static std::atomic<std::size_t> count{0}; return ++count; }
+            std::size_t m_nslots = default_slots;
+            std::vector<slot> m_slots;
+            std::size_t m_current = 0, m_clock = 0;
+        };
+
+        // The bits of a value, appended to a structure (coefficients are part of a recorded program).
+        template <typename T>
+        void append_bits(std::vector<std::size_t> &structure, const T &v)
+        {
+            static_assert(std::is_trivially_copyable<T>::value, "Only trivially copyable values have bits.");
+            constexpr std::size_t n = (sizeof(T) + sizeof(std::size_t) - 1) / sizeof(std::size_t);
+            std::size_t w[n] = {};
+            std::memcpy(w, &v, sizeof(T));
+            structure.insert(structure.end(), w, w + n);
+        }
+
+        // Evaluate the statements in order, with no recorded program kept.
         template <typename T, typename backend, typename... Statements>
         void evaluate(context<T, backend> &ctx, Statements &&...statements)
         {
-            ctx.run_all(0, 0, std::forward<Statements>(statements)...);
+            ctx.run_all(static_cast<program_t<T, backend> *>(nullptr), 0, std::forward<Statements>(statements)...);
         }
 
-        // The structure of a caller's statements (their instances, shapes and coefficients): a caller that keeps its statements
-        // takes a new key whenever they change, so that an evaluation under an unchanged key may replay the previous one.  A caller
-        // that keeps several structures, evaluated in turn (one per environment node, say), gives each a slot of its own, so that
-        // each replays its own program.
-        struct structure_key
-        {
-            std::size_t value;
-            std::size_t slot = 0;
-            static structure_key next(std::size_t slot = 0) { static std::atomic<std::size_t> count{0}; return {++count, slot}; }
-        };
-
+        // Evaluate the statements in order through plan p (see plan).
         template <typename T, typename backend, typename... Statements>
-        void evaluate(context<T, backend> &ctx, structure_key key, Statements &&...statements)
+        void evaluate(context<T, backend> &ctx, plan<T, backend> &p, Statements &&...statements)
         {
-            ctx.run_all(key.value, key.slot, std::forward<Statements>(statements)...);
+            ctx.run_all(&p.program(), p.key(), std::forward<Statements>(statements)...);
         }
     } // namespace indexed
 } // namespace linalg

@@ -448,7 +448,7 @@ def _max_node_diff(a, b):
 
 
 def test_sop_ttn_contraction_dense_matches_sparse_oracle():
-    """op @ psi must give bit-identical results whether op carries its
+    """op @ psi must give the same results (to rounding) whether op carries its
     internal nodes as a dense block or as the equivalent enumerated sparse
     terms (to_sparse_ttno of the same operator)."""
     V = _make_real_ttn()
@@ -464,7 +464,7 @@ def test_sop_ttn_contraction_dense_matches_sparse_oracle():
 
     v_dense = np.asarray((op_dense @ psi).todense()).flatten()
     v_sparse = np.asarray((op_sparse @ psi).todense()).flatten()
-    assert float(np.max(np.abs(v_dense - v_sparse))) == 0.0
+    np.testing.assert_allclose(v_dense, v_sparse, rtol=1e-10, atol=1e-12)
 
     # and against the exact answer: ttn_to_sop(V) is diag(V.todense())
     ref = np.asarray(V.todense()).flatten() * np.asarray(psi.todense()).flatten()

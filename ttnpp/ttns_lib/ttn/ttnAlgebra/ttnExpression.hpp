@@ -46,7 +46,6 @@
 #include "../../core/prepare_inputs.hpp"
 #include "../../core/single_particle_operator.hpp"
 #include "../../core/mean_field_operator.hpp"
-#include "../../core/kronecker_product_operator_helper.hpp"
 #include "../../sweeping_algorithm/environment/sop_environment_traits.hpp"
 #include "../../sweeping_algorithm/als.hpp"
 
@@ -224,6 +223,40 @@ namespace ttns
 
         template <typename T, typename backend, bool CONST>
         inline const std::vector<typename linalg::traits<backend>::size_type> &mode_dimensions_of(const multiset_ttn_slice<T, backend, CONST> &ref){return ref.obj().mode_dimensions();}
+
+        // The identity: no terms, so that an environment update gives the overlaps alone
+        template <typename T, typename backend>
+        inline const sttn_node_data<T, backend> &identity_cinf(){static const sttn_node_data<T, backend> id; return id;}
+
+        // coeff times the identity, as the energy shift of an operator with no terms (the operator of a scaled state)
+        template <typename T, typename backend>
+        struct scaled_identity
+        {
+            using container_type = typename sop_operator<T, backend>::container_type;
+            T coeff;
+            T Eshift() const { return coeff; }
+            bool is_time_dependent() const { return false; }
+            static const container_type &no_site_operators(){static const container_type none; return none;}
+            const container_type &mode_operators() const { return no_site_operators(); }
+        };
+
+        // The ALS environment tensor of the operator (cinf, hprim) at node A of the state it acts on, added to res: the action read
+        // from A into the shape of the trial node, with the environments of the trial (bra) and A (ket).
+        template <typename T, typename backend, typename cinf_type, typename op_type>
+        void als_action(const cinf_type &cinf, const op_type &hprim, const ttn_node_data<T, backend> &A, const typename ttn<T, backend>::node_type &trial, als_env_slice<T, backend> env,
+                        const matrix_element_buffer<T, backend> &buffer, linalg::matrix<T, backend> &res)
+        {
+            static const std::vector<std::array<size_t, 2>> one{{{0, 0}}};
+            const auto &B = trial.dataview(0);
+            auto *plans = buffer.plans_for(env.id());
+            buffer.action_ctx.set_nthreads(1);
+            if (trial.is_leaf()){CALL_AND_RETHROW(buffer.leaf_terms.template apply<false>(buffer.action_ctx, plans ? &plans->leaf : nullptr, A, B, env, cinf, hprim, res, one));}
+            else
+            {
+                if (cinf.dense_width() > 0){CALL_AND_HANDLE((dense_core_engine<T, backend>::apply(cinf, A, env, false, res, buffer.dense[0])), "Failed to apply the dense section.");}
+                CALL_AND_RETHROW(buffer.branch_terms.template apply<false>(buffer.action_ctx, plans ? &plans->branch : nullptr, A, B, env, cinf, hprim, res, one));
+            }
+        }
     }
 
     // The generic expression term for handling ttn objects.  
@@ -611,22 +644,9 @@ namespace ttns
 
         void als_env_tensor(size_type node_index, const als_hnode &trial_node, als_slice_type env, const als_buffer_type &buffer, linalg::matrix<T, backend> &result) const override
         {
-            const auto &cinf_full = m_operator.contraction_info();
-            const auto &cinf = cinf_full[node_index]();
-            const auto &A = m_ttn_ref[node_index].dataview(0);
-            T Eshift = m_includes_constant ? m_operator.Eshift() : T(0.0);
-
             linalg::matrix<T, backend> contrib(result.shape(0), result.shape(1));
-
-            if (trial_node.is_leaf())
-            {
-                CALL_AND_HANDLE((site_action_leaf_helper::evaluate(A.as_matrix(), env(), cinf, m_operator.mode_operators(), Eshift, buffer, contrib, false)),"Failed to evaluate ALS environment tensor at leaf node (sop_ttn_contraction term).");
-            }
-            else
-            {
-                const auto &B = trial_node.dataview(0);
-                CALL_AND_HANDLE((site_action_branch_helper::evaluate(A, B, env, cinf, Eshift, buffer, contrib)),"Failed to evaluate ALS environment tensor at branch node (sop_ttn_contraction term).");
-            }
+            contrib.fill_zeros();
+            CALL_AND_HANDLE((ttn_algebra_detail::als_action(m_operator.contraction_info()[node_index](), m_operator, m_ttn_ref[node_index].dataview(0), trial_node, env, buffer, contrib)), "Failed to evaluate the ALS environment tensor (sop_ttn_contraction term).");
             result += this->m_coeff * contrib;
         }
 
@@ -784,44 +804,30 @@ namespace ttns
 
         size_type als_nterms(size_type /*node_index*/) const override { return 0; }
 
+        // the environments of the identity: the overlaps alone
         void als_update_env_up(size_type node_index, const als_hnode &trial_node, als_slice_type env, als_buffer_type &buffer) override
         {
+            using spo_core = single_particle_operator_engine<T, backend>;
+            const auto &id = ttn_algebra_detail::identity_cinf<T, backend>();
             const auto &B = trial_node.dataview(0);
             const auto &A = m_ttn_ref[node_index].dataview(0);
-            if (trial_node.is_leaf()){CALL_AND_HANDLE(env().spf_id() = linalg::adjoint(B.as_matrix()) * A.as_matrix(), "Failed to evaluate ALS identity spf at leaf node (ttn_scal_op term).");}
-            else
-            {
-                using kpo = kronecker_product_operator_mel<T, backend>;
-                size_type bufsize0 = std::max(A.size(0), B.size(0));
-                size_type bufsize1 = std::max(A.size(1), B.size(1));
-                buffer.HA[0].resize(bufsize0, bufsize1);
-                buffer.temp[0].resize(bufsize0, bufsize1);
-                CALL_AND_HANDLE(kpo::kpo_id(env, A, buffer.temp[0], buffer.HA[0]), "Failed to apply kronecker product operator (ALS identity spf, ttn_scal_op term).");
-                CALL_AND_HANDLE(env().spf_id() = linalg::adjoint(B.as_matrix()) * buffer.HA[0], "Failed to evaluate ALS identity spf at branch node (ttn_scal_op term).");
-            }
+            if (trial_node.is_leaf()){CALL_AND_HANDLE(spo_core::evaluate_leaf(ttn_algebra_detail::scaled_identity<T, backend>::no_site_operators(), id, B, A, buffer, env, true), "Failed to evaluate the ALS overlap at a leaf node (ttn_scal_op term).");}
+            else{CALL_AND_HANDLE(spo_core::evaluate_branch(id, B, A, buffer, env, true), "Failed to evaluate the ALS overlap at a branch node (ttn_scal_op term).");}
         }
 
         void als_update_env_down(size_type node_index, const als_hnode &trial_parent_node, als_slice_type env, als_buffer_type &buffer) override
         {
             using mfo_core = mean_field_operator_engine<T, backend>;
-            static const sttn_node_data<T, backend> trivial_cinf;
-            size_type mode = env.child_id();
+            const auto &id = ttn_algebra_detail::identity_cinf<T, backend>();
             const auto &B = trial_parent_node.dataview(0);
             const auto &A = m_ttn_ref[node_index].parent().dataview(0);
-            CALL_AND_HANDLE((mfo_core::_evaluate_term(trivial_cinf, trivial_cinf, mode, B, A, buffer, env)),"Failed to evaluate ALS identity mf at node (ttn_scal_op term).");
+            CALL_AND_HANDLE((mfo_core::_evaluate_term(id, id, env.child_id(), B, A, buffer, env)), "Failed to evaluate the ALS overlap mean field (ttn_scal_op term).");
         }
 
-        void als_env_tensor(size_type node_index, const als_hnode &trial_node, als_slice_type env, const als_buffer_type &/*buffer*/, linalg::matrix<T, backend> &result) const override
+        // the action of coeff times the identity
+        void als_env_tensor(size_type node_index, const als_hnode &trial_node, als_slice_type env, const als_buffer_type &buffer, linalg::matrix<T, backend> &result) const override
         {
-            const auto &A = m_ttn_ref[node_index].dataview(0);
-            if (trial_node.is_leaf()){result += this->m_coeff * (A.as_matrix() * linalg::trans(env().mf_id()));}
-            else
-            {
-                using kpo = kronecker_product_operator_mel<T, backend>;
-                linalg::matrix<T, backend> temp(A.size(0), A.size(1)), HA(A.size(0), A.size(1));
-                CALL_AND_HANDLE(kpo::kpo_id(env, A, temp, HA), "Failed to apply kronecker product operator (ALS environment tensor, ttn_scal_op term).");
-                result += this->m_coeff * (HA * linalg::trans(env().mf_id()));
-            }
+            CALL_AND_HANDLE((ttn_algebra_detail::als_action(ttn_algebra_detail::identity_cinf<T, backend>(), ttn_algebra_detail::scaled_identity<T, backend>{this->m_coeff}, m_ttn_ref[node_index].dataview(0), trial_node, env, buffer, result)), "Failed to evaluate the ALS environment tensor (ttn_scal_op term).");
         }
     };
 

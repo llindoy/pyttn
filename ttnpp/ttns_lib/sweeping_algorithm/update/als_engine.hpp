@@ -101,7 +101,7 @@ namespace ttns
             op.als_for_each_term([&](const ttnExpressionTermBase<T, backend> &term)
                                   {
                 als_env_slice<T, backend> slice(h, ti);
-                CALL_AND_HANDLE(term.als_env_tensor(node_index, A, slice, env.buffer(), result), "Failed to evaluate ALS environment tensor contribution.");
+                CALL_AND_HANDLE(term.als_env_tensor(node_index, A, slice, env.buffer(ti), result), "Failed to evaluate ALS environment tensor contribution.");
                 ++ti; });
 
             if (m_damping >= real_type(1.0))

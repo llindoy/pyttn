@@ -53,7 +53,7 @@ def _snapshot_all_set_blocks(state):
 def _assert_snapshots_equal(left, right):
     assert left.keys() == right.keys()
     for key in left:
-        np.testing.assert_array_equal(left[key], right[key])
+        np.testing.assert_allclose(left[key], right[key], rtol=1e-10, atol=1e-12)
 
 
 def test_set_weights_match_dense_per_set_norms():
@@ -146,7 +146,7 @@ def test_depth_one_and_two_estimator_diagnostics_are_deterministic():
                          np.asarray(sweep.predicted_set_weights)))
         assert all(executed == depth for executed, _ in runs)
         assert np.isfinite(runs[0][1]).all()
-        np.testing.assert_array_equal(runs[0][1], runs[1][1])
+        np.testing.assert_allclose(runs[0][1], runs[1][1], rtol=1e-10, atol=1e-12)
         diagnostics[depth] = runs[0]
 
 

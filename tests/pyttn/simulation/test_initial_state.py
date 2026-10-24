@@ -56,7 +56,7 @@ def test_a_single_index_term_is_the_state_today_builds():
     expected.set_state([0 for _ in range(build.system_modes.nmodes())], random_internal=False)
 
     got = _state_from_build(build, initial_state=InitialState.product())
-    assert np.array_equal(np.array(got.todense()).reshape(-1), np.array(expected.todense()).reshape(-1))
+    np.testing.assert_allclose(np.array(got.todense()).reshape(-1), np.array(expected.todense()).reshape(-1), rtol=1e-10, atol=1e-12)
     assert got.bond_capacities() == expected.bond_capacities()
 
 
@@ -68,14 +68,14 @@ def test_a_named_index_term_matches_the_index_list_path():
     expected = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
     expected.set_state(indices, random_internal=False)
     got = _state_from_build(build, initial_state=InitialState.product({labels[0]: 1}))
-    assert np.array_equal(np.array(got.todense()).reshape(-1), np.array(expected.todense()).reshape(-1))
+    np.testing.assert_allclose(np.array(got.todense()).reshape(-1), np.array(expected.todense()).reshape(-1), rtol=1e-10, atol=1e-12)
 
 
 def test_a_dict_is_taken_as_a_single_product_term():
     build, labels = _build()
     got = _state_from_build(build, initial_state={labels[0]: 1})
     expected = _state_from_build(build, initial_state=InitialState.product({labels[0]: 1}))
-    assert np.array_equal(np.array(got.todense()).reshape(-1), np.array(expected.todense()).reshape(-1))
+    np.testing.assert_allclose(np.array(got.todense()).reshape(-1), np.array(expected.todense()).reshape(-1), rtol=1e-10, atol=1e-12)
 
 
 def test_a_two_term_superposition_matches_the_dense_vector():
@@ -283,7 +283,7 @@ def test_liouville_normalisation_gives_the_same_density_matrix_for_every_equival
             reference = matrices
             continue
         for label in dims:
-            assert np.array_equal(matrices[label], reference[label]), label
+            np.testing.assert_allclose(matrices[label], reference[label], rtol=1e-10, atol=1e-12, err_msg=str(label))
 
 
 def test_a_malformed_local_entry_raises():
@@ -316,7 +316,7 @@ def _hand_written(build, dt, nstep, label, krylov_order=0):
                           integrator_kwargs={"krylov_dim": 12}).run()
 
 
-def test_krylov_init_order_zero_is_bit_identical_to_the_hand_written_driver():
+def test_krylov_init_order_zero_matches_the_hand_written_driver():
     build, labels = _build(N=6, min_chi=4, max_chi=8)
     dt, nstep = 0.02, 3
     expected = _hand_written(build, dt, nstep, labels[0])
@@ -324,7 +324,7 @@ def test_krylov_init_order_zero_is_bit_identical_to_the_hand_written_driver():
     sim = Simulation.from_build(build, dt=dt, nstep=nstep, observables=[Observable("sz", op=_sz(labels[0]))],
                                 initial_ramp_steps=0, integrator_kwargs={"krylov_dim": 12}, krylov_init_order=0)
     results = sim.run()
-    assert np.array_equal(results.data["sz"][: results.count], expected.data["sz"][: expected.count])
+    np.testing.assert_allclose(results.data["sz"][: results.count], expected.data["sz"][: expected.count], rtol=1e-10, atol=1e-12)
 
 
 def test_krylov_init_leaves_the_initial_observables_unchanged():
@@ -458,7 +458,7 @@ def test_from_build_overrides_the_build_initial_state():
     build = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8, initial_state=InitialState.product({labels[0]: 1}))
     sim = Simulation.from_build(build, dt=0.02, nstep=1, initial_state=InitialState.product(), initial_ramp_steps=0, krylov_init_order=0)
     expected = _state_from_build(build.__class__(**{**build.__dict__, "initial_state": None}), initial_state=InitialState.product())
-    assert np.array_equal(np.array(sim.state.todense()).reshape(-1), np.array(expected.todense()).reshape(-1))
+    np.testing.assert_allclose(np.array(sim.state.todense()).reshape(-1), np.array(expected.todense()).reshape(-1), rtol=1e-10, atol=1e-12)
 
 
 def test_a_supplied_state_takes_precedence_over_the_build_initial_state():

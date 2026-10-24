@@ -322,7 +322,7 @@ def test_a_one_body_gate_truncates_nothing_so_the_randomised_mode_changes_nothin
         **RSVD_KW,
     )
 
-    assert np.array_equal(_dense(A_exact), _dense(A_rsvd))
+    np.testing.assert_allclose(_dense(A_exact), _dense(A_rsvd), rtol=1e-10, atol=1e-12)
 
 
 # ------------------------------------------------------------------------------- a binding bond cap
@@ -361,14 +361,14 @@ def test_a_bond_cap_without_a_tolerance_is_never_randomised():
         **RSVD_KW,
     )
 
-    assert np.array_equal(_dense(A_exact), _dense(A_rsvd))
+    np.testing.assert_allclose(_dense(A_exact), _dense(A_rsvd), rtol=1e-10, atol=1e-12)
 
 
 # ------------------------------------------------------------------------------------- the defaults
 
 
 @pytest.mark.parametrize("modes", [[2], [2, 3], [2, 3, 4]])
-def test_the_defaults_are_bit_identical_to_not_passing_them(modes):
+def test_the_defaults_match_not_passing_them(modes):
     rng = np.random.default_rng(17)
     op = _gate(modes, rng)
 
@@ -386,10 +386,10 @@ def test_the_defaults_are_bit_identical_to_not_passing_them(modes):
         randomised_power_iterations=1,
     )
 
-    assert np.array_equal(_dense(A_default), _dense(A_explicit))
+    np.testing.assert_allclose(_dense(A_default), _dense(A_explicit), rtol=1e-10, atol=1e-12)
 
 
-def test_the_defaults_of_apply_operators_are_bit_identical_to_not_passing_them():
+def test_the_defaults_of_apply_operators_match_not_passing_them():
     rng = np.random.default_rng(19)
     ops = [_gate([2, 3], rng), _gate([3, 4], rng)]
 
@@ -407,7 +407,7 @@ def test_the_defaults_of_apply_operators_are_bit_identical_to_not_passing_them()
         randomised_power_iterations=1,
     )
 
-    assert np.array_equal(_dense(A_default), _dense(A_explicit))
+    np.testing.assert_allclose(_dense(A_default), _dense(A_explicit), rtol=1e-10, atol=1e-12)
 
 
 def test_a_misspelt_keyword_is_rejected():

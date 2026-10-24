@@ -32,7 +32,7 @@
 
 #include "block_pair_driver.hpp"
 #include "multiset_action_program.hpp"
-#include "multiset_env_program.hpp"
+#include "env_update_program.hpp"
 #include "dense_core_engine.hpp"
 
 namespace ttns
@@ -113,7 +113,54 @@ namespace ttns
         std::size_t maxsize = 0;
         std::size_t maxcapacity = 0;
         std::size_t buffer_maxcapacity = 0;
-        std::size_t max_term = 0;
+    };
+
+    // The chain and recorded programs of one environment block of a matrix element or trace, out = op(B) (x_j E_j) K with E_j the
+    // children's blocks (none for an identity child), owned with the tree of blocks it reads.  Its key (the shapes and which
+    // children are the identity) is its structure, so a program is recorded for each.
+    template <typename T, typename backend>
+    struct core_plan
+    {
+        std::vector<std::size_t> key;
+        linalg::indexed::mode_chains<linalg::matrix<T, backend>> chains;
+        identity_cache<T, backend> identities;
+        linalg::indexed::plan<T, backend> recorded;
+        void clear(){key.clear(); recorded.clear();}
+        void unbind(){key.clear();}
+    };
+
+    // The plans of the statements of one node (its environment updates and multiset actions, and its matrix element blocks: core[0]
+    // B^H, core[1] B^T), owned with the node's environment.
+    template <typename T, typename backend>
+    struct node_plans
+    {
+        std::array<env_plan<T, backend>, env_update_program<T, backend>::nplans> env;
+        action_plan<T, backend> branch, bond, leaf;
+        std::array<core_plan<T, backend>, 2> core;
+    };
+
+    // The plans of every node of an environment, kept by its owner (a sweep's environment) for as long as it keeps the
+    // environment, and handed to the updates through matrix_element_buffer::plans.  Without one, every update builds transient
+    // plans of its own.
+    template <typename T, typename backend>
+    class plan_store
+    {
+    public:
+        // the plans point into the trees of their owner, so a copy (or a move, with the owner's trees moving under it) starts empty
+        plan_store() = default;
+        plan_store(const plan_store &) {}
+        plan_store(plan_store &&) {}
+        plan_store &operator=(const plan_store &) { m_nodes.clear(); return *this; }
+        plan_store &operator=(plan_store &&) { m_nodes.clear(); return *this; }
+
+        void resize(std::size_t n){if (m_nodes.size() != n){m_nodes = std::vector<node_plans<T, backend>>(n);}}
+        // the owner's trees have moved: the plans rebuild their lists, keeping their recorded programs
+        void invalidate(){for (auto &n : m_nodes){for (auto &e : n.env){e.unbind();} n.branch.unbind(); n.bond.unbind(); n.leaf.unbind(); for (auto &c : n.core){c.unbind();}}}
+        std::size_t size() const {return m_nodes.size();}
+        node_plans<T, backend> &operator[](std::size_t i){return m_nodes[i];}
+
+    private:
+        std::vector<node_plans<T, backend>> m_nodes;
     };
 
     template <typename T, typename backend = linalg::blas_backend>
@@ -129,10 +176,10 @@ namespace ttns
         matrix_element_buffer &operator=(matrix_element_buffer &&o) = default;
 
         //copy just allocates storage.
-        matrix_element_buffer(const matrix_element_buffer &o) { CALL_AND_RETHROW(reallocate(o.cap, o.buf, o.batch, o.term, o.bcap)); }
+        matrix_element_buffer(const matrix_element_buffer &o) { CALL_AND_RETHROW(reallocate(o.cap, o.buf)); }
         matrix_element_buffer &operator=(const matrix_element_buffer &o)
         {
-            if (this != &o){CALL_AND_RETHROW(reallocate(o.cap, o.buf, o.batch, o.term, o.bcap));}
+            if (this != &o){CALL_AND_RETHROW(reallocate(o.cap, o.buf));}
             return *this;
         }
 
@@ -145,11 +192,6 @@ namespace ttns
         // scratch of the site operators applied by each slot, grown to the largest leaf on first use
         mutable std::vector<linalg::vector<T, backend>> op_scratch;
 
-        // Scratch space for the batched kronecker products
-        mutable triad_type term_results;
-        mutable triad_type term_scratch;
-        mutable triad_type term_stack;
-
         // Scratch space for the dense sections
         mutable std::vector<dense_core_workspace<T, backend>> dense;
 
@@ -161,58 +203,37 @@ namespace ttns
         mutable multiset_bond_action_program<T, backend> bond_terms;
         mutable multiset_leaf_action_program<T, backend> leaf_terms;
         mutable linalg::indexed::context<T, backend> action_ctx;
-        // Plans and scratch of the batched sparse terms of the multiset single particle and mean field updates
-        mutable multiset_env_program<T, backend> env_terms;
+        // The sparse terms of the single particle and mean field updates
+        mutable env_update_program<T, backend> env_terms;
+        using env_options = typename env_update_program<T, backend>::options;
+
+        // The plans of the nodes, owned by whoever owns the environment (never by the buffer, so not copied with it); null gives
+        // transient plans
+        plan_store<T, backend> *plans = nullptr;
+
+        node_plans<T, backend> *plans_for(std::size_t id) const {return (plans != nullptr && id < plans->size()) ? &(*plans)[id] : nullptr;}
+
+        // The plans of the matrix element blocks of the tree of blocks the owner evaluates into (never the buffer's own); null gives
+        // transient plans
+        plan_store<T, backend> *core_plans = nullptr;
+        core_plan<T, backend> *core_plan_for(std::size_t id, bool conjugate) const {return (core_plans != nullptr && id < core_plans->size()) ? &(*core_plans)[id].core[conjugate ? 0 : 1] : nullptr;}
+        env_plan<T, backend> *env_plan_for(std::size_t id, std::size_t kind, env_options opt) const
+        {
+            node_plans<T, backend> *n = plans_for(id);
+            return n == nullptr ? nullptr : &n->env[env_update_program<T, backend>::plan_index(kind, opt)];
+        }
 
         mutable size_t cap = 0;
         mutable size_t buf = 0;
 
-        //parameters for batching kron prods
-        mutable size_t batch = 1;
-        mutable size_t term = 0;
-        // Logical (allocate_full-invariant) capacity basis used to size the
-        // batched term_results/term_scratch reserve - see reallocate().
-        mutable size_t bcap = 0;
-
-        void reallocate(size_t maxcapacity, size_t nbuffers, size_t batch_size = 1, size_t max_term = 0, size_t batch_capacity = 0)
+        void reallocate(size_t maxcapacity, size_t nbuffers)
         {
-            const size_t new_batch = batch_size < 1 ? 1 : batch_size;
-            // The batch term-buffer reserve must be sized from a quantity that
-            // is identical whether the caller is using lazy (allocate_full=false)
-            // or full (allocate_full=true) node sizing. capacity_basis::node_capacity
-            // reads different node capacities for the two sizing modes (the current
-            // reserved capacity, which grows across a sweep for lazy runs, vs the
-            // fixed logical ceiling for full runs) - callers now pass that fixed
-            // ceiling explicitly as batch_capacity. Falling back to maxcapacity
-            // when batch_capacity==0 preserves prior behaviour for the (batch<=1)
-            // callers that never pass it.
-            const size_t new_bcap = batch_capacity > 0 ? batch_capacity : maxcapacity;
-            // Only re-reserve the batch buffers when the basis that determines
-            // their size has actually changed. reallocate() on the underlying
-            // tensor unconditionally frees and reallocates, so calling it again
-            // with an unchanged target size would still move the buffer to a new
-            // address; grow_to_fit() re-invokes this function whenever the
-            // (purely storage) maxcapacity grows, which for lazy runs happens
-            // repeatedly across a sweep while full runs are already at their
-            // ceiling from the first call. Skipping the redundant reallocation
-            // keeps these buffers at a single stable address for both sizing
-            // modes, removing a batch-only source of run-to-run float-order
-            // drift between lazy and full runs.
-            const bool batch_reserve_unchanged = (new_batch == batch) && (max_term == term) && (new_bcap == bcap) &&
-                                                  (term_results.size() == nbuffers) && !term_results.empty() && term_results[0].capacity() > 0;
-
             cap = maxcapacity;
             buf = nbuffers;
-            batch = new_batch;
-            term = max_term;
-            bcap = new_bcap;
             CALL_AND_HANDLE(HA.resize(nbuffers), "Failed to resize the opA array.");
             CALL_AND_HANDLE(temp.resize(nbuffers), "Failed to resize the temporary matrix.");
             CALL_AND_HANDLE(temp2.resize(nbuffers), "Failed to resize the temporary matrix.");
             CALL_AND_HANDLE(res.resize(nbuffers), "Failed to resize the temporary matrix.");
-            CALL_AND_HANDLE(term_results.resize(nbuffers), "Failed to resize the term batch result stack.");
-            CALL_AND_HANDLE(term_scratch.resize(nbuffers), "Failed to resize the term batch scratch.");
-            CALL_AND_HANDLE(term_stack.resize(nbuffers), "Failed to resize the term batch term stack.");
             CALL_AND_HANDLE(dense.resize(nbuffers), "Failed to resize the dense section scratch.");
             CALL_AND_HANDLE(op_scratch.resize(nbuffers), "Failed to resize the site operator scratch.");
 
@@ -225,17 +246,6 @@ namespace ttns
                 CALL_AND_HANDLE(res[i].reallocate(maxworkspace), "Failed to reszie temporary matrix.");
 
             }
-            if (batch > 1 && !batch_reserve_unchanged)
-            {
-                const size_t stack = batch_workspace_size(bcap, batch);
-                const size_t terms = (batch * term < default_term_batch_budget) ? (batch * term) : default_term_batch_budget;
-                for (size_t i = 0; i < term_results.size(); ++i)
-                {
-                    CALL_AND_HANDLE(term_results[i].reallocate(stack), "Failed to reserve the term batch result stack.");
-                    CALL_AND_HANDLE(term_scratch[i].reallocate(stack), "Failed to reserve the term batch scratch stack.");
-                    CALL_AND_HANDLE(term_stack[i].reallocate(terms), "Failed to reserve the term batch term stack.");
-                }
-            }
             mark_buffers_scratch();
         }
 
@@ -245,9 +255,6 @@ namespace ttns
             for (const auto &t : temp){t.set_scratch();}
             for (const auto &t : temp2){t.set_scratch();}
             for (const auto &t : res){t.set_scratch();}
-            for (const auto &t : term_results){t.set_scratch();}
-            for (const auto &t : term_scratch){t.set_scratch();}
-            for (const auto &t : term_stack){t.set_scratch();}
         }
 
         void resize(size_t s1, size_t s2)
@@ -308,15 +315,6 @@ namespace ttns
                 CALL_AND_HANDLE(res[i].clear(), "Failed to clear a temporary working array tree.");
             }
 
-            for (size_t i = 0; i < term_results.size(); ++i)
-            {
-                CALL_AND_HANDLE(term_results[i].clear(), "Failed to clear a temporary working array tree.");
-                CALL_AND_HANDLE(term_scratch[i].clear(), "Failed to clear a temporary working array tree.");
-                CALL_AND_HANDLE(term_stack[i].clear(), "Failed to clear a temporary working array tree.");
-            }
-            CALL_AND_HANDLE(term_results.clear(), "Failed to clear a temporary working array tree.");
-            CALL_AND_HANDLE(term_scratch.clear(), "Failed to clear a temporary working array tree.");
-            CALL_AND_HANDLE(term_stack.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(dense.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(op_scratch.clear(), "Failed to clear the site operator scratch.");
 
@@ -330,12 +328,9 @@ namespace ttns
             bond_terms = multiset_bond_action_program<T, backend>();
             leaf_terms = multiset_leaf_action_program<T, backend>();
             action_ctx = linalg::indexed::context<T, backend>();
-            env_terms.clear();
+            env_terms = env_update_program<T, backend>();
             cap = 0;
             buf = 0;
-            batch = 1;
-            term = 0;
-            bcap = 0;
         }
 
         template <typename state_type>
@@ -420,20 +415,6 @@ namespace ttns
             return terms > plan ? terms : plan;
         }
 
-        static constexpr std::size_t default_term_batch_budget = 4ull << 20;
-
-        static size_t batch_workspace_size(size_t maxcapacity, size_t batch_size)
-        {
-            const size_t b = batch_size < 1 ? 1 : batch_size;
-            if (b <= 1)
-            {
-                return maxcapacity;
-            }
-            const size_t requested = b * maxcapacity;
-            const size_t bounded = requested < default_term_batch_budget ? requested : default_term_batch_budget;
-            return bounded > maxcapacity ? bounded : maxcapacity;
-        }
-
         template <typename state_type>
         static size_t get_maximum_workspace(const state_type &A)
         {
@@ -464,17 +445,6 @@ namespace ttns
                 const size_t size = a.maxsize();
                 const size_t capacity = a.maxcapacity();
                 const size_t bcapacity = a.buffer_maxcapacity();
-                if (a.nset() > 0)
-                {
-                    for (size_t nu = 0; nu < a.nmodes(); ++nu)
-                    {
-                        const size_t d = a.max_dim(nu);
-                        if (d * d > s.max_term)
-                        {
-                            s.max_term = d * d;
-                        }
-                    }
-                }
                 if (size > s.maxsize)
                 {
                     s.maxsize = size;

@@ -137,6 +137,7 @@ namespace linalg
                 if (m_work.size() < worksize)
                 {
                     CALL_AND_HANDLE(m_work.resize(worksize), "Failed to resize workspace of eigensolver object.");
+                    m_work.fill_zeros();
                 }
             }
 
@@ -291,6 +292,7 @@ namespace linalg
                 if (m_work.size() < worksize)
                 {
                     CALL_AND_HANDLE(m_work.resize(worksize), "Failed to compute eigenvalues of hermitian matrix. Failed to resize the optimal workspace array.");
+                    m_work.fill_zeros();
                 }
                 char JOBZ = 'N';
                 char UPLO = 'U';
@@ -308,6 +310,7 @@ namespace linalg
                 if (m_work.size() < worksize)
                 {
                     CALL_AND_HANDLE(m_work.resize(worksize), "Failed to compute eigendecomposition of hermitian matrix. Failed to resize the optimal workspace array.");
+                    m_work.fill_zeros();
                 }
 
                 char JOBZ = 'V';

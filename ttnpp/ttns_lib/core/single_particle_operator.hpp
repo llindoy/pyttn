@@ -145,99 +145,100 @@ namespace ttns
             }
         }
 
+    public:
+        // The single particle matrices of the leaf set A (bra B), whose site operators are h and environment node hspf: the sizes and
+        // the zero fills, then every term as one statement.
+        template <typename spfnode>
+        static inline void evaluate_leaf(const op_container &h, const cinftype &cinf, const hdata &B, const hdata &A, buffer_type &buffer, spfnode &hspf, bool compute_identity = false, bool update_all = true, size_t opsum_nthreads = 1, size_t /*tid*/ = 0)
+        {
+            try
+            {
+                CALL_AND_HANDLE(hspf().resize_matrices(B.size(1), A.size(1)), "Failed to resize the single-particle Hamiltonian operator matrices.");
+                for (size_type ind = 0; ind < cinf.nterms(); ++ind)
+                {
+                    if ((update_all || cinf[ind].is_time_dependent()) && !cinf[ind].is_identity_spf() && cinf[ind].nspf_terms() == 0){hspf().spf(ind).fill_zeros();}
+                }
+                CALL_AND_RETHROW(prepare_inputs<backend>(opsum_nthreads, A, B, h));
+                buffer.action_ctx.set_nthreads(opsum_nthreads);
+                const typename buffer_type::env_options opt{&A != &B || compute_identity, !update_all};
+                CALL_AND_RETHROW(buffer.env_terms.template apply_spo_leaf<false>(buffer.action_ctx, buffer.env_plan_for(hspf.id(), 1, opt), h, cinf, hspf, B, A, one_pair(), opt));
+            }
+            catch (const common::invalid_value &ex)
+            {
+                logging::error(ex.what());
+                RAISE_NUMERIC("evaluating single particle operator at a leaf node.");
+            }
+            catch (const std::exception &ex)
+            {
+                logging::error(ex.what());
+                RAISE_EXCEPTION("Failed to evaluate single particle operator at a leaf node.");
+            }
+        }
+
+        // The single particle matrices of the branch set A (bra B), whose environment node is hspf: the sizes, the dense section and
+        // the zero fills, then every sparse term as one statement.
+        template <typename spfnode>
+        static inline void evaluate_branch(const cinftype &cinf, const hdata &B, const hdata &A, buffer_type &buffer, spfnode &hspf, bool compute_identity = false, bool update_all = true, size_t opsum_nthreads = 1, size_t tid = 0)
+        {
+            try
+            {
+                CALL_AND_HANDLE(hspf().resize_matrices(B.size(1), A.size(1)), "Failed to resize the single-particle Hamiltonian operator matrices.");
+                if (cinf.dense_width() > 0 && update_all)
+                {
+                    CALL_AND_HANDLE(dense_engine::single_particle(cinf, B, A, hspf, buffer.dense[tid * opsum_nthreads]), "Failed to evaluate the dense section of the single particle operator.");
+                }
+                const auto sparse = cinf.sparse_range();
+                for (size_type ind = sparse[0]; ind < sparse[1]; ++ind)
+                {
+                    if ((update_all || cinf[ind].is_time_dependent()) && !cinf[ind].is_identity_spf() && cinf[ind].nspf_terms() == 0){hspf().spf(ind).fill_zeros();}
+                }
+                CALL_AND_RETHROW(prepare_inputs<backend>(opsum_nthreads, A, B));
+                CALL_AND_RETHROW(prepare_environment<backend>(opsum_nthreads, hspf));
+                buffer.action_ctx.set_nthreads(opsum_nthreads);
+                const typename buffer_type::env_options opt{&A != &B || compute_identity, !update_all};
+                CALL_AND_RETHROW(buffer.env_terms.template apply_spo<false>(buffer.action_ctx, buffer.env_plan_for(hspf.id(), 1, opt), cinf, hspf, B, A, one_pair(), opt));
+            }
+            catch (const common::invalid_value &ex)
+            {
+                logging::error(ex.what());
+                RAISE_NUMERIC("evaluating single particle operator at a branch node.");
+            }
+            catch (const std::exception &ex)
+            {
+                logging::error(ex.what());
+                RAISE_EXCEPTION("Failed to evaluate single particle operator at a branch node.");
+            }
+        }
+
     protected:
-        template <typename spftype>
-        static inline void _evaluate_leaf_setup(const cinftype & /*cinf*/, const hdata &B, const hdata &A, spftype &hspf, bool compute_identity = false, bool update_all = true)
-        {
-            try
-            {
-                CALL_AND_HANDLE(hspf.resize_matrices(B.size(1), A.size(1)), "Failed to resize the single-particle Hamiltonian operator matrices.");
-
-                // if the A matrix and B matrix are not the same then we simply go through and compute the identity matrix
-                if ((&A != &B || compute_identity) && update_all)
-                {
-                    CALL_AND_HANDLE(hspf.spf_id() = adjoint(B.as_matrix()) * A.as_matrix(), "Failed to compute the id matrix term.");
-                }
-            }
-            catch (const common::invalid_value &ex)
-            {
-                logging::error(ex.what());
-                RAISE_NUMERIC("evaluating single particle operator at a leaf node.");
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to evaluate single particle operator at a leaf node.");
-            }
-        }
-
-        // A single term of a leaf spf evaluation.
-        template <typename spftype>
-        static inline void _evaluate_leaf_item(const op_container &h, const cinftype &cinf, const hdata &B, const hdata &A, buffer_type &buffer, spftype &hspf, size_type ind, bool update_all, size_type ti)
-        {
-            try
-            {
-                const auto &a = A.as_matrix();
-                const auto &b = B.as_matrix();
-
-                CALL_AND_HANDLE(buffer.HA[ti].resize(A.size(0), A.size(1)), "Failed to resize hamiltonian action object.");
-                // update all terms if we aren't worrying about time dependence otherwise only deal with time dependence
-                if (update_all || cinf[ind].is_time_dependent())
-                {
-                    if (!cinf[ind].is_identity_spf())
-                    {
-                        // the first sub-term assigns, so the matrix is zero filled only when there is none
-                        if (cinf[ind].nspf_terms() == 0){hspf.spf(ind).fill_zeros();}
-                        for (size_type i = 0; i < cinf[ind].nspf_terms(); ++i)
-                        {
-                            auto &indices = cinf[ind].spf_indexing()[i][0];
-                            CALL_AND_HANDLE(h[indices[0]][indices[1]].apply(a, buffer.HA[ti], buffer.op_scratch[ti]), "Failed to apply leaf operator.");
-                            if (i == 0){CALL_AND_HANDLE(hspf.spf(ind) = cinf[ind].spf_coeff(i) * adjoint(b) * buffer.HA[ti], "Failed to apply matrix product to obtain result.");}
-                            else{CALL_AND_HANDLE(hspf.spf(ind) += cinf[ind].spf_coeff(i) * adjoint(b) * buffer.HA[ti], "Failed to apply matrix product to obtain result.");}
-                        }
-                    }
-                }
-            }
-            catch (const common::invalid_value &ex)
-            {
-                logging::error(ex.what());
-                RAISE_NUMERIC("evaluating single particle operator at a leaf node.");
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to evaluate single particle operator at a leaf node.");
-            }
-        }
-
-        template <typename spftype>
-        static inline void evaluate_leaf(const op_container &h, const cinftype &cinf, const hdata &B, const hdata &A, buffer_type &buffer, spftype &hspf, bool compute_identity = false, bool update_all = true, size_t opsum_nthreads = 1, size_t tid = 0)
-        {
-#ifdef TRACE_LOG
-            logging::trace("evaluating the value of a single particle operator given a leaf site tensor and surrounding environment tensors.");
-#endif
-            CALL_AND_RETHROW(_evaluate_leaf_setup(cinf, B, A, hspf, compute_identity, update_all));
-
-            CALL_AND_RETHROW(prepare_inputs<backend>(opsum_nthreads, A, B, h));
-            dispatch_work_items<backend>(cinf.nterms(), opsum_nthreads, tid, [&](size_type ind, size_type ti)
-            {
-                CALL_AND_HANDLE(_evaluate_leaf_item(h, cinf, B, A, buffer, hspf, ind, update_all, ti), "Failed to evaluate a single particle operator term.");
-            });
-        }
+        static const std::vector<std::array<size_t, 2>> &one_pair(){static const std::vector<std::array<size_t, 2>> one{{{0, 0}}}; return one;}
 
         // B and A are single set nodes or set slices of multiset nodes.
         template <typename spfnode, typename Btype, typename Atype>
         static inline void evaluate_leaf_single_set(const soptype &h, const cinfnode &cinf, Btype &&B, Atype &&A, buffer_type &buffer, spfnode &hspf, bool compute_identity = false, bool update_all = true, size_t opsum_nthreads = 1, size_t tid = 0)
         {
-            CALL_AND_RETHROW(evaluate_leaf(h.mode_operators(), cinf(), B(), A(), buffer, hspf(), compute_identity, update_all, opsum_nthreads, tid));
+            CALL_AND_RETHROW(evaluate_leaf(h.mode_operators(), cinf(), B(), A(), buffer, hspf, compute_identity, update_all, opsum_nthreads, tid));
         }
 
+        template <typename spfnode, typename Btype, typename Atype>
+        static inline void evaluate_branch_single_set(const cinfnode &cinf, Btype &&B, Atype &&A, buffer_type &buffer, spfnode &hspf, bool compute_identity = false, bool update_all = true, size_t opsum_nthreads = 1, size_t tid = 0)
+        {
+            CALL_AND_RETHROW(evaluate_branch(cinf(), B(), A(), buffer, hspf, compute_identity, update_all, opsum_nthreads, tid));
+        }
+
+        // block (i, c) of a multiset node, into the single set environment node hspf
         template <typename spfnode>
         static inline void evaluate_leaf(const ms_soptype &h, const ms_cinfnode &cinf, const ms_hnode &B, const ms_hnode &A, size_t i, size_t c, buffer_type &buffer, spfnode &hspf, bool compute_identity = false, bool update_all = true, size_t opsum_nthreads = 1, size_t tid = 0)
         {
-            // now we need to iterate over each of the set indices and perform the correct contractions storing them in the correct locations
-            size_t j = cinf()[i][c].col();
-            CALL_AND_RETHROW(evaluate_leaf(h.mode_operators()[i][c], cinf()[i][c], B(i), A(j), buffer, hspf(), compute_identity, update_all, opsum_nthreads, tid));
+            const size_t j = cinf()[i][c].col();
+            CALL_AND_RETHROW(evaluate_leaf(h.mode_operators()[i][c], cinf()[i][c], B(i), A(j), buffer, hspf, compute_identity, update_all, opsum_nthreads, tid));
+        }
+
+        template <typename spfnode>
+        static inline void evaluate_branch(const ms_cinfnode &cinf, const ms_hnode &B, const ms_hnode &A, size_t i, size_t c, buffer_type &buffer, spfnode &hspf, bool compute_identity = false, bool update_all = true, size_t opsum_nthreads = 1, size_t tid = 0)
+        {
+            const size_t j = cinf()[i][c].col();
+            CALL_AND_RETHROW(evaluate_branch(cinf()[i][c], B(i), A(j), buffer, hspf, compute_identity, update_all, opsum_nthreads, tid));
         }
 
         // Multiset leaf spf evaluation.
@@ -261,234 +262,11 @@ namespace ttns
                 }
             });
             buffer.action_ctx.set_nthreads(nworkers);
-            CALL_AND_RETHROW(buffer.env_terms.apply_spo_leaf(buffer.action_ctx, h, cinf(), hspf, B, A, pairs, {&A != &B || compute_identity, !update_all}));
+            const typename buffer_type::env_options opt{&A != &B || compute_identity, !update_all};
+            CALL_AND_RETHROW(buffer.env_terms.template apply_spo_leaf<true>(buffer.action_ctx, buffer.env_plan_for(hspf.id(), 1, opt), h, cinf(), hspf, B, A, pairs, opt));
         }
 
-    protected:
-        template <typename spfnode>
-        static inline void _evaluate_branch_setup(const cinftype &cinf, const hdata &A, buffer_type &buffer, spfnode &hspf, bool update_all, size_type ti)
-        {
-            try
-            {
-                CALL_AND_HANDLE(hspf().resize_matrices(A.size(1), A.size(1)), "Failed to resize the single-particle Hamiltonian operator matrices.");
-
-                const size_type dw = cinf.dense_width();
-                if (dw > 0 && update_all)
-                {
-                    CALL_AND_HANDLE(dense_engine::single_particle(cinf, A, A, hspf, buffer.dense[ti]), "Failed to evaluate the dense section of the single particle operator.");
-                }
-            }
-            catch (const common::invalid_value &ex)
-            {
-                logging::error(ex.what());
-                RAISE_NUMERIC("evaluating single particle operator at a branch node.");
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to evaluate single particle operator at a branch node.");
-            }
-        }
-
-        // A single sparse term of a bra == ket branch spf evaluation.
-        template <typename spfnode>
-        static inline void _evaluate_branch_item(const cinftype &cinf, const hdata &A, buffer_type &buffer, spfnode &hspf, size_type ind, bool update_all, size_type ti)
-        {
-            try
-            {
-                const auto &a = A.as_matrix();
-                CALL_AND_HANDLE(buffer.HA[ti].resize(A.size(0), A.size(1)), "Failed to resize hamiltonian action object.");
-                CALL_AND_HANDLE(buffer.temp[ti].resize(A.size(0), A.size(1)), "Failed to resize hamiltonian action object.");
-                if (update_all || cinf[ind].is_time_dependent())
-                {
-                    if (!cinf[ind].is_identity_spf())
-                    {
-                        // the first sub-term assigns, so the matrix is zero filled only when there is none
-                        if (cinf[ind].nspf_terms() == 0){hspf().spf(ind).fill_zeros();}
-                        for (size_type i = 0; i < cinf[ind].nspf_terms(); ++i)
-                        {
-                            CALL_AND_HANDLE(kron_prod(hspf, cinf, ind, i, A, buffer.temp[ti], buffer.HA[ti]), "Failed to apply kronecker product operator.");
-                            if (i == 0){CALL_AND_HANDLE(hspf().spf(ind) = cinf[ind].spf_coeff(i) * adjoint(a) * buffer.HA[ti], "Failed to apply matrix product to obtain result.");}
-                            else{CALL_AND_HANDLE(hspf().spf(ind) += cinf[ind].spf_coeff(i) * adjoint(a) * buffer.HA[ti], "Failed to apply matrix product to obtain result.");}
-                        }
-                    }
-                }
-            }
-            catch (const common::invalid_value &ex)
-            {
-                logging::error(ex.what());
-                RAISE_NUMERIC("evaluating single particle operator at a branch node.");
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to evaluate single particle operator at a branch node.");
-            }
-        }
-
-        template <typename spfnode>
-        static inline void _evaluate_branch(const cinftype &cinf, const hdata &A, buffer_type &buffer, spfnode &hspf, bool update_all = true, size_t opsum_nthreads = 1, size_t tid = 0)
-        {
-#ifdef TRACE_LOG
-            logging::trace("evaluating the value of a single particle operator given a branch site tensor and surrounding environment tensors.");
-#endif
-            const auto sparse = cinf.sparse_range();
-            CALL_AND_RETHROW(_evaluate_branch_setup(cinf, A, buffer, hspf, update_all, static_cast<size_type>(tid * opsum_nthreads)));
-
-            CALL_AND_RETHROW(prepare_inputs<backend>(opsum_nthreads, A));
-            CALL_AND_RETHROW(prepare_environment<backend>(opsum_nthreads, hspf));
-            dispatch_work_items<backend>(sparse[1] - sparse[0], opsum_nthreads, tid, [&](size_type sind, size_type ti)
-            {
-                CALL_AND_HANDLE(_evaluate_branch_item(cinf, A, buffer, hspf, sind + sparse[0], update_all, ti), "Failed to evaluate a single particle operator term.");
-            });
-        }
-
-        // Bra != ket counterparts of the two functions above
-        template <typename spfnode>
-        static inline void _evaluate_branch_setup(const cinftype &cinf, const hdata &B, const hdata &A, buffer_type &buffer, spfnode &hspf, bool update_all, size_type ti)
-        {
-            try
-            {
-                size_type bufsize0 = std::max(A.size(0), B.size(0));
-                size_type bufsize1 = std::max(A.size(1), B.size(1));
-                CALL_AND_HANDLE(buffer.HA[ti].resize(bufsize0, bufsize1), "Failed to resize hamiltonian action object.");
-                CALL_AND_HANDLE(buffer.temp[ti].resize(bufsize0, bufsize1), "Failed to resize hamiltonian action object.");
-                CALL_AND_HANDLE(hspf().resize_matrices(B.size(1), A.size(1)), "Failed to resize the single-particle Hamiltonian operator matrices.");
-
-                const auto &b = B.as_matrix();
-                if (update_all)
-                {
-                    CALL_AND_HANDLE(kpo::kpo_id(hspf, A, buffer.temp[ti], buffer.HA[ti]), "Failed to apply kronecker product operator.");
-                    CALL_AND_HANDLE(hspf().spf_id() = adjoint(b) * buffer.HA[ti], "Failed to compute the id matrix term.");
-                }
-
-                const size_type dw = cinf.dense_width();
-                if (dw > 0 && update_all)
-                {
-                    CALL_AND_HANDLE(dense_engine::single_particle(cinf, B, A, hspf, buffer.dense[ti]), "Failed to evaluate the dense section of the single particle operator.");
-                }
-            }
-            catch (const common::invalid_value &ex)
-            {
-                logging::error(ex.what());
-                RAISE_NUMERIC("evaluating single particle operator at a branch node.");
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to evaluate single particle operator at a branch node.");
-            }
-        }
-
-        template <typename spfnode>
-        static inline void _evaluate_branch_item(const cinftype &cinf, const hdata &B, const hdata &A, buffer_type &buffer, spfnode &hspf, size_type ind, bool update_all, size_type ti)
-        {
-            try
-            {
-                size_type bufsize0 = std::max(A.size(0), B.size(0));
-                size_type bufsize1 = std::max(A.size(1), B.size(1));
-                const auto &b = B.as_matrix();
-                if (update_all || cinf[ind].is_time_dependent())
-                {
-                    CALL_AND_HANDLE(buffer.HA[ti].resize(bufsize0, bufsize1), "Failed to resize hamiltonian action object.");
-                    CALL_AND_HANDLE(buffer.temp[ti].resize(bufsize0, bufsize1), "Failed to resize hamiltonian action object.");
-                    if (!cinf[ind].is_identity_spf())
-                    {
-                        // the first sub-term assigns, so the matrix is zero filled only when there is none
-                        if (cinf[ind].nspf_terms() == 0){hspf().spf(ind).fill_zeros();}
-                        for (size_type i = 0; i < cinf[ind].nspf_terms(); ++i)
-                        {
-                            CALL_AND_HANDLE(kron_prod(hspf, cinf, ind, i, B, A, buffer.temp[ti], buffer.HA[ti]), "Failed to apply kronecker product operator.");
-                            if (i == 0){CALL_AND_HANDLE(hspf().spf(ind) = cinf[ind].spf_coeff(i) * adjoint(b) * buffer.HA[ti], "Failed to apply matrix product to obtain result.");}
-                            else{CALL_AND_HANDLE(hspf().spf(ind) += cinf[ind].spf_coeff(i) * adjoint(b) * buffer.HA[ti], "Failed to apply matrix product to obtain result.");}
-                        }
-                    }
-                }
-            }
-            catch (const common::invalid_value &ex)
-            {
-                logging::error(ex.what());
-                RAISE_NUMERIC("evaluating single particle operator at a branch node.");
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to evaluate single particle operator at a branch node.");
-            }
-        }
-
-        template <typename spfnode>
-        static inline void _evaluate_branch(const cinftype &cinf, const hdata &B, const hdata &A, buffer_type &buffer, spfnode &hspf, bool update_all = true, size_t opsum_nthreads = 1, size_t tid = 0)
-        {
-#ifdef TRACE_LOG
-            logging::trace("evaluating the value of a single particle operator given a branch site tensor and surrounding environment tensors.");
-#endif
-            const auto sparse = cinf.sparse_range();
-            CALL_AND_RETHROW(_evaluate_branch_setup(cinf, B, A, buffer, hspf, update_all, static_cast<size_type>(tid * opsum_nthreads)));
-
-            CALL_AND_RETHROW(prepare_inputs<backend>(opsum_nthreads, A, B));
-            CALL_AND_RETHROW(prepare_environment<backend>(opsum_nthreads, hspf));
-            dispatch_work_items<backend>(sparse[1] - sparse[0], opsum_nthreads, tid, [&](size_type sind, size_type ti2)
-            {
-                CALL_AND_HANDLE(_evaluate_branch_item(cinf, B, A, buffer, hspf, sind + sparse[0], update_all, ti2), "Failed to evaluate a single particle operator term.");
-            });
-        }
-
-        template <typename spfnode>
-        static inline void evaluate_branch_setup(const cinftype &cinf, const hdata &B, const hdata &A, buffer_type &buffer, spfnode &hspf, bool compute_identity, bool update_all, size_type ti)
-        {
-            if (&A == &B && !compute_identity)
-            {
-                CALL_AND_RETHROW(_evaluate_branch_setup(cinf, A, buffer, hspf, update_all, ti));
-            }
-            else
-            {
-                CALL_AND_RETHROW(_evaluate_branch_setup(cinf, B, A, buffer, hspf, update_all, ti));
-            }
-        }
-
-        template <typename spfnode>
-        static inline void evaluate_branch_item(const cinftype &cinf, const hdata &B, const hdata &A, buffer_type &buffer, spfnode &hspf, size_type ind, bool compute_identity, bool update_all, size_type ti)
-        {
-            if (&A == &B && !compute_identity)
-            {
-                CALL_AND_RETHROW(_evaluate_branch_item(cinf, A, buffer, hspf, ind, update_all, ti));
-            }
-            else
-            {
-                CALL_AND_RETHROW(_evaluate_branch_item(cinf, B, A, buffer, hspf, ind, update_all, ti));
-            }
-        }
-
-    public:
-        template <typename spfnode>
-        static inline void evaluate_branch(const cinftype &cinf, const hdata &B, const hdata &A, buffer_type &buffer, spfnode &hspf, bool compute_identity = false, bool update_all = true, size_t opsum_nthreads = 1, size_t tid = 0)
-        {
-            if (&A == &B && !compute_identity)
-            {
-                CALL_AND_RETHROW(_evaluate_branch(cinf, A, buffer, hspf, update_all, opsum_nthreads, tid));
-            }
-            else
-            {
-                CALL_AND_RETHROW(_evaluate_branch(cinf, B, A, buffer, hspf, update_all, opsum_nthreads, tid));
-            }
-        }
-
-    protected:
-        template <typename spfnode, typename Btype, typename Atype>
-        static inline void evaluate_branch_single_set(const cinfnode &cinf, Btype &&B, Atype &&A, buffer_type &buffer, spfnode &hspf, bool compute_identity = false, bool update_all = true, size_t opsum_nthreads = 1, size_t tid = 0)
-        {
-            CALL_AND_RETHROW(evaluate_branch(cinf(), B(), A(), buffer, hspf, compute_identity, update_all, opsum_nthreads, tid));
-        }
-
-        template <typename spfnode>
-        static inline void evaluate_branch(const ms_cinfnode &cinf, const ms_hnode &B, const ms_hnode &A, size_t i, size_t c, buffer_type &buffer, spfnode &hspf, bool compute_identity = false, bool update_all = true, size_t opsum_nthreads = 1, size_t tid = 0)
-        {
-            size_t j = cinf()[i][c].col();
-            CALL_AND_RETHROW(evaluate_branch(cinf()[i][c], B(i), A(j), buffer, hspf, compute_identity, update_all, opsum_nthreads, tid));
-        }
-
-        // Multiset branch spf evaluation 
+        // Multiset branch spf evaluation
         template <typename spfnode>
         static inline void evaluate_branch(const ms_cinfnode &cinf, const ms_hnode &B, const ms_hnode &A, buffer_type &buffer, spfnode &hspf, bool compute_identity = false, bool update_all = true, size_t opsum_nthreads = 1, size_t set_var_nthreads =1, const multiset_action_selection *selection = nullptr)
         {
@@ -518,7 +296,8 @@ namespace ttns
                 }
             });
             buffer.action_ctx.set_nthreads(nworkers);
-            CALL_AND_RETHROW(buffer.env_terms.apply_spo(buffer.action_ctx, cinf(), hspf, B, A, pairs, {&A != &B || compute_identity, !update_all}));
+            const typename buffer_type::env_options opt{&A != &B || compute_identity, !update_all};
+            CALL_AND_RETHROW(buffer.env_terms.template apply_spo<true>(buffer.action_ctx, buffer.env_plan_for(hspf.id(), 1, opt), cinf(), hspf, B, A, pairs, opt));
         }
 
     public:

@@ -34,9 +34,11 @@ namespace linalg
     {
         std::size_t max_dim = std::size_t(1) << 30;
         std::size_t max_work = std::size_t(1) << 21;
+        // the multiprocessors a launch spreads its blocks over, which sets the tile size of a group (grouped_gemm_detail::group_tile)
+        std::size_t sms = 108;
 
         bool small(std::size_t m, std::size_t n, std::size_t k) const {return m <= max_dim && n <= max_dim && k <= max_dim && m * n * k <= max_work;}
-        bool operator==(const grouped_gemm_limits &o) const {return max_dim == o.max_dim && max_work == o.max_work;}
+        bool operator==(const grouped_gemm_limits &o) const {return max_dim == o.max_dim && max_work == o.max_work && sms == o.sms;}
         bool operator!=(const grouped_gemm_limits &o) const {return !(*this == o);}
     };
 
@@ -54,9 +56,11 @@ namespace linalg
 
         // One output of the small-problem kernel: C = table[c] (m x n, column major with leading dimension ldc) becomes
         // alpha sum_p op(A_p) op(B_p) + beta C over the products [pbegin, pend), with (alpha, beta) the coef-th pair of the
-        // coefficient table.  Its 16 x 16 tiles, column of tiles after column of tiles, are the blocks tbegin, tbegin + 1, ... of
-        // its group's launch; in a vector group (every output a single column) those blocks are instead its chunks of vector_rows rows.
-        struct output_record { std::int32_t c, m, n, ldc, pbegin, pend, tbegin, coef; };
+        // coefficient table.  Its tiles (of its group's tile side), column of tiles after column of tiles, are the blocks tbegin,
+        // tbegin + 1, ... of its group's launch, for each of its chunks of k in turn (tile_layout); in a vector group (every
+        // output a single column) its blocks of rows instead (vector_layout).  When it has more than one chunk, chunk c sums into
+        // scratch[scratch + c m n, ...) of the plan's scratch and a second launch adds the chunks.
+        struct output_record { std::int32_t c, m, n, ldc, pbegin, pend, tbegin, coef, chunks, scratch; };
         // One product: A = table[a], B = table[b], the contraction length k, and ops = op(A) + 4 op(B).
         struct product_record { std::int32_t a, b, k, lda, ldb, ops; };
         // One diagonal item: out = alpha diag in, the diagonal applied to the middle index of in read as (npre, d, npost), out in
@@ -64,10 +68,111 @@ namespace linalg
         // group's diagonal launch, and alpha is the coef-th coefficient (as a pair with beta zero).
         struct diagonal_record { std::int32_t out, diag, in, npre, d, npost, rotate, coef; std::int64_t begin; };
 
+        // the smallest tile side of the small-problem kernel, and the sides it is built for
         static constexpr std::size_t tile = 16;
-        static constexpr std::size_t vector_rows = 32;
+        static constexpr std::size_t tile_sides[3] = {16, 32, 64};
         inline std::size_t align16(std::size_t bytes){return (bytes + 15) & ~std::size_t(15);}
-        inline std::size_t tiles(std::size_t m, std::size_t n){return ((m + tile - 1) / tile) * ((n + tile - 1) / tile);}
+        inline std::size_t tiles(std::size_t m, std::size_t n, std::size_t ts = tile){return ((m + ts - 1) / ts) * ((n + ts - 1) / ts);}
+
+        // The tile side of a launch of the small-problem kernel over outs, whose k are the summed contraction lengths of their
+        // products.  A launch takes about the longer of its busiest block and its whole work spread over sms multiprocessors,
+        // both counted in multiply-adds over whole tiles (padding included) and weighted by the side: larger tiles run faster per
+        // multiply-add, much more so in a lone block than in a full device (weights fitted on an A100, complex double).  The
+        // side of least such time is taken.
+        inline std::size_t group_tile(const output_record *outs, const std::size_t *k, std::size_t nout, std::size_t sms)
+        {
+            constexpr double lone[3] = {1.5, 0.87, 0.57}, full[3] = {1.0, 0.8, 0.75};
+            std::size_t best = tile;
+            double best_time = 0;
+            const double spread = static_cast<double>(sms > 0 ? sms : 1);
+            for (std::size_t s = 0; s < 3; ++s)
+            {
+                const std::size_t ts = tile_sides[s];
+                double busiest = 0, total = 0;
+                for (std::size_t o = 0; o < nout; ++o)
+                {
+                    const double block = static_cast<double>(ts * ts) * static_cast<double>(k[o]);
+                    busiest = block > busiest ? block : busiest;
+                    total += block * static_cast<double>(tiles(static_cast<std::size_t>(outs[o].m), static_cast<std::size_t>(outs[o].n), ts));
+                }
+                const double t = lone[s] * busiest > full[s] * total / spread ? lone[s] * busiest : full[s] * total / spread;
+                if (s == 0 || t < best_time){best = ts; best_time = t;}
+            }
+            return best;
+        }
+
+        // Lay out the blocks of outs, per_chunk(o) blocks for each of the chunks(o) chunks of output o: its tbegin, chunks and
+        // scratch (the offset of its partial sums, chunks m n of them, when it has more than one chunk).  Returns the blocks, and
+        // sets scratch to the elements of the partial sums.
+        template <typename PerChunk, typename Chunks>
+        inline std::size_t place(output_record *outs, std::size_t nout, PerChunk &&per_chunk, Chunks &&chunks, std::size_t &scratch)
+        {
+            std::size_t b = 0;
+            scratch = 0;
+            for (std::size_t o = 0; o < nout; ++o)
+            {
+                const std::size_t c = chunks(o), mn = static_cast<std::size_t>(outs[o].m) * static_cast<std::size_t>(outs[o].n);
+                outs[o].tbegin = static_cast<std::int32_t>(b);
+                outs[o].chunks = static_cast<std::int32_t>(c);
+                outs[o].scratch = static_cast<std::int32_t>(c > 1 ? scratch : 0);
+                scratch += c > 1 ? c * mn : 0;
+                b += per_chunk(o) * c;
+            }
+            return b;
+        }
+
+        // The rows of a block of 256 threads of the vector kernel for an output of m rows: 1, 8 or 32, the fewest that take it
+        // whole (32 past that).  Its 256 / rows threads to a row each sum a slot of every chunk of k (vector_layout).
+        inline std::size_t vector_rows(std::size_t m){return m == 1 ? 1 : (m <= 8 ? 8 : 32);}
+
+        // The layout of a vector group of the outputs outs, whose k are the summed contraction lengths of their products: an
+        // output of m rows is cut into blocks of rows = vector_rows(m) rows, and its terms (counted over its products in turn)
+        // into chunks of per_thread terms a thread, per_thread 256 / rows terms, a block for each.  per_thread is 64 (measured
+        // best on an A100 over most shapes), halved (to no less than 16) while the group has fewer than 2 blocks a multiprocessor,
+        // so that a few long outputs still spread over the device, or doubled while it has more than 16, to keep its partial sums
+        // few.  Sets each output's tbegin, chunks and scratch (the offset of its partial sums, when it has more than one chunk),
+        // and returns the blocks; scratch is set to the elements of the partial sums.
+        inline std::size_t vector_layout(output_record *outs, const std::size_t *k, std::size_t nout, std::size_t sms, std::size_t &per_thread, std::size_t &scratch)
+        {
+            auto chunks = [&](std::size_t o, std::size_t pt){const std::size_t l = pt * (256 / vector_rows(static_cast<std::size_t>(outs[o].m))); return k[o] == 0 ? std::size_t(1) : (k[o] + l - 1) / l;};
+            auto row_blocks = [&](std::size_t o){const std::size_t m = static_cast<std::size_t>(outs[o].m); return (m + vector_rows(m) - 1) / vector_rows(m);};
+            auto blocks = [&](std::size_t pt)
+            {
+                std::size_t b = 0;
+                for (std::size_t o = 0; o < nout; ++o){b += row_blocks(o) * chunks(o, pt);}
+                return b;
+            };
+            std::size_t kmax = 1;
+            for (std::size_t o = 0; o < nout; ++o){kmax = k[o] > kmax ? k[o] : kmax;}
+            const std::size_t few = 2 * (sms > 0 ? sms : 1), many = 16 * (sms > 0 ? sms : 1);
+            per_thread = 64;
+            while (per_thread > 16 && blocks(per_thread) < few){per_thread /= 2;}
+            while (per_thread < kmax && blocks(per_thread) > many){per_thread *= 2;}
+            return place(outs, nout, row_blocks, [&](std::size_t o){return chunks(o, per_thread);}, scratch);
+        }
+
+        // The layout of a tile group of side ts of the outputs outs, whose k are the summed contraction lengths of their products:
+        // an output's blocks are its tiles for each of its chunks of chunk terms in turn.  The chunk is the whole of the longest k
+        // (one chunk each), halved (to a multiple of 64 terms, no less than 256) while the group has fewer than 2 blocks a
+        // multiprocessor, so that a few long outputs still spread over the device.  Sets each output's tbegin, chunks and scratch,
+        // and returns the blocks; scratch is set to the elements of the partial sums.
+        inline std::size_t tile_layout(output_record *outs, const std::size_t *k, std::size_t nout, std::size_t ts, std::size_t sms, std::size_t &chunk, std::size_t &scratch)
+        {
+            auto chunks = [&](std::size_t o, std::size_t l){return k[o] == 0 ? std::size_t(1) : (k[o] + l - 1) / l;};
+            auto tiles_of = [&](std::size_t o){return tiles(static_cast<std::size_t>(outs[o].m), static_cast<std::size_t>(outs[o].n), ts);};
+            auto blocks = [&](std::size_t l)
+            {
+                std::size_t b = 0;
+                for (std::size_t o = 0; o < nout; ++o){b += tiles_of(o) * chunks(o, l);}
+                return b;
+            };
+            auto round64 = [](std::size_t l){return (l + 63) / 64 * 64;};
+            std::size_t kmax = 1;
+            for (std::size_t o = 0; o < nout; ++o){kmax = k[o] > kmax ? k[o] : kmax;}
+            chunk = round64(kmax);
+            while (chunk > 256 && blocks(chunk) < 2 * (sms > 0 ? sms : 1)){chunk = round64(chunk / 2) > 256 ? round64(chunk / 2) : 256;}
+            return place(outs, nout, tiles_of, [&](std::size_t o){return chunks(o, chunk);}, scratch);
+        }
     } // namespace grouped_gemm_detail
 
     // The launches of a grouped gemm over a pointer table (ptr_batch_table): groups, run in order, of items that are independent of
@@ -99,6 +204,8 @@ namespace linalg
         {
             std::size_t batch_end = 0, output_end = 0;             // the items added up to the end of the group
             std::size_t small_begin = 0, small_end = 0, tiles = 0; // its outputs among the kernel records, and their tile (or vector block) count
+            std::size_t tile = grouped_gemm_detail::tile;          // the tile side of its small-problem launch
+            std::size_t chunk = 0, scratch = 0;                    // its terms a chunk (a thread a chunk, in a vector group), and the scratch its partial sums take
             std::size_t large_begin = 0, large_end = 0;            // its items left to cuBLAS, in large()
             bool vector = false;                                   // its small outputs are all single columns, run by the vector kernel
             std::size_t diagonal_end = 0;                          // the diagonals added up to the end of the group
@@ -108,7 +215,11 @@ namespace linalg
         void clear(){*this = grouped_gemm_plan();}
 
         bool built() const {return m_built;}
+        // the pointers of the table: those finalise() was given, then one more, at scratch_slot(), the device scratch of
+        // scratch_elements() elements of T (null when none) that the owner provides for the vector groups' partial sums
         std::size_t nptr() const {return m_nptr;}
+        std::size_t scratch_slot() const {return m_nptr - 1;}
+        std::size_t scratch_elements() const {return m_scratch;}
         std::size_t nbatches() const {return m_batches.size();}
         std::size_t noutputs() const {return m_outputs.size();}
         std::size_t nproducts() const {return m_products.size();}
@@ -208,7 +319,8 @@ namespace linalg
         {
             if (m_batches.size() != group_batch_begin(m_groups.size()) || m_outputs.size() != group_output_begin(m_groups.size()) || m_diagonals.size() != group_diagonal_begin(m_groups.size())){end_group();}
             m_built = false;
-            m_nptr = nptr;
+            m_nptr = nptr + 1;
+            m_scratch = 0;
             m_limits = limits;
             m_large.clear();
 
@@ -226,8 +338,7 @@ namespace linalg
                 auto add_record = [&](std::size_t c, int_type m, int_type n, int_type ldc, std::size_t pbegin, const T &alpha, const T &beta)
                 {
                     const std::int32_t coef = coefficient(coefs, alpha, beta);
-                    outs.push_back({index(c), narrow(m), narrow(n), narrow(ldc), narrow(pbegin), narrow(prods.size()), narrow(tiles_used), coef});
-                    tiles_used += grouped_gemm_detail::tiles(static_cast<std::size_t>(m), static_cast<std::size_t>(n));
+                    outs.push_back({index(c), narrow(m), narrow(n), narrow(ldc), narrow(pbegin), narrow(prods.size()), 0, coef, 1, 0});
                 };
 
                 for (std::size_t i = group_batch_begin(g); i < gr.batch_end; ++i)
@@ -269,17 +380,27 @@ namespace linalg
                     add_record(x.c, x.m, x.n, x.ldc, pbegin, x.alpha, x.beta);
                 }
 
-                // a group whose small outputs are all single columns runs the vector kernel, one block per vector_rows rows of an output
+                // a group whose small outputs are all single columns runs the vector kernel (vector_layout); the others run the tile
+                // kernel, one block per tile of the side group_tile picks
                 gr.vector = outs.size() > gr.small_begin;
                 for (std::size_t o = gr.small_begin; o < outs.size(); ++o){gr.vector = gr.vector && outs[o].n == 1;}
-                if (gr.vector)
+                gr.tile = grouped_gemm_detail::tile;
+                gr.chunk = gr.scratch = 0;
+                if (outs.size() > gr.small_begin)
                 {
-                    tiles_used = 0;
+                    std::vector<std::size_t> k(outs.size() - gr.small_begin, 0);
                     for (std::size_t o = gr.small_begin; o < outs.size(); ++o)
                     {
-                        outs[o].tbegin = narrow(tiles_used);
-                        tiles_used += (static_cast<std::size_t>(outs[o].m) + grouped_gemm_detail::vector_rows - 1) / grouped_gemm_detail::vector_rows;
+                        for (std::int32_t p = outs[o].pbegin; p < outs[o].pend; ++p){k[o - gr.small_begin] += static_cast<std::size_t>(prods[p].k);}
                     }
+                    if (gr.vector){tiles_used = grouped_gemm_detail::vector_layout(outs.data() + gr.small_begin, k.data(), k.size(), limits.sms, gr.chunk, gr.scratch);}
+                    else
+                    {
+                        gr.tile = grouped_gemm_detail::group_tile(outs.data() + gr.small_begin, k.data(), k.size(), limits.sms);
+                        tiles_used = grouped_gemm_detail::tile_layout(outs.data() + gr.small_begin, k.data(), k.size(), gr.tile, limits.sms, gr.chunk, gr.scratch);
+                    }
+                    m_scratch = gr.scratch > m_scratch ? gr.scratch : m_scratch;
+                    if (gr.scratch > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())){RAISE_EXCEPTION("A grouped gemm group needs more scratch than its records can index.");}
                 }
                 if (tiles_used > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())){RAISE_EXCEPTION("A grouped gemm group has more tiles than one launch can take.");}
                 gr.small_end = outs.size();
@@ -312,7 +433,7 @@ namespace linalg
         // route the plan again if the limits have changed since it was finalised
         void ensure(const grouped_gemm_limits &limits)
         {
-            if (m_built && limits != m_limits){finalise(m_nptr, limits);}
+            if (m_built && limits != m_limits){finalise(m_nptr - 1, limits);}
         }
 
         // Output o as a loop of gemm(opA, opB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc) calls over table, which holds pointers
@@ -362,7 +483,7 @@ namespace linalg
         }
         std::int32_t index(std::size_t i) const
         {
-            if (i >= m_nptr){RAISE_EXCEPTION("A grouped gemm reads past its pointer table.");}
+            if (i + 1 >= m_nptr){RAISE_EXCEPTION("A grouped gemm reads past its pointer table.");}
             return narrow(i);
         }
         static std::int32_t coefficient(std::vector<T> &coefs, const T &alpha, const T &beta)
@@ -380,7 +501,7 @@ namespace linalg
         std::vector<group_info> m_groups;
         std::vector<large_item> m_large;
         std::vector<unsigned char> m_records;
-        std::size_t m_nptr = 0, m_nsmall = 0, m_coef_offset = 0, m_product_offset = 0, m_diagonal_offset = 0;
+        std::size_t m_nptr = 0, m_scratch = 0, m_nsmall = 0, m_coef_offset = 0, m_product_offset = 0, m_diagonal_offset = 0;
         grouped_gemm_limits m_limits;
         bool m_built = false;
     };

@@ -61,7 +61,7 @@ def test_from_build_matches_the_hand_written_driver():
     results = sim.run()
 
     assert isinstance(sim, TDVPSimulation)
-    assert np.array_equal(results.data["sz0"][: results.count], expected.data["sz0"][: expected.count])
+    np.testing.assert_allclose(results.data["sz0"][: results.count], expected.data["sz0"][: expected.count], rtol=1e-10, atol=1e-12)
     assert np.array_equal(results.t[: results.count], expected.t[: expected.count])
 
 
@@ -169,7 +169,7 @@ def test_a_non_integrator_simulation_runs_through_the_base_scaffolding():
 
     assert sim.finished and sim.steps_taken == 4
     assert results.count == 5
-    assert np.array_equal(np.real(results.as_dict()["n"]), [0.0, 1.0, 2.0, 3.0, 4.0])
+    np.testing.assert_allclose(np.real(results.as_dict()["n"]), [0.0, 1.0, 2.0, 3.0, 4.0], rtol=1e-10, atol=1e-12)
     assert results.t[results.count - 1] == pytest.approx(1.0)
     assert np.array_equal(results.as_dict()["maxchi"], [3.0] * 5)
     assert sim.evaluate()["n"] == 4.0

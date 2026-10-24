@@ -119,7 +119,6 @@ namespace ttns
         //memory diagnostics
         size_type m_synced_maxcapacity = 0;
         size_type m_synced_buffer_maxcapacity = 0;
-        size_type m_synced_max_term = 0;
         size_type m_ngrowth_events = 0;
 
         //parameters for determining if we can trust the orthogonality centre.
@@ -322,7 +321,7 @@ namespace ttns
             try
             {
                 const auto s = buffer_type::summarise(A);
-                if (s.maxcapacity <= m_synced_maxcapacity && s.buffer_maxcapacity <= m_synced_buffer_maxcapacity && s.max_term <= m_synced_max_term){return;}
+                if (s.maxcapacity <= m_synced_maxcapacity && s.buffer_maxcapacity <= m_synced_buffer_maxcapacity){return;}
 
                 CALL_AND_HANDLE(m_env.grow_to_fit(A, s), "Failed to grow the environment buffers to fit the state.");
                 CALL_AND_HANDLE(subspace_type::grow_to_fit(s), "Failed to grow the subspace expansion buffers to fit the state.");
@@ -330,7 +329,6 @@ namespace ttns
 
                 if (s.maxcapacity > m_synced_maxcapacity){m_synced_maxcapacity = s.maxcapacity;}
                 if (s.buffer_maxcapacity > m_synced_buffer_maxcapacity){m_synced_buffer_maxcapacity = s.buffer_maxcapacity;}
-                if (s.max_term > m_synced_max_term){m_synced_max_term = s.max_term;}
                 ++m_ngrowth_events;
             }
             catch (const std::exception &ex)
@@ -347,16 +345,6 @@ namespace ttns
         std::array<size_type, 2> synced_capacity() const{return std::array<size_type, 2>{{m_synced_maxcapacity, m_synced_buffer_maxcapacity}};}
         bool sizing_full() const { return m_env.sizing_full(); }
 
-        // Per worker chunk cap of the environment's batched Kronecker product
-        // over a set of terms sharing a contraction pattern.  1 (the default)
-        // is the untouched per-term path used throughout today; values > 1
-        // route dense/sparse site, spf, mf and two-site-variance evaluation
-        // through the batched primitives instead.  See environment_type::
-        // set_term_batch_size for when a post-construction change takes
-        // effect (immediately, not deferred to the next prepare_environment).
-        size_type term_batch_size() const { return m_env.term_batch_size(); }
-        void set_term_batch_size(size_type batch) { m_env.set_term_batch_size(batch); }
-
     protected:
         //record the capacity every buffer was sized with - used by grow to fit
         void sync_capacity_baseline(const ttn_type &A)
@@ -364,7 +352,6 @@ namespace ttns
             const auto s = buffer_type::summarise(A);
             m_synced_maxcapacity = s.maxcapacity;
             m_synced_buffer_maxcapacity = s.buffer_maxcapacity;
-            m_synced_max_term = s.max_term;
         }
         template <typename P>
         static auto resolve_sizing_full(const P &p, bool default_full, int) -> decltype(p.allocate_full.value_or(default_full)){return p.allocate_full.value_or(default_full);}

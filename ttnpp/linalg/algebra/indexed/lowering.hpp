@@ -609,7 +609,10 @@ namespace linalg
                 const matrix_operand x = as_matrix(a);
                 target t{false, false, false, 0, ref{nullptr, 0}, 0};
                 operand res = bind(t, a.rank, {{x.rows, a.rank == 1 ? 1 : x.cols, 1}}, a.depth);
-                multiply(output(t, 0, x.rows, x.cols, 0, alpha), x, as_matrix(leaf(identity(x.cols))));
+                // times the identity on its shorter side (a wide B^H as I B^H, not B^H I with I as large as the rest of its legs)
+                const std::size_t o = output(t, 0, x.rows, x.cols, 0, alpha);
+                if (x.rows < x.cols){multiply(o, as_matrix(leaf(identity(x.rows))), x);}
+                else{multiply(o, x, as_matrix(leaf(identity(x.cols))));}
                 return close(res);
             }
 
@@ -783,9 +786,11 @@ namespace linalg
                 }
                 else{m_plan.ensure(m_limits);}
 
-                if (arena_buffer.size() < m_arena_size){arena_buffer.resize(1, m_arena_size);}
+                // the arena holds the nodes' buffers and then the plan's scratch
+                const std::size_t arena_size = m_arena_size + m_plan.scratch_elements();
+                if (arena_buffer.size() < arena_size){arena_buffer.resize(1, arena_size);}
                 arena_buffer.set_scratch();
-                dvt *arena = m_arena_size == 0 ? nullptr : static_cast<dvt *>(static_cast<void *>(arena_buffer.write()));
+                dvt *arena = arena_size == 0 ? nullptr : static_cast<dvt *>(static_cast<void *>(arena_buffer.write()));
                 auto at = [arena](const ref &x){return static_cast<void *>((x.p == nullptr ? arena : static_cast<dvt *>(x.p)) + x.offset);};
 
                 void **p = m_table.host(m_plan.table_words());
@@ -805,6 +810,7 @@ namespace linalg
                     p[index++] = at(m_diagonal_refs[d].diag);
                     p[index++] = at(m_diagonal_refs[d].in);
                 }
+                p[index++] = m_plan.scratch_elements() == 0 ? nullptr : static_cast<void *>(arena + m_arena_size);
                 m_table.stage(index, m_plan);
             }
 

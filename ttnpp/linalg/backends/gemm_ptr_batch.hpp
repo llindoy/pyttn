@@ -105,7 +105,8 @@ namespace linalg
     // the call whose arrays start at offset.  host() must not be called again before the calls are issued.
     //
     // A grouped gemm (grouped_gemm_plan) runs over the same table: host(plan.table_words()) gives room for the pointers and the
-    // plan's kernel records, and its first plan.nptr() entries are filled with the pointers; stage(plan.nptr(), plan) copies the
+    // plan's kernel records, and its first plan.nptr() entries are filled with the pointers (the last, plan.scratch_slot(), with
+    // device scratch of plan.scratch_elements() elements, or null when there are none); stage(plan.nptr(), plan) copies the
     // records in behind them and stages both in one copy; grouped(plan, g) runs group g, in order; finish() follows the last group.
     template <typename backend>
     class ptr_batch_table;

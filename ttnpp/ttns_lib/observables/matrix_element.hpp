@@ -15,8 +15,10 @@
 #ifndef PYTTN_TTNS_LIB_OBSERVABLES_MATRIX_ELEMENT_HPP_
 #define PYTTN_TTNS_LIB_OBSERVABLES_MATRIX_ELEMENT_HPP_
 
+#include <array>
 #include "../core/observable_node.hpp"
 #include "../core/matrix_element_core.hpp"
+#include "../core/matrix_element_buffer.hpp"
 #include "../core/matrix_element_buffer.hpp"
 #include "../core/single_particle_operator.hpp"
 
@@ -86,6 +88,13 @@ namespace ttns
         matrix_element_buffer<T, backend> m_buf;
         linalg::matrix<T> m_hmat;
 
+        // The environment of the sum of product operator evaluations, shared by every operator (it only grows), with the plans of
+        // each (set, row) block: those of operators of the same structure replay the same programs.
+        tree<observable_node_data<T, backend>> m_sop_matel;
+        std::vector<plan_store<T, backend>> m_sop_stores;
+        // the plans of the blocks of m_matel (the norms, site operators and overlaps), unbound whenever its blocks move
+        plan_store<T, backend> m_core_store;
+
     public:
         matrix_element() 
         {
@@ -124,6 +133,9 @@ namespace ttns
                 m_is_identity.clear();
                 m_buf.clear();
                 m_hmat.clear();
+                m_sop_matel.clear();
+                m_sop_stores.clear();
+                m_core_store = plan_store<T, backend>();
             }
             catch (const std::exception &ex)
             {
@@ -609,7 +621,9 @@ namespace ttns
         }
 
     protected:
-        inline T accum_root(const sttn_node_data<T, backend> &hr, T Eshift = T(0), bool use_identity = false)
+        inline T accum_root(const sttn_node_data<T, backend> &hr, T Eshift = T(0), bool use_identity = false){return accum_root(m_matel, hr, Eshift, use_identity);}
+
+        inline T accum_root(const tree<observable_node_data<T, backend>> &matel, const sttn_node_data<T, backend> &hr, T Eshift = T(0), bool use_identity = false)
         {
             T retval = T(0.0) * 0.0;
 
@@ -619,24 +633,24 @@ namespace ttns
             }
             else if (!use_identity)
             {
-                CALL_AND_HANDLE(retval = Eshift * gather_result(m_matel[0]().id()), "Failed to return result.");
+                CALL_AND_HANDLE(retval = Eshift * gather_result(matel[0]().id()), "Failed to return result.");
             }
             for (size_t j = 0; j < hr.nterms(); ++j)
             {
-                CALL_AND_HANDLE(retval += hr.coeff_at(j) * gather_result(m_matel[0]()[j]), "Failed to return result.");
+                CALL_AND_HANDLE(retval += hr.coeff_at(j) * gather_result(matel[0]()[j]), "Failed to return result.");
             }
             return retval;
         }
 
-        inline T accum_root(const sttn_node_data<T, backend> &hr, size_t i, size_t c, T Eshift = T(0), bool use_identity = false)
+        inline T accum_root(const tree<observable_node_data<T, backend>> &matel, const sttn_node_data<T, backend> &hr, size_t i, size_t c, T Eshift = T(0), bool use_identity = false)
         {
             ASSERT(i == 0 && c == 0, "Index out of bounds.");
-            return accum_root(hr, Eshift, use_identity);
+            return accum_root(matel, hr, Eshift, use_identity);
         }
 
-        inline T accum_root(const multiset_sttn_node_data<T, backend> &hr, size_t i, size_t c, T Eshift = T(0), bool use_identity = false)
+        inline T accum_root(const tree<observable_node_data<T, backend>> &matel, const multiset_sttn_node_data<T, backend> &hr, size_t i, size_t c, T Eshift = T(0), bool use_identity = false)
         {
-            return accum_root(hr[i][c], Eshift, use_identity);
+            return accum_root(matel, hr[i][c], Eshift, use_identity);
         }
 
     public:
@@ -648,15 +662,16 @@ namespace ttns
                 using spo = single_particle_operator_engine<T, backend>;
                 ASSERT(has_same_structure(psi, sop.contraction_info()), "The input hiearchical tucker tensors do not both have the same topology as the matrix_element object.");
                 ASSERT(psi.nset() == sop.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
-                CALL_AND_RETHROW(resize_to_fit(psi, psi, sop));
+                auto &matel = m_sop_matel;
+                CALL_AND_RETHROW(resize_to_fit(psi, psi, sop, matel));
                 CALL_AND_RETHROW(apply_policies(psi));
 
                 T retval = T(0.0) * 0.0;
 
-                // to do modify this code to handle multiset sops
+                size_type block = 0;
                 for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
                 {
-                    for (size_t nr = 0; nr < sop.nrow(set_index); ++nr)
+                    for (size_t nr = 0; nr < sop.nrow(set_index); ++nr, ++block)
                     {
                         T Eshift = sop.Eshift_val(set_index, nr);
                         size_t col = sop.column_index(set_index, nr);
@@ -686,6 +701,9 @@ namespace ttns
                                 Eweight = Eshift * val;
                             }
 
+                            if (m_sop_stores.size() <= block){m_sop_stores.resize(block + 1);}
+                            m_sop_stores[block].resize(psi.size());
+                            m_buf.plans = &m_sop_stores[block];
                             for (size_t i = 0; i < psi.size(); ++i)
                             {
                                 size_t ind = psi.size() - (i + 1);
@@ -693,11 +711,12 @@ namespace ttns
                                 const auto &h = sop.contraction_info()[ind];
                                 CALL_AND_RETHROW(m_buf.resize(psi[ind](set_index).shape(0), psi[ind](set_index).shape(1)));
 
-                                CALL_AND_HANDLE(spo::evaluate(sop, h, psi[ind], psi[ind], set_index, nr, m_matel[ind], m_buf, compute_identity), "Failed to compute expectation value.");
+                                CALL_AND_HANDLE(spo::evaluate(sop, h, psi[ind], psi[ind], set_index, nr, matel[ind], m_buf, compute_identity), "Failed to compute expectation value.");
                             }
+                            m_buf.plans = nullptr;
                             const auto &hr = sop.contraction_info().root()();
                             side_scope _root(psi.node_side(0));
-                            CALL_AND_HANDLE(retval += accum_root(hr, set_index, nr, Eweight, !compute_identity), "Failed to return result.");
+                            CALL_AND_HANDLE(retval += accum_root(matel, hr, set_index, nr, Eweight, !compute_identity), "Failed to return result.");
                         }
                     }
                 }
@@ -728,16 +747,21 @@ namespace ttns
                 using spo = single_particle_operator_engine<T, backend>;
                 ASSERT(has_same_structure(bra, sop.contraction_info()) && has_same_structure(ket, bra), "The input hiearchical tucker tensors do not both have the same topology as the matrix_element object.");
                 ASSERT(ket.nset() == sop.nset() && bra.nset() == ket.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
-                CALL_AND_RETHROW(resize_to_fit(bra, ket, sop));
+                auto &matel = m_sop_matel;
+                CALL_AND_RETHROW(resize_to_fit(bra, ket, sop, matel));
                 CALL_AND_RETHROW(apply_policies(bra, ket));
 
                 bool compute_identity = true;
                 T retval = T(0.0) * 0.0;
 
+                size_type block = 0;
                 for (size_type set_index = 0; set_index < ket.nset(); ++set_index)
                 {
-                    for (size_t nr = 0; nr < sop.nrow(set_index); ++nr)
+                    for (size_t nr = 0; nr < sop.nrow(set_index); ++nr, ++block)
                     {
+                        if (m_sop_stores.size() <= block){m_sop_stores.resize(block + 1);}
+                        m_sop_stores[block].resize(bra.size());
+                        m_buf.plans = &m_sop_stores[block];
                         for (size_t i = 0; i < bra.size(); ++i)
                         {
                             size_t ind = bra.size() - (i + 1);
@@ -745,13 +769,14 @@ namespace ttns
                             side_scope _side(bra.pair_side(ind, ket));
                             const auto &h = sop.contraction_info()[ind];
                             CALL_AND_RETHROW(m_buf.resize(ket[ind](set_index).shape(0), ket[ind](set_index).shape(1)));
-                            CALL_AND_HANDLE(spo::evaluate(sop, h, bra[ind], ket[ind], set_index, nr, m_matel[ind], m_buf, compute_identity), "Failed to compute expectation value.");
+                            CALL_AND_HANDLE(spo::evaluate(sop, h, bra[ind], ket[ind], set_index, nr, matel[ind], m_buf, compute_identity), "Failed to compute expectation value.");
                         }
+                        m_buf.plans = nullptr;
 
                         const auto &hr = sop.contraction_info().root()();
                         T Eshift = sop.Eshift_val(set_index, nr);
                         side_scope _root(bra.pair_side(0, ket));
-                        CALL_AND_HANDLE(retval += accum_root(hr, set_index, nr, Eshift, !compute_identity), "Failed to return result.");
+                        CALL_AND_HANDLE(retval += accum_root(matel, hr, set_index, nr, Eshift, !compute_identity), "Failed to return result.");
                     }
                 }
                 return retval;
@@ -792,7 +817,7 @@ namespace ttns
             CALL_AND_RETHROW(buf.resize(p(i1).shape(0), p(i1).shape(1)));
             if (!p.is_leaf())
             {
-                CALL_AND_HANDLE(me_core::compute_branch(p(i1), buf.HA, buf.temp, mel, r, is_id), "Failed to compute root node contraction.");
+                CALL_AND_HANDLE(me_core::compute_branch(p(i1), buf, mel, r, is_id), "Failed to compute root node contraction.");
             }
             else
             {
@@ -806,7 +831,7 @@ namespace ttns
             CALL_AND_RETHROW(buf.resize(p(i1).shape(0), p(i1).shape(1)));
             if (!p.is_leaf())
             {
-                CALL_AND_HANDLE(me_core::compute_branch(p(i1), buf.HA, buf.temp, mel, r, is_id), "Failed to compute root node contraction.");
+                CALL_AND_HANDLE(me_core::compute_branch(p(i1), buf, mel, r, is_id), "Failed to compute root node contraction.");
             }
             else
             {
@@ -827,7 +852,7 @@ namespace ttns
             CALL_AND_RETHROW(buf.resize(p(i1).shape(0), p(i1).shape(1)));
             if (!p.is_leaf())
             {
-                CALL_AND_HANDLE(me_core::compute_branch(p(i1), buf.HA, buf.temp, mel, r, is_id), "Failed to compute root node contraction.");
+                CALL_AND_HANDLE(me_core::compute_branch(p(i1), buf, mel, r, is_id), "Failed to compute root node contraction.");
             }
             else
             {
@@ -849,7 +874,7 @@ namespace ttns
             CALL_AND_RETHROW(buf.resize(k(i2).shape(0), k(i2).shape(1)));
             if (!b.is_leaf())
             {
-                CALL_AND_HANDLE(me_core::compute_branch(b(i1), k(i2), buf.HA, buf.temp, mel, r), "Failed to compute root node contraction.");
+                CALL_AND_HANDLE(me_core::compute_branch(b(i1), k(i2), buf, mel, r), "Failed to compute root node contraction.");
             }
             else
             {
@@ -863,7 +888,7 @@ namespace ttns
             CALL_AND_RETHROW(buf.resize(k(i2).shape(0), k(i2).shape(1)));
             if (!b.is_leaf())
             {
-                CALL_AND_HANDLE(me_core::compute_branch(b(i1), k(i2), buf.HA, buf.temp, mel, r), "Failed to compute root node contraction.");
+                CALL_AND_HANDLE(me_core::compute_branch(b(i1), k(i2), buf, mel, r), "Failed to compute root node contraction.");
             }
             else
             {
@@ -884,7 +909,7 @@ namespace ttns
             CALL_AND_RETHROW(buf.resize(k(i2).shape(0), k(i2).shape(1)));
             if (!b.is_leaf())
             {
-                CALL_AND_HANDLE(me_core::compute_branch(b(i1), k(i2), buf.HA, buf.temp, mel, r), "Failed to compute root node contraction.");
+                CALL_AND_HANDLE(me_core::compute_branch(b(i1), k(i2), buf, mel, r), "Failed to compute root node contraction.");
             }
             else
             {
@@ -915,6 +940,12 @@ namespace ttns
         template <typename state_type>
         void resize_to_fit(const state_type &A, const state_type &B, const typename ttn_sop_type<state_type>::sop_type &sop, size_type numbuff = 1, bool use_capacity = false)
         {
+            CALL_AND_RETHROW(resize_to_fit(A, B, sop, m_matel, numbuff, use_capacity));
+        }
+
+        template <typename state_type>
+        void resize_to_fit(const state_type &A, const state_type &B, const typename ttn_sop_type<state_type>::sop_type &sop, tree<observable_node_data<T, backend>> &matel, size_type numbuff = 1, bool use_capacity = false)
+        {
             try
             {
                 ASSERT(has_same_structure(A, B), "The input hierarchical tucker tensors do not have the same topology.");
@@ -924,11 +955,13 @@ namespace ttns
 
                 use_capacity = use_capacity && helper::underlying_state(A).allocate_full() && helper::underlying_state(B).allocate_full();
 
-                if (!has_same_structure(A, m_matel))
+                bool touched = false;
+                if (!has_same_structure(A, matel))
                 {
-                    m_matel.clear();
+                    touched = true;
+                    matel.clear();
                     m_is_identity.clear();
-                    CALL_AND_HANDLE(m_matel.construct_topology(helper::underlying_state(B)), "Failed to construct the topology of the matrix element buffer tree.");
+                    CALL_AND_HANDLE(matel.construct_topology(helper::underlying_state(B)), "Failed to construct the topology of the matrix element buffer tree.");
                     CALL_AND_HANDLE(m_is_identity.construct_topology(helper::underlying_state(B)), "Failed to construct the topology of the is_identity matrix tree.");
                 }
 
@@ -938,7 +971,7 @@ namespace ttns
                     const auto &h = sop.contraction_info()[ind];
                     m_is_identity[ind]() = false;
 
-                    m_matel[ind]().has_identity() = (&A != &B) && A.is_orthogonalised_at_root() && B.is_orthogonalised_at_root();
+                    matel[ind]().has_identity() = (&A != &B) && A.is_orthogonalised_at_root() && B.is_orthogonalised_at_root();
 
                     size_t nterms = 0;
 
@@ -959,27 +992,30 @@ namespace ttns
                             size_t jset = sop.column_index(iset, j);
                             if (iset != jset)
                             {
-                                m_matel[ind]().has_identity() = true;
+                                matel[ind]().has_identity() = true;
                             }
                         }
                     }
-                    if (nterms > m_matel[ind]().size())
+                    if (nterms > matel[ind]().size())
                     {
-                        if (m_matel[ind]().size() == 0)
+                        if (matel[ind]().size() == 0)
                         {
-                            CALL_AND_HANDLE(m_matel[ind]().resize(nterms), "Failed to resize matrix element container.");
+                            touched = true;
+                            CALL_AND_HANDLE(matel[ind]().resize(nterms), "Failed to resize matrix element container.");
                         }
                         else
                         {
-                            CALL_AND_HANDLE(m_matel[ind]().expand_buffer(nterms), "Failed to resize matrix element container.");
+                            touched = true;
+                            CALL_AND_HANDLE(matel[ind]().expand_buffer(nterms), "Failed to resize matrix element container.");
                         }
                     }
                     size_t capacity = B[ind].maxhrank(use_capacity) * A[ind].maxhrank(use_capacity);
-                    if (capacity > m_matel[ind]().matrix_capacity())
+                    if (capacity > matel[ind]().matrix_capacity())
                     {
-                        CALL_AND_HANDLE(m_matel[ind]().reallocate_matrices(capacity), "Failed to reallocate mel tensors.")
+                        touched = true;
+                        CALL_AND_HANDLE(matel[ind]().reallocate_matrices(capacity), "Failed to reallocate mel tensors.")
                     }
-                    m_matel[ind]().store_identity();
+                    matel[ind]().store_identity();
 
                     capacity = matrix_element_buffer<T, backend>::get_capacity(A[ind], B[ind], use_capacity);
                     if (capacity > maxcapacity)
@@ -987,6 +1023,11 @@ namespace ttns
                         maxcapacity = capacity;
                     }
                 }
+
+                if (touched && &matel == &m_matel){m_core_store.invalidate();}
+                if (touched && &matel == &m_sop_matel){for (auto &st : m_sop_stores){st.invalidate();}}
+                m_core_store.resize(A.size());
+                m_buf.core_plans = &m_core_store;
 
                 if (numbuff > m_buf.buf || maxcapacity > m_buf.cap)
                 {
@@ -1012,8 +1053,10 @@ namespace ttns
 
                 use_capacity = use_capacity && helper::underlying_state(A).allocate_full() && helper::underlying_state(B).allocate_full();
 
+                bool touched = false;
                 if (!has_same_structure(A, m_matel))
                 {
+                    touched = true;
                     m_matel.clear();
                     m_is_identity.clear();
                     CALL_AND_HANDLE(m_matel.construct_topology(helper::underlying_state(B)), "Failed to construct the topology of the matrix element buffer tree.");
@@ -1030,10 +1073,12 @@ namespace ttns
                     {
                         if (m_matel[ind]().size() == 0)
                         {
+                            touched = true;
                             CALL_AND_HANDLE(m_matel[ind]().resize(numbuff), "Failed to resize matrix element container.");
                         }
                         else
                         {
+                            touched = true;
                             CALL_AND_HANDLE(m_matel[ind]().expand_buffer(numbuff), "Failed to resize matrix element container.");
                         }
                     }
@@ -1041,6 +1086,7 @@ namespace ttns
                     size_t ncap = A[ind].maxhrank(use_capacity) * B[ind].maxhrank(use_capacity);
                     if (m_matel[ind]().matrix_capacity() < ncap)
                     {
+                        touched = true;
                         CALL_AND_HANDLE(m_matel[ind]().reallocate_matrices(ncap), "Failed to reallocate mel tensors.")
                     }
 
@@ -1057,6 +1103,10 @@ namespace ttns
                         maxcapacity = capacity;
                     }
                 }
+
+                if (touched){m_core_store.invalidate();}
+                m_core_store.resize(A.size());
+                m_buf.core_plans = &m_core_store;
 
                 if (numbuff > m_buf.buf || maxcapacity > m_buf.cap)
                 {

@@ -319,413 +319,15 @@ namespace ttns
         }
     };
 
-    // f(item, buffer slot, acc) for the items [0, nitems) of a single-set action, split into contiguous blocks over opsum_nthreads
-    // slots whose result buffers buffer.res[tid * opsum_nthreads + s] are summed into res in slot order
-    template <typename backend, typename buffer_type, typename rtype, typename Function>
-    inline void reduce_action_items(size_t nitems, size_t opsum_nthreads, size_t tid, buffer_type &buffer, rtype &res, Function &&f)
+    // The dense section of the branch site action, the part of it a multiset action applies pair by pair (its other terms are one
+    // statement): the scratch and result shapes of a pair, square (bra == ket) or cross, and the action itself.
+    struct site_action_branch_dense_helper
     {
-        const size_t base = tid * opsum_nthreads;
-        dispatch_reduce<backend>(nitems, opsum_nthreads, [&](size_t s) -> auto & { return buffer.res[base + s]; }, res,
-                                 [&](size_t item, size_t s, auto &acc){ f(item, base + s, acc); });
-    }
-
-    class bond_action_helper
-    {
-    protected:
-        template <typename T, typename vtype, typename soptype, typename cinftype, typename buffer_type, typename acc_type>
-        static inline void apply_item_id(const vtype &v, const soptype &h, const cinftype &cinf, const T &Eshift, buffer_type &buffer, size_t indx, size_t ti, acc_type &rb)
-        {
-            const bool add_Eshift = Eshift != T(0.0);
-            const size_t nadd = add_Eshift ? 1 : 0;
-
-            auto &t1 = buffer.temp[ti];
-
-            if (add_Eshift && indx == 0)
-            {
-                CALL_AND_HANDLE(axpy_accumulate(Eshift, v, rb), "Failed to apply the Eshift contribution.");
-            }
-            else
-            {
-                size_t ind = indx - nadd;
-                // a column removed in full by ttn_to_sop's tolerance leaves a sparse term with no single
-                // particle factors at all; it contributes nothing, and indexing it reads out of bounds
-                if (ind >= cinf.dense_width() && !cinf.is_identity_spf_at(ind) && cinf[ind].nspf_terms() == 0)
-                {
-                    return;
-                }
-                if (cinf.is_identity_spf_at(ind))
-                {
-                    if (cinf.is_identity_mf_at(ind))
-                    {
-                        CALL_AND_HANDLE(axpy_accumulate(cinf.coeff_at(ind), v, rb), "Failed to apply identity contribution.");
-                    }
-                    else
-                    {
-                        CALL_AND_HANDLE(rb += cinf.coeff_at(ind) * v * trans(h.mf(ind)), "Failed to apply the mean field contribution matrix.");
-                    }
-                }
-                else
-                {
-
-                    if (cinf.is_identity_mf_at(ind))
-                    {
-                        CALL_AND_HANDLE(rb += cinf.coeff_at(ind) * h.spf(ind) * v, "Failed to apply the single particle contribution.");
-                    }
-                    else
-                    {
-                        CALL_AND_HANDLE(t1 = h.spf(ind) * v, "Failed to apply the single particle contribution.");
-                        CALL_AND_HANDLE(rb += cinf.coeff_at(ind) * t1 * trans(h.mf(ind)), "Failed to apply the mean field contribution.");
-                    }
-                }
-            }
-        }
-
-        template <typename T, typename vtype, typename soptype, typename cinftype, typename buffer_type, typename acc_type>
-        static inline void apply_item_olap(const vtype &v, const soptype &h, const cinftype &cinf, const T &Eshift, buffer_type &buffer, size_t indx, size_t ti, acc_type &rb)
-        {
-            const bool add_Eshift = Eshift != T(0.0);
-            const size_t nadd = add_Eshift ? 1 : 0;
-
-            auto &t1 = buffer.temp[ti];
-
-            if (add_Eshift && indx == 0)
-            {
-                CALL_AND_HANDLE(t1 = h.spf_id() * v, "Failed to apply the single particle contribution.");
-                CALL_AND_HANDLE(rb += Eshift * t1 * trans(h.mf_id()), "Failed to apply the mean field contribution.");
-            }
-            else
-            {
-                size_t ind = indx - nadd;
-                // a column removed in full by ttn_to_sop's tolerance leaves a sparse term with no single
-                // particle factors at all; it contributes nothing, and indexing it reads out of bounds
-                if (ind >= cinf.dense_width() && !cinf.is_identity_spf_at(ind) && cinf[ind].nspf_terms() == 0)
-                {
-                    return;
-                }
-                if (cinf.is_identity_spf_at(ind))
-                {
-                    CALL_AND_HANDLE(t1 = h.spf_id() * v, "Failed to apply the single particle contribution.");
-                }
-                else
-                {
-                    CALL_AND_HANDLE(t1 = h.spf(ind) * v, "Failed to apply the single particle contribution.");
-                }
-                if (cinf.is_identity_mf_at(ind))
-                {
-                    CALL_AND_HANDLE(rb += cinf.coeff_at(ind) * t1 * trans(h.mf_id()), "Failed to apply the mean field contribution.");
-                }
-                else
-                {
-                    CALL_AND_HANDLE(rb += cinf.coeff_at(ind) * t1 * trans(h.mf(ind)), "Failed to apply the mean field contribution.");
-                }
-            }
-        }
-
-    public:
-        template <typename vtype, typename soptype, typename cinftype, typename rtype>
-        static inline std::array<size_t, 2> result_shape(const vtype &v, const soptype &h, const cinftype &cinf, const rtype &res)
-        {
-            size_t mf_rows = h.has_identity() ? h.mf_id().shape(0) : 0;
-            size_t sp_rows = h.has_identity() ? h.spf_id().shape(0) : 0;
-            if (cinf.nterms() > 0)
-            {
-                mf_rows = std::max(mf_rows, h.mf(0).shape(0));
-                sp_rows = std::max(sp_rows, h.spf(0).shape(0));
-            }
-            return std::array<size_t, 2>{{(sp_rows > 0 ? sp_rows : std::max(v.shape(0), res.shape(0))),
-                                          (mf_rows > 0 ? mf_rows : std::max(v.shape(1), res.shape(1)))}};
-        }
-
         template <typename T, typename cinftype>
-        static inline size_t item_count(const cinftype &cinf, const T &Eshift)
-        {
-            return cinf.nterms() + (Eshift != T(0.0) ? 1 : 0);
-        }
+        static inline size_t item_count(const cinftype &, const T &) { return 0; }
 
         template <typename buffer_type>
-        static inline void reset_scratch(buffer_type &buffer, size_t slot, size_t s1, size_t s2)
-        {
-            buffer.reset_temp_buffers(slot, 1, s1, s2);
-        }
-
-        template <typename buffer_type>
-        static inline void reset_slot(buffer_type &buffer, size_t slot, size_t s1, size_t s2)
-        {
-            buffer.reset_result_buffer(slot, 1, s1, s2);
-            reset_scratch(buffer, slot, s1, s2);
-        }
-
-        template <typename T, typename vtype, typename soptype, typename cinftype, typename buffer_type, typename acc_type>
-        static inline void apply_item(const vtype &v, const soptype &h, const cinftype &cinf, const T &Eshift, bool use_identity, buffer_type &buffer, size_t indx, size_t ti, acc_type &rb)
-        {
-            if (use_identity)
-            {
-                CALL_AND_RETHROW(apply_item_id(v, h, cinf, Eshift, buffer, indx, ti, rb));
-            }
-            else
-            {
-                CALL_AND_RETHROW(apply_item_olap(v, h, cinf, Eshift, buffer, indx, ti, rb));
-            }
-        }
-
-        template <typename T, typename vtype, typename soptype, typename cinftype, typename buffer_type, typename rtype>
-        static inline void evaluate(const vtype &v, const soptype &h, const cinftype &cinf, const T &Eshift, buffer_type &buffer, rtype &res, bool use_identity = true, size_t opsum_nthreads = 1, size_t tid = 0)
-        {
-#ifdef TRACE_LOG
-            logging::trace("evaluating action on bond tensor.");
-#endif
-            const auto shape = result_shape(v, h, cinf, res);
-            for (size_t i = 0; i < opsum_nthreads; ++i)
-            {
-                CALL_AND_RETHROW(reset_slot(buffer, i + tid * opsum_nthreads, shape[0], shape[1]));
-            }
-
-            CALL_AND_RETHROW(prepare_inputs<typename vtype::backend_type>(opsum_nthreads, v, h));
-            CALL_AND_RETHROW(reduce_action_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, buffer, res, [&](size_t indx, size_t ti, auto &rb)
-                                                                               { apply_item(v, h, cinf, Eshift, use_identity, buffer, indx, ti, rb); }));
-        }
-    };
-
-    class site_action_leaf_helper
-    {
-    protected:
-        template <typename T, typename vtype, typename soptype, typename env_type, typename cinftype, typename buffer_type, typename acc_type>
-        static inline void apply_item_id(const vtype &v, const soptype &h, const cinftype &cinf, const env_type &hprim, const T &Eshift, buffer_type &buffer, size_t indx, size_t ti, acc_type &rb)
-        {
-            try
-            {
-                const bool add_Eshift = Eshift != T(0.0);
-                const size_t nadd = add_Eshift ? 1 : 0;
-
-                {
-                    auto &t1 = buffer.temp[ti];
-                    auto &t2 = buffer.temp2[ti];
-
-                    if (add_Eshift && indx == 0)
-                    {
-                        CALL_AND_HANDLE(axpy_accumulate(Eshift, v, rb), "Failed to apply the Eshift contribution.");
-                    }
-                    else
-                    {
-                        size_t ind = indx - nadd;
-                        // a column removed in full by ttn_to_sop's tolerance leaves a sparse term with no single
-                        // particle factors at all; it contributes nothing, and indexing it reads out of bounds
-                        if (ind >= cinf.dense_width() && !cinf.is_identity_spf_at(ind) && cinf[ind].nspf_terms() == 0)
-                        {
-                            return;
-                        }
-                        if (cinf.is_identity_spf_at(ind))
-                        {
-                            T coeff(0);
-
-                            for (size_t i = 0; i < cinf[ind].spf_coeff().size(); ++i)
-                            {
-                                coeff += cinf[ind].spf_coeff(i);
-                            }
-                            coeff *= cinf.coeff_at(ind);
-                            if (cinf.is_identity_mf_at(ind))
-                            {
-                                CALL_AND_HANDLE(axpy_accumulate(coeff, v, rb), "Failed to apply identity contribution.");
-                            }
-                            else
-                            {
-                                CALL_AND_HANDLE(rb += coeff * v * trans(h.mf(ind)), "Failed to apply the mean field contribution matrix.");
-                            }
-                        }
-                        else
-                        {
-                            if (cinf.is_identity_mf_at(ind))
-                            {
-                                for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
-                                {
-                                    T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
-                                    auto &indices = cinf[ind].spf_indexing()[i][0];
-                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t2, buffer.op_scratch[ti]), "Failed to apply leaf operator.");
-                                    CALL_AND_HANDLE(axpy_accumulate(coeff, t2, rb), "Failed to accumulate a leaf operator term.");
-                                }
-                            }
-                            else
-                            {
-                                // Each spf term is folded directly into rb via a fused
-                                // gemm (alpha = coeff, beta = 1) rather than accumulated
-                                // into a temporary that is then multiplied by trans(mf)
-                                // once: the site actions here are launch-bound tiny
-                                // matrices, so N direct gemms cost one fewer launch than
-                                // N-1 elementwise FMAs plus a single closing gemm.
-                                for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
-                                {
-                                    T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
-                                    auto &indices = cinf[ind].spf_indexing()[i][0];
-                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1, buffer.op_scratch[ti]), "Failed to apply leaf operator.");
-                                    CALL_AND_HANDLE(rb += coeff * t1 * trans(h.mf(ind)), "Failed to apply the mean field contribution.");
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to apply the leaf coefficient evolution operator at a node.");
-            }
-        }
-
-        template <typename T, typename vtype, typename soptype, typename env_type, typename cinftype, typename buffer_type, typename acc_type>
-        static inline void apply_item_olap(const vtype &v, const soptype &h, const cinftype &cinf, const env_type &hprim, const T &Eshift, buffer_type &buffer, size_t indx, size_t ti, acc_type &rb)
-        {
-            try
-            {
-                const bool add_Eshift = Eshift != T(0.0);
-                const size_t nadd = add_Eshift ? 1 : 0;
-
-                {
-                    auto &t1 = buffer.temp[ti];
-
-                    if (add_Eshift && indx == 0)
-                    {
-                        CALL_AND_HANDLE(rb += Eshift * v * trans(h.mf_id()), "Failed to apply the mean field contribution.");
-                    }
-                    else
-                    {
-                        size_t ind = indx - nadd;
-                        // a column removed in full by ttn_to_sop's tolerance leaves a sparse term with no single
-                        // particle factors at all; it contributes nothing, and indexing it reads out of bounds
-                        if (ind >= cinf.dense_width() && !cinf.is_identity_spf_at(ind) && cinf[ind].nspf_terms() == 0)
-                        {
-                            return;
-                        }
-                        if (cinf.is_identity_spf_at(ind))
-                        {
-                            T coeff(0);
-
-                            for (size_t i = 0; i < cinf[ind].spf_coeff().size(); ++i)
-                            {
-                                coeff += cinf[ind].spf_coeff(i);
-                            }
-                            coeff *= cinf.coeff_at(ind);
-                            if (cinf.is_identity_mf_at(ind))
-                            {
-                                CALL_AND_HANDLE(rb += coeff * v * trans(h.mf_id()), "Failed to apply identity contribution.");
-                            }
-                            else
-                            {
-                                CALL_AND_HANDLE(rb += coeff * v * trans(h.mf(ind)), "Failed to apply the mean field contribution matrix.");
-                            }
-                        }
-                        else
-                        {
-                            // As in apply_item_id: fold each spf term directly into rb
-                            // via a fused gemm (alpha = coeff, beta = 1) instead of
-                            // accumulating a temporary before a single closing gemm.
-                            if (cinf.is_identity_mf_at(ind))
-                            {
-                                for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
-                                {
-                                    T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
-                                    auto &indices = cinf[ind].spf_indexing()[i][0];
-                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1, buffer.op_scratch[ti]), "Failed to apply leaf operator.");
-                                    CALL_AND_HANDLE(rb += coeff * t1 * trans(h.mf_id()), "Failed to apply the mean field contribution.");
-                                }
-                            }
-                            else
-                            {
-                                for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
-                                {
-                                    T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
-                                    auto &indices = cinf[ind].spf_indexing()[i][0];
-                                    CALL_AND_HANDLE(hprim[indices[0]][indices[1]].apply(v, t1, buffer.op_scratch[ti]), "Failed to apply leaf operator.");
-                                    CALL_AND_HANDLE(rb += coeff * t1 * trans(h.mf(ind)), "Failed to apply the mean field contribution.");
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to apply the leaf coefficient evolution operator at a node.");
-            }
-        }
-
-    public:
-        template <typename vtype, typename soptype, typename cinftype, typename rtype>
-        static inline std::array<size_t, 2> result_shape(const vtype &v, const soptype &h, const cinftype &cinf, const rtype &res)
-        {
-            size_t mf_rows = h.has_identity() ? h.mf_id().shape(0) : 0;
-            if (cinf.nterms() > 0)
-            {
-                mf_rows = std::max(mf_rows, h.mf(0).shape(0));
-            }
-            return std::array<size_t, 2>{{std::max(v.shape(0), res.shape(0)),
-                                          (mf_rows > 0 ? mf_rows : std::max(v.shape(1), res.shape(1)))}};
-        }
-
-        template <typename T, typename cinftype>
-        static inline size_t item_count(const cinftype &cinf, const T &Eshift)
-        {
-            return cinf.nterms() + (Eshift != T(0.0) ? 1 : 0);
-        }
-
-        template <typename buffer_type>
-        static inline void reset_scratch(buffer_type &buffer, size_t slot, size_t s1, size_t s2)
-        {
-            buffer.reset_temp_buffers(slot, 1, s1, s2);
-        }
-
-        template <typename buffer_type>
-        static inline void reset_slot(buffer_type &buffer, size_t slot, size_t s1, size_t s2, size_t s2t = 0)
-        {
-            buffer.reset_result_buffer(slot, 1, s1, s2);
-            reset_scratch(buffer, slot, s1, s2t == 0 ? s2 : s2t);
-        }
-
-        template <typename T, typename vtype, typename soptype, typename env_type, typename cinftype, typename buffer_type, typename acc_type>
-        static inline void apply_item(const vtype &v, const soptype &h, const cinftype &cinf, const env_type &hprim, const T &Eshift, bool use_identity, buffer_type &buffer, size_t indx, size_t ti, acc_type &rb)
-        {
-            if (use_identity)
-            {
-                CALL_AND_RETHROW(apply_item_id(v, h, cinf, hprim, Eshift, buffer, indx, ti, rb));
-            }
-            else
-            {
-                CALL_AND_RETHROW(apply_item_olap(v, h, cinf, hprim, Eshift, buffer, indx, ti, rb));
-            }
-        }
-
-        template <typename T, typename vtype, typename soptype, typename env_type, typename cinftype, typename buffer_type, typename rtype>
-        static inline void evaluate(const vtype &v, const soptype &h, const cinftype &cinf, const env_type &hprim, const T &Eshift, buffer_type &buffer, rtype &res, bool use_identity = true, size_t opsum_nthreads = 1, size_t tid = 0)
-        {
-#ifdef TRACE_LOG
-            logging::trace("evaluating site action operation on leaf node.");
-#endif
-            const auto shape = result_shape(v, h, cinf, res);
-            for (size_t i = 0; i < opsum_nthreads; ++i)
-            {
-                CALL_AND_RETHROW(reset_slot(buffer, i + tid * opsum_nthreads, shape[0], shape[1], v.shape(1)));
-            }
-
-            CALL_AND_RETHROW(prepare_inputs<typename vtype::backend_type>(opsum_nthreads, v, h, hprim));
-            CALL_AND_RETHROW(reduce_action_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, buffer, res, [&](size_t indx, size_t ti, auto &rb)
-                                                                               { apply_item(v, h, cinf, hprim, Eshift, use_identity, buffer, indx, ti, rb); }));
-        }
-    };
-
-    class site_action_branch_helper
-    {
-    public:
-        template <typename T, typename cinftype>
-        static inline size_t item_count(const cinftype &cinf, const T &Eshift)
-        {
-            return cinf.nterms() - cinf.dense_width() + (Eshift != T(0.0) ? 1 : 0);
-        }
-
-        template <typename buffer_type>
-        static inline void reset_scratch(buffer_type &buffer, size_t slot, size_t s1, size_t s2)
-        {
-            buffer.reset_branch_buffers(slot, 1, s1, s2);
-        }
+        static inline void reset_scratch(buffer_type &buffer, size_t slot, size_t s1, size_t s2){buffer.reset_branch_buffers(slot, 1, s1, s2);}
 
         template <typename buffer_type>
         static inline void reset_slot(buffer_type &buffer, size_t slot, size_t s1, size_t s2)
@@ -738,15 +340,21 @@ namespace ttns
         static inline std::array<size_t, 2> result_shape(const vtype &v, const soptype &h, const cinftype &cinf, const rtype &res)
         {
             size_t mf_rows = h().has_identity() ? h().mf_id().shape(0) : 0;
-            if (cinf.nterms() > 0)
-            {
-                mf_rows = std::max(mf_rows, h().mf(0).shape(0));
-            }
-            return std::array<size_t, 2>{{std::max(v.shape(0), res.shape(0)),
-                                          (mf_rows > 0 ? mf_rows : std::max(v.shape(1), res.shape(1)))}};
+            if (cinf.nterms() > 0){mf_rows = std::max(mf_rows, h().mf(0).shape(0));}
+            return std::array<size_t, 2>{{std::max(v.shape(0), res.shape(0)), (mf_rows > 0 ? mf_rows : std::max(v.shape(1), res.shape(1)))}};
         }
 
-        // The action of the dense section, bra == ket (square) or bra != ket.
+        template <typename vtype, typename soptype, typename cinftype, typename rtype>
+        static inline std::array<size_t, 2> result_shape_cross(const vtype &v, const soptype &h, const cinftype &cinf, const rtype &res)
+        {
+            // the rows of the bra: the product of the children's overlaps
+            std::array<size_t, 2> shape = result_shape(v, h, cinf, res);
+            size_t rows = h().has_identity() ? 1 : 0;
+            for (size_t nu = 0; rows != 0 && nu < h.size(); ++nu){rows *= h[nu]().spf_id().shape(0);}
+            if (rows > 0){shape[0] = rows;}
+            return shape;
+        }
+
         template <typename vtype, typename soptype, typename cinftype, typename buffer_type, typename acc_type>
         static inline void dense_step(const vtype &v, const soptype &h, const cinftype &cinf, buffer_type &buffer, size_t slot, acc_type &rb, bool square = true)
         {
@@ -754,338 +362,9 @@ namespace ttns
             using backend = typename vtype::backend_type;
             if (cinf.dense_width() > 0)
             {
-                CALL_AND_HANDLE((dense_core_engine<T, backend>::apply(cinf, v, h, square, rb, buffer.dense[slot])),
-                                "Failed to apply the dense section of the Hamiltonian at a branch node.");
+                CALL_AND_HANDLE((dense_core_engine<T, backend>::apply(cinf, v, h, square, rb, buffer.dense[slot])), "Failed to apply the dense section of the Hamiltonian at a branch node.");
             }
         }
-
-        template <typename vtype, typename soptype, typename cinftype, typename buffer_type, typename acc_type>
-        static inline void apply_item(const vtype &v, const soptype &h, const cinftype &cinf, const typename vtype::value_type &Eshift, buffer_type &buffer, size_t indx, size_t ti, acc_type &rb)
-        {
-            using T = typename vtype::value_type;
-            using backend = typename vtype::backend_type;
-            using spo_core = single_particle_operator_engine<T, backend>;
-
-            const bool add_Eshift = Eshift != T(0.0);
-            const size_t nadd = add_Eshift ? 1 : 0;
-            const size_t dwidth = cinf.dense_width();
-
-            {
-                auto &t1 = buffer.HA[ti];
-                auto &t2 = buffer.temp[ti];
-
-                if (add_Eshift && indx == 0)
-                {
-                    CALL_AND_HANDLE(axpy_accumulate(Eshift, v.as_matrix(), rb), "Failed to apply the Eshift contribution.");
-                }
-                else
-                {
-                    size_t ind = indx - nadd + dwidth;
-                    // a column removed in full by ttn_to_sop's tolerance leaves a sparse term with no single
-                    // particle factors at all; it contributes nothing, and indexing it reads out of bounds
-                    if (ind >= cinf.dense_width() && !cinf.is_identity_spf_at(ind) && cinf[ind].nspf_terms() == 0)
-                    {
-                        return;
-                    }
-                    if (cinf.is_identity_spf_at(ind))
-                    {
-                        T coeff(0);
-                        for (size_t i = 0; i < cinf[ind].spf_coeff().size(); ++i)
-                        {
-                            coeff += cinf[ind].spf_coeff(i);
-                        }
-                        coeff *= cinf.coeff_at(ind);
-
-                        if (cinf.is_identity_mf_at(ind))
-                        {
-                            CALL_AND_HANDLE(axpy_accumulate(coeff, v.as_matrix(), rb), "Failed to apply identity contribution.");
-                        }
-                        else
-                        {
-                            CALL_AND_HANDLE(rb += coeff * v.as_matrix() * trans(h().mf(ind)), "Failed to apply the mean field contribution matrix.");
-                        }
-                    }
-                    else
-                    {
-                        // Fold each spf term directly into rb via a fused gemm
-                        // (alpha = coeff, beta = 1) instead of accumulating a
-                        // temporary before a single closing gemm: these are
-                        // tiny, launch-bound matrices, so N direct gemms cost
-                        // one fewer launch than N-1 elementwise FMAs plus a
-                        // closing gemm.
-                        if (cinf.is_identity_mf_at(ind))
-                        {
-                            for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
-                            {
-                                T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
-                                CALL_AND_HANDLE(spo_core::kron_prod(h, cinf, ind, i, v, t1, t2), "Failed to apply kronecker product operator.");
-                                CALL_AND_HANDLE(axpy_accumulate(coeff, t2, rb), "Failed to accumulate a kronecker product term.");
-                            }
-                        }
-                        else
-                        {
-                            for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
-                            {
-                                T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
-                                CALL_AND_HANDLE(spo_core::kron_prod(h, cinf, ind, i, v, t1, t2), "Failed to apply kronecker product operator.");
-                                CALL_AND_HANDLE(rb += coeff * t2 * trans(h().mf(ind)), "Failed to apply the mean field contribution.");
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-
-        template <typename buffer_type>
-        static inline size_t clamp_kron_batch(size_t batch, size_t asize)
-        {
-            const size_t budget = buffer_type::default_term_batch_budget;
-            const size_t per_node_cap = (asize == 0) ? std::numeric_limits<size_t>::max() : std::max<size_t>(size_t(1), budget / asize);
-            const size_t b = batch < 1 ? size_t(1) : batch;
-            return std::min(b, per_node_cap);
-        }
-
-        template <typename vtype, typename soptype, typename cinftype, typename buffer_type>
-        static inline void apply_chunk(const vtype &v, const soptype &h, const cinftype &cinf, buffer_type &buffer, const term_chunk &chunk, size_t ti)
-        {
-            using T = typename vtype::value_type;
-            using backend = typename vtype::backend_type;
-            using kpo = kronecker_product_operator_mel<T, backend>;
-
-            const auto &sparse = cinf.sparse();
-            const size_t dwidth = cinf.dense_width();
-            auto &rb = buffer.res[ti];
-            const auto vm = v.as_matrix();
-
-            if (chunk.group == sparse.pattern_groups().size())
-            {
-                const auto &members = sparse.identity_spf_members();
-                size_t m = chunk.begin;
-                while (m < chunk.end)
-                {
-                    const size_t ind = members[m][0] + dwidth;
-                    T coeff(0);
-                    while (m < chunk.end && members[m][0] + dwidth == ind)
-                    {
-                        coeff += cinf[ind].spf_coeff(members[m][1]);
-                        ++m;
-                    }
-                    coeff *= cinf.coeff_at(ind);
-                    if (cinf.is_identity_mf_at(ind))
-                    {
-                        CALL_AND_HANDLE(axpy_accumulate(coeff, vm, rb), "Failed to apply identity contribution.");
-                    }
-                    else
-                    {
-                        CALL_AND_HANDLE(rb += coeff * vm * trans(h().mf(ind)), "Failed to apply the mean field contribution matrix.");
-                    }
-                }
-                return;
-            }
-
-            const auto &group = sparse.pattern_groups()[chunk.group];
-            const size_t asize = v.shape(0) * v.shape(1);
-            auto op = [&h](size_t nu, size_t cri) -> decltype(auto)
-            { return h[nu]().spf(cri); };
-
-            CALL_AND_HANDLE(mean_field_workspace::report(chunk.size() * asize, buffer.term_results[ti].capacity(), "sop_environment_traits.hpp: branch krylov kron batch"), "Failed to report workspace usage.");
-            CALL_AND_HANDLE(kpo::kron_prod_batched(op, group, chunk.begin, chunk.end, v, buffer.term_results[ti], buffer.term_scratch[ti], buffer.term_stack[ti]),
-                            "Failed to apply the batched kronecker product operator for a term chunk.");
-            auto &stack = buffer.term_results[ti];
-
-            size_t m = chunk.begin;
-            while (m < chunk.end)
-            {
-                const size_t ind = group.members[m][0] + dwidth;
-                const bool mf_identity = cinf.is_identity_mf_at(ind);
-                const T term_coeff = cinf.coeff_at(ind);
-                // Each member's slice of the batched kron stack is folded
-                // directly into rb: mf_identity accumulates via axpy, the
-                // general case via a fused gemm (alpha = coeff, beta = 1)
-                // rather than building a temporary summed slice and closing
-                // with one gemm afterwards.
-                while (m < chunk.end && group.members[m][0] + dwidth == ind)
-                {
-                    const T coeff = cinf[ind].spf_coeff(group.members[m][1]) * term_coeff;
-                    linalg::reinterpreted_tensor<T, 2, backend> X(linalg::subview(stack.storage(), (m - chunk.begin) * asize, asize), true, v.shape(0), v.shape(1));
-                    if (mf_identity)
-                    {
-                        CALL_AND_HANDLE(axpy_accumulate(coeff, X, rb), "Failed to accumulate a term chunk member.");
-                    }
-                    else
-                    {
-                        CALL_AND_HANDLE(rb += coeff * X * trans(h().mf(ind)), "Failed to accumulate a term chunk member.");
-                    }
-                    ++m;
-                }
-            }
-        }
-
-        template <typename vtype, typename soptype, typename cinftype, typename buffer_type, typename rtype>
-        static inline void evaluate(const vtype &v, const soptype &h, const cinftype &cinf, const typename vtype::value_type &Eshift, buffer_type &buffer, rtype &res, size_t opsum_nthreads = 1, size_t tid = 0)
-        {
-#ifdef TRACE_LOG
-            logging::trace("evaluating site actiont operation on branch node.");
-#endif
-            using T = typename vtype::value_type;
-            using backend = typename vtype::backend_type;
-
-            const auto shape = result_shape(v, h, cinf, res);
-            for (size_t i = 0; i < opsum_nthreads; ++i)
-            {
-                CALL_AND_RETHROW(reset_slot(buffer, i + tid * opsum_nthreads, shape[0], shape[1]));
-            }
-
-            CALL_AND_RETHROW(dense_step(v, h, cinf, buffer, tid * opsum_nthreads, buffer.res[tid * opsum_nthreads]));
-
-            CALL_AND_RETHROW(prepare_inputs<backend>(opsum_nthreads, v));
-            CALL_AND_RETHROW(prepare_environment<backend>(opsum_nthreads, h));
-            const size_t kron_batch = clamp_kron_batch<buffer_type>(buffer.batch, v.shape(0) * v.shape(1));
-            if (kron_batch > 1 && cinf.sparse().has_pattern_index())
-            {
-                const term_partition partition = cinf.sparse().partition(kron_batch);
-                const size_t nadd = (Eshift != T(0.0)) ? 1 : 0;
-                CALL_AND_RETHROW(reduce_action_items<backend>(partition.chunks.size() + nadd, opsum_nthreads, tid, buffer, res, [&](size_t indx, size_t ti, auto &rb)
-                                                              {
-                                                                  if (nadd == 1 && indx == 0)
-                                                                  {
-                                                                      CALL_AND_HANDLE(axpy_accumulate(Eshift, v.as_matrix(), rb), "Failed to apply the Eshift contribution.");
-                                                                      return;
-                                                                  }
-                                                                  apply_chunk(v, h, cinf, buffer, partition.chunks[indx - nadd], ti);
-                                                              }));
-            }
-            else
-            {
-                CALL_AND_RETHROW(reduce_action_items<backend>(item_count(cinf, Eshift), opsum_nthreads, tid, buffer, res, [&](size_t indx, size_t ti, auto &rb)
-                                                              { apply_item(v, h, cinf, Eshift, buffer, indx, ti, rb); }));
-            }
-        }
-
-    public:
-        template <typename vtype, typename soptype, typename cinftype, typename rtype>
-        static inline std::array<size_t, 2> result_shape_cross(const vtype &v, const soptype &h, const cinftype &cinf, const rtype &res)
-        {
-            size_t mf_rows = h().has_identity() ? h().mf_id().shape(0) : 0;
-            if (cinf.nterms() > 0)
-            {
-                mf_rows = std::max(mf_rows, h().mf(0).shape(0));
-            }
-            size_t sp_rows = h().has_identity() ? 1 : 0;
-            if (h().has_identity())
-            {
-                for (size_t nu = 0; nu < h.size(); ++nu)
-                {
-                    sp_rows *= h[nu]().spf_id().shape(0);
-                }
-            }
-            return std::array<size_t, 2>{{(sp_rows > 0 ? sp_rows : std::max(v.shape(0), res.shape(0))),
-                                          (mf_rows > 0 ? mf_rows : std::max(v.shape(1), res.shape(1)))}};
-        }
-
-        template <typename vtype, typename vbtype, typename soptype, typename cinftype, typename buffer_type, typename acc_type>
-        static inline void apply_item_cross(const vtype &v, const vbtype &vb, const soptype &h, const cinftype &cinf, const typename vtype::value_type &Eshift, buffer_type &buffer, size_t indx, size_t ti, acc_type &rb)
-        {
-            using T = typename vtype::value_type;
-            using backend = typename vtype::backend_type;
-            using kpo = kronecker_product_operator_mel<T, backend>;
-            using spo_core = single_particle_operator_engine<T, backend>;
-
-            const bool add_Eshift = Eshift != T(0.0);
-            const size_t nadd = add_Eshift ? 1 : 0;
-            const size_t dwidth = cinf.dense_width();
-
-            {
-                auto &t1 = buffer.HA[ti];
-                auto &t2 = buffer.temp[ti];
-
-                if (add_Eshift && indx == 0)
-                {
-                    CALL_AND_HANDLE(kpo::kpo_id(h, v, t1, t2), "Failed to apply kronecker product operator.");
-                    CALL_AND_HANDLE(rb += Eshift * t2 * trans(h().mf_id()), "Failed to apply the mean field contribution.");
-                }
-                else
-                {
-                    size_t ind = indx - nadd + dwidth;
-                    // a column removed in full by ttn_to_sop's tolerance leaves a sparse term with no single
-                    // particle factors at all; it contributes nothing, and indexing it reads out of bounds
-                    if (ind >= cinf.dense_width() && !cinf.is_identity_spf_at(ind) && cinf[ind].nspf_terms() == 0)
-                    {
-                        return;
-                    }
-                    // Fold each spf term directly into rb via a fused gemm
-                    // (alpha = coeff, beta = 1) instead of accumulating a
-                    // temporary before a single closing gemm.
-                    if (cinf.is_identity_spf_at(ind))
-                    {
-                        T coeff(0);
-                        for (size_t i = 0; i < cinf[ind].spf_coeff().size(); ++i)
-                        {
-                            coeff += cinf[ind].spf_coeff(i);
-                        }
-                        coeff *= cinf.coeff_at(ind);
-                        CALL_AND_HANDLE(kpo::kpo_id(h, v, t1, t2), "Failed to apply kronecker product operator.");
-                        if (cinf.is_identity_mf_at(ind))
-                        {
-                            CALL_AND_HANDLE(rb += coeff * t2 * trans(h().mf_id()), "Failed to apply the mean field contribution.");
-                        }
-                        else
-                        {
-                            CALL_AND_HANDLE(rb += coeff * t2 * trans(h().mf(ind)), "Failed to apply the mean field contribution.");
-                        }
-                    }
-                    else
-                    {
-                        if (cinf.is_identity_mf_at(ind))
-                        {
-                            for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
-                            {
-                                T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
-                                CALL_AND_HANDLE(spo_core::kron_prod(h, cinf, ind, i, vb, v, t1, t2), "Failed to apply kronecker product operator.");
-                                CALL_AND_HANDLE(rb += coeff * t2 * trans(h().mf_id()), "Failed to apply the mean field contribution.");
-                            }
-                        }
-                        else
-                        {
-                            for (size_t i = 0; i < cinf[ind].nspf_terms(); ++i)
-                            {
-                                T coeff = cinf[ind].spf_coeff(i) * cinf.coeff_at(ind);
-                                CALL_AND_HANDLE(spo_core::kron_prod(h, cinf, ind, i, vb, v, t1, t2), "Failed to apply kronecker product operator.");
-                                CALL_AND_HANDLE(rb += coeff * t2 * trans(h().mf(ind)), "Failed to apply the mean field contribution.");
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        template <typename vtype, typename vbtype, typename soptype, typename cinftype, typename buffer_type, typename rtype>
-        static inline void evaluate(const vtype &v, const vbtype &vb, const soptype &h, const cinftype &cinf, const typename vtype::value_type &Eshift, buffer_type &buffer, rtype &res, size_t opsum_nthreads = 1, size_t tid = 0)
-        {
-#ifdef TRACE_LOG
-            logging::trace("evaluating site actiont operation on branch node.");
-#endif
-            const auto shape = result_shape_cross(v, h, cinf, res);
-            for (size_t i = 0; i < opsum_nthreads; ++i)
-            {
-                CALL_AND_RETHROW(reset_slot(buffer, i + tid * opsum_nthreads, shape[0], shape[1]));
-            }
-
-            CALL_AND_RETHROW(dense_step(v, h, cinf, buffer, tid * opsum_nthreads, buffer.res[tid * opsum_nthreads], false));
-
-            CALL_AND_RETHROW(prepare_inputs<typename vtype::backend_type>(opsum_nthreads, v, vb));
-            CALL_AND_RETHROW(prepare_environment<typename vtype::backend_type>(opsum_nthreads, h));
-            CALL_AND_RETHROW(reduce_action_items<typename vtype::backend_type>(item_count(cinf, Eshift), opsum_nthreads, tid, buffer, res, [&](size_t indx, size_t ti, auto &rb)
-                                                                               { apply_item_cross(v, vb, h, cinf, Eshift, buffer, indx, ti, rb); }));
-        }
-    };
-
-    // The branch site action without its sparse terms, which the batched path evaluates separately.
-    struct site_action_branch_dense_helper : public site_action_branch_helper
-    {
-        template <typename T, typename cinftype>
-        static inline size_t item_count(const cinftype &, const T &) { return 0; }
     };
 
     // What run_block_pairs_accumulate needs for a multiset action.  helper gives the term counts and the scratch of the
@@ -1167,6 +446,9 @@ namespace ttns
         // the set selection an environment update is restricted to: a single set state has none
         static PYTTN_FORCE_INLINE constexpr std::nullptr_t active_selection(const environment_type &, const hnode &) { return nullptr; }
 
+        // the one block of a single set node
+        static const std::vector<std::array<size_t, 2>> &one_pair(){static const std::vector<std::array<size_t, 2>> one{{{0, 0}}}; return one;}
+
     public:
         class bond_action : public action_thread_counts<size_type>
         {
@@ -1184,11 +466,12 @@ namespace ttns
 #endif
                 try
                 {
-                    // bond_action_helper::evaluate assigns res from the first
-                    // result-buffer slot rather than accumulating into a
-                    // pre-zeroed res, so no fill_zeros is needed here.
+                    // every term as one statement, added to zeros
                     const auto &cinf = hprim.contraction_info()[h.id()]();
-                    CALL_AND_RETHROW(bond_action_helper::evaluate(v, h(), cinf, hprim.Eshift(), buffer, res, true, this->m_opsum_nthreads));
+                    CALL_AND_HANDLE(res.fill_zeros(), "Failed to clear the result of the bond action.");
+                    CALL_AND_RETHROW(prepare_inputs<backend>(this->m_opsum_nthreads, v, h()));
+                    buffer.action_ctx.set_nthreads(this->m_opsum_nthreads);
+                    CALL_AND_RETHROW(buffer.bond_terms.template apply<false>(buffer.action_ctx, buffer.plans_for(h.id()) ? &buffer.plans_for(h.id())->bond : nullptr, v, h, cinf, hprim, res, one_pair()));
                 }
                 catch (const std::exception &ex)
                 {
@@ -1214,11 +497,12 @@ namespace ttns
 #endif
                 try
                 {
-                    // site_action_leaf_helper::evaluate assigns res from the
-                    // first result-buffer slot rather than accumulating into
-                    // a pre-zeroed res, so no fill_zeros is needed here.
+                    // every term as one statement, added to zeros
                     const auto &cinf = hprim.contraction_info()[h.id()]();
-                    CALL_AND_RETHROW(site_action_leaf_helper::evaluate(v, h(), cinf, hprim.mode_operators(), hprim.Eshift(), buffer, res, true, this->m_opsum_nthreads));
+                    CALL_AND_HANDLE(res.fill_zeros(), "Failed to clear the result of the leaf action.");
+                    CALL_AND_RETHROW(prepare_inputs<backend>(this->m_opsum_nthreads, v, h(), hprim.mode_operators()));
+                    buffer.action_ctx.set_nthreads(this->m_opsum_nthreads);
+                    CALL_AND_RETHROW(buffer.leaf_terms.template apply<false>(buffer.action_ctx, buffer.plans_for(h.id()) ? &buffer.plans_for(h.id())->leaf : nullptr, v, h, cinf, hprim, res, one_pair()));
                 }
                 catch (const std::exception &ex)
                 {
@@ -1266,11 +550,14 @@ namespace ttns
 #endif
                 try
                 {
-                    // site_action_branch_helper::evaluate assigns res from
-                    // the first result-buffer slot rather than accumulating
-                    // into a pre-zeroed res, so no fill_zeros is needed here.
+                    // the dense section added to zeros, then every other term as one statement
                     const auto &cinf = hprim.contraction_info()[h.id()]();
-                    CALL_AND_RETHROW(site_action_branch_helper::evaluate(v, h, cinf, hprim.Eshift(), buffer, res, this->m_opsum_nthreads));
+                    CALL_AND_HANDLE(res.fill_zeros(), "Failed to clear the result of the branch action.");
+                    CALL_AND_RETHROW(prepare_inputs<backend>(this->m_opsum_nthreads, v));
+                    CALL_AND_RETHROW(prepare_environment<backend>(this->m_opsum_nthreads, h));
+                    CALL_AND_RETHROW(site_action_branch_dense_helper::dense_step(v, h, cinf, buffer, 0, res));
+                    buffer.action_ctx.set_nthreads(this->m_opsum_nthreads);
+                    CALL_AND_RETHROW(buffer.branch_terms.template apply<false>(buffer.action_ctx, buffer.plans_for(h.id()) ? &buffer.plans_for(h.id())->branch : nullptr, v, h, cinf, hprim, res, one_pair()));
                 }
                 catch (const std::exception &ex)
                 {
@@ -1363,7 +650,7 @@ namespace ttns
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, v, h()));
                 build_action_pairs(cinf, v.size(), this->m_selection, buffer.flat.pairs);
                 buffer.action_ctx.set_nthreads(nworkers);
-                CALL_AND_RETHROW(buffer.bond_terms.apply(buffer.action_ctx, v, h, cinf, hprim, res, buffer.flat.pairs));
+                CALL_AND_RETHROW(buffer.bond_terms.apply(buffer.action_ctx, buffer.plans_for(h.id()) ? &buffer.plans_for(h.id())->bond : nullptr, v, h, cinf, hprim, res, buffer.flat.pairs));
             }
         }; // class bond_action
 
@@ -1419,7 +706,7 @@ namespace ttns
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, v, h(), hprim.mode_operators()));
                 build_action_pairs(cinf, v.size(), this->m_selection, buffer.flat.pairs);
                 buffer.action_ctx.set_nthreads(nworkers);
-                CALL_AND_RETHROW(buffer.leaf_terms.apply(buffer.action_ctx, v, h, cinf, hprim, res, buffer.flat.pairs));
+                CALL_AND_RETHROW(buffer.leaf_terms.apply(buffer.action_ctx, buffer.plans_for(h.id()) ? &buffer.plans_for(h.id())->leaf : nullptr, v, h, cinf, hprim, res, buffer.flat.pairs));
             }
         }; // class site_action_leaf
 
@@ -1475,14 +762,14 @@ namespace ttns
                 {
                     const size_t col = cinf[row][ci].col();
                     ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                    if (row == col){return site_action_branch_helper::result_shape(v[col], hslice, cinf[row][ci], res[row]);}
-                    return site_action_branch_helper::result_shape_cross(v[col], hslice, cinf[row][ci], res[row]);
+                    if (row == col){return site_action_branch_dense_helper::result_shape(v[col], hslice, cinf[row][ci], res[row]);}
+                    return site_action_branch_dense_helper::result_shape_cross(v[col], hslice, cinf[row][ci], res[row]);
                 };
                 auto step = [&](size_t row, size_t ci, size_t slot, acc_type &acc)
                 {
                     const size_t col = cinf[row][ci].col();
                     ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                    site_action_branch_helper::dense_step(v[col], hslice, cinf[row][ci], buffer, slot, acc, row == col);
+                    site_action_branch_dense_helper::dense_step(v[col], hslice, cinf[row][ci], buffer, slot, acc, row == col);
                 };
                 const size_t nworkers = ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads);
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, v));
@@ -1491,7 +778,7 @@ namespace ttns
                 run_block_pair_action<site_action_branch_dense_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, nworkers, shape, step,
                                                                                            [](size_t, size_t, size_t, size_t, acc_type &){});
                 buffer.action_ctx.set_nthreads(nworkers);
-                CALL_AND_RETHROW(buffer.branch_terms.apply(buffer.action_ctx, v, h, cinf, hprim, res, buffer.flat.pairs));
+                CALL_AND_RETHROW(buffer.branch_terms.apply(buffer.action_ctx, buffer.plans_for(h.id()) ? &buffer.plans_for(h.id())->branch : nullptr, v, h, cinf, hprim, res, buffer.flat.pairs));
             }
         }; // class site_action_branch
     };

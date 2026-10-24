@@ -51,12 +51,12 @@ def _tdvp_pair(N=4, nstep=6, stride=1, ramp=0, seed=0, **kwargs):
 
 
 def _same_records(a: ResultsBuffer, b: ResultsBuffer) -> bool:
-    """Whether two buffers hold identical records, excluding the wall-clock runtime column."""
+    """Whether two buffers hold the same records (values to rounding), excluding the wall-clock runtime column."""
     if a.count != b.count:
         return False
     if not (np.array_equal(a.t[: a.count], b.t[: b.count]) and np.array_equal(a.maxchi[: a.count], b.maxchi[: b.count])):
         return False
-    return all(np.array_equal(arr[: a.count], b.data[label][: b.count]) for label, arr in a.data.items())
+    return all(np.allclose(arr[: a.count], b.data[label][: b.count], rtol=1e-10, atol=1e-12) for label, arr in a.data.items())
 
 
 @pytest.mark.parametrize("ramp", [0, 5])

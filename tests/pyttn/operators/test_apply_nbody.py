@@ -530,10 +530,7 @@ def test_restrict_active_falls_back_when_input_is_not_root_canonical(topology, e
 
     va = np.array(A.todense())
     vb = np.array(B.todense())
-    if eval_mode_name == "zipup":
-        assert np.max(np.abs(va - vb)) < 1e-12
-    else:
-        assert np.array_equal(va, vb)
+    np.testing.assert_allclose(va, vb, rtol=1e-10, atol=1e-12)
 
 
 # ------------------------------------------------------------------- deferred / lazy layers

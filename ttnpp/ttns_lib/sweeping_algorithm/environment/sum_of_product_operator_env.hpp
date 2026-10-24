@@ -68,7 +68,6 @@ namespace ttns
             parameter_list() : opsum_nthreads(1) {}
             parameter_list(size_t nop) : opsum_nthreads(nop) {}
             parameter_list(size_t nop, std::optional<bool> full) : opsum_nthreads(nop), allocate_full(full) {}
-            parameter_list(size_t nop, std::optional<bool> full, size_t batch) : opsum_nthreads(nop), allocate_full(full), term_batch_size(batch) {}
             parameter_list(const parameter_list &o) = default;
             parameter_list(parameter_list &&o) = default;
             parameter_list &operator=(const parameter_list &o) = default;
@@ -78,19 +77,14 @@ namespace ttns
 
             //If thebuffers should be resized to full
             std::optional<bool> allocate_full{};
-
-            // Per worker chunk cap of the batched Kronecker product over a terms (of fixed pattern).
-            // 1 (the default) is the untouched per-term path - see sweeping_algorithm's own
-            // trailing term_batch_size ctor/initialise argument, which is what actually sets this
-            // in practice (also exposed as a post-construction read/write property - python/ttns/
-            // algorithms/common_bindings.hpp's bind_lazy_allocation_diagnostics).
-            size_type term_batch_size = 1;
         };
 
         using buffer_type = matrix_element_buffer<T, backend>;
 
     public:
         buffer_type m_buf;
+        // the plans of the statements of every node of the environment, kept for as long as it is
+        plan_store<T, backend> m_plans;
         bond_action fha;
         site_action_leaf cel;
         site_action_branch ceb;
@@ -101,13 +95,6 @@ namespace ttns
 
         //currently not yet implemented - sizing default to maximum tensor size.
         bool m_sizing_full = true;
-        size_type m_term_batch_size = 1;
-        size_type m_max_term = 0;
-        // Logical (allocate_full-invariant) capacity basis passed through to
-        // matrix_element_buffer::reallocate for sizing the batched term-buffer
-        // reserve - always the node's fixed capacity ceiling, regardless of
-        // m_sizing_full. See matrix_element_buffer.hpp: reallocate.
-        size_type m_maxcapacity_batch = 0;
 
     public:
         sop_environment() {}
@@ -130,6 +117,10 @@ namespace ttns
 #endif
             using common::rzip;
             using common::zip;
+            // a new environment (and perhaps a new operator or state): no plan of the old one carries over
+            m_plans = plan_store<T, backend>();
+            m_plans.resize(A.size());
+            m_buf.plans = &m_plans;
             try
             {
                 ASSERT(has_same_structure(A, sop.contraction_info()), "The input state and sop operator do not have the same topology.");
@@ -142,9 +133,7 @@ namespace ttns
                 m_set_var_nthreads = sv_nt;
 
                 m_sizing_full = params.allocate_full.value_or(A.allocate_full());
-                m_term_batch_size = params.term_batch_size < 1 ? 1 : params.term_batch_size;
                 size_type maxcapacity = 0;
-                size_type maxcapacity_batch = 0;
                 for (const auto &a : A)
                 {
                     size_type capacity = capacity_basis::node_capacity(a, m_sizing_full);
@@ -152,23 +141,14 @@ namespace ttns
                     {
                         maxcapacity = capacity;
                     }
-                    // The batch reserve always uses the full (lazy/full-invariant)
-                    // capacity ceiling so lazy and full runs allocate identically.
-                    size_type capacity_batch = capacity_basis::node_capacity(a, true);
-                    if (capacity_batch > maxcapacity_batch)
-                    {
-                        maxcapacity_batch = capacity_batch;
-                    }
                 }
-                m_max_term = buffer_type::summarise(A).max_term;
 
                 m_maxcapacity = maxcapacity;
-                m_maxcapacity_batch = maxcapacity_batch;
                 m_maxsize = maxsize;
                 // resize the working arrays.
                 try
                 {
-                    m_buf.reallocate(maxcapacity, os_nt*sv_nt, m_term_batch_size, m_max_term, maxcapacity_batch);
+                    m_buf.reallocate(maxcapacity, os_nt*sv_nt);
                     m_buf.resize(1, maxsize);
                     fha = bond_action(os_nt, sv_nt);
                     cel = site_action_leaf(os_nt, sv_nt);
@@ -212,6 +192,7 @@ namespace ttns
             logging::trace("clearing sum of product operator environment.");
 #endif
             CALL_AND_HANDLE(m_buf.clear(), "Failed to clear sop object.");
+            m_plans = plan_store<T, backend>();
             m_maxsize = 0;
             m_maxcapacity = 0;
         }
@@ -221,6 +202,7 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("updating all mean field operators in the sum of product operator environment.");
 #endif
+            m_buf.plans = &m_plans;
             CALL_AND_HANDLE(mfo_core::evaluate(op.contraction_info()[_h.id()], _a1, m_buf, _h, m_opsum_nthreads, m_set_var_nthreads, traits_type::active_selection(op, _a1)), "Failed to evaluate the mean field operator.");
         }
 
@@ -229,6 +211,7 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("updating all single particle operators in the sum of product operator environment.");
 #endif
+            m_buf.plans = &m_plans;
             CALL_AND_HANDLE(spo_core::evaluate(op, op.contraction_info()[_h.id()], _a1, _h, m_buf, false, force_update, m_opsum_nthreads, m_set_var_nthreads, traits_type::active_selection(op, _a1)), "Failed to evaluate the single particle operator.");
         }
 
@@ -236,11 +219,10 @@ namespace ttns
         void grow_to_fit(const ttn_type & /*A*/, const typename buffer_type::capacity_summary &s)
         {
             bool grown = false;
-            if (s.maxcapacity > m_maxcapacity || s.max_term > m_max_term)
+            if (s.maxcapacity > m_maxcapacity)
             {
-                if (s.maxcapacity > m_maxcapacity){m_maxcapacity = s.maxcapacity;}
-                if (s.max_term > m_max_term){m_max_term = s.max_term;}
-                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_term, m_maxcapacity_batch), "Failed to grow the internal buffers of the sop environment.");
+                m_maxcapacity = s.maxcapacity;
+                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads), "Failed to grow the internal buffers of the sop environment.");
                 grown = true;
             }
             if (s.maxsize > m_maxsize)
@@ -253,32 +235,8 @@ namespace ttns
 
         bool sizing_full() const { return m_sizing_full; }
 
-        // The per worker chunk cap of the batched Kronecker product over a
-        // set of terms sharing a contraction pattern.  1 is the untouched
-        // per-term path.
-        size_type term_batch_size() const { return m_term_batch_size; }
-
-        // Sets the term batch size.  Unlike allocate_full (which is only
-        // resolved at initialise() time), this takes effect IMMEDIATELY: if
-        // the environment has already been initialised (m_maxcapacity > 0),
-        // the term-batch buffers are synchronously reallocated to the new
-        // size right here, rather than being deferred to the next
-        // prepare_environment()/grow_to_fit() call - that path only
-        // reallocates when the STATE's own physical capacity has grown
-        // (sweeping_algorithm::grow_to_fit's outer poll short circuits
-        // otherwise), so it would silently never pick up a batch size change
-        // on an already-converged run that never grows again.
-        void set_term_batch_size(size_type batch)
-        {
-            m_term_batch_size = batch < 1 ? 1 : batch;
-            if (m_maxcapacity > 0 || m_maxsize > 0)
-            {
-                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_term, m_maxcapacity_batch), "Failed to reallocate the term-batch buffers to the new term_batch_size.");
-            }
-        }
-
         const buffer_type &buffer() const { return m_buf; }
-        buffer_type &buffer() { return m_buf; }
+        buffer_type &buffer() { m_buf.plans = &m_plans; return m_buf; }
 
     public:
 #ifdef CEREAL_LIBRARY_FOUND
@@ -308,7 +266,7 @@ namespace ttns
 
         try
         {
-            m_buf.reallocate(m_maxcapacity, m_opsum_nthreads*m_set_var_nthreads, m_term_batch_size, m_max_term, m_maxcapacity_batch);
+            m_buf.reallocate(m_maxcapacity, m_opsum_nthreads*m_set_var_nthreads);
             m_buf.resize(1, m_maxsize);
             fha = bond_action( m_opsum_nthreads, m_set_var_nthreads);
             cel = site_action_leaf( m_opsum_nthreads, m_set_var_nthreads);

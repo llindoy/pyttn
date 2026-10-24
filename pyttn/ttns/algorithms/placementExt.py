@@ -124,7 +124,7 @@ def _scan_grouped_gemm(A, H, dt, coefficient, kwargs):
             sweep.step(B, H)
             out.append((max_dim, max_work, time.perf_counter() - t))
     finally:
-        cuda.set_grouped_gemm_limits(previous["max_dim"], previous["max_work"])
+        cuda.set_grouped_gemm_limits(**previous)
     return out
 
 
@@ -205,6 +205,6 @@ def profile_placement(A, H, dt, chis=None, nchi=3, coefficient=-1.0j, margin=0.1
         times = _scan_grouped_gemm(A, H, dt, coefficient, kwargs)
         max_dim, max_work, _ = min(times, key=lambda x: x[2])
         ttnpp.cuda.set_grouped_gemm_limits(max_dim, max_work)
-        result.update(grouped_gemm_limits={"max_dim": max_dim, "max_work": max_work}, grouped_gemm_times=times)
+        result.update(grouped_gemm_limits=ttnpp.cuda.get_grouped_gemm_limits(), grouped_gemm_times=times)
     result["seconds"] = time.perf_counter() - start
     return result

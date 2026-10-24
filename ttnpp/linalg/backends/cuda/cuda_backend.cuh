@@ -73,6 +73,25 @@ namespace linalg
         static inline __host__ __device__ cuda::std::complex<T> eval(const cuda::std::complex<T>& t){return cuda::std::conj(t);}
     };
 
+    // acc += a b, for a complex T in real arithmetic (fused multiply-adds, without the checks of the complex product for infinite
+    // and NaN parts)
+    template <typename T>
+    struct cuda_fma
+    {
+        static inline __host__ __device__ void eval(T &acc, const T &a, const T &b){acc += a * b;}
+    };
+    template <typename T>
+    struct cuda_fma<cuda::std::complex<T>>
+    {
+        static inline __host__ __device__ void eval(cuda::std::complex<T> &acc, const cuda::std::complex<T> &a, const cuda::std::complex<T> &b)
+        {
+            T re = acc.real(), im = acc.imag();
+            re = fma(a.real(), b.real(), re); re = fma(-a.imag(), b.imag(), re);
+            im = fma(a.real(), b.imag(), im); im = fma(a.imag(), b.real(), im);
+            acc = cuda::std::complex<T>(re, im);
+        }
+    };
+
     template <typename T>
     __host__ __device__  T abs(const cuda::std::complex<T> &t) { return cuda::std::abs(t); }
     template <typename T>

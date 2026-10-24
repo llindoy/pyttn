@@ -266,6 +266,12 @@ namespace linalg
             void add_diagonal(const D &diag, std::size_t npre, std::size_t d, std::size_t npost) { steps.push_back({nullptr, nullptr, npre, d, d, npost, &diag}); }
             void close() { begin.push_back(steps.size()); }
             std::size_t size() const { return begin.size() - 1; }
+            // the kind and shape of every step, chain by chain (what a recorded program depends on, the operators aside)
+            void structure(std::vector<std::size_t> &out) const
+            {
+                out.insert(out.end(), begin.begin(), begin.end());
+                for (const auto &st : steps){out.insert(out.end(), {std::size_t(st.op != nullptr ? 0 : st.diag != nullptr ? 1 : 2), st.npre, st.d_in, st.d_out, st.npost});}
+            }
         };
 
         // mode_chain(x, K): instance r applies the steps of chain r of K to the matrix x in turn, each a linalg::contract_mode
@@ -303,7 +309,9 @@ namespace linalg
             template <typename In, typename Out>
             static void apply(const mode_step<M, G, D> &st, const In &in, Out &out)
             {
-                if (st.op != nullptr){out = linalg::contract_mode(*st.op, in.reinterpret_shape(st.npre, st.d_in, st.npost));}
+                // a step on the last mode is one product rather than one per leading slice
+                if (st.op != nullptr && st.npost == 1){auto o = out.reinterpret_shape(st.npre, st.d_out); o = in.reinterpret_shape(st.npre, st.d_in) * linalg::trans(*st.op);}
+                else if (st.op != nullptr){out = linalg::contract_mode(*st.op, in.reinterpret_shape(st.npre, st.d_in, st.npost));}
                 else if constexpr (!std::is_same<D, no_operator>::value)
                 {
                     if (st.diag != nullptr)
@@ -334,6 +342,26 @@ namespace linalg
             using Xn = decltype(as_node(std::forward<X>(x)));
             return chained<Xn, M, G, D>{{}, as_node(std::forward<X>(x)), chains};
         }
+
+        // reshape(a, shapes): instance r of the matrix view a (a mode chain, say) read as the rank 3 tensor of shape shapes[r].
+        template <typename A>
+        struct reshaped : node
+        {
+            static_assert(A::is_view, "Only a view can be reshaped in place.");
+            static constexpr bool is_view = true;
+            static constexpr std::size_t rank = 3;
+            A a;
+            const std::vector<std::array<std::size_t, 3>> &shapes;
+
+            template <typename S, typename K>
+            PYTTN_FORCE_INLINE void eval(std::size_t r, S &s, K &&k) const
+            {
+                a.eval(r, s, [&](auto &&x){ const auto &d = shapes[r]; k(x.reinterpret_shape(d[0], d[1], d[2])); });
+            }
+        };
+
+        template <typename A, typename = std::enable_if_t<is_node<A>>>
+        reshaped<std::decay_t<A>> reshape(A &&a, const std::vector<std::array<std::size_t, 3>> &shapes) { return {{}, std::forward<A>(a), shapes}; }
 
         // ---------------------------------------------------------------- products
 

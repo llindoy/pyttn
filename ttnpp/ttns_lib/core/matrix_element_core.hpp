@@ -18,6 +18,7 @@
 #include <linalg/linalg.hpp>
 #include "kronecker_product_operator_helper.hpp"
 #include "observable_node.hpp"
+#include <linalg/algebra/indexed/indexed.hpp>
 
 namespace ttns
 {
@@ -171,7 +172,71 @@ namespace ttns
             }
         }
 
-        static inline void compute_branch(const hdata &p, triad_type &HA, triad_type &temp, observable_node &res, size_type r, boolnode &is_identity)
+    public:
+        // out = op(B) (x_j E_j) K, op the adjoint (conjugate) or the transpose, E_j = res[j][r] the block of child j (none where
+        // is_id says the child is the identity), as one statement through the node's plan (or a transient one).
+        template <typename buffer_type>
+        static inline void contract_branch(buffer_type &buf, bool conjugate, const hdata &b, const hdata &k, observable_node &res, size_type r, const boolnode *is_id)
+        {
+            using namespace linalg::indexed;
+            using plan_type = std::remove_reference_t<decltype(*buf.core_plan_for(0, true))>;
+            plan_type transient;
+            plan_type *pp = buf.core_plan_for(res.id(), conjugate);
+            plan_type &p = pp != nullptr ? *pp : transient;
+            const size_type n = k.nmodes();
+            auto identity_child = [&](size_type j){return is_id != nullptr && (*is_id)[j]();};
+
+            // what the chain was built for: the shapes, which children are the identity and the blocks of the others
+            std::vector<size_type> key{r, n, b.size(0), b.size(1), k.size(0), k.size(1)};
+            for (size_type j = 0; j < n; ++j)
+            {
+                key.insert(key.end(), {b.dim(j), k.dim(j), size_type(identity_child(j))});
+                if (!identity_child(j)){key.insert(key.end(), {res[j]()[r].shape(0), res[j]()[r].shape(1)});}
+            }
+            if (key != p.key)
+            {
+                p.chains.clear();
+                bool later = false;
+                for (size_type j = 1; j < n; ++j){later = later || !identity_child(j);}
+                // the grouped gemm applies a chain over every child as one product a step, so there an identity child of a chain
+                // acting past its first gets an identity step
+                const bool every = lowers_to_grouped_gemm<backend>::value && later;
+                size_type npre = 1;
+                for (size_type j = 0; j < n; ++j)
+                {
+                    size_type npost = k.hrank();
+                    for (size_type u = j + 1; u < n; ++u){npost *= k.dim(u);}
+                    if (!identity_child(j)){p.chains.add(res[j]()[r], npre, k.dim(j), b.dim(j), npost);}
+                    else if (every){p.chains.add(p.identities(k.dim(j)), npre, k.dim(j), npost);}
+                    npre *= identity_child(j) ? k.dim(j) : b.dim(j);
+                }
+                p.chains.close();
+                p.key.swap(key);
+                p.recorded.select(p.key);
+            }
+
+            struct one
+            {
+                using value_type = mat;
+                const hdata &x;
+                linalg::reinterpreted_tensor<const T, 2, backend> operator[](size_type) const { const auto &m = x.as_matrix(); return m.reinterpret_shape(m.shape(0), m.shape(1)); }
+            } X{k}, Y{b};
+            struct out
+            {
+                using value_type = mat;
+                mat &o;
+                mat &operator[](size_type) const { return o; }
+            } R{res()[r]};
+            static const std::vector<size_type> offset{0, 1}, keys{0};
+            const index_set t{1};
+            const segments seg{t, offset, keys};
+            buf.action_ctx.set_nthreads(1);
+            if (conjugate){CALL_AND_RETHROW(evaluate(buf.action_ctx, p.recorded, into(R)[seg] = sum(t, adjoint(family(t, Y)[t]) * mode_chain(family(t, X)[t], p.chains))));}
+            else{CALL_AND_RETHROW(evaluate(buf.action_ctx, p.recorded, into(R)[seg] = sum(t, trans(family(t, Y)[t]) * mode_chain(family(t, X)[t], p.chains))));}
+        }
+
+        template <typename buffer_type>
+        static inline void compute_branch(const hdata &p, buffer_type &buf, observable_node &res, size_type r, boolnode &is_identity)
         {
 #ifdef TRACE_LOG
             logging::trace("computing norm contraction at branch.");
@@ -180,22 +245,11 @@ namespace ttns
             {
                 ASSERT(!res.is_leaf(), "Cannot apply branch contraction to a leaf node.");
                 CALL_AND_HANDLE(res()[r].resize(p.hrank(), p.hrank()), "Failed to resize matel object.");
-
-                // check the size of the child nodes and check if all child nodes are identity operators
                 for (size_type i = 0; i < is_identity.size(); ++i)
                 {
                     if (!is_identity[i]()){ASSERT(res[i]()[r].size(0) == res[i]()[r].size(1) && res[i]()[r].size(1) == p.dim(i), "The child operator nodes are not the correct shape.");}
                 }
-
-                // if some of the children are not the identity operators then we need to evaluate the kronecker product operator.
-                size_type ti = thread_slot(temp);
-                const auto &psi = p.as_matrix();
-                auto &ha = HA[ti];
-                auto &t = temp[ti];
-
-                using kpo = kronecker_product_operator_mel<T, backend>;
-                CALL_AND_HANDLE(kpo::apply(res, r, is_identity, p, t, ha), "Failed to apply kronecker product operator.");
-                CALL_AND_HANDLE(res()[r] = adjoint(psi) * ha, "Failed to apply matrix product to obtain result.");
+                CALL_AND_RETHROW(contract_branch(buf, true, p, p, res, r, &is_identity));
                 is_identity() = false;
             }
             catch (const common::invalid_value &ex)
@@ -301,7 +355,8 @@ namespace ttns
             CALL_AND_RETHROW(compute_leaf(op.op(), b, k, temp, res, r));
         }
 
-        static inline void compute_branch(const hdata &b, const hdata &k, triad_type &HA, triad_type &temp, observable_node &res, size_type r)
+        template <typename buffer_type>
+        static inline void compute_branch(const hdata &b, const hdata &k, buffer_type &buf, observable_node &res, size_type r)
         {
 #ifdef TRACE_LOG
             logging::trace("computing overlap contraction at branch.");
@@ -310,17 +365,7 @@ namespace ttns
             {
                 ASSERT(!res.is_leaf(), "Cannot apply branch contraction to a leaf node.");
                 CALL_AND_HANDLE(res()[r].resize(b.hrank(), k.hrank()), "Failed to resize matel object.");
-
-                const auto &bra = b.as_matrix();
-                using kpo = kronecker_product_operator_mel<T, backend>;
-
-                size_type ti = thread_slot(temp);
-                // handle the case where the dimensions of the bra and ket are the same
-                if (b.dims() == k.dims()){CALL_AND_HANDLE(kpo::apply(res, r, k, temp[ti], HA[ti]), "Failed to apply kronecker product operator.");}
-                else{CALL_AND_HANDLE(kpo::apply_rectangular(res, r, k, temp[ti], HA[ti]), "Failed to apply kronecker product operator.");}
-
-                auto _HA = HA[ti].reinterpret_shape(b.shape(0), k.shape(1));
-                CALL_AND_HANDLE(res()[r] = adjoint(bra) * _HA, "Failed to apply matrix product to obtain result.");
+                CALL_AND_RETHROW(contract_branch(buf, true, b, k, res, r, nullptr));
             }
             catch (const common::invalid_value &ex)
             {

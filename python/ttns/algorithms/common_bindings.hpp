@@ -77,8 +77,6 @@ namespace python_bindings
                 << "   Both of the above control pyTTN's own openmp dispatch and are per-object settings.  The thread count used *inside* the linked BLAS library is separate, genuinely process-wide state and is set with :func:`pyttn.set_blas_num_threads`.  It defaults to 1 on purpose: BLAS's own internal threading is uncoordinated with the dispatch-level parallelism above, and letting both thread at once oversubscribes the machine - for the matrix sizes typical here that is measurably slower in wall-clock time than leaving BLAS serial.\n"
                 << ":param allocate_full: Which capacity the environment/Krylov/subspace-expansion/orthogonality scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events, so an adaptive run starting well below its cap does not pay full-capacity memory from step 0; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)\n"
                 << ":type allocate_full: bool, optional\n"
-                << ":param term_batch_size: Per worker chunk cap of the environment's batched Kronecker product over a set of terms sharing a contraction pattern. 1 (the default) is the untouched per-term path used throughout by default; values greater than 1 route dense/sparse site, single-particle-operator, mean-field and two-site-variance evaluation through the batched primitives instead. This may also be changed after construction via the read/write :attr:`term_batch_size` property, which takes effect immediately (a synchronous buffer reallocation), not lazily deferred to the next :meth:`prepare_environment`. (Default: 1)\n"
-                << ":type term_batch_size: int, optional\n"
                 << "\n"
                 << ".. note::\n"
                 << "   A numpy array obtained from :func:`ttn.as_matrix` (or the equivalent node accessor) is a zero-copy view over that node's buffer.  Any bond growth - whether from an ordinary resize or a lazy-allocation grow-to-fit event - may reallocate the underlying buffer, at which point a previously obtained array no longer refers to live data.  Re-fetch the view after any operation that can grow the tree.\n";
@@ -137,11 +135,6 @@ namespace python_bindings
         cls.def(
             "sizing_full", [](const Alg &o){ return o.sizing_full(); },
             "The sizing basis actually resolved for the environment's dependent buffers by the last initialise(): True if they were reserved at the logical maximum, False if they were sized from A's physical capacity at initialise() time (and may since have grown).  This is the resolved value of the allocate_full ctor/initialise argument, not the argument itself - passing None resolves to A.allocate_full().");
-        cls.def_property(
-            "term_batch_size",
-            [](const Alg &o){ return o.term_batch_size(); },
-            [](Alg &o, typename Alg::size_type b){ o.set_term_batch_size(b); },
-            "Per worker chunk cap of the environment's batched Kronecker product over a set of terms sharing a contraction pattern. 1 (the default) is the untouched per-term path; values greater than 1 route dense/sparse site, single-particle-operator, mean-field and two-site-variance evaluation through the batched primitives instead. Setting this takes effect immediately - a synchronous reallocation of the environment's term-batch buffers - rather than being deferred to the next prepare_environment() call.");
     }
 
     template<typename backend, typename Alg>

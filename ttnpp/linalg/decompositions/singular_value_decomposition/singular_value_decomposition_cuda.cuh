@@ -51,7 +51,10 @@ namespace linalg
                 {
                     size_type mn = m < n ? m : n;
                     CALL_AND_HANDLE(m_rwork.resize(mn - 1), "Failed to resize rwork array.");
+                    m_rwork.fill_zeros();
                     m_gpu_info.resize(1);
+                    // cusolver reads the status before it writes it (and a workspace query never writes it)
+                    m_gpu_info.fill_zeros();
                     m_cpu_info.resize(1);
 
                 }
@@ -161,6 +164,7 @@ namespace linalg
                 if (m_tau.size() < minmn)
                 {
                     CALL_AND_HANDLE(m_tau.resize(minmn), "Failed to resize tau buffer.");
+                    m_tau.fill_zeros();
                 }
                 if (m_r.shape(0) < minmn || m_r.shape(1) < minmn)
                 {
@@ -178,6 +182,8 @@ namespace linalg
                 {
                     // two slots: the QR-only route reads the status of geqrf and of orgqr back together
                     CALL_AND_HANDLE(m_gpu_info.resize(2), "Failed to allocate gpu info buffer.");
+                    // cusolver reads the status before it writes it (and a workspace query never writes it)
+                    m_gpu_info.fill_zeros();
                     CALL_AND_HANDLE(m_cpu_info.resize(2), "Failed to allocate cpu info buffer.");
                     CALL_AND_HANDLE(m_nref.resize(1), "Failed to allocate nref buffer.");
                 }
@@ -227,6 +233,7 @@ namespace linalg
                     }
                     size_type minmn = m < n ? m : n;
                     CALL_AND_HANDLE(m_rwork.resize(minmn - 1), "Failed to resize rwork array.");
+                    m_rwork.fill_zeros();
                     CALL_AND_HANDLE(resize_qr_buffers(m, n), "Failed to resize the QR-first buffers.");
                 }
                 catch (const std::exception &ex)
@@ -247,6 +254,7 @@ namespace linalg
                 if (m_work.size() < worksize)
                 {
                     CALL_AND_HANDLE(m_work.resize(worksize), "Failed to resize workspace of eigensolver object.");
+                    m_work.fill_zeros();
                 }
             }
 

@@ -61,7 +61,6 @@ namespace ttns
             // ctor/initialise argument - see sweeping_algorithm/als.hpp,
             // parameter_list{opsum_nthreads, allocate_full}.
             parameter_list(size_t nop, std::optional<bool> full) : opsum_nthreads(nop), allocate_full(full) {}
-            parameter_list(size_t nop, std::optional<bool> full, size_t batch) : opsum_nthreads(nop), allocate_full(full), term_batch_size(batch) {}
             parameter_list(const parameter_list &o) = default;
             parameter_list(parameter_list &&o) = default;
             parameter_list &operator=(const parameter_list &o) = default;
@@ -70,26 +69,18 @@ namespace ttns
             size_type opsum_nthreads;
 
             std::optional<bool> allocate_full{};
-
-            size_type term_batch_size = 1;
         };
 
     public:
-        buffer_type m_buf;
+        mutable buffer_type m_buf;
+        // the plans of the statements of every node, one store per term of the expression (each term has environments of its own)
+        mutable std::vector<plan_store<T, backend>> m_plans;
         size_type m_opsum_nthreads = 1;
         size_type m_set_var_nthreads = 1;
         size_type m_maxcapacity = 0;
         size_type m_maxsize = 0;
 
         bool m_sizing_full = true;
-
-        size_type m_term_batch_size = 1;
-        size_type m_max_term = 0;
-        // Logical (allocate_full-invariant) capacity basis passed through to
-        // matrix_element_buffer::reallocate for sizing the batched term-buffer
-        // reserve - always the node's fixed capacity ceiling, regardless of
-        // m_sizing_full. See matrix_element_buffer.hpp: reallocate.
-        size_type m_maxcapacity_batch = 0;
 
     public:
         als_environment() {}
@@ -122,7 +113,6 @@ namespace ttns
                 m_set_var_nthreads = sv_nt;
                 m_sizing_full = params.allocate_full.value_or(A.allocate_full());
                 size_type maxcapacity = 0;
-                size_type maxcapacity_batch = 0;
                 for (const auto &a : A)
                 {
                     size_type capacity = capacity_basis::node_capacity(a, m_sizing_full);
@@ -130,25 +120,14 @@ namespace ttns
                     {
                         maxcapacity = capacity;
                     }
-                    // The batch reserve always uses the full (lazy/full-invariant)
-                    // capacity ceiling so lazy and full runs allocate identically.
-                    size_type capacity_batch = capacity_basis::node_capacity(a, true);
-                    if (capacity_batch > maxcapacity_batch)
-                    {
-                        maxcapacity_batch = capacity_batch;
-                    }
                 }
 
-                m_term_batch_size = params.term_batch_size < 1 ? 1 : params.term_batch_size;
-                m_max_term = buffer_type::summarise(A).max_term;
-
                 m_maxcapacity = maxcapacity;
-                m_maxcapacity_batch = maxcapacity_batch;
                 m_maxsize = maxsize;
 
                 try
                 {
-                    m_buf.reallocate(maxcapacity, os_nt * sv_nt, m_term_batch_size, m_max_term, maxcapacity_batch);
+                    m_buf.reallocate(maxcapacity, os_nt * sv_nt);
                     m_buf.resize(1, maxsize);
                 }
                 catch (const std::exception &ex)
@@ -158,6 +137,9 @@ namespace ttns
                 }
 
                 CALL_AND_HANDLE(env.construct_topology(A), "Failed to construct the topology of the ALS environment tree.");
+                // a new environment: no plan of the old one carries over
+                m_plans = std::vector<plan_store<T, backend>>(expr.als_nterms());
+                for (auto &p : m_plans){p.resize(A.size());}
 
                 for (auto z : zip(env, A))
                 {
@@ -197,6 +179,7 @@ namespace ttns
             logging::trace("clearing als environment.");
 #endif
             CALL_AND_HANDLE(m_buf.clear(), "Failed to clear als environment object.");
+            m_plans.clear();
             m_maxsize = 0;
             m_maxcapacity = 0;
         }
@@ -211,7 +194,7 @@ namespace ttns
             expr.als_for_each_term([&](ttnExpressionTermBase<T, backend> &term)
                                     {
                 als_env_slice<T, backend> slice(_h, ti);
-                CALL_AND_HANDLE(term.als_update_env_down(node_index, _a1, slice, m_buf), "Failed to evaluate ALS environment mean field update.");
+                CALL_AND_HANDLE(term.als_update_env_down(node_index, _a1, slice, buffer(ti)), "Failed to evaluate ALS environment mean field update.");
                 ++ti; });
         }
 
@@ -225,7 +208,7 @@ namespace ttns
             expr.als_for_each_term([&](ttnExpressionTermBase<T, backend> &term)
                                     {
                 als_env_slice<T, backend> slice(_h, ti);
-                CALL_AND_HANDLE(term.als_update_env_up(node_index, _a1, slice, m_buf), "Failed to evaluate ALS environment single particle update.");
+                CALL_AND_HANDLE(term.als_update_env_up(node_index, _a1, slice, buffer(ti)), "Failed to evaluate ALS environment single particle update.");
                 ++ti; });
         }
 
@@ -235,17 +218,10 @@ namespace ttns
         {
             (void)A;
             bool grown = false;
-            if (s.maxcapacity > m_maxcapacity || s.max_term > m_max_term)
+            if (s.maxcapacity > m_maxcapacity)
             {
-                if (s.maxcapacity > m_maxcapacity)
-                {
-                    m_maxcapacity = s.maxcapacity;
-                }
-                if (s.max_term > m_max_term)
-                {
-                    m_max_term = s.max_term;
-                }
-                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_term, m_maxcapacity_batch), "Failed to grow the internal buffers of the ALS environment.");
+                m_maxcapacity = s.maxcapacity;
+                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads), "Failed to grow the internal buffers of the ALS environment.");
                 grown = true;
             }
             if (s.maxsize > m_maxsize)
@@ -262,23 +238,10 @@ namespace ttns
         // the sizing basis resolved by the last initialise().  See m_sizing_full.
         bool sizing_full() const { return m_sizing_full; }
 
-        // As sum_of_product_operator_env::term_batch_size()/set_term_batch_size():
-        // the setter takes effect immediately (a synchronous buffer reallocate
-        // when the environment is already initialised) rather than being
-        // deferred to the next grow_to_fit poll.
-        size_type term_batch_size() const { return m_term_batch_size; }
-
-        void set_term_batch_size(size_type batch)
-        {
-            m_term_batch_size = batch < 1 ? 1 : batch;
-            if (m_maxcapacity > 0 || m_maxsize > 0)
-            {
-                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads, m_term_batch_size, m_max_term, m_maxcapacity_batch), "Failed to reallocate the term-batch buffers to the new term_batch_size.");
-            }
-        }
-
-        const buffer_type &buffer() const { return m_buf; }
-        buffer_type &buffer() { return m_buf; }
+        // the buffer without plans (transient ones), and with the plans of term ti
+        const buffer_type &buffer() const { m_buf.plans = nullptr; return m_buf; }
+        buffer_type &buffer() { m_buf.plans = nullptr; return m_buf; }
+        buffer_type &buffer(size_type ti) const { m_buf.plans = ti < m_plans.size() ? &m_plans[ti] : nullptr; return m_buf; }
 
 #ifdef CEREAL_LIBRARY_FOUND
     public:

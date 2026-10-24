@@ -16,6 +16,7 @@
 #define PYTTN_TTNS_LIB_CORE_MULTISET_ACTION_PROGRAM_HPP_
 
 #include <array>
+#include <type_traits>
 #include <cstddef>
 #include <memory>
 #include <unordered_map>
@@ -29,6 +30,60 @@
 
 namespace ttns
 {
+    // How the environment updates and the actions reach the blocks of a node: a multiset node has a block per set pair (row, ci),
+    // whose ket set is the pair's column; a single set node is the one pair (0, 0) of its one set.  The actions' inputs and outputs
+    // are a vector of the sets' views (elem, out) of a multiset node, the node's own matrix of a single set one.
+    template <bool multiset>
+    struct env_access;
+
+    template <>
+    struct env_access<true>
+    {
+        template <typename C> static const auto &info(const C &c, std::size_t r, std::size_t k){return c[r][k];}
+        template <typename C> static std::size_t col(const C &c, std::size_t r, std::size_t k){return c[r][k].col();}
+        template <typename N> static decltype(auto) block(N &E, std::size_t r, std::size_t k){return E()(r, k);}
+        template <typename N> static decltype(auto) child(N &E, std::size_t j, std::size_t r, std::size_t k){return E[j]()(r, k);}
+        template <typename N> static const auto &set(const N &A, std::size_t s){return A(s);}
+        template <typename N> static const void *node(const N &A){return static_cast<const void *>(&A());}
+        template <typename N> static void shape(const N &A, std::vector<std::size_t> &key){key.push_back(A().layout().generation);}
+        template <typename H> static const auto &site_ops(const H &h, std::size_t r, std::size_t k){return h.mode_operators()[r][k];}
+        template <typename V> static decltype(auto) elem(const V &v, std::size_t s){return v[s];}
+        template <typename R> static decltype(auto) out(R &res, std::size_t r){return res[r];}
+        template <typename H> static auto shift(const H &h, std::size_t r, std::size_t k){return h.Eshift(r, k);}
+        template <typename H> static decltype(auto) operators(const H &h, std::size_t r, std::size_t k){return h.mode_operators(r, k);}
+    };
+
+    template <>
+    struct env_access<false>
+    {
+        template <typename C> static const auto &info(const C &c, std::size_t, std::size_t){return c;}
+        template <typename C> static std::size_t col(const C &, std::size_t, std::size_t){return 0;}
+        template <typename N> static decltype(auto) block(N &E, std::size_t, std::size_t){return E();}
+        template <typename N> static decltype(auto) child(N &E, std::size_t j, std::size_t, std::size_t){return E[j]();}
+        template <typename D> static const D &set(const D &A, std::size_t){return A;}
+        template <typename D> static const void *node(const D &A){return static_cast<const void *>(&A);}
+        template <typename D> static void shape(const D &A, std::vector<std::size_t> &key)
+        {
+            key.push_back(A.size(1));
+            for (std::size_t j = 0; j < A.nmodes(); ++j){key.push_back(A.dim(j));}
+        }
+        template <typename H> static const H &site_ops(const H &h, std::size_t, std::size_t){return h;}
+        template <typename V> static const V &elem(const V &v, std::size_t){return v;}
+        template <typename R> static R &out(R &res, std::size_t){return res;}
+        template <typename H> static auto shift(const H &h, std::size_t, std::size_t){return h.Eshift();}
+        template <typename H> static decltype(auto) operators(const H &h, std::size_t, std::size_t){return h.mode_operators();}
+    };
+
+    // x as a matrix: its as_matrix() view (node data), or x itself (a matrix or matrix view)
+    template <typename X, typename = void> struct has_as_matrix : std::false_type {};
+    template <typename X> struct has_as_matrix<X, std::void_t<decltype(std::declval<X &>().as_matrix())>> : std::true_type {};
+    template <typename X>
+    decltype(auto) as_matrix_of(X &x)
+    {
+        if constexpr (has_as_matrix<X>::value){return x.as_matrix();}
+        else{return (x);}
+    }
+
     // The terms of the multiset branch site action past its dense section: one per single particle sub-term, with an operator on
     // each child taken from the environment node of that child.
     struct branch_action_terms
@@ -36,7 +91,8 @@ namespace ttns
         static constexpr bool site_operators = false; // whether the child operators are site operators rather than spfs
         template <typename A> static std::size_t nmodes(const A &a){return a.nmodes();}
         template <typename A> static std::size_t dim(const A &a, std::size_t s){return a.dim(s);}
-        template <typename H> static auto &spf_node(H &h, std::size_t s){return h[s]();}
+        // the environment block of child s for pair (r, k)
+        template <typename acc, typename H> static decltype(auto) spf_block(H &h, std::size_t s, std::size_t r, std::size_t k){return acc::child(h, s, r, k);}
 
         // add(identity, ind, sub) for every term of a pair
         template <typename C, typename Add>
@@ -77,8 +133,8 @@ namespace ttns
     {
         static constexpr bool site_operators = false;
         template <typename A> static std::size_t nmodes(const A &){return 1;}
-        template <typename A> static std::size_t dim(const A &a, std::size_t){return a.as_matrix().shape(0);}
-        template <typename H> static auto &spf_node(H &h, std::size_t){return h();}
+        template <typename A> static std::size_t dim(const A &a, std::size_t){return as_matrix_of(a).shape(0);}
+        template <typename acc, typename H> static decltype(auto) spf_block(H &h, std::size_t, std::size_t r, std::size_t k){return acc::block(h, r, k);}
 
         template <typename C, typename Add>
         static void enumerate(const C &c, Add &&add)
@@ -106,7 +162,7 @@ namespace ttns
     {
         static constexpr bool site_operators = true;
         template <typename A> static std::size_t nmodes(const A &){return 1;}
-        template <typename A> static std::size_t dim(const A &a, std::size_t){return a.as_matrix().shape(0);}
+        template <typename A> static std::size_t dim(const A &a, std::size_t){return as_matrix_of(a).shape(0);}
 
         template <typename C, typename Add>
         static void enumerate(const C &c, Add &&add){enumerate_from(c, 0, add);}
@@ -166,6 +222,31 @@ namespace ttns
         std::vector<std::shared_ptr<linalg::matrix<T, backend>>> m_identities;
     };
 
+    // The term lists of one multiset action of one node, with its recorded programs: owned with the node's environment (see
+    // node_plans).  The lists are rebuilt when what they point at changes (the operator blocks, by uid, the set pairs, their
+    // shapes or the energy shifts, or the owner's storage, by unbind), and a program is recorded for each structure of the lists.
+    template <typename T, typename backend>
+    struct action_plan
+    {
+        // where a term's coefficient comes from: the energy shift of its pair, or its sub-term
+        struct coefficient_source { std::size_t row, ci, ind, term; bool shift, identity; };
+        using mat = linalg::matrix<T, backend>;
+
+        linalg::indexed::mode_chains<mat, site_operator<T, backend>, linalg::diagonal_matrix<T, backend>> chains;
+        std::vector<T> coeffs;
+        std::vector<coefficient_source> source;
+        std::vector<const mat *> mf;
+        std::vector<std::size_t> cols, rows, offset;
+        std::vector<std::size_t> key, structure;
+        std::vector<T> shift;
+        site_operator_cache<T, backend> sites;    // the dense copies its leaf chains point at
+        linalg::indexed::plan<T, backend> recorded;
+
+        void clear(){key.clear(); shift.clear(); recorded.clear();}
+        // the storage the lists point at has moved: rebuild them, keeping the recorded programs
+        void unbind(){key.clear();}
+    };
+
     // The terms of a multiset action (terms: branch_action_terms, bond_action_terms or leaf_action_terms) over its set pairs, as one
     // indexed statement:
     //
@@ -177,6 +258,9 @@ namespace ttns
     //
     // The term lists are kept until the environment, the operator, the set pairs or their shapes change; the coefficients are only
     // read again when the operator is time dependent.
+    //
+    // With a bra b the input is read from the ket v and the outputs have the shapes of b (another state: the trial node of an ALS
+    // fit), and every pair is read as an overlap.
     template <typename T, typename backend, typename terms>
     class multiset_action_program
     {
@@ -184,34 +268,62 @@ namespace ttns
         using size_type = std::size_t;
         using mat = linalg::matrix<T, backend>;
         using site_op = site_operator<T, backend>;
+        using plan_type = action_plan<T, backend>;
+        using coefficient_source = typename plan_type::coefficient_source;
 
-        template <typename vtype, typename hnode, typename cinf_type, typename env_type, typename rtype>
-        void apply(linalg::indexed::context<T, backend> &ctx, const vtype &v, hnode &h, const cinf_type &cinf, const env_type &hprim, rtype &res, const std::vector<std::array<size_t, 2>> &pairs)
+        // plan: the plan of the node (owned with its environment), or null for a transient one built for this call alone.  ms: a
+        // multiset node (v and res the vectors of its sets' views) or a single set one (v and res its own matrices, pairs {(0, 0)}).
+        template <bool ms = true, typename vtype, typename hnode, typename cinf_type, typename env_type, typename rtype>
+        void apply(linalg::indexed::context<T, backend> &ctx, plan_type *plan, const vtype &v, hnode &h, const cinf_type &cinf, const env_type &hprim, rtype &res, const std::vector<std::array<size_t, 2>> &pairs)
+        {
+            CALL_AND_RETHROW((run<ms>(ctx, plan, v, v, false, h, cinf, hprim, res, pairs)));
+        }
+
+        template <bool ms = true, typename vtype, typename hnode, typename cinf_type, typename env_type, typename rtype>
+        void apply(linalg::indexed::context<T, backend> &ctx, plan_type *plan, const vtype &v, const vtype &b, hnode &h, const cinf_type &cinf, const env_type &hprim, rtype &res, const std::vector<std::array<size_t, 2>> &pairs)
+        {
+            CALL_AND_RETHROW((run<ms>(ctx, plan, v, b, true, h, cinf, hprim, res, pairs)));
+        }
+
+    private:
+        template <bool ms, typename vtype, typename hnode, typename cinf_type, typename env_type, typename rtype>
+        void run(linalg::indexed::context<T, backend> &ctx, plan_type *plan, const vtype &v, const vtype &vb, bool bra, hnode &h, const cinf_type &cinf, const env_type &hprim, rtype &res, const std::vector<std::array<size_t, 2>> &pairs)
         {
             using namespace linalg::indexed;
+            using acc = env_access<ms>;
             try
             {
-                if (!matches(v, h, cinf, hprim, res, pairs)){build(v, h, cinf, hprim, res, pairs);}
-                else if (hprim.is_time_dependent()){refresh(cinf, hprim);}
-                if (m_coeffs.empty()){return;}
+                if (plan == nullptr){m_transient.clear(); plan = &m_transient;}
+                m_p = plan;
+                if (!matches<ms>(v, vb, bra, cinf, hprim, res, pairs)){build<ms>(v, vb, bra, h, cinf, hprim, res, pairs); select();}
+                else if (hprim.is_time_dependent()){refresh<ms>(cinf, hprim);}
+                if (m_p->coeffs.empty()){return;}
                 // the input of each term, and the output of each row, as matrices
                 struct inputs
                 {
                     using value_type = mat;
                     const vtype &v;
                     const std::vector<size_type> &col;
-                    decltype(auto) operator[](size_type t) const { return v[col[t]].as_matrix(); }
-                } X{v, m_cols};
+                    linalg::reinterpreted_tensor<const T, 2, backend> operator[](size_type t) const
+                    {
+                        const auto &m = as_matrix_of(acc::elem(v, col[t]));
+                        return m.reinterpret_shape(m.shape(0), m.shape(1));
+                    }
+                } X{v, m_p->cols};
                 struct rows
                 {
                     rtype &res;
-                    decltype(auto) operator[](size_type r) const { return res[r].as_matrix(); }
+                    linalg::reinterpreted_tensor<T, 2, backend> operator[](size_type r) const
+                    {
+                        auto &&m = as_matrix_of(acc::out(res, r));
+                        return m.reinterpret_shape(m.shape(0), m.shape(1));
+                    }
                 } R{res};
-                const index_set t{m_coeffs.size()};
-                const segments seg{t, m_offset, m_rows};
-                const auto c = coefficients(t, m_coeffs);
-                const auto Mt = optional_family(t, m_mf, true);
-                CALL_AND_RETHROW(evaluate(ctx, m_structure, into(R)[seg] += sum(t, c[t] * mode_chain(family(t, X)[t], m_chains) * Mt[t])));
+                const index_set t{m_p->coeffs.size()};
+                const segments seg{t, m_p->offset, m_p->rows};
+                const auto c = coefficients(t, m_p->coeffs);
+                const auto Mt = optional_family(t, m_p->mf, true);
+                CALL_AND_RETHROW(evaluate(ctx, m_p->recorded, into(R)[seg] += sum(t, c[t] * mode_chain(family(t, X)[t], m_p->chains) * Mt[t])));
             }
             catch (const std::exception &ex)
             {
@@ -220,78 +332,93 @@ namespace ttns
             }
         }
 
-    private:
         // what the lists were built for: the objects, and per pair its block, the shapes of its sets and its energy shift
-        template <typename vtype, typename hnode, typename cinf_type, typename env_type, typename rtype>
-        bool matches(const vtype &v, hnode &h, const cinf_type &cinf, const env_type &hprim, rtype &res, const std::vector<std::array<size_t, 2>> &pairs)
+        template <bool ms, typename vtype, typename cinf_type, typename env_type, typename rtype>
+        bool matches(const vtype &v, const vtype &vb, bool bra, const cinf_type &cinf, const env_type &hprim, rtype &res, const std::vector<std::array<size_t, 2>> &pairs)
         {
-            m_key_now.assign({key_of(&h), key_of(&cinf), key_of(&hprim), pairs.size()});
+            using acc = env_access<ms>;
+            m_key_now.assign({pairs.size(), size_type(bra)});
             m_shift_now.clear();
+            m_uids.clear();
             for (const auto &pr : pairs)
             {
-                const size_type row = pr[0], ci = pr[1], col = cinf[row][ci].col();
-                const auto am = v[col].as_matrix();
-                const auto bm = v[row].as_matrix();
-                const auto rm = res[row].as_matrix();
-                m_key_now.insert(m_key_now.end(), {row, ci, key_of(&h()(row, ci)), am.shape(0), am.shape(1), bm.shape(0), rm.shape(0), rm.shape(1)});
-                for (size_type s = 0; s < terms::nmodes(v[col]); ++s)
-                {
-                    m_key_now.insert(m_key_now.end(), {terms::dim(v[col], s), terms::dim(v[row], s)});
-                    if constexpr (!terms::site_operators){m_key_now.push_back(key_of(&terms::spf_node(h, s)(row, ci)));}
-                }
-                m_shift_now.push_back(hprim.Eshift(row, ci));
+                const size_type row = pr[0], ci = pr[1], col = acc::col(cinf, row, ci);
+                const auto &a = acc::elem(v, col);
+                const auto &b = acc::elem(vb, row);
+                const auto &am = as_matrix_of(a);
+                const auto &bm = as_matrix_of(b);
+                const auto &rm = as_matrix_of(acc::out(res, row));
+                m_key_now.insert(m_key_now.end(), {row, ci, am.shape(0), am.shape(1), bm.shape(0), rm.shape(0), rm.shape(1)});
+                m_uids.push_back(acc::info(cinf, row, ci).uid());
+                for (size_type s = 0; s < terms::nmodes(a); ++s){m_key_now.insert(m_key_now.end(), {terms::dim(a, s), terms::dim(b, s)});}
+                m_shift_now.push_back(acc::shift(hprim, row, ci));
             }
-            return m_key_now == m_key && m_shift_now == m_shift;
+            m_nshape = m_key_now.size();
+            m_key_now.insert(m_key_now.end(), m_uids.begin(), m_uids.end());
+            return m_key_now == m_p->key && m_shift_now == m_p->shift;
         }
 
-        template <typename P>
-        static size_type key_of(const P *p) { return reinterpret_cast<size_type>(static_cast<const void *>(p)); }
+        // the program recorded for the structure of the lists: the shapes they were built for, their steps, segments and
+        // coefficients, and which terms have a mean field
+        void select()
+        {
+            auto &st = m_p->structure;
+            st.assign(m_p->key.begin(), m_p->key.begin() + m_nshape);
+            m_p->chains.structure(st);
+            for (const auto *v : {&m_p->offset, &m_p->rows, &m_p->cols}){st.push_back(v->size()); st.insert(st.end(), v->begin(), v->end());}
+            for (const auto *m : m_p->mf){st.push_back(m != nullptr);}
+            for (const T &c : m_p->coeffs){linalg::indexed::append_bits(st, c);}
+            m_p->recorded.select(st);
+        }
 
-        template <typename cinf_type, typename env_type>
+        template <bool ms, typename cinf_type, typename env_type>
         void refresh(const cinf_type &cinf, const env_type &hprim)
         {
-            for (size_type t = 0; t < m_coeffs.size(); ++t){m_coeffs[t] = coefficient(cinf, hprim, m_source[t]);}
-            m_structure = linalg::indexed::structure_key::next();
+            bool changed = false;
+            for (size_type t = 0; t < m_p->coeffs.size(); ++t)
+            {
+                const T v = coefficient<ms>(cinf, hprim, m_p->source[t]);
+                if (v != m_p->coeffs[t]){m_p->coeffs[t] = v; changed = true;}
+            }
+            if (changed){select();}
         }
 
-        // where a term's coefficient comes from: the energy shift of its pair, or its sub-term
-        struct coefficient_source { size_type row, ci, ind, term; bool shift, identity; };
-
-        template <typename cinf_type, typename env_type>
+        template <bool ms, typename cinf_type, typename env_type>
         static T coefficient(const cinf_type &cinf, const env_type &hprim, const coefficient_source &s)
         {
-            if (s.shift){return T(hprim.Eshift(s.row, s.ci));}
-            return terms::template coefficient<T>(cinf[s.row][s.ci], s.identity, s.ind, s.term);
+            using acc = env_access<ms>;
+            if (s.shift){return T(acc::shift(hprim, s.row, s.ci));}
+            return terms::template coefficient<T>(acc::info(cinf, s.row, s.ci), s.identity, s.ind, s.term);
         }
 
-        template <typename vtype, typename hnode, typename cinf_type, typename env_type, typename rtype>
-        void build(const vtype &v, hnode &h, const cinf_type &cinf, const env_type &hprim, rtype &res, const std::vector<std::array<size_t, 2>> &pairs)
+        template <bool ms, typename vtype, typename hnode, typename cinf_type, typename env_type, typename rtype>
+        void build(const vtype &v, const vtype &vb, bool bra, hnode &h, const cinf_type &cinf, const env_type &hprim, rtype &res, const std::vector<std::array<size_t, 2>> &pairs)
         {
-            m_chains.clear(); m_coeffs.clear(); m_source.clear(); m_mf.clear(); m_cols.clear(); m_rows.clear(); m_offset.assign(1, 0);
-            m_key.swap(m_key_now);
-            m_shift.swap(m_shift_now);
-            m_structure = linalg::indexed::structure_key::next();
+            using acc = env_access<ms>;
+            m_p->chains.clear(); m_p->coeffs.clear(); m_p->source.clear(); m_p->mf.clear(); m_p->cols.clear(); m_p->rows.clear(); m_p->offset.assign(1, 0);
+            m_p->key.swap(m_key_now);
+            m_p->shift.swap(m_shift_now);
             for (const auto &pr : pairs)
             {
                 const size_type row = pr[0], ci = pr[1];
-                const auto &c = cinf[row][ci];
-                const size_type col = c.col();
-                const bool cross = row != col;
-                const auto &a = v[col];
-                const auto &b = v[row];
-                const auto am = a.as_matrix();
+                const auto &c = acc::info(cinf, row, ci);
+                const size_type col = acc::col(cinf, row, ci);
+                const bool cross = row != col || bra;
+                const auto &a = acc::elem(v, col);
+                const auto &b = acc::elem(vb, row);
+                const auto &am = as_matrix_of(a);
                 // an empty block (a set with no active storage) contributes nothing
-                if (am.size() == 0 || b.as_matrix().size() == 0 || res[row].as_matrix().size() == 0){continue;}
+                if (am.size() == 0 || as_matrix_of(b).size() == 0 || as_matrix_of(acc::out(res, row)).size() == 0){continue;}
                 const size_type n = terms::nmodes(a), K = am.shape(1);
-                auto &hb = h()(row, ci);
+                auto &&hb = acc::block(h, row, ci);
 
                 auto add = [&](bool shift, bool identity, size_type ind, size_type term)
                 {
-                    m_source.push_back({row, ci, ind, term, shift, identity});
-                    m_coeffs.push_back(coefficient(cinf, hprim, m_source.back()));
-                    m_cols.push_back(col);
+                    m_p->source.push_back({row, ci, ind, term, shift, identity});
+                    m_p->coeffs.push_back(coefficient<ms>(cinf, hprim, m_p->source.back()));
+                    m_p->cols.push_back(col);
                     const bool mf_identity = shift || c.is_identity_mf_at(ind);
-                    m_mf.push_back(mf_identity ? (cross ? &hb.mf_id() : nullptr) : &hb.mf(ind));
+                    m_p->mf.push_back(mf_identity ? (cross ? &hb.mf_id() : nullptr) : &hb.mf(ind));
                     // the operator of each child, if any
                     m_index.assign(n, npos);
                     bool later = false;
@@ -310,55 +437,52 @@ namespace ttns
                         const size_type da = terms::dim(a, s), db = terms::dim(b, s);
                         size_type npost = K;
                         for (size_type j = s + 1; j < n; ++j){npost *= terms::dim(a, j);}
-                        if (m_index[s] != npos){add_step(h, hprim, c, row, ci, ind, m_index[s], s, npre, da, db, npost);}
-                        else if (cross && !terms::site_operators){m_chains.add(terms::spf_node(h, s)(row, ci).spf_id(), npre, da, db, npost);}
-                        else if (every){m_chains.add(m_identities(da), npre, da, npost);}
+                        if (m_index[s] != npos){add_step<ms>(h, hprim, c, row, ci, ind, m_index[s], s, npre, da, db, npost);}
+                        else if (cross && !terms::site_operators){m_p->chains.add(terms::template spf_block<acc>(h, s, row, ci).spf_id(), npre, da, db, npost);}
+                        else if (every){m_p->chains.add(m_identities(da), npre, da, npost);}
                         npre *= db;
                     }
-                    m_chains.close();
+                    m_p->chains.close();
                 };
 
-                if (hprim.Eshift(row, ci) != T(0.0)){add(true, false, 0, 0);}
+                if (acc::shift(hprim, row, ci) != T(0.0)){add(true, false, 0, 0);}
                 terms::enumerate(c, [&](bool identity, size_type ind, size_type term){add(false, identity, ind, term);});
-                if (m_rows.empty() || m_rows.back() != row){m_rows.push_back(row); m_offset.push_back(m_coeffs.size());}
-                else{m_offset.back() = m_coeffs.size();}
+                if (m_p->rows.empty() || m_p->rows.back() != row){m_p->rows.push_back(row); m_p->offset.push_back(m_p->coeffs.size());}
+                else{m_p->offset.back() = m_p->coeffs.size();}
             }
         }
 
         // the operator of child s of sub-term (ind, term): its spf, or the site operator of a leaf (a dense copy where the grouped gemm
         // applies it)
-        template <typename hnode, typename env_type, typename C>
+        template <bool ms, typename hnode, typename env_type, typename C>
         void add_step(hnode &h, const env_type &hprim, const C &c, size_type row, size_type ci, size_type ind, size_type index, size_type s,
                       size_type npre, size_type da, size_type db, size_type npost)
         {
+            using acc = env_access<ms>;
             if constexpr (terms::site_operators)
             {
                 const auto &ix = c[ind].spf_indexing()[index][0];
-                const site_op &op = hprim.mode_operators(row, ci)[ix[0]][ix[1]];
+                const site_op &op = acc::operators(hprim, row, ci)[ix[0]][ix[1]];
                 // the grouped gemm applies a diagonal operator as a diagonal step and a small one as a dense copy
                 if constexpr (linalg::indexed::lowers_to_grouped_gemm<backend>::value)
                 {
                     const auto &p = op.shared_op();
-                    if (p->kind() == ops::primitive_kind::diagonal && da == db){m_chains.add_diagonal(static_cast<const ops::diagonal_matrix_operator<T, backend> &>(*p).mat(), npre, da, npost); return;}
-                    if (da <= multiset_leaf_batch_max_dimension){m_chains.add(m_sites(&hprim, op), npre, da, db, npost); return;}
+                    if (p->kind() == ops::primitive_kind::diagonal && da == db){m_p->chains.add_diagonal(static_cast<const ops::diagonal_matrix_operator<T, backend> &>(*p).mat(), npre, da, npost); return;}
+                    if (da <= multiset_leaf_batch_max_dimension){m_p->chains.add(m_p->sites(&hprim, op), npre, da, db, npost); return;}
                 }
-                m_chains.add_general(op, da, db, npost);
+                m_p->chains.add_general(op, da, db, npost);
             }
-            else{m_chains.add(terms::spf_node(h, s)(row, ci).spf(index), npre, da, db, npost);}
+            else{m_p->chains.add(terms::template spf_block<acc>(h, s, row, ci).spf(index), npre, da, db, npost);}
         }
 
         static constexpr size_type npos = size_type(-1);
-        linalg::indexed::mode_chains<mat, site_op, linalg::diagonal_matrix<T, backend>> m_chains;
         std::vector<size_type> m_index;
         identity_cache<T, backend> m_identities;
-        std::vector<T> m_coeffs;
-        std::vector<coefficient_source> m_source;
-        std::vector<const mat *> m_mf;
-        std::vector<size_type> m_cols, m_rows, m_offset;
-        std::vector<size_type> m_key, m_key_now;
-        std::vector<T> m_shift, m_shift_now;
-        site_operator_cache<T, backend> m_sites;
-        linalg::indexed::structure_key m_structure{0};   // the key of the current lists (see linalg::indexed::evaluate)
+        std::vector<size_type> m_key_now, m_uids;
+        size_type m_nshape = 0;
+        std::vector<T> m_shift_now;
+        plan_type m_transient;
+        plan_type *m_p = nullptr;   // the plan of the current apply
     };
 
     template <typename T, typename backend>

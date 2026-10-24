@@ -602,7 +602,7 @@ def test_cbc_lossless_matches_exact_and_is_deterministic():
     assert _fidelity(psi_trial, psiD) > 1.0 - 1e-8
 
     # determinism: no random initialisation anywhere in CBC, unlike ALS - repeated evaluation from
-    # the same input gives bit-identical output.
+    # the same input gives the same output to rounding.
     trial2 = target.evaluate()
     psi_trial2 = _dense_state(trial2)
     assert np.max(np.abs(np.asarray(psi_trial) - np.asarray(psi_trial2))) < 1e-12

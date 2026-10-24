@@ -37,8 +37,8 @@ void init_als(py::module &m, const std::string &label)
     auto cls = py::class_<alg>(m, label.c_str());
 
     cls.def(py::init<>());
-    cls.def(py::init<const _ttn &, const _target &, real_type, size_type, size_type, std::optional<bool>, size_type>(),
-            py::arg(), py::arg(), py::arg("damping") = real_type(1.0), py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1, py::arg("allocate_full") = py::none(), py::arg("term_batch_size") = 1,
+    cls.def(py::init<const _ttn &, const _target &, real_type, size_type, size_type, std::optional<bool>>(),
+            py::arg(), py::arg(), py::arg("damping") = real_type(1.0), py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1, py::arg("allocate_full") = py::none(),
             R"mydelim(
               Construct a new als object, initialising all buffers needed to fit the trial Tree
               Tensor Network A to the target ttnExpression via a DMRG-style one-site sweep, at a
@@ -56,11 +56,9 @@ void init_als(py::module &m, const std::string &label)
               :type set_var_num_threads: int, optional
               :param allocate_full: Which capacity the environment scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)
               :type allocate_full: bool, optional
-              :param term_batch_size: Per worker chunk cap of the environment's batched Kronecker product over a set of terms sharing a contraction pattern. 1 (the default) is the untouched per-term path. May also be changed after construction via the read/write ``term_batch_size`` property, which takes effect immediately. (Default: 1)
-              :type term_batch_size: int, optional
               )mydelim");
     cls.def("initialise", &alg::initialise,
-            py::arg(), py::arg(), py::arg("damping") = real_type(1.0), py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1, py::arg("allocate_full") = py::none(), py::arg("term_batch_size") = 1,
+            py::arg(), py::arg(), py::arg("damping") = real_type(1.0), py::arg("num_threads") = 1, py::arg("set_var_num_threads") = 1, py::arg("allocate_full") = py::none(),
             "Reinitialise this als object for a new trial Tree Tensor Network and target ttnExpression.");
 
     cls.def("clear", &alg::clear, "Clear all internal buffers of the als object.");

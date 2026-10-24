@@ -15,6 +15,7 @@
 #ifndef PYTTN_TTNS_LIB_OPERATORS_SOP_OPERATOR_HPP_
 #define PYTTN_TTNS_LIB_OPERATORS_SOP_OPERATOR_HPP_
 
+#include <atomic>
 #include <linalg/linalg.hpp>
 #include <common/zip.hpp>
 
@@ -69,10 +70,6 @@ namespace ttns
             {
                 CALL_AND_RETHROW(sparse.serialize_fields(ar));
                 CALL_AND_RETHROW(dense.serialize_fields(ar));
-                if (archive::is_loading::value)
-                {
-                    CALL_AND_RETHROW(sparse.build_pattern_index());
-                }
             }
 #endif
         };
@@ -80,6 +77,11 @@ namespace ttns
         std::shared_ptr<payload> m_p;
         size_t m_i_index = 0;
         size_t m_j_index = 0;
+        // an identity no other object ever has: fresh on construction, copy, assignment and any write that may change the structure
+        // (not a coefficient update), so that what is built from this node can be kept for exactly as long as it is valid
+        size_t m_uid = next_uid();
+
+        static size_t next_uid() { static std::atomic<size_t> count{0}; return ++count; }
 
         static const payload &empty_payload()
         {
@@ -90,6 +92,13 @@ namespace ttns
         const payload &rp() const { return m_p ? *m_p : empty_payload(); }
 
         payload &wp()
+        {
+            m_uid = next_uid();
+            return wp_keep_uid();
+        }
+
+        // the payload to write without a change of structure
+        payload &wp_keep_uid()
         {
             if (!m_p)
             {
@@ -105,12 +114,14 @@ namespace ttns
     public:
         sttn_node_data() {}
 
-        sttn_node_data(const sttn_node_data &o) = default;
-        sttn_node_data(sttn_node_data &&o) = default;
-        sttn_node_data &operator=(const sttn_node_data &o) = default;
-        sttn_node_data &operator=(sttn_node_data &&o) = default;
+        sttn_node_data(const sttn_node_data &o) : m_p(o.m_p), m_i_index(o.m_i_index), m_j_index(o.m_j_index) {}
+        sttn_node_data(sttn_node_data &&o) : m_p(std::move(o.m_p)), m_i_index(o.m_i_index), m_j_index(o.m_j_index) {}
+        sttn_node_data &operator=(const sttn_node_data &o) { m_p = o.m_p; m_i_index = o.m_i_index; m_j_index = o.m_j_index; m_uid = next_uid(); return *this; }
+        sttn_node_data &operator=(sttn_node_data &&o) { m_p = std::move(o.m_p); m_i_index = o.m_i_index; m_j_index = o.m_j_index; m_uid = next_uid(); return *this; }
 
-        void share_payload_from(const sttn_node_data &o) { m_p = o.m_p; }
+        size_t uid() const { return m_uid; }
+
+        void share_payload_from(const sttn_node_data &o) { m_p = o.m_p; m_uid = next_uid(); }
 
         bool payload_shared() const { return bool(m_p) && m_p.use_count() > 1; }
 
@@ -143,7 +154,7 @@ namespace ttns
 
         void clear()
         {
-            try{m_p.reset();}
+            try{m_p.reset(); m_uid = next_uid();}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -155,7 +166,7 @@ namespace ttns
         {
             if (!m_p){return;}
             if (m_p.use_count() > 1 && !payload_time_dependent()){return;}
-            auto &p = wp();
+            auto &p = wp_keep_uid();
             CALL_AND_RETHROW(p.sparse.update_coefficients(t, force_update));
         }
 
@@ -215,10 +226,10 @@ namespace ttns
         bool is_time_dependent_at(size_t i) const { return is_dense_index(i) ? false : term(i).is_time_dependent(); }
 
         const size_t &row() const { return m_i_index; }
-        size_t &row() { return m_i_index; }
+        size_t &row() { m_uid = next_uid(); return m_i_index; }
 
         const size_t &col() const { return m_j_index; }
-        size_t &col() { return m_j_index; }
+        size_t &col() { m_uid = next_uid(); return m_j_index; }
 
         size_t nnz() const
         {
@@ -236,6 +247,7 @@ namespace ttns
             CALL_AND_HANDLE(ar(cereal::make_nvp("payload", m_p)), "Failed to serialise operator node object.  Error when serialising the payload.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("i_index", m_i_index)), "Failed to serialise operator node object.  Error when serialising i index.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("j_index", m_j_index)), "Failed to serialise operator node object.  Error when serialising j index.");
+            if (archive::is_loading::value){m_uid = next_uid();}
         }
 #endif
 
