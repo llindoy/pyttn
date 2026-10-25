@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <type_traits>
 #include <vector>
 
@@ -204,58 +205,75 @@ namespace linalg
         template <typename A, typename = std::enable_if_t<is_node<A>>>
         vectorised<std::decay_t<A>> as_vector(A &&a) { return {{}, std::forward<A>(a)}; }
 
-        // A matrix per instance that may be absent, standing for the identity, optionally transposed.
+        // A matrix per instance that may be absent, standing for the identity, optionally transposed: items[r] is a pointer to it or
+        // null (items a list, or a view that makes them on access).
         struct identity_matrix {};
 
-        template <typename M>
+        template <typename M, typename C>
         struct optional_element : node
         {
             static constexpr bool is_view = true;
             static constexpr std::size_t rank = 2;
-            const std::vector<const M *> &items;
+            const C &items;
             bool transposed;
 
             template <typename S, typename K>
             PYTTN_FORCE_INLINE void eval(std::size_t r, S &, K &&k) const
             {
-                if (items[r] == nullptr){k(identity_matrix{});}
-                else if (transposed){k(linalg::trans(*items[r]));}
-                else{k(*items[r]);}
+                const M *m = items[r];
+                if (m == nullptr){k(identity_matrix{});}
+                else if (transposed){k(linalg::trans(*m));}
+                else{k(*m);}
             }
         };
 
-        template <typename M>
+        template <typename C>
         struct optional_family_of
         {
-            const std::vector<const M *> &items;
+            using M = std::remove_const_t<std::remove_pointer_t<std::decay_t<decltype(std::declval<const C &>()[0])>>>;
+            const C &items;
             bool transposed;
-            optional_element<M> operator[](const index_set &) const { return {{}, items, transposed}; }
+            optional_element<M, C> operator[](const index_set &) const { return {{}, items, transposed}; }
         };
 
-        template <typename M>
-        optional_family_of<M> optional_family(const index_set &, const std::vector<const M *> &items, bool transposed = false) { return {items, transposed}; }
+        template <typename C>
+        optional_family_of<C> optional_family(const index_set &, const C &items, bool transposed = false) { return {items, transposed}; }
 
         // The type of the general operators of a mode chain that has none.  A general operator is one the chain can only apply
         // through its apply(in, out), on a whole matrix (a site operator, say), in place of a matrix step.
         struct no_operator {};
 
         // One step of a mode chain: an operator applied to the middle index of the tensor read as (npre, d_in, npost), giving
-        // (npre, d_out, npost).  The operator is the d_out x d_in matrix op, the diagonal matrix diag (d_in = d_out), or else the
-        // general operator g (with npre = 1).
+        // (npre, d_out, npost).  The operator is the d_out x d_in matrix op, the diagonal matrix diag (d_in = d_out), the general
+        // operator g (with npre = 1), or else (none of them) the identity.
         template <typename M, typename G = no_operator, typename D = no_operator>
         struct mode_step
         {
+            using matrix_type = M;
+            using general_type = G;
+            using diagonal_type = D;
             const M *op;
             const G *g;
             std::size_t npre, d_in, d_out, npost;
             const D *diag = nullptr;
+            bool identity() const { return op == nullptr && g == nullptr && diag == nullptr; }
+            std::size_t kind() const { return op != nullptr ? 0 : diag != nullptr ? 1 : g != nullptr ? 2 : 3; }
         };
 
-        // The chains of steps of the instances: chain r is the steps [begin[r], begin[r + 1]).
+        // The chains of steps of the instances: chain r is the steps [begin[r], begin[r + 1]).  A chain source is anything with a
+        // chain(r), the range of the steps of instance r: this list, or a view that makes the steps on access.
         template <typename M, typename G = no_operator, typename D = no_operator>
         struct mode_chains
         {
-            std::vector<mode_step<M, G, D>> steps;
+            using step_type = mode_step<M, G, D>;
+            struct range
+            {
+                const step_type *first, *last;
+                const step_type *begin() const { return first; }
+                const step_type *end() const { return last; }
+            };
+
+            std::vector<step_type> steps;
             std::vector<std::size_t> begin{0};
 
             void clear() { steps.clear(); begin.assign(1, 0); }
@@ -266,48 +284,117 @@ namespace linalg
             void add_diagonal(const D &diag, std::size_t npre, std::size_t d, std::size_t npost) { steps.push_back({nullptr, nullptr, npre, d, d, npost, &diag}); }
             void close() { begin.push_back(steps.size()); }
             std::size_t size() const { return begin.size() - 1; }
+            range chain(std::size_t r) const { return {steps.data() + begin[r], steps.data() + begin[r + 1]}; }
             // the kind and shape of every step, chain by chain (what a recorded program depends on, the operators aside)
             void structure(std::vector<std::size_t> &out) const
             {
                 out.insert(out.end(), begin.begin(), begin.end());
-                for (const auto &st : steps){out.insert(out.end(), {std::size_t(st.op != nullptr ? 0 : st.diag != nullptr ? 1 : 2), st.npre, st.d_in, st.d_out, st.npost});}
+                for (const auto &st : steps){out.insert(out.end(), {st.kind(), st.npre, st.d_in, st.d_out, st.npost});}
             }
         };
 
+        // Chains whose instances share their leading steps: chain r has the first shared[r] steps (identities included) of chain
+        // r - 1 and the same input, so that, listed in the depth first order of the trie of their steps, every step of the trie is
+        // computed once (by the instance that first takes it), as long as each instance follows the one before it on its slot.
+        template <typename M, typename G = no_operator, typename D = no_operator>
+        struct shared_mode_chains : mode_chains<M, G, D>
+        {
+            std::vector<std::size_t> shared{0};
+            void clear() { mode_chains<M, G, D>::clear(); shared.assign(1, 0); }
+            // close chain r, which has the first n steps of chain r - 1
+            void close(std::size_t n) { mode_chains<M, G, D>::close(); shared.push_back(n); }
+            std::size_t prefix(std::size_t r) const { return shared[r]; }
+            void structure(std::vector<std::size_t> &out) const
+            {
+                mode_chains<M, G, D>::structure(out);
+                out.insert(out.end(), shared.begin(), shared.end());
+            }
+        };
+
+        // whether a chain source shares the leading steps of its instances (prefix(r))
+        template <typename K, typename = void>
+        struct has_prefix : std::false_type {};
+        template <typename K>
+        struct has_prefix<K, std::void_t<decltype(std::declval<const K &>().prefix(std::size_t(0)))>> : std::true_type {};
+
         // mode_chain(x, K): instance r applies the steps of chain r of K to the matrix x in turn, each a linalg::contract_mode
-        // (x itself when the chain is empty).  The steps act on the modes before its last, whose dimension the result keeps.  The
-        // result is handed out from the slot's temporaries, so the node is used in place like a view.
-        template <typename X, typename M, typename G, typename D>
+        // (x itself when the chain has none, its identities skipped).  The steps act on the modes before its last, whose dimension
+        // the result keeps.  The result is handed out from the slot's temporaries, so the node is used in place like a view.
+        template <typename X, typename K>
         struct chained : node
         {
+            using step_type = typename K::step_type;
+            using G = typename step_type::general_type;
+            using D = typename step_type::diagonal_type;
             static constexpr bool is_view = true;
             static constexpr std::size_t rank = 2;
             X x;
-            const mode_chains<M, G, D> &chains;
+            const K &chains;
 
-            template <typename S, typename K>
-            PYTTN_FORCE_INLINE void eval(std::size_t r, S &s, K &&k) const
+            template <typename S, typename Kont>
+            PYTTN_FORCE_INLINE void eval(std::size_t r, S &s, Kont &&k) const
             {
+                if constexpr (has_prefix<K>::value){eval_shared(r, s, k); return;}
                 x.eval(r, s, [&](auto &&a)
                 {
-                    const std::size_t first = chains.begin[r], last = chains.begin[r + 1], cols = a.shape(1);
-                    if (first == last){k(a); return;}
+                    const std::size_t cols = a.shape(1);
                     typename S::matrix_type *src = nullptr;
-                    for (std::size_t i = first; i < last; ++i)
+                    for (const step_type &st : chains.chain(r))
                     {
-                        const mode_step<M, G, D> &st = chains.steps[i];
+                        if (st.identity()){continue;}
                         auto &dst = s.temporary(st.npre * st.d_out * st.npost / cols, cols);
                         auto out = dst.reinterpret_shape(st.npre, st.d_out, st.npost);
-                        if (src == nullptr){apply(st, a, out);}
-                        else{apply(st, *src, out);}
+                        if (src == nullptr){apply(st, a, out, s);}
+                        else{apply(st, *src, out, s);}
                         src = &dst;
                     }
-                    k(*src);
+                    if (src == nullptr){k(a);}
+                    else{k(*src);}
                 });
             }
 
-            template <typename In, typename Out>
-            static void apply(const mode_step<M, G, D> &st, const In &in, Out &out)
+            // a chain sharing its leading steps with the one before it: the steps are kept in the slot's chain cache, those it shares
+            // with the last chain the slot evaluated (the one before it) read from there
+            template <typename S, typename Kont>
+            void eval_shared(std::size_t r, S &s, Kont &k) const
+            {
+                x.eval(r, s, [&](auto &&a)
+                {
+                    const std::size_t cols = a.shape(1);
+                    auto &c = s.chain_cache();
+                    std::size_t p = (r != 0 && c.owner == static_cast<const void *>(&chains) && c.last + 1 == r) ? chains.prefix(r) : 0;
+                    if (p > c.after.size()){p = 0;}
+                    typename S::matrix_type *src = p == 0 ? nullptr : c.after[p - 1];
+                    std::size_t j = 0;
+                    for (const step_type &st : chains.chain(r))
+                    {
+                        if (j >= p)
+                        {
+                            if (!st.identity())
+                            {
+                                while (c.buffers.size() <= j){c.buffers.push_back(std::make_unique<typename S::matrix_type>());}
+                                auto &dst = *c.buffers[j];
+                                dst.resize(st.npre * st.d_out * st.npost / cols, cols);
+                                auto out = dst.reinterpret_shape(st.npre, st.d_out, st.npost);
+                                if (src == nullptr){apply(st, a, out, s);}
+                                else{apply(st, *src, out, s);}
+                                src = &dst;
+                            }
+                            if (c.after.size() <= j){c.after.resize(j + 1);}
+                            c.after[j] = src;
+                        }
+                        ++j;
+                    }
+                    c.after.resize(j);
+                    c.owner = static_cast<const void *>(&chains);
+                    c.last = r;
+                    if (src == nullptr){k(a);}
+                    else{k(*src);}
+                });
+            }
+
+            template <typename In, typename Out, typename S>
+            static void apply(const step_type &st, const In &in, Out &out, S &s)
             {
                 // a step on the last mode is one product rather than one per leading slice
                 if (st.op != nullptr && st.npost == 1){auto o = out.reinterpret_shape(st.npre, st.d_out); o = in.reinterpret_shape(st.npre, st.d_in) * linalg::trans(*st.op);}
@@ -320,38 +407,42 @@ namespace linalg
                         for (std::size_t e = 0; e < st.npre; ++e){out[e] = (*st.diag) * x[e];}
                         return;
                     }
-                    apply_general(st, in, out);
+                    apply_general(st, in, out, s);
                 }
-                else{apply_general(st, in, out);}
+                else{apply_general(st, in, out, s);}
             }
 
-            template <typename In, typename Out>
-            static void apply_general(const mode_step<M, G, D> &st, const In &in, Out &out)
+            // a general operator may need storage between its own steps (a site product operator does), and the copies of one
+            // are applied concurrently by the slots, so it is given the slot's scratch rather than using its own
+            template <typename In, typename Out, typename S>
+            static void apply_general(const step_type &st, const In &in, Out &out, S &s)
             {
                 if constexpr (!std::is_same<G, no_operator>::value)
                 {
                     auto o = out.reinterpret_shape(st.d_out, st.npost);
-                    st.g->apply(in.reinterpret_shape(st.d_in, st.npost), o);
+                    st.g->apply(in.reinterpret_shape(st.d_in, st.npost), o, s.operator_scratch());
                 }
+                else{(void)s;}
             }
         };
 
-        template <typename X, typename M, typename G, typename D>
-        auto mode_chain(X &&x, const mode_chains<M, G, D> &chains)
+        template <typename X, typename K>
+        auto mode_chain(X &&x, const K &chains)
         {
             using Xn = decltype(as_node(std::forward<X>(x)));
-            return chained<Xn, M, G, D>{{}, as_node(std::forward<X>(x)), chains};
+            return chained<Xn, K>{{}, as_node(std::forward<X>(x)), chains};
         }
 
-        // reshape(a, shapes): instance r of the matrix view a (a mode chain, say) read as the rank 3 tensor of shape shapes[r].
-        template <typename A>
+        // reshape(a, shapes): instance r of the matrix view a (a mode chain, say) read as the rank 3 tensor of shape shapes[r] (a list
+        // of shapes, or a view that makes them on access).
+        template <typename A, typename Shapes>
         struct reshaped : node
         {
             static_assert(A::is_view, "Only a view can be reshaped in place.");
             static constexpr bool is_view = true;
             static constexpr std::size_t rank = 3;
             A a;
-            const std::vector<std::array<std::size_t, 3>> &shapes;
+            const Shapes &shapes;
 
             template <typename S, typename K>
             PYTTN_FORCE_INLINE void eval(std::size_t r, S &s, K &&k) const
@@ -360,8 +451,54 @@ namespace linalg
             }
         };
 
-        template <typename A, typename = std::enable_if_t<is_node<A>>>
-        reshaped<std::decay_t<A>> reshape(A &&a, const std::vector<std::array<std::size_t, 3>> &shapes) { return {{}, std::forward<A>(a), shapes}; }
+        template <typename A, typename Shapes, typename = std::enable_if_t<is_node<A>>>
+        reshaped<std::decay_t<A>, Shapes> reshape(A &&a, const Shapes &shapes) { return {{}, std::forward<A>(a), shapes}; }
+
+        // A block of the row major tensor *dest written by a segmented statement: extents[i] indices along axis i, at element offset,
+        // strides[i] apart along axis i.  The statement adds (+=) the sum of the instances of each segment, each laid out row major
+        // with these extents, into the block of its segment; the blocks of distinct segments must not overlap.
+        template <typename X>
+        struct strided_block
+        {
+            X *dest;
+            std::size_t offset;
+            const std::vector<std::size_t> *extents, *strides;
+
+            std::size_t size() const { std::size_t n = 1; for (auto e : *extents){n *= e;} return n; }
+
+            // The block as pieces f(src, dst, rows, cols, ld): rows x cols elements at element src of the block's row major layout,
+            // written to dest at element dst, its cols contiguous and its rows ld apart.  The longest contiguous run of trailing
+            // axes makes the columns, the axis before it the rows, and the axes before that one piece per index.
+            template <typename F>
+            void pieces(F &&f) const
+            {
+                const std::vector<std::size_t> &e = *extents, &st = *strides;
+                std::size_t n = e.size(), cols = 1;
+                while (n > 0 && st[n - 1] == cols){cols *= e[--n];}
+                // the axis of the rows: the one before the run, or (no run) the last
+                std::size_t rows = 1, ld = cols;
+                if (n > 0){--n; rows = e[n]; ld = st[n];}
+                std::size_t outer = 1;
+                for (std::size_t i = 0; i < n; ++i){outer *= e[i];}
+                std::vector<std::size_t> idx(n, 0);
+                for (std::size_t q = 0, dst = offset; q < outer; ++q)
+                {
+                    f(q * rows * cols, dst, rows, cols, ld);
+                    for (std::size_t i = n; i-- > 0;)
+                    {
+                        dst += st[i];
+                        if (++idx[i] < e[i]){break;}
+                        dst -= st[i] * e[i];
+                        idx[i] = 0;
+                    }
+                }
+            }
+        };
+
+        template <typename X>
+        struct is_strided_block : std::false_type {};
+        template <typename X>
+        struct is_strided_block<strided_block<X>> : std::true_type {};
 
         // ---------------------------------------------------------------- products
 
@@ -546,12 +683,23 @@ namespace linalg
         };
 
         // Instances grouped into contiguous segments: segment g is the instances [offset[g], offset[g + 1]) and writes out[key[g]].
+        // offset and key are lists, or views that make their entries on access.
+        template <typename Offsets = std::vector<std::size_t>, typename Keys = std::vector<std::size_t>>
         struct segments
         {
             index_set I;
-            const std::vector<std::size_t> &offset;
-            const std::vector<std::size_t> &key;
+            const Offsets &offset;
+            const Keys &key;
+            segments(index_set i, const Offsets &o, const Keys &k) : I(i), offset(o), key(k) {}
             std::size_t size() const { return key.size(); }
+        };
+
+        // the keys of n segments that each write the output of their own index
+        struct identity_keys
+        {
+            std::size_t n;
+            std::size_t operator[](std::size_t g) const { return g; }
+            std::size_t size() const { return n; }
         };
 
         // sum(r, a) * f: a sum times a factor common to its instances.
@@ -573,29 +721,57 @@ namespace linalg
 
         // into(out)[seg] = sum(r, a) (* f): out[key[g]] is the sum of a over the instances of segment g (times f), for every g;
         // with += it is added to out[key[g]].
-        template <typename Out, typename A, typename F>
+        template <typename Out, typename A, typename F, typename Seg>
         struct assignment_segmented
         {
             Out &out;
-            segments seg;
+            Seg seg;
             sum_over<A> s;
             F f;
             bool accumulate;
         };
 
-        template <typename Out>
+        template <typename Out, typename Seg>
         struct target_segmented
         {
             Out &out;
-            segments seg;
+            Seg seg;
             template <typename A>
-            assignment_segmented<Out, A, no_factor> operator=(sum_over<A> s) const { return {out, seg, std::move(s), {}, false}; }
+            assignment_segmented<Out, A, no_factor, Seg> operator=(sum_over<A> s) const { return {out, seg, std::move(s), {}, false}; }
             template <typename A, typename F>
-            assignment_segmented<Out, A, F> operator=(sum_times<A, F> s) const { return {out, seg, std::move(s.s), std::move(s.f), false}; }
+            assignment_segmented<Out, A, F, Seg> operator=(sum_times<A, F> s) const { return {out, seg, std::move(s.s), std::move(s.f), false}; }
             template <typename A>
-            assignment_segmented<Out, A, no_factor> operator+=(sum_over<A> s) const { return {out, seg, std::move(s), {}, true}; }
+            assignment_segmented<Out, A, no_factor, Seg> operator+=(sum_over<A> s) const { return {out, seg, std::move(s), {}, true}; }
             template <typename A, typename F>
-            assignment_segmented<Out, A, F> operator+=(sum_times<A, F> s) const { return {out, seg, std::move(s.s), std::move(s.f), true}; }
+            assignment_segmented<Out, A, F, Seg> operator+=(sum_times<A, F> s) const { return {out, seg, std::move(s.s), std::move(s.f), true}; }
+        };
+
+        // dense_contract(d): for each instance r of d.index(), the ket A = d.ket(r) [k_0..k_n] contracted with the dense core
+        // W = d.core(r) [r_0..r_n] and the operator stacks S_i[j] = d.stack(r, i, j) (b_i x k_i, null for the identity) of every leg
+        // but o = d.open(r), and closed on leg o with the bra B = d.bra(r):
+        //
+        //      X[b_0..b_n]         = sum W[r_0..r_n] S_0[r_0] .. S_n[r_n] A                    (o > n: no leg open)
+        //      Z_j[b_o, k_o]       = sum conj(B)[b_i (i != o)] W[..j..] (x_{i != o} S_i[r_i]) A   (j < r_o)
+        //
+        // d.dims(r, rd, kd, bd) gives the legs' core, ket and bra dimensions.  A source that keeps the open leg (D::keeps_open) has no bra
+        // and leaves leg o in place, X_j[b_i (i < o), k_o, b_i (i > o)].  into(out) = dense_contract(d) writes out[r][0] = X, or *out[r].at(j) = Z_j (or X_j)
+        // for every j with an output (+= adds).  Adjacent instances of equal d.key(r) share an output and run in order.  The products go through
+        // the backend's tensordot (dense_core), at the statement's place in a program.
+        template <typename D>
+        struct dense_contraction
+        {
+            const D &d;
+        };
+
+        template <typename D>
+        dense_contraction<D> dense_contract(const D &d) { return {d}; }
+
+        template <typename Out, typename D>
+        struct dense_assignment
+        {
+            Out &out;
+            const D &d;
+            bool accumulate;
         };
 
         template <typename Out>
@@ -604,8 +780,13 @@ namespace linalg
             Out &out;
             template <typename A>
             assignment<Out, sum_over<A>> operator=(sum_over<A> s) const { return {out, std::move(s)}; }
+            template <typename D>
+            dense_assignment<Out, D> operator=(dense_contraction<D> c) const { return {out, c.d, false}; }
+            template <typename D>
+            dense_assignment<Out, D> operator+=(dense_contraction<D> c) const { return {out, c.d, true}; }
             target_each<Out> operator[](const index_set &I) const { return {out, I}; }
-            target_segmented<Out> operator[](const segments &seg) const { return {out, seg}; }
+            template <typename O, typename K>
+            target_segmented<Out, segments<O, K>> operator[](const segments<O, K> &seg) const { return {out, seg}; }
         };
 
         template <typename Out>

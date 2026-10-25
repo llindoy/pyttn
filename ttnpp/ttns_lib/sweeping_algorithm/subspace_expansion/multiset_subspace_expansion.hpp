@@ -60,7 +60,7 @@ namespace ttns
         using base_type::m_minimum_unoccupied; using base_type::m_neigenvalues; using base_type::m_allocated_neigenvalues;
         using base_type::m_onesite_expansions; using base_type::m_twosite_expansions; using base_type::m_max_dim; using base_type::m_trunc_mode;
         using base_type::m_only_apply_when_no_unoccupied; using base_type::m_eval_but_dont_apply; using base_type::m_energy_variance_expansion_enabled;
-        using base_type::m_sizing_full; using base_type::m_maxcapacity; using base_type::m_set_var_nthreads; using base_type::m_opsum_nthreads;
+        using base_type::m_sizing_full; using base_type::m_maxcapacity; using base_type::m_nthreads;
         using base_type::m_adaptive_spawn_rank; using base_type::m_max_spawn_growth_rounds; using base_type::m_max_spawn_krylov_dim;
         using base_type::mark_rvec_scratch; using base_type::reserve_buffers; using base_type::bound_rules_out_spawn;
         using base_type::solve_variance_eigenpairs; using base_type::twosite_workers; using base_type::resize_two_site_energy_buffers;
@@ -239,10 +239,10 @@ namespace ttns
         }
 
         //set up parallelism for the multiset expansion
-        void set_expansion_nthreads(size_type opsum_nthreads, size_type set_var_nthreads)
+        void set_expansion_nthreads(size_type nthreads)
         {
-            base_type::set_expansion_nthreads(opsum_nthreads, set_var_nthreads);
-            const size_type nworkers = m_set_var_nthreads;
+            base_type::set_expansion_nthreads(nthreads);
+            const size_type nworkers = m_nthreads;
 
             bool set_axis_serial = (nworkers <= 1);
 #ifdef PYTTN_BUILD_CUDA
@@ -275,8 +275,7 @@ namespace ttns
                 {
                     worker_ptr = std::make_shared<ms_subspace_expansion>(*this);
                     auto &worker = *worker_ptr;
-                    worker.m_set_var_nthreads = 1;
-                    worker.m_opsum_nthreads = 1;
+                    worker.m_nthreads = 1;
                     worker.m_twosite.set_nthreads(1);
                     worker.m_worker_eigensolvers.clear();
                     worker.m_worker_buffers.clear();
@@ -370,7 +369,7 @@ namespace ttns
                 }
 
                 const size_type nactive = selection ? selection->active_output_count() : A1.nset();
-                size_type nworkers = std::min(m_set_var_nthreads, nactive);
+                size_type nworkers = std::min(m_nthreads, nactive);
 #ifdef PYTTN_BUILD_CUDA
                 if constexpr (std::is_same<backend, linalg::cuda_backend>::value) nworkers = 1;
 #endif
@@ -504,9 +503,9 @@ namespace ttns
 
                     ms_twosite::set_indices(hinf_node(), alpha, m_inds, m_cis, m_coeffs, op, selection, in_transit);
 
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, buf.HA, buf.temp, buf.op_scratch, buf.dense, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, selection, &this->m_projection_ctx),
+                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, this->m_kets, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, &this->m_projection_ctx),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, buf.HA, buf.temp, buf.dense, m_inds, m_cis, twosite_workers(buf), true, &this->m_projection_ctx),
+                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, m_inds, m_cis, twosite_workers(buf), true, &this->m_projection_ctx),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
 
                     auto &grown = down ? a2 : a1;

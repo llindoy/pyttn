@@ -75,15 +75,15 @@ namespace ttns
         };
 
     public:
-        void initialise(const ttn_type &A, const environment_type &, container_type &ham, size_type /*set_var_nthreads*/ = 1)
+        void initialise(const ttn_type &A, const environment_type &, container_type &ham, size_type /*nthreads*/ = 1)
         {
             ham.construct_topology(A);
         }
-        static inline void initialise(const ttn_type &A, const environment_type &h, container_type &ham, const parameter_list &, size_type /*set_var_nthreads*/ = 1)
+        static inline void initialise(const ttn_type &A, const environment_type &h, container_type &ham, const parameter_list &, size_type /*nthreads*/ = 1)
         {
             CALL_AND_RETHROW(initialise(A, h, ham));
         }
-        static inline void initialise(const ttn_type &A, const environment_type &h, container_type &ham, parameter_list &&, size_type /*set_var_nthreads*/ = 1)
+        static inline void initialise(const ttn_type &A, const environment_type &h, container_type &ham, parameter_list &&, size_type /*nthreads*/ = 1)
         {
             CALL_AND_RETHROW(initialise(A, h, ham));
         }
@@ -155,7 +155,7 @@ namespace ttns
         void grow_to_fit(const capacity_summary &) {}
         void set_sizing_full(bool) {}
 
-        void set_expansion_nthreads(size_type, size_type) {}
+        void set_expansion_nthreads(size_type) {}
 
         // perform the subspace expansion as we are moving down a tree.  This requires us to evaluate the optimal functions to add
         // into A2.  For A1 they will be overwriten by the r matrix in the next step so we just

@@ -55,18 +55,18 @@ namespace ttns
 
         struct parameter_list
         {
-            parameter_list() : opsum_nthreads(1) {}
-            parameter_list(size_t nop) : opsum_nthreads(nop) {}
+            parameter_list() : nthreads(1) {}
+            parameter_list(size_t nop) : nthreads(nop) {}
             // threaded from the owning algorithm's own trailing allocate_full
             // ctor/initialise argument - see sweeping_algorithm/als.hpp,
-            // parameter_list{opsum_nthreads, allocate_full}.
-            parameter_list(size_t nop, std::optional<bool> full) : opsum_nthreads(nop), allocate_full(full) {}
+            // parameter_list{nthreads, allocate_full}.
+            parameter_list(size_t nop, std::optional<bool> full) : nthreads(nop), allocate_full(full) {}
             parameter_list(const parameter_list &o) = default;
             parameter_list(parameter_list &&o) = default;
             parameter_list &operator=(const parameter_list &o) = default;
             parameter_list &operator=(parameter_list &&o) = default;
 
-            size_type opsum_nthreads;
+            size_type nthreads;
 
             std::optional<bool> allocate_full{};
         };
@@ -75,8 +75,7 @@ namespace ttns
         mutable buffer_type m_buf;
         // the plans of the statements of every node, one store per term of the expression (each term has environments of its own)
         mutable std::vector<plan_store<T, backend>> m_plans;
-        size_type m_opsum_nthreads = 1;
-        size_type m_set_var_nthreads = 1;
+        size_type m_nthreads = 1;
         size_type m_maxcapacity = 0;
         size_type m_maxsize = 0;
 
@@ -90,13 +89,13 @@ namespace ttns
         als_environment &operator=(const als_environment &o) = default;
         als_environment &operator=(als_environment &&o) = default;
 
-        inline void initialise(const ttn_type &A, const environment_type &expr, container_type &env, size_type set_var_nthreads = 1)
+        inline void initialise(const ttn_type &A, const environment_type &expr, container_type &env, size_type nthreads = 1)
         {
-            parameter_list params;
-            CALL_AND_RETHROW(initialise(A, expr, env, params, set_var_nthreads));
+            parameter_list params(nthreads);
+            CALL_AND_RETHROW(initialise(A, expr, env, params));
         }
 
-        void initialise(const ttn_type &A, const environment_type &expr, container_type &env, const parameter_list &params, size_type set_var_nthreads = 1)
+        void initialise(const ttn_type &A, const environment_type &expr, container_type &env, const parameter_list &params)
         {
 #ifdef TRACE_LOG
             logging::trace("initialising als environment.");
@@ -106,11 +105,7 @@ namespace ttns
             {
                 size_type maxsize = matrix_element_buffer<T, backend>::get_maximum_size(A);
 
-                size_type os_nt = params.opsum_nthreads < 1 ? 1 : params.opsum_nthreads;
-                size_type sv_nt = set_var_nthreads < 1 ? 1 : set_var_nthreads;
-
-                m_opsum_nthreads = os_nt;
-                m_set_var_nthreads = sv_nt;
+                m_nthreads = params.nthreads < 1 ? 1 : params.nthreads;
                 m_sizing_full = params.allocate_full.value_or(A.allocate_full());
                 size_type maxcapacity = 0;
                 for (const auto &a : A)
@@ -127,7 +122,7 @@ namespace ttns
 
                 try
                 {
-                    m_buf.reallocate(maxcapacity, os_nt * sv_nt);
+                    m_buf.reallocate(maxcapacity, m_nthreads);
                     m_buf.resize(1, maxsize);
                 }
                 catch (const std::exception &ex)
@@ -221,7 +216,7 @@ namespace ttns
             if (s.maxcapacity > m_maxcapacity)
             {
                 m_maxcapacity = s.maxcapacity;
-                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_opsum_nthreads * m_set_var_nthreads), "Failed to grow the internal buffers of the ALS environment.");
+                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_nthreads), "Failed to grow the internal buffers of the ALS environment.");
                 grown = true;
             }
             if (s.maxsize > m_maxsize)
@@ -248,8 +243,9 @@ namespace ttns
         template <typename archive>
         void save(archive &ar) const
         {
-            CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_opsum_nthreads)), "Failed to serialise ALS environment.  Failed to serialise opsum nthreads.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise ALS environment.  Failed to serialise set var nthreads.");
+            // the archive keeps the two thread count fields it had before the counts were merged
+            CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_nthreads)), "Failed to serialise ALS environment.  Failed to serialise nthreads.");
+            CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_nthreads)), "Failed to serialise ALS environment.  Failed to serialise nthreads.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("maxcapacity", m_maxcapacity)), "Failed to serialise ALS environment.  Failed to serialise max capacity.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("maxsize", m_maxsize)), "Failed to serialise ALS environment.  Failed to serialise max size.");
         }
@@ -257,8 +253,10 @@ namespace ttns
         template <typename archive>
         void load(archive &ar)
         {
-            CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_opsum_nthreads)), "Failed to serialise ALS environment.  Failed to serialise opsum nthreads.");
-            CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise ALS environment.  Failed to serialise set var nthreads.");
+            size_type setvar_nthreads = 1;
+            CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_nthreads)), "Failed to serialise ALS environment.  Failed to serialise nthreads.");
+            CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", setvar_nthreads)), "Failed to serialise ALS environment.  Failed to serialise nthreads.");
+            m_nthreads = std::max(m_nthreads, setvar_nthreads);
             CALL_AND_HANDLE(ar(cereal::make_nvp("maxcapacity", m_maxcapacity)), "Failed to serialise ALS environment.  Failed to serialise max capacity.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("maxsize", m_maxsize)), "Failed to serialise ALS environment.  Failed to serialise max size.");
             // No format change for the lazy allocation feature, and the sizing basis

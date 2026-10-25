@@ -97,8 +97,7 @@ namespace ttns
 
         bool m_env_set = false;
 
-        size_type m_opsum_nthreads = 1;
-        size_type m_set_var_nthreads = 1;
+        size_type m_nthreads = 1;
 
         bool m_validate_inputs = true;
 
@@ -232,7 +231,7 @@ namespace ttns
             ~up_set_mask_guard() { m_self.set_up_set_mask(nullptr); }
         };
 
-        void configure_subspace_parallelism(){CALL_AND_RETHROW(subspace_type::set_expansion_nthreads(m_opsum_nthreads, m_set_var_nthreads));}
+        void configure_subspace_parallelism(){CALL_AND_RETHROW(subspace_type::set_expansion_nthreads(m_nthreads));}
 
 
         template <typename U, typename = void>
@@ -252,10 +251,10 @@ namespace ttns
 
         void configure_update_parallelism()
         {
-            if constexpr (has_set_krylov_nthreads<update_type>::value){update_type::set_krylov_nthreads(m_set_var_nthreads);}
+            if constexpr (has_set_krylov_nthreads<update_type>::value){update_type::set_krylov_nthreads(m_nthreads);}
         }
 
-        void configure_set_parallel_orthogonality(const ttn_type &A, size_type set_var_nthreads){node_policy<ttn_type>::set_nthreads(A, set_var_nthreads);}
+        void configure_set_parallel_orthogonality(const ttn_type &A, size_type nthreads){node_policy<ttn_type>::set_nthreads(A, nthreads);}
 
         // the node where the orthogonality centre must currently rest 
         size_type frozen_boundary_target(const ttn_type &A) const { return m_freeze_saturated_nodes ? A.highest_unfrozen_node_id() : 0; }
@@ -276,7 +275,7 @@ namespace ttns
             logging::trace(log_msg);
 #endif
         }
-        sweeping_algorithm(const ttn_type &A, const env_type &ham, size_type set_var_nthreads = 1)
+        sweeping_algorithm(const ttn_type &A, const env_type &ham, size_type nthreads = 1)
         {
 #ifdef TRACE_LOG
             static constexpr std::string_view info{" constructing with default addition params"};
@@ -284,10 +283,10 @@ namespace ttns
             logging::trace(log_msg);
 #endif
             m_validate_inputs = true;
-            CALL_AND_HANDLE(initialise_default(A, ham, set_var_nthreads), "Failed to construct sweeping_algorithm using minimum parameters.");
+            CALL_AND_HANDLE(initialise_default(A, ham, nthreads), "Failed to construct sweeping_algorithm using minimum parameters.");
         }
 
-        sweeping_algorithm(const ttn_type &A, const env_type &ham, const update_params &upd, const environment_params &env, const subspace_params &sub, size_type set_var_nthreads = 1)
+        sweeping_algorithm(const ttn_type &A, const env_type &ham, const update_params &upd, const environment_params &env, const subspace_params &sub)
         {
 #ifdef TRACE_LOG
             static constexpr std::string_view info{" constructing with user specified additional parameters"};
@@ -295,10 +294,10 @@ namespace ttns
             logging::trace(log_msg);
 #endif
             m_validate_inputs = true;
-            CALL_AND_HANDLE(initialise(A, ham, upd, env, sub, set_var_nthreads), "Failed to construct sweeping_algorithm.");
+            CALL_AND_HANDLE(initialise(A, ham, upd, env, sub), "Failed to construct sweeping_algorithm.");
         }
 
-        sweeping_algorithm(const ttn_type &A, const env_type &ham, update_params &&upd, environment_params &&env, subspace_params &&sub, size_type set_var_nthreads = 1)
+        sweeping_algorithm(const ttn_type &A, const env_type &ham, update_params &&upd, environment_params &&env, subspace_params &&sub)
         {
 #ifdef TRACE_LOG
             static constexpr std::string_view info{" default constructing"};
@@ -306,7 +305,7 @@ namespace ttns
             logging::trace(log_msg);
 #endif
             m_validate_inputs = true;
-            CALL_AND_HANDLE(initialise(A, ham, std::forward<update_params>(upd), std::forward<environment_params>(env), std::forward<subspace_params>(sub), set_var_nthreads), "Failed to construct sweeping_algorithm.");
+            CALL_AND_HANDLE(initialise(A, ham, std::forward<update_params>(upd), std::forward<environment_params>(env), std::forward<subspace_params>(sub)), "Failed to construct sweeping_algorithm.");
         }
 
         sweeping_algorithm(const sweeping_algorithm &o) = default;
@@ -359,19 +358,16 @@ namespace ttns
         static bool resolve_sizing_full(const P &, bool default_full, long) { return default_full; }
 
         template <typename EnvInit, typename SubInit, typename UpdInit>
-        void initialise_impl(const ttn_type &A, size_type set_var_nthreads, size_type opsum_nthreads, bool sizing_full,
-                             EnvInit &&env_init, SubInit &&sub_init, UpdInit &&upd_init)
+        void initialise_impl(const ttn_type &A, size_type nthreads, bool sizing_full, EnvInit &&env_init, SubInit &&sub_init, UpdInit &&upd_init)
         {
             try
             {
-                set_var_nthreads = set_var_nthreads < 1 ? 1 : set_var_nthreads;
-                m_set_var_nthreads = set_var_nthreads;
-                m_opsum_nthreads = opsum_nthreads < 1 ? 1 : opsum_nthreads;
-                configure_set_parallel_orthogonality(A, set_var_nthreads);
+                m_nthreads = nthreads < 1 ? 1 : nthreads;
+                configure_set_parallel_orthogonality(A, m_nthreads);
 
                 CALL_AND_HANDLE(subspace_type::set_sizing_full(sizing_full), "Failed to set the subspace expansion engine's sizing basis.");
                 CALL_AND_HANDLE(update_type::set_sizing_full(sizing_full), "Failed to set the update engine's sizing basis.");
-                CALL_AND_HANDLE(env_init(set_var_nthreads), "Failed to initialise environment object.");
+                CALL_AND_HANDLE(env_init(), "Failed to initialise environment object.");
                 CALL_AND_HANDLE(sub_init(), "Failed to initialise subspace expansion object.");
                 CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to configure subspace-expansion parallelism.");
                 CALL_AND_HANDLE(upd_init(), "Failed to initialise the update object.");
@@ -387,34 +383,34 @@ namespace ttns
         }
 
     public:
-        void initialise_default(const ttn_type &A, const env_type &ham, size_type set_var_nthreads = 1)
+        void initialise_default(const ttn_type &A, const env_type &ham, size_type nthreads = 1)
         {
 #ifdef TRACE_LOG
             static constexpr std::string_view info{" default initialisation"};
             static constexpr auto log_msg = join_v<class_info, info>;
             logging::trace(log_msg);
 #endif
-            initialise_impl( A, set_var_nthreads, 1, A.allocate_full(), [&](size_type sv_nt) { m_env.initialise(A, ham, m_ham, sv_nt); }, [&]() { subspace_type::initialise(A, ham); }, [&]() { update_type::initialise(A); });
+            initialise_impl( A, nthreads, A.allocate_full(), [&]() { m_env.initialise(A, ham, m_ham, nthreads); }, [&]() { subspace_type::initialise(A, ham); }, [&]() { update_type::initialise(A); });
         }
 
-        void initialise(const ttn_type &A, const env_type &ham, const update_params &upd, const environment_params &env, const subspace_params &sub, size_type set_var_nthreads = 1)
+        void initialise(const ttn_type &A, const env_type &ham, const update_params &upd, const environment_params &env, const subspace_params &sub)
         {
 #ifdef TRACE_LOG
             static constexpr std::string_view info{" initialising with user specified additional parameters"};
             static constexpr auto log_msg = join_v<class_info, info>;
             logging::trace(log_msg);
 #endif
-            initialise_impl( A, set_var_nthreads, env.opsum_nthreads, resolve_sizing_full(env, A.allocate_full(), 0), [&](size_type sv_nt) { m_env.initialise(A, ham, m_ham, env, sv_nt); }, [&]() { subspace_type::initialise(A, ham, sub); }, [&]() { update_type::initialise(A, upd); });
+            initialise_impl( A, env.nthreads, resolve_sizing_full(env, A.allocate_full(), 0), [&]() { m_env.initialise(A, ham, m_ham, env); }, [&]() { subspace_type::initialise(A, ham, sub); }, [&]() { update_type::initialise(A, upd); });
         }
 
-        void initialise(const ttn_type &A, const env_type &ham, update_params &&upd, environment_params &&env, subspace_params &&sub, size_type set_var_nthreads = 1)
+        void initialise(const ttn_type &A, const env_type &ham, update_params &&upd, environment_params &&env, subspace_params &&sub)
         {
 #ifdef TRACE_LOG
             static constexpr std::string_view info{" initialising with user specified additional parameters"};
             static constexpr auto log_msg = join_v<class_info, info>;
             logging::trace(log_msg);
 #endif
-            initialise_impl( A, set_var_nthreads, env.opsum_nthreads, resolve_sizing_full(env, A.allocate_full(), 0), [&](size_type sv_nt) { m_env.initialise(A, ham, m_ham, std::forward<environment_params>(env), sv_nt); }, [&]() { subspace_type::initialise(A, ham, sub); }, [&]() { update_type::initialise(A, upd); });
+            initialise_impl( A, env.nthreads, resolve_sizing_full(env, A.allocate_full(), 0), [&]() { m_env.initialise(A, ham, m_ham, std::forward<environment_params>(env)); }, [&]() { subspace_type::initialise(A, ham, sub); }, [&]() { update_type::initialise(A, upd); });
         }
 
         void clear()
@@ -539,7 +535,7 @@ namespace ttns
             if (A.generation() != m_last_synced_generation)
             {
                 CALL_AND_HANDLE(A.refresh_true_dims_and_frozen_state(), "Failed to refresh true dimensions and frozen state after external modification of the ttn.");
-                CALL_AND_HANDLE(m_env.initialise(A, op, m_ham, environment_params(m_opsum_nthreads), m_set_var_nthreads), "Failed to reinitialise environment after external modification of the ttn.");
+                CALL_AND_HANDLE(m_env.initialise(A, op, m_ham, environment_params(m_nthreads)), "Failed to reinitialise environment after external modification of the ttn.");
                 CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to reconfigure subspace-expansion parallelism after reinitialising the environment.");
                 CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers to fit the state.");
             }
@@ -1044,8 +1040,9 @@ namespace ttns
         CALL_AND_HANDLE(ar(cereal::make_nvp("env", m_env)), "Failed to serialise sweeping algorithm.  Failed to serialise environment.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("env_evals", m_nh_evals)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of environment evaluations.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("envset", m_env_set)), "Failed to serialise sweeping algorithm.  Failed to serialise whether the environment has been set.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_opsum_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for operator sums.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for set variables.");
+        // the archive keeps the two thread count fields it had before the counts were merged
+        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("validate", m_validate_inputs)), "Failed to serialise sweeping algorithm.  Failed to serialise whether or not to validate inputs.");
         // kept for archive compatibility; policy lives on the state since Part 2a
         size_type gpu_threshold_dummy = 0;
@@ -1070,8 +1067,10 @@ namespace ttns
         CALL_AND_HANDLE(ar(cereal::make_nvp("env", m_env)), "Failed to serialise sweeping algorithm.  Failed to serialise environment.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("env_evals", m_nh_evals)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of environment evaluations.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("envset", m_env_set)), "Failed to serialise sweeping algorithm.  Failed to serialise whether the environment has been set.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_opsum_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for operator sums.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for set variables.");
+        size_type setvar_nthreads = 1;
+        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", setvar_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads.");
+        m_nthreads = std::max(m_nthreads, setvar_nthreads);
         CALL_AND_HANDLE(ar(cereal::make_nvp("validate", m_validate_inputs)), "Failed to serialise sweeping algorithm.  Failed to serialise whether or not to validate inputs.");
         // kept for archive compatibility; policy lives on the state since Part 2a
         size_type gpu_threshold_dummy = 0;

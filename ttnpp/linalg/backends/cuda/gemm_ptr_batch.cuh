@@ -76,6 +76,10 @@ namespace linalg
 
     } // namespace cublas_ptr
 
+    // the device's complex double, which the small-problem kernels are built for
+    template <>
+    struct grouped_kernel_type<cuda::std::complex<double>> : std::true_type {};
+
     namespace ptr_batch_detail
     {
         //storage (for each thread) of ptrs needed for gemm_ptr_batch call.
@@ -193,7 +197,7 @@ namespace linalg
         // through shared memory with the next slices read while one is multiplied, its threads (or warps) each summing a
         // micro-tile of C over every KG-th part of each slice; the KG partial sums are then added in a fixed order
         // (grouped_tile_finish).  Every element is so summed in a fixed order, deterministic and without atomics.  Double and
-        // complex double run on fp64 tensor cores (grouped_dmma_kernel), other types on the cuda cores (grouped_gemm_kernel).
+        // complex double run on fp64 tensor cores (grouped_dmma_kernel); other types are never routed to them (grouped_kernel_type).
 
         // The output of block b of a launch of tile side TS, the first row and column of its tile, and the terms [lo, hi) of its
         // chunk of k (counted over the output's products in turn): an output's blocks are its tiles, column of tiles after column
@@ -248,80 +252,6 @@ namespace linalg
             }
         };
 
-        // The slices of the tile at (i0, j0) of output o in its chunk [lo, hi) in order (grouped_slices), through two shared
-        // memory buffers: each thread reads its NL elements of each operand of the next slice into registers while mult(buf, kk)
-        // multiplies the kk <= KS of k of this slice in buffer buf, then put(buf ^ 1, va, ia, vb, ib) stores them (va[u] = op(A)
-        // [i0 + r, l0 + l] to index ia[u] = l LD + r, vb[u] = op(B)[l0 + l, j0 + c] to ib[u] = l LD + c), one barrier a slice.
-        // Elements outside the output or past k are zero.  The operands are read so that consecutive threads read consecutive
-        // elements whatever the transform.  The walk ends on a barrier, so the buffers are then free.
-        template <typename T, int TS, int KS, int LD, int NT, typename Put, typename Mult>
-        __device__ inline void grouped_tile_walk(void *const *__restrict__ table, const grouped_gemm_detail::output_record &o, const grouped_gemm_detail::product_record *__restrict__ prods,
-                                                 int i0, int j0, int lo, int hi, Put &&put, Mult &&mult)
-        {
-            constexpr int NL = TS * KS / NT;
-            static_assert(NL * NT == TS * KS, "A grouped gemm slice must be a whole number of elements a thread.");
-            const int tid = static_cast<int>(threadIdx.x);
-            T va[NL], vb[NL];
-            int ia[NL], ib[NL];
-            auto load = [&](const grouped_gemm_detail::product_record &q, int l0, int end)
-            {
-                const T *A = static_cast<const T *>(table[q.a]);
-                const T *B = static_cast<const T *>(table[q.b]);
-                const int opA = q.ops & 3, opB = (q.ops >> 2) & 3;
-#pragma unroll
-                for (int u = 0; u < NL; ++u)
-                {
-                    const int e = tid + u * NT;
-                    // op(A)[r, l]: N reads A[r + l lda], so e walks r; T and H read A[l + r lda], so e walks l
-                    const int r = opA == grouped_gemm_detail::gop_n ? e % TS : e / KS;
-                    const int l = opA == grouped_gemm_detail::gop_n ? e / TS : e % KS;
-                    const int gr = i0 + r, gl = l0 + l;
-                    T v = T(0);
-                    if (gr < o.m && gl < end)
-                    {
-                        v = opA == grouped_gemm_detail::gop_n ? A[gr + static_cast<std::size_t>(gl) * q.lda] : A[gl + static_cast<std::size_t>(gr) * q.lda];
-                        if (opA == grouped_gemm_detail::gop_h){v = cuda_conj<T>::eval(v);}
-                    }
-                    va[u] = v;
-                    ia[u] = l * LD + r;
-                }
-#pragma unroll
-                for (int u = 0; u < NL; ++u)
-                {
-                    const int e = tid + u * NT;
-                    // op(B)[l, c]: N reads B[l + c ldb], so e walks l; T and H read B[c + l ldb], so e walks c
-                    const int l = opB == grouped_gemm_detail::gop_n ? e % KS : e / TS;
-                    const int c = opB == grouped_gemm_detail::gop_n ? e / KS : e % TS;
-                    const int gl = l0 + l, gc = j0 + c;
-                    T v = T(0);
-                    if (gc < o.n && gl < end)
-                    {
-                        v = opB == grouped_gemm_detail::gop_n ? B[gl + static_cast<std::size_t>(gc) * q.ldb] : B[gc + static_cast<std::size_t>(gl) * q.ldb];
-                        if (opB == grouped_gemm_detail::gop_h){v = cuda_conj<T>::eval(v);}
-                    }
-                    vb[u] = v;
-                    ib[u] = l * LD + c;
-                }
-            };
-            // the slice multiplied (s, in buffer buf) and the next, read meanwhile (n)
-            grouped_slices<KS> s, n;
-            s.start(prods, o, lo, hi);
-            int buf = 0;
-            if (s.p < s.pend){load(s.q, s.l0, s.end); put(0, va, ia, vb, ib);}
-            __syncthreads();
-            while (s.p < s.pend)
-            {
-                n = s;
-                n.advance(prods);
-                if (n.p < n.pend){load(n.q, n.l0, n.end);}
-                mult(buf, s.kk());
-                if (n.p < n.pend){put(buf ^ 1, va, ia, vb, ib);}
-                __syncthreads();
-                s = n;
-                buf ^= 1;
-            }
-        }
-
         // Add the partial sums v[e] (of tile element (er[e], ec[e])) of the KG groups into group 0's in group order, through red (at
         // least TS TS elements of shared memory, free on entry), and write them: C = alpha v + beta C, C not read when beta is zero;
         // or, for an output of several chunks, the sums of chunk c to its partial sums in scratch (grouped_chunk_reduce).
@@ -369,72 +299,6 @@ namespace linalg
                     *Cij = beta == T(0) ? alpha * v[e] : alpha * v[e] + beta * (*Cij);
                 }
             }
-        }
-
-        // The small-problem kernel for any T: the threads form KG groups of (TS / MT)^2, each thread owning an MT x MT micro-tile
-        // (rows and columns TS / MT apart, so that a warp's shared memory reads are conflict free or broadcast) and each group
-        // summing every KG-th k of a slice.
-        template <typename T, int TS>
-        __global__ void __launch_bounds__(256) grouped_gemm_kernel(void *const *__restrict__ table, const grouped_gemm_detail::output_record *__restrict__ outs,
-                                                                   const T *__restrict__ coefs, const grouped_gemm_detail::product_record *__restrict__ prods, int nout,
-                                                                   int chunk, T *__restrict__ scratch)
-        {
-            constexpr int NT = 256, MT = TS == 16 ? 2 : 4, R = TS / MT, P = R * R, KG = NT / P;
-            constexpr int KS = 2 * NT / TS, LD = TS + 1;
-            static_assert(NT % P == 0 && KS % KG == 0 && (KG == 1 || TS * TS <= 2 * 2 * KS * LD), "Bad grouped gemm tile shape.");
-            // raw storage: a __shared__ array of a type with a constructor (cuda::std::complex) is not allowed.  Buffer b holds
-            // sA[l LD + r] = op(A)[i0 + r, l0 + l] at 2 b KS LD and sB[l LD + c] = op(B)[l0 + l, j0 + c] KS LD after it.
-            __shared__ __align__(16) unsigned char smem[2 * 2 * KS * LD * sizeof(T)];
-            T *const sbuf = reinterpret_cast<T *>(smem);
-
-            int i0, j0, ch, lo, hi;
-            const grouped_gemm_detail::output_record o = grouped_tile<TS>(outs, nout, static_cast<int>(blockIdx.x), chunk, i0, j0, ch, lo, hi);
-            const int tid = static_cast<int>(threadIdx.x);
-            const int g = tid / P, tr = (tid % P) % R, tc = (tid % P) / R;
-
-            T acc[MT * MT];
-#pragma unroll
-            for (int e = 0; e < MT * MT; ++e){acc[e] = T(0);}
-
-            auto put = [&](int buf, const auto &va, const auto &ia, const auto &vb, const auto &ib)
-            {
-                T *sA = sbuf + buf * 2 * KS * LD, *sB = sA + KS * LD;
-#pragma unroll
-                for (int u = 0; u < TS * KS / NT; ++u){sA[ia[u]] = va[u]; sB[ib[u]] = vb[u];}
-            };
-            auto mult = [&](int buf, int kk)
-            {
-                const T *sA = sbuf + buf * 2 * KS * LD, *sB = sA + KS * LD;
-                // the multiply-adds of k = l of the slice into the micro-tile
-                auto step = [&](int l)
-                {
-                    T a[MT], b[MT];
-#pragma unroll
-                    for (int r = 0; r < MT; ++r){a[r] = sA[l * LD + tr + r * R];}
-#pragma unroll
-                    for (int c = 0; c < MT; ++c){b[c] = sB[l * LD + tc + c * R];}
-#pragma unroll
-                    for (int r = 0; r < MT; ++r)
-                    {
-#pragma unroll
-                        for (int c = 0; c < MT; ++c){cuda_fma<T>::eval(acc[r + c * MT], a[r], b[c]);}
-                    }
-                };
-                // a whole slice unrolled without branches (so that the shared memory reads run ahead of the multiply-adds), a
-                // last short one only over its k
-                if (kk == KS)
-                {
-#pragma unroll
-                    for (int t = 0; t < KS / KG; ++t){step(g + KG * t);}
-                }
-                else{for (int l = g; l < kk; l += KG){step(l);}}
-            };
-            grouped_tile_walk<T, TS, KS, LD, NT>(table, o, prods, i0, j0, lo, hi, put, mult);
-
-            int er[MT * MT], ec[MT * MT];
-#pragma unroll
-            for (int e = 0; e < MT * MT; ++e){er[e] = tr + (e % MT) * R; ec[e] = tc + (e / MT) * R;}
-            grouped_tile_finish<T, TS, KG>(table, o, coefs, i0, j0, ch, scratch, sbuf, g, acc, er, ec);
         }
 
         // the real and imaginary parts of a double or complex double, as the tensor core kernel reads them
@@ -661,9 +525,6 @@ namespace linalg
             grouped_tile_finish<T, TS, KG>(table, o, coefs, i0, j0, ch, scratch, sbuf, g, v, er, ec);
         }
 
-        template <typename T> struct dmma_type : std::false_type {};
-        template <> struct dmma_type<double> : std::true_type {};
-        template <> struct dmma_type<cuda::std::complex<double>> : std::true_type {};
 
         // Add the S slots of each of the 256 / S rows of part (row i at part[i S, (i + 1) S)) into its first, by halves: a fixed
         // order.  Called by all 256 threads, thread t taking slot t.
@@ -823,18 +684,13 @@ namespace linalg
             const int ch = static_cast<int>(chunk);
             if (chunked && scratch == nullptr){RAISE_EXCEPTION("A grouped gemm group of several chunks was run without scratch.");}
             if (ts != 16 && ts != 32 && ts != 64){RAISE_EXCEPTION("A grouped gemm group has a tile side the small-problem kernel is not built for.");}
-            if constexpr (dmma_type<T>::value)
+            if constexpr (grouped_kernel_type<T>::value)
             {
                 if (ts == 16){grouped_dmma_kernel<T, 16><<<nb, 256, 0, stream>>>(table, outs, coefs, prods, nout, ch, scratch);}
                 else if (ts == 32){grouped_dmma_kernel<T, 32><<<nb, 256, 0, stream>>>(table, outs, coefs, prods, nout, ch, scratch);}
                 else{grouped_dmma_kernel<T, 64><<<nb, 256, 0, stream>>>(table, outs, coefs, prods, nout, ch, scratch);}
             }
-            else
-            {
-                if (ts == 16){grouped_gemm_kernel<T, 16><<<nb, 256, 0, stream>>>(table, outs, coefs, prods, nout, ch, scratch);}
-                else if (ts == 32){grouped_gemm_kernel<T, 32><<<nb, 256, 0, stream>>>(table, outs, coefs, prods, nout, ch, scratch);}
-                else{grouped_gemm_kernel<T, 64><<<nb, 256, 0, stream>>>(table, outs, coefs, prods, nout, ch, scratch);}
-            }
+            else{RAISE_EXCEPTION("A grouped gemm group of a type the small-problem kernel is not built for was routed to it.");}
             if (chunked){grouped_chunk_reduce<T><<<nb, 256, 0, stream>>>(table, outs, coefs, nout, static_cast<int>(ts), scratch);}
         }
 
@@ -852,6 +708,24 @@ namespace linalg
                 const std::int64_t j = (l / x.npost) % x.d;
                 const T v = coefs[2 * x.coef] * static_cast<const T *>(table[x.diag])[j] * static_cast<const T *>(table[x.in])[l];
                 static_cast<T *>(table[x.out])[x.rotate ? (l % x.npost) * x.d + j : l] = v;
+            }
+        }
+
+        // the scatters of a group, one thread an element: record of element e by a binary search of the records' first elements
+        template <typename T>
+        __global__ void __launch_bounds__(256) grouped_scatter_kernel(void *const *__restrict__ table, const grouped_gemm_detail::scatter_record *__restrict__ recs,
+                                                                      const grouped_gemm_detail::source_record *__restrict__ srcs, const T *__restrict__ coefs, int nrec, std::int64_t nelem)
+        {
+            for (std::int64_t e = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; e < nelem; e += static_cast<std::int64_t>(gridDim.x) * blockDim.x)
+            {
+                int lo = 0, hi = nrec - 1;
+                while (lo < hi){const int mid = (lo + hi + 1) / 2; if (recs[mid].begin <= e){lo = mid;} else{hi = mid - 1;}}
+                const grouped_gemm_detail::scatter_record x = recs[lo];
+                const std::int64_t l = e - x.begin, i = l % x.m, j = l / x.m;
+                T *o = static_cast<T *>(table[x.out]) + i + j * x.ldc;
+                T v = x.accumulate ? *o : T(0);
+                for (int q = x.sbegin; q < x.send; ++q){v += coefs[2 * srcs[q].coef] * static_cast<const T *>(table[srcs[q].in])[l];}
+                *o = v;
             }
         }
 
@@ -1000,8 +874,8 @@ namespace linalg
             CALL_AND_RETHROW(stage(words));
         }
 
-        // Group g of plan.  On the host side every item is a loop of host gemms.  On the device, the items too large for the
-        // kernel go to cuBLAS (a batch as one pointer-array call, an output as a gemm per product) and every small output of the
+        // Group g of plan.  On the host side every item is a loop of host gemms.  On the device, the outputs too large for the
+        // kernel go to cuBLAS (a gemm per product) and every small output of the
         // group is computed by one launch of the small-problem kernel, or of the vector kernel when they are all single columns.
         template <typename T>
         void grouped(const grouped_gemm_plan<T, cuda_backend> &plan, std::size_t g)
@@ -1009,34 +883,21 @@ namespace linalg
             const auto &gr = plan.group(g);
             if (m_on_host)
             {
-                for (std::size_t i = plan.group_batch_begin(g); i < gr.batch_end; ++i)
-                {
-                    const auto &x = plan.batch(i);
-                    CALL_AND_RETHROW(gemm<T>(x.opA, x.opB, x.m, x.n, x.k, x.alpha, x.lda, x.ldb, x.beta, x.ldc, x.offset, x.count));
-                }
                 for (std::size_t o = plan.group_output_begin(g); o < gr.output_end; ++o)
                 {
                     CALL_AND_RETHROW(plan.loop_output(o, m_host, [](auto &&...a){cuda_host_ops::gemm(a...);}));
                 }
                 for (std::size_t i = plan.group_diagonal_begin(g); i < gr.diagonal_end; ++i){plan.loop_diagonal(i, m_host);}
+                for (std::size_t i = plan.group_scatter_begin(g); i < gr.scatter_end; ++i){plan.loop_scatter(i, m_host);}
                 return;
             }
 
             for (std::size_t l = gr.large_begin; l < gr.large_end; ++l)
             {
-                const auto &item = plan.large(l);
-                if (item.batch)
-                {
-                    const auto &x = plan.batch(item.index);
-                    CALL_AND_RETHROW(gemm<T>(x.opA, x.opB, x.m, x.n, x.k, x.alpha, x.lda, x.ldb, x.beta, x.ldc, x.offset, x.count));
-                }
-                else
-                {
-                    CALL_AND_RETHROW(plan.loop_output(item.index, m_host, [](auto &&...a){backend_algebra<cuda_backend>::gemm(a...);}));
-                }
+                CALL_AND_RETHROW(plan.loop_output(plan.large(l).index, m_host, [](auto &&...a){backend_algebra<cuda_backend>::gemm(a...);}));
             }
 
-            if (gr.tiles == 0 && gr.elements == 0){return;}
+            if (gr.tiles == 0 && gr.elements == 0 && gr.scatter_elements == 0){return;}
             if (m_device == nullptr || m_device == m_host){RAISE_EXCEPTION("A grouped gemm group was run before its pointer table was staged.");}
             using output_record = grouped_gemm_detail::output_record;
             using product_record = grouped_gemm_detail::product_record;
@@ -1049,6 +910,16 @@ namespace linalg
                 const unsigned int blocks = static_cast<unsigned int>(std::min<std::int64_t>((nelem + 255) / 256, 65535));
                 ptr_batch_detail::grouped_diagonal_kernel<T><<<blocks, 256, 0, hCuda()>>>(m_device, diags, reinterpret_cast<const T *>(rec + plan.coef_offset()), nrec, nelem);
                 CALL_AND_HANDLE(cuda_safe_call(cudaPeekAtLastError()), "Failed to launch the grouped diagonal kernel.");
+            }
+            if (gr.scatter_elements != 0)
+            {
+                const auto *scats = reinterpret_cast<const grouped_gemm_detail::scatter_record *>(rec + plan.scatter_offset()) + plan.group_scatter_begin(g);
+                const auto *srcs = reinterpret_cast<const grouped_gemm_detail::source_record *>(rec + plan.source_offset());
+                const int nrec = static_cast<int>(gr.scatter_end - plan.group_scatter_begin(g));
+                const std::int64_t nelem = static_cast<std::int64_t>(gr.scatter_elements);
+                const unsigned int blocks = static_cast<unsigned int>(std::min<std::int64_t>((nelem + 255) / 256, 65535));
+                ptr_batch_detail::grouped_scatter_kernel<T><<<blocks, 256, 0, hCuda()>>>(m_device, scats, srcs, reinterpret_cast<const T *>(rec + plan.coef_offset()), nrec, nelem);
+                CALL_AND_HANDLE(cuda_safe_call(cudaPeekAtLastError()), "Failed to launch the grouped scatter kernel.");
             }
             if (gr.tiles == 0){return;}
             const output_record *outs = reinterpret_cast<const output_record *>(rec) + gr.small_begin;

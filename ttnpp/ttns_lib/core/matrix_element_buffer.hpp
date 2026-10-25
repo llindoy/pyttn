@@ -16,6 +16,8 @@
 #define PYTTN_TTNS_LIB_CORE_MATRIX_ELEMENT_BUFFER_HPP_
 
 #include <array>
+#include <map>
+#include <memory>
 #include <atomic>
 #include <cstddef>
 #include <cstdlib>
@@ -31,9 +33,7 @@
 #include <linalg/backends/dispatch.hpp>
 
 #include "block_pair_driver.hpp"
-#include "multiset_action_program.hpp"
-#include "env_update_program.hpp"
-#include "dense_core_engine.hpp"
+#include "node_terms.hpp"
 
 namespace ttns
 {
@@ -115,28 +115,16 @@ namespace ttns
         std::size_t buffer_maxcapacity = 0;
     };
 
-    // The chain and recorded programs of one environment block of a matrix element or trace, out = op(B) (x_j E_j) K with E_j the
-    // children's blocks (none for an identity child), owned with the tree of blocks it reads.  Its key (the shapes and which
-    // children are the identity) is its structure, so a program is recorded for each.
-    template <typename T, typename backend>
-    struct core_plan
-    {
-        std::vector<std::size_t> key;
-        linalg::indexed::mode_chains<linalg::matrix<T, backend>> chains;
-        identity_cache<T, backend> identities;
-        linalg::indexed::plan<T, backend> recorded;
-        void clear(){key.clear(); recorded.clear();}
-        void unbind(){key.clear();}
-    };
+    // The statements written at their call sites, whose plans matrix_element_buffer::plan looks up by node and kind.
+    // (the blocks of matrix elements, mel, and of traces, trace, are planned in the owner's tree of blocks)
+    enum class plan_kind : std::size_t { spf, mf, action, bond, mel, trace };
+    inline constexpr std::size_t nplan_kinds = 6;
 
-    // The plans of the statements of one node (its environment updates and multiset actions, and its matrix element blocks: core[0]
-    // B^H, core[1] B^T), owned with the node's environment.
+    // The plans of the statements of one node, by plan_kind and options variant, owned with the node's environment.
     template <typename T, typename backend>
     struct node_plans
     {
-        std::array<env_plan<T, backend>, env_update_program<T, backend>::nplans> env;
-        action_plan<T, backend> branch, bond, leaf;
-        std::array<core_plan<T, backend>, 2> core;
+        std::array<linalg::indexed::plan<T, backend>, 4 * nplan_kinds> statements;
     };
 
     // The plans of every node of an environment, kept by its owner (a sweep's environment) for as long as it keeps the
@@ -154,8 +142,6 @@ namespace ttns
         plan_store &operator=(plan_store &&) { m_nodes.clear(); return *this; }
 
         void resize(std::size_t n){if (m_nodes.size() != n){m_nodes = std::vector<node_plans<T, backend>>(n);}}
-        // the owner's trees have moved: the plans rebuild their lists, keeping their recorded programs
-        void invalidate(){for (auto &n : m_nodes){for (auto &e : n.env){e.unbind();} n.branch.unbind(); n.bond.unbind(); n.leaf.unbind(); for (auto &c : n.core){c.unbind();}}}
         std::size_t size() const {return m_nodes.size();}
         node_plans<T, backend> &operator[](std::size_t i){return m_nodes[i];}
 
@@ -192,20 +178,13 @@ namespace ttns
         // scratch of the site operators applied by each slot, grown to the largest leaf on first use
         mutable std::vector<linalg::vector<T, backend>> op_scratch;
 
-        // Scratch space for the dense sections
-        mutable std::vector<dense_core_workspace<T, backend>> dense;
-
         // Index lists of the block-pair drivers
         mutable block_pair_scratch flat;
 
-        // The terms of the multiset actions (the branch action past its dense section) and their evaluation context
-        mutable multiset_branch_action_program<T, backend> branch_terms;
-        mutable multiset_bond_action_program<T, backend> bond_terms;
-        mutable multiset_leaf_action_program<T, backend> leaf_terms;
+        // The evaluation context of the statements
         mutable linalg::indexed::context<T, backend> action_ctx;
-        // The sparse terms of the single particle and mean field updates
-        mutable env_update_program<T, backend> env_terms;
-        using env_options = typename env_update_program<T, backend>::options;
+        // The copies of the sets the mean field updates read
+        mutable set_copies<T, backend> copies;
 
         // The plans of the nodes, owned by whoever owns the environment (never by the buffer, so not copied with it); null gives
         // transient plans
@@ -213,15 +192,31 @@ namespace ttns
 
         node_plans<T, backend> *plans_for(std::size_t id) const {return (plans != nullptr && id < plans->size()) ? &(*plans)[id] : nullptr;}
 
+        // The plan of the statement of this kind at node n, bound to its terms t: the program recorded for their structure (see
+        // linalg::indexed::plan::bind).  Without a plan store, a transient plan recorded afresh.
+        template <typename node_type, typename terms_type>
+        linalg::indexed::plan<T, backend> &plan(const node_type &n, plan_kind kind, const terms_type &t) const
+        {
+            const bool block = kind == plan_kind::mel || kind == plan_kind::trace;
+            plan_store<T, backend> *store = block ? core_plans : plans;
+            node_plans<T, backend> *p = (store != nullptr && n.id() < store->size()) ? &(*store)[n.id()] : nullptr;
+            if (p == nullptr){transient_plan.clear(); return transient_plan.bind(t);}
+            return p->statements[4 * std::size_t(kind) + t.variant()].bind(t);
+        }
+        mutable linalg::indexed::plan<T, backend> transient_plan;
+
         // The plans of the matrix element blocks of the tree of blocks the owner evaluates into (never the buffer's own); null gives
         // transient plans
         plan_store<T, backend> *core_plans = nullptr;
-        core_plan<T, backend> *core_plan_for(std::size_t id, bool conjugate) const {return (core_plans != nullptr && id < core_plans->size()) ? &(*core_plans)[id].core[conjugate ? 0 : 1] : nullptr;}
-        env_plan<T, backend> *env_plan_for(std::size_t id, std::size_t kind, env_options opt) const
+
+        // the terms of a block with no operator (see node_term_table), made once for each number of legs, row and identity legs
+        const node_term_table<T, backend> &block_table(std::size_t n, std::size_t r, std::uint64_t identity) const
         {
-            node_plans<T, backend> *n = plans_for(id);
-            return n == nullptr ? nullptr : &n->env[env_update_program<T, backend>::plan_index(kind, opt)];
+            auto &t = block_tables[{{n, r, identity}}];
+            if (t == nullptr){CALL_AND_HANDLE((t = std::make_unique<const node_term_table<T, backend>>(n, r, identity)), "Failed to make the terms of a block.");}
+            return *t;
         }
+        mutable std::map<std::array<std::uint64_t, 3>, std::unique_ptr<const node_term_table<T, backend>>> block_tables;
 
         mutable size_t cap = 0;
         mutable size_t buf = 0;
@@ -234,7 +229,6 @@ namespace ttns
             CALL_AND_HANDLE(temp.resize(nbuffers), "Failed to resize the temporary matrix.");
             CALL_AND_HANDLE(temp2.resize(nbuffers), "Failed to resize the temporary matrix.");
             CALL_AND_HANDLE(res.resize(nbuffers), "Failed to resize the temporary matrix.");
-            CALL_AND_HANDLE(dense.resize(nbuffers), "Failed to resize the dense section scratch.");
             CALL_AND_HANDLE(op_scratch.resize(nbuffers), "Failed to resize the site operator scratch.");
 
             const size_t maxworkspace = workspace_size(maxcapacity);
@@ -269,42 +263,6 @@ namespace ttns
             mark_buffers_scratch();
         }
 
-        void reset_result_buffer(size_t tid, size_t nthread, size_t s1, size_t s2) const
-        {
-            ASSERT( (tid+1)*nthread <= res.size(), "Requested out of index reset buffer.");
-            for (size_t i = 0; i < nthread; ++i)
-            {
-                CALL_AND_HANDLE(res[i+tid*nthread].resize(s1, s2), "Failed to reszie temporary matrix.");
-                res[i+tid*nthread].fill_zeros();
-                res[i+tid*nthread].set_scratch();
-            }
-        }
-
-        void reset_temp_buffers(size_t tid, size_t nthread, size_t s1, size_t s2) const
-        {
-            ASSERT( (tid+1)*nthread <= temp.size() && (tid+1)*nthread <= temp2.size(), "Requested out of index reset buffer.");
-            for (size_t i = 0; i < nthread; ++i)
-            {
-                CALL_AND_HANDLE(temp[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
-                CALL_AND_HANDLE(temp2[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
-                temp[i+tid*nthread].set_scratch();
-                temp2[i+tid*nthread].set_scratch();
-            }
-        }
-
-        void reset_branch_buffers(size_t tid, size_t nthread, size_t s1, size_t s2) const
-        {
-            ASSERT( (tid+1)*nthread <= HA.size() && (tid+1)*nthread <= temp.size() && (tid+1)*nthread <= temp2.size(), "Requested out of index reset buffer.");
-            for (size_t i = 0; i < nthread; ++i)
-            {
-                CALL_AND_HANDLE(HA[i+tid*nthread].resize(s1, s2), "Failed to resize working matrix.");
-                CALL_AND_HANDLE(temp[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
-                CALL_AND_HANDLE(temp2[i+tid*nthread].resize(s1, s2), "Failed to resize temporary matrix.");
-                HA[i+tid*nthread].set_scratch();
-                temp[i+tid*nthread].set_scratch();
-                temp2[i+tid*nthread].set_scratch();
-            }
-        }
         void clear()
         {
             for (size_t i = 0; i < HA.size(); ++i)
@@ -315,7 +273,6 @@ namespace ttns
                 CALL_AND_HANDLE(res[i].clear(), "Failed to clear a temporary working array tree.");
             }
 
-            CALL_AND_HANDLE(dense.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(op_scratch.clear(), "Failed to clear the site operator scratch.");
 
             CALL_AND_HANDLE(temp2.clear(), "Failed to clear a temporary working array tree.");
@@ -324,11 +281,9 @@ namespace ttns
             CALL_AND_HANDLE(res.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(conj.clear(), "Failed to clear a temporary working array tree.");
             flat = block_pair_scratch();
-            branch_terms = multiset_branch_action_program<T, backend>();
-            bond_terms = multiset_bond_action_program<T, backend>();
-            leaf_terms = multiset_leaf_action_program<T, backend>();
             action_ctx = linalg::indexed::context<T, backend>();
-            env_terms = env_update_program<T, backend>();
+            copies = set_copies<T, backend>();
+            block_tables.clear();
             cap = 0;
             buf = 0;
         }
@@ -494,6 +449,18 @@ namespace ttns
             return size;
         }
     };
+
+    // res[row] += sum_i c_i (O_i,0 x ... x O_i,n-1) A M_i^T over the terms t of an action at node h (see node_term_view), and its
+    // dense section d (see dense_term_view)
+    template <typename buffer_type, typename hnode, typename terms_type, typename... dense_type>
+    void apply_action(buffer_type &buffer, const hnode &h, plan_kind kind, const terms_type &t, const dense_type &...d)
+    {
+        using namespace linalg::indexed;
+        const index_set &r = t.index();
+        CALL_AND_HANDLE(evaluate(buffer.action_ctx, buffer.plan(h, kind, t), (into(d.outputs()) += dense_contract(d))...,
+                                 into(t.outputs())[t.segments()] += sum(r, t.coeff()[r] * mode_chain(t.ket()[r], t.chains()) * t.mean_fields()[r])),
+                        "Failed to apply the terms of an action.");
+    }
 
 } // namespace ttns
 

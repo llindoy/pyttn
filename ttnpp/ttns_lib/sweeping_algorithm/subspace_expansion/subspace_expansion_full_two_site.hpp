@@ -56,6 +56,7 @@ namespace ttns
         linalg::vector<size_type> m_inds;
         linalg::vector<T> m_coeffs;
         triad_type m_2s_1;
+        triad_type m_kets;   // the product of the lower node with its bond matrix
         std::vector<linalg::tensor<T, 3, backend>> m_2s_2;
 
         size_type m_max_two_site_energy_terms = 0;
@@ -83,8 +84,7 @@ namespace ttns
         bool m_only_apply_when_no_unoccupied = false;
         bool m_eval_but_dont_apply = false;
 
-        size_type m_opsum_nthreads = 1;
-        size_type m_set_var_nthreads = 1;
+        size_type m_nthreads = 1;
 
         // See subspace_expansion::m_sizing_full.
         bool m_sizing_full = true;
@@ -332,9 +332,9 @@ namespace ttns
                     twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                     // compute the one site objects that are used to compute the two site projected energy
-                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.op_scratch, buf.dense[0], m_inds, r, twosite_workers(buf), true),
+                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, m_kets, m_inds, r, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
-                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.dense[0], m_inds, twosite_workers(buf), true),
+                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, m_inds, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
 
                     CALL_AND_HANDLE(m_twosite_energy.resize(A1().shape(0), A2tens.shape(0) * A2tens.shape(2)), "Failed to resize two site energy object.");
@@ -535,9 +535,9 @@ namespace ttns
                     twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                     // compute the one site objects that are used to compute the two site projected energy
-                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.dense[0], m_inds, twosite_workers(buf), true),
+                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, m_inds, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
-                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, buf.op_scratch, buf.dense[0], m_inds, r, twosite_workers(buf), true),
+                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, m_kets, m_inds, r, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
 
                     CALL_AND_HANDLE(m_twosite_energy.resize(A1().shape(0), A2tens.shape(0) * A2tens.shape(2)), "Failed to resize two site energy object.");
@@ -660,10 +660,9 @@ namespace ttns
 
         // accessor functions for the subspace expansion object
         // See subspace_expansion::set_expansion_nthreads.
-        void set_expansion_nthreads(size_type opsum_nthreads, size_type set_var_nthreads)
+        void set_expansion_nthreads(size_type nthreads)
         {
-            m_opsum_nthreads = opsum_nthreads < 1 ? 1 : opsum_nthreads;
-            m_set_var_nthreads = set_var_nthreads < 1 ? 1 : set_var_nthreads;
+            m_nthreads = nthreads < 1 ? 1 : nthreads;
         }
 
         bool &only_apply_when_no_unoccupied() { return m_only_apply_when_no_unoccupied; }
@@ -697,7 +696,7 @@ namespace ttns
         template <typename BufType>
         size_type twosite_workers(const BufType &buf) const
         {
-            return static_cast<size_type>(ttns::total_worker_count(buf.HA.size(), m_opsum_nthreads, m_set_var_nthreads));
+            return static_cast<size_type>(ttns::total_worker_count(buf.HA.size(), m_nthreads));
         }
 
         void resize_two_site_energy_buffers(size_type n, const hdata &a1, const hdata &a2, size_type mode)

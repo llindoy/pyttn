@@ -18,8 +18,7 @@
 #include <algorithm>
 #include <type_traits>
 
-#include "../../common/kronecker_product_operator_helper.hpp"
-#include "../../core/dense_core_engine.hpp"
+#include "../../core/expansion_terms.hpp"
 #include "../environment/sum_of_product_operator_env.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
 #include <common/work_dispatcher.hpp>
@@ -52,11 +51,6 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
 
         using environment_type = sop_environment<T, backend>;
-        using spo_core = typename environment_type::spo_core;
-        using mfo_core = typename environment_type::mfo_core;
-        using kpo = kronecker_product_operator_mel<T, backend>;
-        using dense_engine = dense_core_engine<T, backend>;
-        using dense_workspace = dense_core_workspace<T, backend>;
 
         using env_container_type = typename environment_type::container_type;
         using env_node_type = typename env_container_type::node_type;
@@ -121,16 +115,6 @@ namespace ttns
             }
         }
 
-        static inline size_type leading_below(const linalg::vector<size_type> &hinds, size_type width)
-        {
-            size_type n = 0;
-            while (n < hinds.size() && hinds[n] < width)
-            {
-                ++n;
-            }
-            return n;
-        }
-
         // R_r -= a (a^dagger R_r): the lower terms projected onto the orthogonal complement of the ket matrix a
         template <typename amat>
         static void project_lower(context_type &ctx, const amat &a, triad &res, size_type nterms, size_type nworkers)
@@ -154,77 +138,46 @@ namespace ttns
             evaluate(ctx, into(res)[r] -= mode_product(tensordot(R[r], conj(A3), axes(0, 2), axes(0, 2)), A3, 1));
         }
 
-        // ctx: the evaluation context of the projections (a temporary one when null)
-        static inline void construct_two_site_energy_terms_lower(hnode &A, const sop_node_type &hinf, const env_node_type &h, const env_type &hprim, triad &res, triad &HA, triad &temp, std::vector<linalg::vector<T, backend>> &opscratch, dense_workspace &dense,
+        // R_r = sum_i c_i K_i(A F) for the terms t of the lower node, its dense terms included (see expansion_term_view)
+        template <typename terms_type>
+        static void lower_terms(context_type &ctx, const terms_type &t)
+        {
+            using namespace linalg::indexed;
+            const index_set &r = t.index();
+            CALL_AND_HANDLE(evaluate(ctx, into(t.dense().outputs()) = dense_contract(t.dense()), into(t.outputs())[t.segments()] = sum(r, t.coeff()[r] * mode_chain(t.ket()[r], t.chains()))),
+                            "Failed to construct the two site energy terms of the lower node.");
+        }
+
+        // R_r = sum_i c_i K_i(A) M_i^T for the terms t of the upper node, its dense terms included (see expansion_term_view)
+        template <typename terms_type>
+        static void upper_terms(context_type &ctx, const terms_type &t)
+        {
+            using namespace linalg::indexed;
+            const index_set &r = t.index();
+            CALL_AND_HANDLE(evaluate(ctx, into(t.dense().outputs()) = dense_contract(t.dense()), into(t.outputs())[t.segments()] = sum(r, t.coeff()[r] * mode_chain(t.ket()[r], t.chains()) * t.mean_fields()[r])),
+                            "Failed to construct the two site energy terms of the upper node.");
+        }
+
+        // The terms hinds of the node A further from the root (environment node h), each times the bond matrix rmat, projected onto the
+        // complement of A when asked.  AF is scratch for A rmat; ctx the evaluation context (a temporary one when null).
+        static inline void construct_two_site_energy_terms_lower(hnode &A, const sop_node_type &hinf, const env_node_type &h, const env_type &hprim, triad &res, triad &AF,
                                                                   const linalg::vector<size_type> &hinds, const mat &rmat, size_type nworkers, bool apply_projector = true, context_type *ctx = nullptr)
         {
-#ifdef TRACE_LOG
-            logging::trace("constructing terms required to evaluate the two site energy terms on the node further from the root of the ttn.");
-#endif
             try
             {
                 const auto &a = A().as_matrix();
-
-                const size_type dw = hinf().dense_width();
-                const size_type ndense = leading_below(hinds, dw);
-
-                if (ndense > 0)
-                {
-                    ASSERT(!A.is_leaf(), "Failed to construct the two site energy terms.  A leaf node cannot carry a dense section.");
-                    // the dense terms: the ket with its children's spf stacks and the dense core, the parent bond left open
-                    const size_type open = A().nmodes();
-                    CALL_AND_HANDLE(dense_engine::contract_children(hinf(), h, A(), dense), "Failed to construct the dense section's two site energy terms.");
-                    for (size_type r = 0; r < ndense; ++r)
-                    {
-                        auto x = dense_engine::slice(dense, open, hinds[r]);
-                        CALL_AND_HANDLE(res[r] = linalg::trans(x), "Failed to store the dense section's two site energy terms.");
-                    }
-                }
-
-                ASSERT(nworkers <= HA.size() && nworkers <= temp.size() && nworkers <= opscratch.size(), "Failed to construct the two site energy terms.  More workers were requested than there are scratch buffer slots.");
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A(), rmat, hprim.mode_operators()));
                 CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h));
-                dispatch_work_items<backend>(hinds.size(), nworkers, 0, [&](size_type r, size_type ti)
-                {
-                    size_type ind = hinds[r];
-                    ASSERT(!hinf().is_identity_mf_at(ind) && !hinf().is_identity_spf_at(ind), "Invalid index.");
-
-                    CALL_AND_HANDLE(HA[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    CALL_AND_HANDLE(temp[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    if (ind >= dw)
-                    {
-                        CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
-                    }
-
-                    //dense handled
-                    if (ind < dw){}
-                    else if (A.is_leaf())
-                    {
-                        for (size_type i = 0; i < hinf()[ind].nspf_terms(); ++i)
-                        {
-                            auto &indices = hinf()[ind].spf_indexing()[i][0];
-                            CALL_AND_HANDLE(hprim(indices[0], indices[1]).apply(a, HA[ti], opscratch[ti]), "Failed to apply leaf operator.");
-                            CALL_AND_HANDLE(axpy_accumulate(hinf()[ind].spf_coeff(i), HA[ti], res[r]), "Failed to accumulate a leaf operator term.");
-                        }
-                    }
-                    else
-                    {
-                        for (size_type i = 0; i < hinf()[ind].nspf_terms(); ++i)
-                        {
-                            CALL_AND_HANDLE(spo_core::kron_prod(h, hinf(), ind, i, A(), temp[ti], HA[ti]), "Failed to apply kronecker product operator.");
-                            CALL_AND_HANDLE(axpy_accumulate(hinf()[ind].spf_coeff(i), HA[ti], res[r]), "Failed to accumulate a kronecker product term.");
-                        }
-                    }
-
-                    // now we multiply res[r] by rmat to get the correct factor in place
-                    CALL_AND_HANDLE(HA[ti] = res[r] * rmat, "Failed to apply r-tensor.");
-                    CALL_AND_HANDLE(res[r] = HA[ti], "Failed to copy HA ti back to res.");
-                });
-                if (apply_projector)
-                {
-                    context_type local;
-                    CALL_AND_HANDLE(project_lower(ctx != nullptr ? *ctx : local, a, res, hinds.size(), nworkers), "Failed to project the two site energy terms.");
-                }
+                if (AF.empty()){AF.resize(1);}
+                CALL_AND_HANDLE(AF[0].resize(a.shape(0), rmat.shape(1)), "Failed to resize the product of a node and its bond matrix.");
+                CALL_AND_HANDLE(AF[0] = a * rmat, "Failed to apply the bond matrix.");
+                context_type local;
+                context_type &c = ctx != nullptr ? *ctx : local;
+                c.set_nthreads(nworkers);
+                using cinf_type = sttn_node_data<T, backend>;
+                if (A.is_leaf()){CALL_AND_RETHROW(lower_terms(c, expansion_term_view<false, false, true, cinf_type, const env_node_type, hdata, env_type, mat>(hinf(), nullptr, h, A(), &hprim, &AF, 0, hinds, nullptr, 0, res)));}
+                else{CALL_AND_RETHROW(lower_terms(c, expansion_term_view<false, false, false, cinf_type, const env_node_type, hdata, env_type, mat>(hinf(), nullptr, h, A(), &hprim, &AF, 0, hinds, nullptr, 0, res)));}
+                if (apply_projector){CALL_AND_HANDLE(project_lower(c, a, res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
             }
             catch (const std::exception &ex)
             {
@@ -233,72 +186,22 @@ namespace ttns
             }
         }
 
-        // `nworkers`, `ctx`: see construct_two_site_energy_terms_lower above.
-        static inline void construct_two_site_energy_terms_upper(hnode &A, const sop_node_type &hinf, const env_node_type &h, rank_4 &res, triad &HA, triad &temp, dense_workspace &dense,
-                                                                  const linalg::vector<size_type> &hinds, size_type nworkers, bool apply_projector = true, context_type *ctx = nullptr)
+        // The terms hinds of the node A closer to the root, h the environment node of its child the bond leads to (see the lower terms).
+        static inline void construct_two_site_energy_terms_upper(hnode &A, const sop_node_type &hinf, const env_node_type &h, rank_4 &res, const linalg::vector<size_type> &hinds, size_type nworkers,
+                                                                  bool apply_projector = true, context_type *ctx = nullptr)
         {
-#ifdef TRACE_LOG
-            logging::trace("constructing terms required to evaluate the two site energy terms on the node closer to the root of the ttn.");
-#endif
             try
             {
-                size_type mode = h.child_id();
+                const size_type mode = h.child_id();
                 const auto &h_p = h.parent();
-                const auto &hinf_p = hinf.parent();
-
-                const size_type dmw = hinf().dense_mf_width();
-                const size_type ndense = leading_below(hinds, dmw);
-
-                if (ndense > 0)
-                {
-                    // the dense terms: the ket with its other children's spf stacks, the dense core and its mean field stack, child mode left open
-                    CALL_AND_HANDLE(dense_engine::contract(hinf_p(), h_p, A(), mode, true, dense), "Failed to construct the dense section's two site energy terms.");
-                    auto _A = A().as_rank_3(mode);
-                    for (size_type r = 0; r < ndense; ++r)
-                    {
-                        auto x = dense_engine::view(dense_engine::slice(dense, mode, hinds[r]).storage(), _A.shape(1), _A.shape(0), _A.shape(2));
-                        auto rt = res[r].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
-                        CALL_AND_HANDLE(rt = linalg::transpose(x, std::array<int, 3>{{1, 0, 2}}), "Failed to store the dense section's two site energy terms.");
-                    }
-                }
-
-                ASSERT(nworkers <= HA.size() && nworkers <= temp.size(), "Failed to construct the two site energy terms.  More workers were requested than there are scratch buffer slots.");
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
                 CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h_p));
-                dispatch_work_items<backend>(hinds.size(), nworkers, 0, [&](size_type r, size_type ti)
-                {
-                    size_type ind = hinds[r];
-                    ASSERT(!hinf().is_identity_mf_at(ind) && !hinf().is_identity_spf_at(ind), "Invalid index.");
-
-                    CALL_AND_HANDLE(HA[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    CALL_AND_HANDLE(temp[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    if (ind >= dmw)
-                    {
-                        CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
-
-                        auto rmat = res[r].reinterpret_shape(A().shape(0), A().shape(1));
-
-                        for (size_type it = 0; it < hinf()[ind].nmf_terms(); ++it)
-                        {
-                            size_type pi = hinf()[ind].mf_indexing()[it].parent_index();
-
-                            CALL_AND_HANDLE(mfo_core::kron_prod(h, hinf(), ind, it, A(), HA[ti], temp[ti]), "Failed to evaluate action of kronecker product operator.");
-                            if (!hinf_p().is_identity_mf_at(pi))
-                            {
-                                CALL_AND_HANDLE(rmat += hinf()[ind].mf_coeff(it) * temp[ti] * trans(h_p().mf(pi)), "Failed to apply action of parent mean field operator.");
-                            }
-                            else
-                            {
-                                axpy_accumulate(hinf()[ind].mf_coeff(it), temp[ti], rmat);
-                            }
-                        }
-                    }
-                });
-                if (apply_projector)
-                {
-                    context_type local;
-                    CALL_AND_HANDLE(project_upper(ctx != nullptr ? *ctx : local, A().as_rank_3(mode), res, hinds.size(), nworkers), "Failed to project the two site energy terms.");
-                }
+                context_type local;
+                context_type &c = ctx != nullptr ? *ctx : local;
+                c.set_nthreads(nworkers);
+                using cinf_type = sttn_node_data<T, backend>;
+                CALL_AND_RETHROW(upper_terms(c, expansion_term_view<false, true, false, cinf_type, const env_node_type, hdata, env_type, linalg::tensor<T, 3, backend>>(hinf(), &hinf.parent()(), h_p, A(), nullptr, nullptr, 0, hinds, nullptr, mode, res)));
+                if (apply_projector){CALL_AND_HANDLE(project_upper(c, A().as_rank_3(mode), res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
             }
             catch (const std::exception &ex)
             {

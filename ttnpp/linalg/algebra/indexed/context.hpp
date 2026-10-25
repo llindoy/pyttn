@@ -28,6 +28,7 @@
 #include <common/force_inline.hpp>
 #include "nodes.hpp"
 #include "lowering.hpp"
+#include "dense_core.hpp"
 #include "../../backends/work_dispatch.hpp"
 
 namespace linalg
@@ -42,6 +43,7 @@ namespace linalg
         {
         public:
             using matrix_type = linalg::matrix<T, backend>;
+            using vector_type = linalg::vector<T, backend>;
 
             explicit slot_scratch(std::size_t capacity = 0) : m_capacity(capacity) {}
             PYTTN_FORCE_INLINE void reset() { m_ntemps = m_nwork = 0; }
@@ -107,6 +109,21 @@ namespace linalg
                 return std::forward<E>(e);
             }
 
+            // the storage a general operator of a mode chain uses between its own steps
+            vector_type &operator_scratch() { return m_operator_scratch; }
+
+            // The steps of the last chain of shared leading steps (shared_mode_chains) the slot evaluated: instance last of the chains
+            // at owner, its result after step j at after[j] (null: its input), held in buffers[j].
+            struct chain_cache_type
+            {
+                const void *owner = nullptr;
+                std::size_t last = 0;
+                std::vector<std::unique_ptr<matrix_type>> buffers;
+                std::vector<matrix_type *> after;
+            };
+            chain_cache_type &chain_cache() { return m_chain_cache; }
+            void forget_chains() { m_chain_cache.owner = nullptr; }
+
         private:
             // pools hold their buffers by pointer, so references to them stay valid when a nested evaluation grows the pool
             using pool_type = std::vector<std::unique_ptr<matrix_type>>;
@@ -122,6 +139,8 @@ namespace linalg
             }
 
             pool_type m_temps, m_work;
+            vector_type m_operator_scratch;
+            chain_cache_type m_chain_cache;
             std::size_t m_ntemps = 0, m_nwork = 0;
             std::size_t m_capacity;
         };
@@ -163,7 +182,7 @@ namespace linalg
         public:
             context() = default;
             context(const context &o) : m_nthreads(o.m_nthreads), m_capacity(o.m_capacity) {}
-            context &operator=(const context &o) { m_nthreads = o.m_nthreads; m_capacity = o.m_capacity; m_slots.clear(); m_acc.clear(); return *this; }
+            context &operator=(const context &o) { m_nthreads = o.m_nthreads; m_capacity = o.m_capacity; m_slots.clear(); m_acc.clear(); m_dense.clear(); return *this; }
 
             void set_nthreads(std::size_t n) { m_nthreads = std::max<std::size_t>(n, 1); }
             std::size_t nthreads() const { return m_nthreads; }
@@ -177,6 +196,8 @@ namespace linalg
             template <typename Program, typename... Statements>
             void run_all(Program *program, std::size_t key, Statements &&...statements)
             {
+                // the chains kept by the slots belong to an earlier evaluation, whose data may since have changed
+                for (auto &slot : m_slots){slot.forget_chains();}
                 // the host side of a device backend runs the instances like the cpu does
                 if constexpr (lowers_to_grouped_gemm<backend>::value)
                 {
@@ -231,8 +252,8 @@ namespace linalg
             // out[key[g]] (+)= sum over the instances of segment g (times f).  The slots share the work of the instances: a segment
             // runs on one slot, or a busy one is split over several, which sum their instances (in turns) into their accumulators, then
             // reduced into the segment's output in slot order.  So the order of the sums does not depend on which thread ran which slot.
-            template <typename Out, typename A, typename F>
-            void run(assignment_segmented<Out, A, F> &&st)
+            template <typename Out, typename A, typename F, typename Seg>
+            void run(assignment_segmented<Out, A, F, Seg> &&st)
             {
                 const std::size_t nseg = st.seg.size();
                 plan_segments(st.seg);
@@ -274,6 +295,21 @@ namespace linalg
                 }
             }
 
+            // out[r] (+)= instance r of a dense contraction for every r, each run of instances of one key on one slot
+            template <typename Out, typename D>
+            void run(dense_assignment<Out, D> &&st)
+            {
+                const std::size_t n = st.d.index().n;
+                m_runs.clear();
+                for (std::size_t r = 0; r < n; ++r){if (r == 0 || st.d.key(r) != st.d.key(r - 1)){m_runs.push_back(r);}}
+                m_runs.push_back(n);
+                const std::size_t nruns = m_runs.size() - 1, nslots = std::min(m_nthreads, nruns);
+                ensure_slots(nslots);
+                auto run_of = [&](std::size_t g, std::size_t w){for (std::size_t r = m_runs[g]; r < m_runs[g + 1]; ++r){dense_core<T, backend>::evaluate(st.d, r, m_dense[w], st.out[r], st.accumulate);}};
+                if (nslots <= 1){for (std::size_t g = 0; g < nruns; ++g){run_of(g, 0);}}
+                else{dispatch_work_items<backend>(nruns, nslots, 0, run_of);}
+            }
+
             // The instances rs of a statement the grouped gemm left out, evaluated one by one after the instances it computed:
             // added into the sum (which they alone make up when zero_first), or written to their outputs.
             template <typename Out, typename A>
@@ -296,20 +332,39 @@ namespace linalg
                 for (std::size_t r : rs){write_instance(st, r, m_slots[0]);}
             }
 
-            template <typename Out, typename A, typename F>
-            void run_instances(assignment_segmented<Out, A, F> &st, const std::vector<std::size_t> &segments, bool)
+            template <typename Out, typename A, typename F, typename Seg>
+            void run_instances(assignment_segmented<Out, A, F, Seg> &st, const std::vector<std::size_t> &segments, bool)
             {
                 ensure_slots(1);
                 for (std::size_t g : segments){write_segment(st, g, m_slots[0], m_acc[0]);}
             }
 
+            template <typename Out, typename D>
+            void run_instances(dense_assignment<Out, D> &st, const std::vector<std::size_t> &rs, bool)
+            {
+                ensure_slots(1);
+                for (std::size_t r : rs){dense_core<T, backend>::evaluate(st.d, r, m_dense[0], st.out[r], st.accumulate);}
+            }
+
         private:
             // segment g summed into its output, or into acc and then multiplied by the factor
-            template <typename Out, typename A, typename F>
-            static void write_segment(assignment_segmented<Out, A, F> &st, std::size_t g, slot_scratch<T, backend> &scratch, linalg::matrix<T, backend> &acc)
+            template <typename Out, typename A, typename F, typename Seg>
+            static void write_segment(assignment_segmented<Out, A, F, Seg> &st, std::size_t g, slot_scratch<T, backend> &scratch, linalg::matrix<T, backend> &acc)
             {
                 const std::size_t first = st.seg.offset[g], last = st.seg.offset[g + 1];
-                if constexpr (std::is_same<F, no_factor>::value)
+                if constexpr (is_strided_block<std::decay_t<decltype(st.out[st.seg.key[g]])>>::value)
+                {
+                    // each instance added into the block in turn
+                    static_assert(std::is_same<F, no_factor>::value, "A strided block is written without a common factor.");
+                    ASSERT(st.accumulate, "A strided block is only added to.");
+                    const auto o = st.out[st.seg.key[g]];
+                    for (std::size_t p = first; p < last; ++p)
+                    {
+                        scratch.reset();
+                        st.s.a.eval(p, scratch, [&](auto &&e){ scatter_add(o, e, scratch); });
+                    }
+                }
+                else if constexpr (std::is_same<F, no_factor>::value)
                 {
                     // the first instance is assigned (zeros when there is none), the rest added
                     auto &&o = st.out[st.seg.key[g]];
@@ -341,12 +396,13 @@ namespace linalg
             }
 
             // the summed instances acc of segment g into its output: out (+)= acc (times f)
-            template <typename Out, typename A, typename F>
-            static void finish_segment(assignment_segmented<Out, A, F> &st, std::size_t g, linalg::matrix<T, backend> &acc, slot_scratch<T, backend> &scratch)
+            template <typename Out, typename A, typename F, typename Seg>
+            static void finish_segment(assignment_segmented<Out, A, F, Seg> &st, std::size_t g, linalg::matrix<T, backend> &acc, slot_scratch<T, backend> &scratch)
             {
                 auto &&o = st.out[st.seg.key[g]];
-                if (acc.size() == 0){if (!st.accumulate){o.fill_zeros();} return;}
-                if constexpr (std::is_same<F, no_factor>::value)
+                if constexpr (is_strided_block<std::decay_t<decltype(o)>>::value){if (acc.size() != 0){scatter_add(o, acc, scratch);}}
+                else if (acc.size() == 0){if (!st.accumulate){o.fill_zeros();}}
+                else if constexpr (std::is_same<F, no_factor>::value)
                 {
                     if (st.accumulate){o += acc;}
                     else{o = acc;}
@@ -362,10 +418,38 @@ namespace linalg
                 }
             }
 
+            // the strided block o += e: a tensor, or a scalar times one, added in place, anything else through a temporary
+            template <typename X, typename E>
+            static void scatter_add(const strided_block<X> &o, E &&e, slot_scratch<T, backend> &scratch)
+            {
+                using Ed = std::decay_t<E>;
+                if constexpr (is_scaled_tensor<Ed>::value){scatter(o, e.right(), static_cast<T>(typename Ed::value_type(e.left())));}
+                else if constexpr (is_tensor<Ed>::value){scatter(o, e, T(1.0));}
+                else
+                {
+                    auto &t = scratch.temporary(e.shape()[0], e.shape()[1]);
+                    t = e;
+                    scatter(o, t, T(1.0));
+                }
+            }
+
+            template <typename X, typename V>
+            static void scatter(const strided_block<X> &o, const V &x, const T &c)
+            {
+                using dvt = typename device_type<T, backend>::type;
+                const std::vector<std::size_t> &e = *o.extents;
+                ASSERT(x.size() == o.size() && !e.empty(), "Failed to add to a strided block.  The instance does not have the block's size.");
+                const std::size_t cols = e.back();
+                CALL_AND_HANDLE(dispatch<backend>([&](auto ops){ ops.scatter_accumulate_block(dvt(c), o.offset, static_cast<const dvt *>(static_cast<const void *>(x.read())), x.size() / cols, cols,
+                                                                                             static_cast<dvt *>(static_cast<void *>(o.dest->read_write())), e, *o.strides); }),
+                                "Failed to add to a strided block.");
+            }
+
             // The slots of the segments of seg: segment g runs on slots [base[g], base[g] + split[g]).  With at least as many threads
             // as segments each segment has its own slots, the spare ones given one at a time to the segment with the most instances
             // per slot; otherwise the segments go round robin over one slot per thread.
-            void plan_segments(const segments &seg)
+            template <typename Seg>
+            void plan_segments(const Seg &seg)
             {
                 const std::size_t nseg = seg.size(), nthreads = std::max<std::size_t>(m_nthreads, 1);
                 m_split.assign(nseg, 1);
@@ -409,6 +493,7 @@ namespace linalg
                 {
                     m_slots.emplace_back(m_capacity);
                     m_acc.emplace_back();
+                    m_dense.emplace_back();
                     if (m_capacity != 0){m_acc.back().reallocate(m_capacity);}
                 }
             }
@@ -429,7 +514,9 @@ namespace linalg
             std::size_t m_capacity = 0;
             std::vector<slot_scratch<T, backend>> m_slots;
             std::vector<linalg::matrix<T, backend>> m_acc;
+            std::vector<dense_workspace<T, backend>> m_dense;
             std::vector<std::size_t> m_split, m_base;   // the slots of each segment of a segmented statement
+            std::vector<std::size_t> m_runs;            // the first instance of each run of a dense contraction
             std::size_t m_nslot_used = 1;
             program_t<T, backend> m_transient;
             linalg::matrix<T, backend> m_arena;
@@ -449,7 +536,29 @@ namespace linalg
             plan() = default;
             explicit plan(std::size_t nslots) : m_nslots(std::max<std::size_t>(nslots, 1)) {}
             plan(const plan &o) : m_nslots(o.m_nslots) {}
-            plan &operator=(const plan &o) { m_nslots = o.m_nslots; m_slots.clear(); m_current = 0; return *this; }
+            plan &operator=(const plan &o) { m_nslots = o.m_nslots; m_slots.clear(); m_current = 0; m_bound = false; return *this; }
+
+            // Select the program of the statements that b describes: b.binding(key) appends what their terms are made of (the
+            // operators' identities, the shapes, the options), b.varying(c) the coefficients that can change under one binding, and
+            // b.structure(s) what a recorded program depends on.  The structure is only made afresh when either of the first changed.
+            template <typename Binding>
+            plan &bind(const Binding &b)
+            {
+                m_next.clear();
+                b.binding(m_next);
+                m_next_coeffs.clear();
+                b.varying(m_next_coeffs);
+                if (!m_bound || m_next != m_binding || m_next_coeffs != m_coeffs)
+                {
+                    m_binding.swap(m_next);
+                    m_coeffs.swap(m_next_coeffs);
+                    m_structure.clear();
+                    b.structure(m_structure);
+                    select(m_structure);
+                    m_bound = true;
+                }
+                return *this;
+            }
 
             void select(const std::vector<std::size_t> &structure)
             {
@@ -466,7 +575,7 @@ namespace linalg
                 oldest->used = ++m_clock;
                 m_current = std::size_t(oldest - m_slots.data());
             }
-            void clear() { for (auto &s : m_slots){s.key = 0; s.structure.clear();} }
+            void clear() { for (auto &s : m_slots){s.key = 0; s.structure.clear();} m_bound = false; }
 
             program_t<T, backend> &program() { ASSERT(m_current < m_slots.size(), "A plan must select a structure before it is evaluated."); return m_slots[m_current].program; }
             std::size_t key() const { return m_current < m_slots.size() ? m_slots[m_current].key : 0; }
@@ -477,6 +586,10 @@ namespace linalg
             std::size_t m_nslots = default_slots;
             std::vector<slot> m_slots;
             std::size_t m_current = 0, m_clock = 0;
+            // the binding and coefficients of the last bind, and scratch
+            bool m_bound = false;
+            std::vector<std::size_t> m_binding, m_next, m_structure;
+            std::vector<T> m_coeffs, m_next_coeffs;
         };
 
         // The bits of a value, appended to a structure (coefficients are part of a recorded program).

@@ -52,9 +52,8 @@ namespace ttns
 
     public:
         _one_site_tdvp() : base_type() {}
-        _one_site_tdvp(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, ham, {krylov_dim, nstep}, {opsum_nthreads, allocate_full}, {}, set_var_nthreads)
+        _one_site_tdvp(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, ham, {krylov_dim, nstep}, {nthreads, allocate_full}, {})
         {
-            ASSERT(opsum_nthreads == 1 || set_var_nthreads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
         }
 
         _one_site_tdvp(const _one_site_tdvp &o) = default;
@@ -63,10 +62,9 @@ namespace ttns
         _one_site_tdvp &operator=(const _one_site_tdvp &o) = default;
         _one_site_tdvp &operator=(_one_site_tdvp &&o) = default;
 
-        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
+        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
         {
-            ASSERT(opsum_nthreads == 1 || set_var_nthreads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
-            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, nstep}, {opsum_nthreads, allocate_full}, {}, set_var_nthreads));
+            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, nstep}, {nthreads, allocate_full}, {}));
         }
     };
 
@@ -101,9 +99,8 @@ namespace ttns
 
     public:
         _adaptive_one_site_tdvp() : base_type() {}
-        _adaptive_one_site_tdvp(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, ham, {krylov_dim, nstep}, {opsum_nthreads, allocate_full}, {eigensolver_krylov_dim, neigenvalues}, set_var_nthreads)
+        _adaptive_one_site_tdvp(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, ham, {krylov_dim, nstep}, {nthreads, allocate_full}, {eigensolver_krylov_dim, neigenvalues})
         {
-            ASSERT(opsum_nthreads == 1 || set_var_nthreads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
         }
 
         _adaptive_one_site_tdvp(const _adaptive_one_site_tdvp &o) = default;
@@ -112,10 +109,9 @@ namespace ttns
         _adaptive_one_site_tdvp &operator=(const _adaptive_one_site_tdvp &o) = default;
         _adaptive_one_site_tdvp &operator=(_adaptive_one_site_tdvp &&o) = default;
 
-        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
+        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
         {
-            ASSERT(opsum_nthreads == 1 || set_var_nthreads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
-            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, nstep}, {opsum_nthreads, allocate_full}, {eigensolver_krylov_dim, neigenvalues}, set_var_nthreads));
+            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, nstep}, {nthreads, allocate_full}, {eigensolver_krylov_dim, neigenvalues}));
         }
 
         template <typename... Args>
@@ -173,9 +169,8 @@ namespace ttns
 
     public:
         _subspace_two_site_cost_tdvp() : base_type() {}
-        _subspace_two_site_cost_tdvp(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, ham, {krylov_dim, nstep}, {opsum_nthreads, allocate_full}, {}, set_var_nthreads)
+        _subspace_two_site_cost_tdvp(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, ham, {krylov_dim, nstep}, {nthreads, allocate_full}, {})
         {
-            ASSERT(opsum_nthreads == 1 || set_var_nthreads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
         }
 
         _subspace_two_site_cost_tdvp(const _subspace_two_site_cost_tdvp &o) = default;
@@ -184,10 +179,9 @@ namespace ttns
         _subspace_two_site_cost_tdvp &operator=(const _subspace_two_site_cost_tdvp &o) = default;
         _subspace_two_site_cost_tdvp &operator=(_subspace_two_site_cost_tdvp &&o) = default;
 
-        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
+        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
         {
-            ASSERT(opsum_nthreads == 1 || set_var_nthreads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
-            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, nstep}, {opsum_nthreads, allocate_full}, {}, set_var_nthreads));
+            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, nstep}, {nthreads, allocate_full}, {}));
         }
 
         template <typename... Args>

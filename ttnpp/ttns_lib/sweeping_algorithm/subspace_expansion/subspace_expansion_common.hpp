@@ -51,6 +51,7 @@ namespace ttns
         linalg::vector<T> m_coeffs;
         triad_type m_2s_1;
         std::vector<linalg::tensor<T, 3, backend>> m_2s_2;
+        triad_type m_kets;   // the products of the lower node's sets with their bond matrices
 
         size_type m_max_two_site_energy_terms = 0;
         real_type m_spawning_threshold = -1.0;
@@ -78,8 +79,7 @@ namespace ttns
         size_type m_max_spawn_growth_rounds = 6;
         size_type m_max_spawn_krylov_dim = 64;
 
-        size_type m_opsum_nthreads = 1;
-        size_type m_set_var_nthreads = 1;
+        size_type m_nthreads = 1;
 
         bool m_sizing_full = true;
 
@@ -194,7 +194,7 @@ namespace ttns
         template <typename BufType>
         size_type twosite_workers(const BufType &buf) const
         {
-            return static_cast<size_type>(ttns::total_worker_count(buf.HA.size(), m_opsum_nthreads, m_set_var_nthreads));
+            return static_cast<size_type>(ttns::total_worker_count(buf.HA.size(), m_nthreads));
         }
 
         void resize_two_site_energy_buffers(size_type n, const ttn_node_data<T, backend> &a1, const ttn_node_data<T, backend> &a2, size_type mode)
@@ -205,15 +205,13 @@ namespace ttns
     public:
         void set_sizing_full(bool full) { m_sizing_full = full; }
 
-        void set_expansion_nthreads(size_type opsum_nthreads, size_type set_var_nthreads)
+        void set_expansion_nthreads(size_type nthreads)
         {
-            m_opsum_nthreads = opsum_nthreads < 1 ? 1 : opsum_nthreads;
-            m_set_var_nthreads = set_var_nthreads < 1 ? 1 : set_var_nthreads;
-            m_twosite.set_nthreads(static_cast<size_type>(ttns::total_worker_count(0, m_opsum_nthreads, m_set_var_nthreads)));
+            m_nthreads = nthreads < 1 ? 1 : nthreads;
+            m_twosite.set_nthreads(static_cast<size_type>(ttns::total_worker_count(0, m_nthreads)));
         }
 
-        size_type opsum_nthreads() const { return m_opsum_nthreads; }
-        size_type set_var_nthreads() const { return m_set_var_nthreads; }
+        size_type nthreads() const { return m_nthreads; }
 
         // accessor functions for the subspace expansion object
         bool &only_apply_when_no_unoccupied() { return m_only_apply_when_no_unoccupied; }

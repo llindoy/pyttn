@@ -171,9 +171,9 @@ namespace ttns
             }
         }
 
-        void set_expansion_nthreads(size_type opsum_nthreads, size_type set_var_nthreads)
+        void set_expansion_nthreads(size_type nthreads)
         {
-            m_ss_expand.set_expansion_nthreads(opsum_nthreads, set_var_nthreads);
+            m_ss_expand.set_expansion_nthreads(nthreads);
             if constexpr (has_selection){m_ss_expand.set_worker_eigensolver(m_eigensolver);}
         }
 

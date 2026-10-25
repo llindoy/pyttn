@@ -16,8 +16,8 @@
 #define PYTTN_TTNS_LIB_CORE_MATRIX_ELEMENT_CORE_HPP_
 
 #include <linalg/linalg.hpp>
-#include "kronecker_product_operator_helper.hpp"
 #include "observable_node.hpp"
+#include "matrix_element_buffer.hpp"
 #include <linalg/algebra/indexed/indexed.hpp>
 
 namespace ttns
@@ -179,60 +179,14 @@ namespace ttns
         static inline void contract_branch(buffer_type &buf, bool conjugate, const hdata &b, const hdata &k, observable_node &res, size_type r, const boolnode *is_id)
         {
             using namespace linalg::indexed;
-            using plan_type = std::remove_reference_t<decltype(*buf.core_plan_for(0, true))>;
-            plan_type transient;
-            plan_type *pp = buf.core_plan_for(res.id(), conjugate);
-            plan_type &p = pp != nullptr ? *pp : transient;
-            const size_type n = k.nmodes();
-            auto identity_child = [&](size_type j){return is_id != nullptr && (*is_id)[j]();};
-
-            // what the chain was built for: the shapes, which children are the identity and the blocks of the others
-            std::vector<size_type> key{r, n, b.size(0), b.size(1), k.size(0), k.size(1)};
-            for (size_type j = 0; j < n; ++j)
-            {
-                key.insert(key.end(), {b.dim(j), k.dim(j), size_type(identity_child(j))});
-                if (!identity_child(j)){key.insert(key.end(), {res[j]()[r].shape(0), res[j]()[r].shape(1)});}
-            }
-            if (key != p.key)
-            {
-                p.chains.clear();
-                bool later = false;
-                for (size_type j = 1; j < n; ++j){later = later || !identity_child(j);}
-                // the grouped gemm applies a chain over every child as one product a step, so there an identity child of a chain
-                // acting past its first gets an identity step
-                const bool every = lowers_to_grouped_gemm<backend>::value && later;
-                size_type npre = 1;
-                for (size_type j = 0; j < n; ++j)
-                {
-                    size_type npost = k.hrank();
-                    for (size_type u = j + 1; u < n; ++u){npost *= k.dim(u);}
-                    if (!identity_child(j)){p.chains.add(res[j]()[r], npre, k.dim(j), b.dim(j), npost);}
-                    else if (every){p.chains.add(p.identities(k.dim(j)), npre, k.dim(j), npost);}
-                    npre *= identity_child(j) ? k.dim(j) : b.dim(j);
-                }
-                p.chains.close();
-                p.key.swap(key);
-                p.recorded.select(p.key);
-            }
-
-            struct one
-            {
-                using value_type = mat;
-                const hdata &x;
-                linalg::reinterpreted_tensor<const T, 2, backend> operator[](size_type) const { const auto &m = x.as_matrix(); return m.reinterpret_shape(m.shape(0), m.shape(1)); }
-            } X{k}, Y{b};
-            struct out
-            {
-                using value_type = mat;
-                mat &o;
-                mat &operator[](size_type) const { return o; }
-            } R{res()[r]};
-            static const std::vector<size_type> offset{0, 1}, keys{0};
-            const index_set t{1};
-            const segments seg{t, offset, keys};
+            ASSERT(k.nmodes() < 64, "A block of a matrix element has at most 63 children.");
+            std::uint64_t identity = 0;
+            for (size_type j = 0; j < k.nmodes(); ++j){if (is_id != nullptr && (*is_id)[j]()){identity |= std::uint64_t(1) << j;}}
+            const auto t = block_terms(buf.block_table(k.nmodes(), r, identity), res, b, k);
+            const index_set &i = t.index();
             buf.action_ctx.set_nthreads(1);
-            if (conjugate){CALL_AND_RETHROW(evaluate(buf.action_ctx, p.recorded, into(R)[seg] = sum(t, adjoint(family(t, Y)[t]) * mode_chain(family(t, X)[t], p.chains))));}
-            else{CALL_AND_RETHROW(evaluate(buf.action_ctx, p.recorded, into(R)[seg] = sum(t, trans(family(t, Y)[t]) * mode_chain(family(t, X)[t], p.chains))));}
+            if (conjugate){CALL_AND_RETHROW((evaluate(buf.action_ctx, buf.plan(res, plan_kind::mel, t), into(t.outputs())[t.segments()] = sum(i, adjoint(t.bra()[i]) * mode_chain(t.ket()[i], t.chains())))));}
+            else{CALL_AND_RETHROW((evaluate(buf.action_ctx, buf.plan(res, plan_kind::trace, t), into(t.outputs())[t.segments()] = sum(i, trans(t.bra()[i]) * mode_chain(t.ket()[i], t.chains())))));}
         }
 
         template <typename buffer_type>

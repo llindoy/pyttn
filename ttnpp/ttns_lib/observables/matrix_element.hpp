@@ -955,10 +955,8 @@ namespace ttns
 
                 use_capacity = use_capacity && helper::underlying_state(A).allocate_full() && helper::underlying_state(B).allocate_full();
 
-                bool touched = false;
                 if (!has_same_structure(A, matel))
                 {
-                    touched = true;
                     matel.clear();
                     m_is_identity.clear();
                     CALL_AND_HANDLE(matel.construct_topology(helper::underlying_state(B)), "Failed to construct the topology of the matrix element buffer tree.");
@@ -1000,19 +998,16 @@ namespace ttns
                     {
                         if (matel[ind]().size() == 0)
                         {
-                            touched = true;
                             CALL_AND_HANDLE(matel[ind]().resize(nterms), "Failed to resize matrix element container.");
                         }
                         else
                         {
-                            touched = true;
                             CALL_AND_HANDLE(matel[ind]().expand_buffer(nterms), "Failed to resize matrix element container.");
                         }
                     }
                     size_t capacity = B[ind].maxhrank(use_capacity) * A[ind].maxhrank(use_capacity);
                     if (capacity > matel[ind]().matrix_capacity())
                     {
-                        touched = true;
                         CALL_AND_HANDLE(matel[ind]().reallocate_matrices(capacity), "Failed to reallocate mel tensors.")
                     }
                     matel[ind]().store_identity();
@@ -1024,8 +1019,6 @@ namespace ttns
                     }
                 }
 
-                if (touched && &matel == &m_matel){m_core_store.invalidate();}
-                if (touched && &matel == &m_sop_matel){for (auto &st : m_sop_stores){st.invalidate();}}
                 m_core_store.resize(A.size());
                 m_buf.core_plans = &m_core_store;
 
@@ -1053,10 +1046,8 @@ namespace ttns
 
                 use_capacity = use_capacity && helper::underlying_state(A).allocate_full() && helper::underlying_state(B).allocate_full();
 
-                bool touched = false;
                 if (!has_same_structure(A, m_matel))
                 {
-                    touched = true;
                     m_matel.clear();
                     m_is_identity.clear();
                     CALL_AND_HANDLE(m_matel.construct_topology(helper::underlying_state(B)), "Failed to construct the topology of the matrix element buffer tree.");
@@ -1073,12 +1064,10 @@ namespace ttns
                     {
                         if (m_matel[ind]().size() == 0)
                         {
-                            touched = true;
                             CALL_AND_HANDLE(m_matel[ind]().resize(numbuff), "Failed to resize matrix element container.");
                         }
                         else
                         {
-                            touched = true;
                             CALL_AND_HANDLE(m_matel[ind]().expand_buffer(numbuff), "Failed to resize matrix element container.");
                         }
                     }
@@ -1086,7 +1075,6 @@ namespace ttns
                     size_t ncap = A[ind].maxhrank(use_capacity) * B[ind].maxhrank(use_capacity);
                     if (m_matel[ind]().matrix_capacity() < ncap)
                     {
-                        touched = true;
                         CALL_AND_HANDLE(m_matel[ind]().reallocate_matrices(ncap), "Failed to reallocate mel tensors.")
                     }
 
@@ -1104,7 +1092,6 @@ namespace ttns
                     }
                 }
 
-                if (touched){m_core_store.invalidate();}
                 m_core_store.resize(A.size());
                 m_buf.core_plans = &m_core_store;
 

@@ -56,7 +56,7 @@ def _run(threshold, nthreads):
     A.gpu_threshold = threshold
     h = ms_sop_operator(H, A, modes)
     sweep = tdvp(A, h, krylov_dim=8, expansion="subspace", subspace_krylov_dim=4, freeze_sets=True, freeze_weight_absolute_tolerance=1e-6,
-                 freeze_predicted_absolute_tolerance=1e-6, freeze_estimator_actions=1, set_var_num_threads=nthreads)
+                 freeze_predicted_absolute_tolerance=1e-6, freeze_estimator_actions=1, nthreads=nthreads)
     sweep.spawning_threshold = 1e-4
     sweep.unoccupied_threshold = 1e-5
     sweep.minimum_unoccupied = 1

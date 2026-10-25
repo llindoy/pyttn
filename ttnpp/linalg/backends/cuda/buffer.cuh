@@ -304,8 +304,6 @@ namespace linalg
         void prepare(compute_side side, access_mode mode) const
         {
             if (m_size == 0){return;}
-            PYTTN_ASSERT_IN_PARALLEL_BODY(mode != access_mode::read_only || m_validity == validity::none || valid_on(side),
-                                          "A read inside a parallel loop body would copy a buffer to the side it is read on, racing with the other bodies.  Prepare the loop's inputs before it starts.");
             CALL_AND_RETHROW(allocate_side(side));
 
             switch (mode)

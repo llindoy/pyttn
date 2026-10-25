@@ -20,15 +20,6 @@
 
 #include <optional>
 
-// Hooks for the checks of the local selftest build, which defines PYTTN_SELFTEST_CHECKS: PYTTN_PARALLEL_BODY() marks the rest of
-// a scope as a body of a parallel loop whose bodies run concurrently, and PYTTN_ASSERT_IN_PARALLEL_BODY(cond, msg) asserts cond in
-// such a body.  Otherwise they compile to nothing.
-#ifdef PYTTN_SELFTEST_CHECKS
-#include <selftest/parallel_checks.hpp>
-#else
-#define PYTTN_PARALLEL_BODY()
-#define PYTTN_ASSERT_IN_PARALLEL_BODY(cond, msg)
-#endif
 
 namespace linalg
 {

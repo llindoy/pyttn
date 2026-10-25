@@ -32,6 +32,7 @@
 #include "site_operators/site_operator.hpp"
 #include "sparse_section.hpp"
 #include "dense_section.hpp"
+#include "node_term_table.hpp"
 #include "../sop/SOP.hpp"
 #include "../sop/autoSOP.hpp"
 #include "../sop/coeff_type.hpp"
@@ -48,6 +49,8 @@ namespace ttns
     class sttn_node_data
     {
     public:
+        using value_type = T;
+        using backend_type = backend;
         using real_type = typename linalg::get_real_type<T>::type;
         using elem_type = operator_contraction_info<T>;
 
@@ -82,6 +85,9 @@ namespace ttns
         size_t m_uid = next_uid();
 
         static size_t next_uid() { static std::atomic<size_t> count{0}; return ++count; }
+
+        // the sub-terms of each kind of statement, made for the uids they hold
+        mutable std::array<std::shared_ptr<const node_term_table<T, backend>>, 4> m_terms;
 
         static const payload &empty_payload()
         {
@@ -120,6 +126,20 @@ namespace ttns
         sttn_node_data &operator=(sttn_node_data &&o) { m_p = std::move(o.m_p); m_i_index = o.m_i_index; m_j_index = o.m_j_index; m_uid = next_uid(); return *this; }
 
         size_t uid() const { return m_uid; }
+
+        // The sub-terms of a statement of the node over nlegs legs (see node_term_table; parent: the node's parent, for a mean field;
+        // site_ops: those of a leaf), made on first use (on the calling thread) and kept until the structure of the node (or of its
+        // parent) changes.
+        template <typename Ops = std::nullptr_t>
+        const node_term_table<T, backend> &terms(term_kind kind, size_t nlegs, const sttn_node_data *parent = nullptr, const Ops *site_ops = nullptr, typename node_term_table<T, backend>::site_policy policy = {}) const
+        {
+            auto &t = m_terms[size_t(kind)];
+            if (t == nullptr || t->uid != m_uid || t->nlegs != nlegs || t->parent_uid != (parent != nullptr ? parent->uid() : 0))
+            {
+                CALL_AND_HANDLE((t = std::make_shared<const node_term_table<T, backend>>(kind, *this, parent, nlegs, site_ops, policy)), "Failed to make the terms of an operator node.");
+            }
+            return *t;
+        }
 
         void share_payload_from(const sttn_node_data &o) { m_p = o.m_p; m_uid = next_uid(); }
 

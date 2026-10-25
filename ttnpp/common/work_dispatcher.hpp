@@ -25,10 +25,9 @@
 
 namespace ttns
 {
-    inline std::size_t total_worker_count(std::size_t nbuffers, std::size_t opsum_nthreads, std::size_t set_var_nthreads)
+    inline std::size_t total_worker_count(std::size_t nbuffers, std::size_t nthreads)
     {
-        std::size_t total = std::max<std::size_t>(std::size_t(1), opsum_nthreads) *
-                            std::max<std::size_t>(std::size_t(1), set_var_nthreads);
+        std::size_t total = std::max<std::size_t>(std::size_t(1), nthreads);
         if (nbuffers > 0)
         {
             total = std::min(total, nbuffers);

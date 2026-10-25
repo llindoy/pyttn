@@ -30,7 +30,6 @@
 #include "../../operators/multiset_sop_operator.hpp"
 
 #include "../../core/matrix_element_buffer.hpp"
-#include "../../core/dense_core_engine.hpp"
 #include "../../core/single_particle_operator.hpp"
 #include "../../core/sop_env_node.hpp"
 #include "../../core/multiset_sop_env_node.hpp"
@@ -319,77 +318,6 @@ namespace ttns
         }
     };
 
-    // The dense section of the branch site action, the part of it a multiset action applies pair by pair (its other terms are one
-    // statement): the scratch and result shapes of a pair, square (bra == ket) or cross, and the action itself.
-    struct site_action_branch_dense_helper
-    {
-        template <typename T, typename cinftype>
-        static inline size_t item_count(const cinftype &, const T &) { return 0; }
-
-        template <typename buffer_type>
-        static inline void reset_scratch(buffer_type &buffer, size_t slot, size_t s1, size_t s2){buffer.reset_branch_buffers(slot, 1, s1, s2);}
-
-        template <typename buffer_type>
-        static inline void reset_slot(buffer_type &buffer, size_t slot, size_t s1, size_t s2)
-        {
-            buffer.reset_result_buffer(slot, 1, s1, s2);
-            reset_scratch(buffer, slot, s1, s2);
-        }
-
-        template <typename vtype, typename soptype, typename cinftype, typename rtype>
-        static inline std::array<size_t, 2> result_shape(const vtype &v, const soptype &h, const cinftype &cinf, const rtype &res)
-        {
-            size_t mf_rows = h().has_identity() ? h().mf_id().shape(0) : 0;
-            if (cinf.nterms() > 0){mf_rows = std::max(mf_rows, h().mf(0).shape(0));}
-            return std::array<size_t, 2>{{std::max(v.shape(0), res.shape(0)), (mf_rows > 0 ? mf_rows : std::max(v.shape(1), res.shape(1)))}};
-        }
-
-        template <typename vtype, typename soptype, typename cinftype, typename rtype>
-        static inline std::array<size_t, 2> result_shape_cross(const vtype &v, const soptype &h, const cinftype &cinf, const rtype &res)
-        {
-            // the rows of the bra: the product of the children's overlaps
-            std::array<size_t, 2> shape = result_shape(v, h, cinf, res);
-            size_t rows = h().has_identity() ? 1 : 0;
-            for (size_t nu = 0; rows != 0 && nu < h.size(); ++nu){rows *= h[nu]().spf_id().shape(0);}
-            if (rows > 0){shape[0] = rows;}
-            return shape;
-        }
-
-        template <typename vtype, typename soptype, typename cinftype, typename buffer_type, typename acc_type>
-        static inline void dense_step(const vtype &v, const soptype &h, const cinftype &cinf, buffer_type &buffer, size_t slot, acc_type &rb, bool square = true)
-        {
-            using T = typename vtype::value_type;
-            using backend = typename vtype::backend_type;
-            if (cinf.dense_width() > 0)
-            {
-                CALL_AND_HANDLE((dense_core_engine<T, backend>::apply(cinf, v, h, square, rb, buffer.dense[slot])), "Failed to apply the dense section of the Hamiltonian at a branch node.");
-            }
-        }
-    };
-
-    // What run_block_pairs_accumulate needs for a multiset action.  helper gives the term counts and the scratch of the
-    // accumulation; shape, step and item give the result shape of a pair, its dense part and one of its terms.
-    template <typename helper, typename acc_type, typename buffer_type, typename rtype, typename cinf_type, typename env_type, typename Shape, typename Step, typename Item>
-    struct block_pair_action_ops
-    {
-        buffer_type &buffer;
-        rtype &res;
-        const cinf_type &cinf;
-        const env_type &hprim;
-        Shape shape;
-        Step step;
-        Item item;
-
-        size_t block_items(size_t row, size_t ci) const { return helper::item_count(cinf[row][ci], hprim.Eshift(row, ci)); }
-        std::array<size_t, 2> block_shape(size_t row, size_t ci) const { return shape(row, ci); }
-        void reset_scratch(size_t slot, size_t s1, size_t s2) const { helper::reset_scratch(buffer, slot, s1, s2); }
-        void reset_slot(size_t slot, size_t s1, size_t s2) const { helper::reset_slot(buffer, slot, s1, s2); }
-        acc_type output(size_t row) const { return res[row].as_matrix(); }
-        acc_type slot_result(size_t slot) const { return buffer.res[slot].reinterpret_shape(buffer.res[slot].shape(0), buffer.res[slot].shape(1)); }
-        PYTTN_FORCE_INLINE void block_step(size_t row, size_t ci, size_t slot, acc_type &acc) const { step(row, ci, slot, acc); }
-        PYTTN_FORCE_INLINE void apply_item(size_t row, size_t ci, size_t indx, size_t slot, acc_type &acc) const { item(row, ci, indx, slot, acc); }
-    };
-
     // The block pairs of cinf whose output set the selection updates and whose input set it reads.
     template <typename cinf_type>
     inline void build_action_pairs(const cinf_type &cinf, size_t nrows, const multiset_action_selection &selection, std::vector<std::array<size_t, 2>> &pairs)
@@ -398,35 +326,16 @@ namespace ttns
         build_block_pairs(cinf, nrows, [&](size_t row, size_t col){return all_active || (selection.output_active(row) && selection.input_active(col));}, pairs);
     }
 
-    // Apply a multiset action over the block pairs of build_action_pairs.
-    template <typename helper, typename acc_type, typename backend, typename cinf_type, typename env_type, typename buffer_type, typename rtype, typename Shape, typename Step, typename Item>
-    inline void run_block_pair_action(const cinf_type &cinf, size_t nrows, const multiset_action_selection &selection, const env_type &hprim, buffer_type &buffer, rtype &res,
-                                      size_t nworkers, Shape &&shape, Step &&step, Item &&item)
-    {
-        try
-        {
-            build_action_pairs(cinf, nrows, selection, buffer.flat.pairs);
-            block_pair_action_ops<helper, acc_type, buffer_type, rtype, cinf_type, env_type, std::decay_t<Shape>, std::decay_t<Step>, std::decay_t<Item>> ops{buffer, res, cinf, hprim, shape, step, item};
-            run_block_pairs_accumulate<backend>(buffer.flat, nworkers, ops);
-        }
-        catch (const std::exception &ex)
-        {
-            logging::error(ex.what());
-            RAISE_EXCEPTION("Failed to apply the action of the full Hamiltonian at a node.");
-        }
-    }
-
-    // The worker counts an action splits its terms, and the sets of a multiset state, over.
+    // The worker count an action splits its terms and, for a multiset state, its sets over.
     template <typename size_type>
     class action_thread_counts
     {
     public:
         action_thread_counts() = default;
-        action_thread_counts(size_type opsum_nthreads, size_type set_var_nthreads = 1) : m_opsum_nthreads(opsum_nthreads), m_set_var_nthreads(set_var_nthreads) {}
+        action_thread_counts(size_type nthreads) : m_nthreads(nthreads) {}
 
     protected:
-        size_type m_opsum_nthreads = 1;
-        size_type m_set_var_nthreads = 1;
+        size_type m_nthreads = 1;
     };
 
     template <typename T, typename backend>
@@ -469,9 +378,9 @@ namespace ttns
                     // every term as one statement, added to zeros
                     const auto &cinf = hprim.contraction_info()[h.id()]();
                     CALL_AND_HANDLE(res.fill_zeros(), "Failed to clear the result of the bond action.");
-                    CALL_AND_RETHROW(prepare_inputs<backend>(this->m_opsum_nthreads, v, h()));
-                    buffer.action_ctx.set_nthreads(this->m_opsum_nthreads);
-                    CALL_AND_RETHROW(buffer.bond_terms.template apply<false>(buffer.action_ctx, buffer.plans_for(h.id()) ? &buffer.plans_for(h.id())->bond : nullptr, v, h, cinf, hprim, res, one_pair()));
+                    CALL_AND_RETHROW(prepare_inputs<backend>(this->m_nthreads, v, h()));
+                    buffer.action_ctx.set_nthreads(this->m_nthreads);
+                    CALL_AND_RETHROW((apply_action(buffer, h, plan_kind::bond, action_terms<false, term_kind::bond, false>(v, h, cinf, hprim, res, one_pair()))));
                 }
                 catch (const std::exception &ex)
                 {
@@ -500,9 +409,9 @@ namespace ttns
                     // every term as one statement, added to zeros
                     const auto &cinf = hprim.contraction_info()[h.id()]();
                     CALL_AND_HANDLE(res.fill_zeros(), "Failed to clear the result of the leaf action.");
-                    CALL_AND_RETHROW(prepare_inputs<backend>(this->m_opsum_nthreads, v, h(), hprim.mode_operators()));
-                    buffer.action_ctx.set_nthreads(this->m_opsum_nthreads);
-                    CALL_AND_RETHROW(buffer.leaf_terms.template apply<false>(buffer.action_ctx, buffer.plans_for(h.id()) ? &buffer.plans_for(h.id())->leaf : nullptr, v, h, cinf, hprim, res, one_pair()));
+                    CALL_AND_RETHROW(prepare_inputs<backend>(this->m_nthreads, v, h(), hprim.mode_operators()));
+                    buffer.action_ctx.set_nthreads(this->m_nthreads);
+                    CALL_AND_RETHROW((apply_action(buffer, h, plan_kind::action, action_terms<false, term_kind::action, true>(v, h, cinf, hprim, res, one_pair()))));
                 }
                 catch (const std::exception &ex)
                 {
@@ -550,14 +459,14 @@ namespace ttns
 #endif
                 try
                 {
-                    // the dense section added to zeros, then every other term as one statement
+                    // the dense section and every other term as one program, added to zeros
                     const auto &cinf = hprim.contraction_info()[h.id()]();
                     CALL_AND_HANDLE(res.fill_zeros(), "Failed to clear the result of the branch action.");
-                    CALL_AND_RETHROW(prepare_inputs<backend>(this->m_opsum_nthreads, v));
-                    CALL_AND_RETHROW(prepare_environment<backend>(this->m_opsum_nthreads, h));
-                    CALL_AND_RETHROW(site_action_branch_dense_helper::dense_step(v, h, cinf, buffer, 0, res));
-                    buffer.action_ctx.set_nthreads(this->m_opsum_nthreads);
-                    CALL_AND_RETHROW(buffer.branch_terms.template apply<false>(buffer.action_ctx, buffer.plans_for(h.id()) ? &buffer.plans_for(h.id())->branch : nullptr, v, h, cinf, hprim, res, one_pair()));
+                    CALL_AND_RETHROW(prepare_inputs<backend>(this->m_nthreads, v));
+                    CALL_AND_RETHROW(prepare_environment<backend>(this->m_nthreads, h));
+                    buffer.action_ctx.set_nthreads(this->m_nthreads);
+                    CALL_AND_RETHROW((apply_action(buffer, h, plan_kind::action, action_terms<false, term_kind::action, false>(v, h, cinf, hprim, res, one_pair()),
+                                                   dense_action_terms<false>(v, h, cinf, res, one_pair()))));
                 }
                 catch (const std::exception &ex)
                 {
@@ -587,8 +496,6 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
 
         using ttn_type = ms_ttn<T, backend>;
-        // what an action item accumulates into: an output row, or the result slot of a task
-        using acc_type = linalg::reinterpreted_tensor<T, 2, backend>;
 
         // the set selection an environment update is restricted to: that of the step the state is in, unless the operator is
         // time dependent
@@ -646,11 +553,11 @@ namespace ttns
                 logging::trace("evaluating multiset bond action.");
 #endif
                 const auto &cinf = hprim.contraction_info()[h.id()]();
-                const size_t nworkers = ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads);
+                const size_t nworkers = ttns::total_worker_count(buffer.buf, this->m_nthreads);
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, v, h()));
                 build_action_pairs(cinf, v.size(), this->m_selection, buffer.flat.pairs);
                 buffer.action_ctx.set_nthreads(nworkers);
-                CALL_AND_RETHROW(buffer.bond_terms.apply(buffer.action_ctx, buffer.plans_for(h.id()) ? &buffer.plans_for(h.id())->bond : nullptr, v, h, cinf, hprim, res, buffer.flat.pairs));
+                CALL_AND_RETHROW((apply_action(buffer, h, plan_kind::bond, action_terms<true, term_kind::bond, false>(v, h, cinf, hprim, res, buffer.flat.pairs))));
             }
         }; // class bond_action
 
@@ -702,11 +609,11 @@ namespace ttns
                 logging::trace("evaluating multiset leaf site action.");
 #endif
                 const auto &cinf = hprim.contraction_info()[h.id()]();
-                const size_t nworkers = ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads);
+                const size_t nworkers = ttns::total_worker_count(buffer.buf, this->m_nthreads);
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, v, h(), hprim.mode_operators()));
                 build_action_pairs(cinf, v.size(), this->m_selection, buffer.flat.pairs);
                 buffer.action_ctx.set_nthreads(nworkers);
-                CALL_AND_RETHROW(buffer.leaf_terms.apply(buffer.action_ctx, buffer.plans_for(h.id()) ? &buffer.plans_for(h.id())->leaf : nullptr, v, h, cinf, hprim, res, buffer.flat.pairs));
+                CALL_AND_RETHROW((apply_action(buffer, h, plan_kind::action, action_terms<true, term_kind::action, true>(v, h, cinf, hprim, res, buffer.flat.pairs))));
             }
         }; // class site_action_leaf
 
@@ -758,27 +665,14 @@ namespace ttns
                 logging::trace("evaluating multiset branch site action.");
 #endif
                 const auto &cinf = hprim.contraction_info()[h.id()]();
-                auto shape = [&](size_t row, size_t ci)
-                {
-                    const size_t col = cinf[row][ci].col();
-                    ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                    if (row == col){return site_action_branch_dense_helper::result_shape(v[col], hslice, cinf[row][ci], res[row]);}
-                    return site_action_branch_dense_helper::result_shape_cross(v[col], hslice, cinf[row][ci], res[row]);
-                };
-                auto step = [&](size_t row, size_t ci, size_t slot, acc_type &acc)
-                {
-                    const size_t col = cinf[row][ci].col();
-                    ms_sop_env_slice<T, backend> hslice(h, row, ci);
-                    site_action_branch_dense_helper::dense_step(v[col], hslice, cinf[row][ci], buffer, slot, acc, row == col);
-                };
-                const size_t nworkers = ttns::total_worker_count(buffer.buf, this->m_opsum_nthreads, this->m_set_var_nthreads);
+                const size_t nworkers = ttns::total_worker_count(buffer.buf, this->m_nthreads);
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, v));
                 CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h));
-                // the dense sections pair by pair, then every other term of every pair in one statement
-                run_block_pair_action<site_action_branch_dense_helper, acc_type, backend>(cinf, v.size(), this->m_selection, hprim, buffer, res, nworkers, shape, step,
-                                                                                           [](size_t, size_t, size_t, size_t, acc_type &){});
+                // the dense sections and every other term of every pair as one program
+                build_action_pairs(cinf, v.size(), this->m_selection, buffer.flat.pairs);
                 buffer.action_ctx.set_nthreads(nworkers);
-                CALL_AND_RETHROW(buffer.branch_terms.apply(buffer.action_ctx, buffer.plans_for(h.id()) ? &buffer.plans_for(h.id())->branch : nullptr, v, h, cinf, hprim, res, buffer.flat.pairs));
+                CALL_AND_RETHROW((apply_action(buffer, h, plan_kind::action, action_terms<true, term_kind::action, false>(v, h, cinf, hprim, res, buffer.flat.pairs),
+                                               dense_action_terms<true>(v, h, cinf, res, buffer.flat.pairs))));
             }
         }; // class site_action_branch
     };

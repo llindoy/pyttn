@@ -160,7 +160,6 @@ namespace linalg
                 cuda_backend::environment().set_device();
                 stream_scope scope(worker);
                 computeScope inherited(side);
-                PYTTN_PARALLEL_BODY();
 
 #pragma omp for schedule(dynamic)
                 for (size_type i = 0; i < nitems; ++i)

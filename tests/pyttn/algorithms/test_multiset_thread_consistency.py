@@ -1,9 +1,9 @@
 """Regression coverage ensuring multiset adaptive subspace expansion behaves
-identically (up to numerical tolerance) regardless of set_var_num_threads.
+identically (up to numerical tolerance) regardless of nthreads.
 
-This guards against a real bug: the set_var_nthreads>1 code path dispatches
+This guards against a real bug: the nthreads>1 code path dispatches
 per-set work to persistent per-worker copies of the subspace expansion
-engine, snapshotted once inside set_var_nthreads() - which runs during
+engine, snapshotted once inside set_expansion_nthreads() - which runs during
 construction, before callers have had a chance to set policy properties
 like spawning_threshold/unoccupied_threshold/minimum_unoccupied (the normal
 usage pattern, matching every example in this test suite, is to construct
@@ -11,13 +11,16 @@ the tdvp object first and then set these as properties). Without resyncing
 those properties into the worker copies on every step, the workers silently
 keep the disabled defaults (spawning_threshold defaults to -1.0, which
 disables spawning outright) forever - so bond dimensions never grow on the
-set_var_num_threads>1 path, no matter what the caller configures, while the
-set_var_num_threads=1 path (which does not go through worker copies at all)
+nthreads>1 path, no matter what the caller configures, while the
+nthreads=1 path (which does not go through worker copies at all)
 works correctly. This is exactly the kind of silent, no-exception-raised
 divergence that would otherwise go unnoticed.
 """
 
+import copy
+
 import numpy as np
+import pytest
 
 from pyttn import (
     boson_mode,
@@ -54,14 +57,14 @@ def _small_multiset_problem(chi_max=6):
     return state, operator
 
 
-def _run(set_var_num_threads, nsteps=8, dt=0.05):
+def _run(nthreads, nsteps=8, dt=0.05):
     # spawning_threshold/unoccupied_threshold are set AFTER construction,
     # matching normal usage - this ordering is exactly what triggers the bug
     # this test guards against.
     state, operator = _small_multiset_problem()
     sweep = tdvp(
         state, operator, expansion="subspace", krylov_dim=8,
-        subspace_krylov_dim=4, set_var_num_threads=set_var_num_threads,
+        subspace_krylov_dim=4, nthreads=nthreads,
     )
     sweep.spawning_threshold = 1e-4
     sweep.unoccupied_threshold = 1e-5
@@ -79,36 +82,36 @@ def _run(set_var_num_threads, nsteps=8, dt=0.05):
 
 
 def test_multithreaded_subspace_expansion_still_grows_bond_dimension():
-    # The core regression: with set_var_num_threads>1 (so the worker-copy
+    # The core regression: with nthreads>1 (so the worker-copy
     # dispatch path is actually exercised - nset=3 so 2 workers means a
     # genuine nworkers>1 dispatch, not the nworkers==1 serial fallback),
     # bond dimensions must still grow past their initial capacity once
     # spawning_threshold is configured, exactly as they do single-threaded.
-    bonds, weights = _run(set_var_num_threads=2)
+    bonds, weights = _run(nthreads=2)
     assert np.isfinite(weights).all()
     np.testing.assert_allclose(np.sum(weights), 1.0, atol=1e-8)
     assert (bonds > 1).any(), (
         "multiset subspace expansion did not grow any set's bond dimension "
-        "with set_var_num_threads=2 - the worker-copy dispatch path is not "
+        "with nthreads=2 - the worker-copy dispatch path is not "
         "picking up policy properties (spawning_threshold etc.) set after "
         "construction."
     )
 
 
 def test_single_and_multi_threaded_subspace_expansion_agree():
-    bonds_1, weights_1 = _run(set_var_num_threads=1)
-    bonds_2, weights_2 = _run(set_var_num_threads=2)
-    bonds_3, weights_3 = _run(set_var_num_threads=3)
+    bonds_1, weights_1 = _run(nthreads=1)
+    bonds_2, weights_2 = _run(nthreads=2)
+    bonds_3, weights_3 = _run(nthreads=3)
 
     # Every thread count should actually be growing bond dimension - a
     # config that silently never expands would otherwise pass a pure
     # "weights roughly agree" check by chance (small, static bond dimension
     # can still conserve norm).
     for bonds, label in ((bonds_1, "1"), (bonds_2, "2"), (bonds_3, "3")):
-        assert (bonds > 1).any(), f"no bond growth with set_var_num_threads={label}"
+        assert (bonds > 1).any(), f"no bond growth with nthreads={label}"
 
     # The random directions probed for subspace expansion differ between
-    # the serial (set_var_num_threads=1) and worker-parallel paths (each
+    # the serial (nthreads=1) and worker-parallel paths (each
     # worker's rng starts from a copy of the shared rng's current state
     # rather than advancing through it sequentially), so exact bond-by-bond
     # agreement isn't expected - but the physics being approximated is
@@ -116,4 +119,26 @@ def test_single_and_multi_threaded_subspace_expansion_agree():
     np.testing.assert_allclose(weights_1, weights_2, atol=5e-3)
     np.testing.assert_allclose(weights_1, weights_3, atol=5e-3)
     for weights, label in ((weights_1, "1"), (weights_2, "2"), (weights_3, "3")):
-        np.testing.assert_allclose(np.sum(weights), 1.0, atol=1e-8, err_msg=f"set_var_num_threads={label}")
+        np.testing.assert_allclose(np.sum(weights), 1.0, atol=1e-8, err_msg=f"nthreads={label}")
+
+
+def _fixed_chi_weights(state, operator, nsteps=6, dt=0.05, **kwargs):
+    sweep = tdvp(state, operator, krylov_dim=8, **kwargs)
+    sweep.dt = dt
+    sweep.coefficient = -1.0j
+    for _ in range(nsteps):
+        sweep.step(state, operator)
+    return np.asarray(state.set_weights())
+
+
+def test_fixed_chi_thread_counts_agree():
+    # one thread count covers the terms and the sets, so the deprecated pair no longer clashes
+    state, operator = _small_multiset_problem()
+    reference = _fixed_chi_weights(copy.deepcopy(state), operator, nthreads=1)
+    np.testing.assert_allclose(_fixed_chi_weights(copy.deepcopy(state), operator, nthreads=4), reference, rtol=0, atol=1e-12)
+    with pytest.warns(DeprecationWarning):
+        weights = _fixed_chi_weights(copy.deepcopy(state), operator, num_threads=4)
+    np.testing.assert_allclose(weights, reference, rtol=0, atol=1e-12)
+    with pytest.warns(DeprecationWarning):
+        weights = _fixed_chi_weights(copy.deepcopy(state), operator, num_threads=2, set_var_num_threads=3)
+    np.testing.assert_allclose(weights, reference, rtol=0, atol=1e-12)

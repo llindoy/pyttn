@@ -57,7 +57,7 @@ def output_results(ofname, timepoints, res, runtime):
 def holstein_dynamics(ansatz, g, w0, J, N, chi1, beta=None, chi2=None, tmax=200, dt=0.25, nbose=10, 
                       ofname="holstein_1d.h5", output_skip=1, nbmax=2, nhilbmax=1024,
                       adaptive=True, spawning_threshold=1e-6, unoccupied_threshold=1e-4,
-                      nunoccupied=0, num_threads=1, set_var_num_threads=1,
+                      nunoccupied=0, nthreads=None,
                       initial_chi=1, freeze_sets=False,
                       freeze_weight_relative_tolerance=0.0,
                       freeze_weight_absolute_tolerance=0.0,
@@ -168,8 +168,7 @@ def holstein_dynamics(ansatz, g, w0, J, N, chi1, beta=None, chi2=None, tmax=200,
             expansion="subspace",
             subspace_krylov_dim=6,
             subspace_neigs=2,
-            num_threads=num_threads,
-            set_var_num_threads=set_var_num_threads,
+            nthreads=nthreads,
             freeze_sets=freeze_sets,
             freeze_weight_relative_tolerance=freeze_weight_relative_tolerance,
             freeze_weight_absolute_tolerance=freeze_weight_absolute_tolerance,
@@ -186,8 +185,7 @@ def holstein_dynamics(ansatz, g, w0, J, N, chi1, beta=None, chi2=None, tmax=200,
             A,
             h,
             krylov_dim=12,
-            num_threads=num_threads,
-            set_var_num_threads=set_var_num_threads,
+            nthreads=nthreads,
         )
     sweep.expmv_tol = 1e-10
     sweep.dt = dt
@@ -246,8 +244,7 @@ if __name__ == "__main__":
     parser.add_argument("--nunoccupied", type=int, default=1)
     parser.add_argument("--spawning_threshold", type=float, default=1e-3)
     parser.add_argument("--unoccupied_threshold", type=float, default=1e-5)
-    parser.add_argument("--num_threads", type=int, default=1)
-    parser.add_argument("--set_var_num_threads", type=int, default=1)
+    parser.add_argument("--nthreads", type=int, default=None)
     parser.add_argument("--initial_chi", type=int, default=1)
     parser.add_argument("--freeze_sets", action="store_true")
     parser.add_argument("--freeze_weight_relative_tolerance", type=float, default=0.0)
@@ -283,8 +280,7 @@ if __name__ == "__main__":
         nunoccupied=args.nunoccupied,
         spawning_threshold=args.spawning_threshold,
         unoccupied_threshold=args.unoccupied_threshold,
-        num_threads=args.num_threads,
-        set_var_num_threads=args.set_var_num_threads,
+        nthreads=args.nthreads,
         initial_chi=args.initial_chi,
         freeze_sets=args.freeze_sets,
         freeze_weight_relative_tolerance=args.freeze_weight_relative_tolerance,

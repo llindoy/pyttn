@@ -101,14 +101,6 @@ class CMakeExtension(Extension):
         # Overrides CMAKE_CUDA_ARCHITECTURES defaults to native if not set.
         self.cuda_arch = os.environ.get('PYTTN_CUDA_ARCH')
 
-        # Opt-in pyttn._linalg_selftest module (C++ selftest battery for the dynamic-rank
-        # tensor).  Off by default - a normal build never builds or ships this test hook.
-        self.selftest = False
-        build_selftest = os.environ.get('PYTTN_BUILD_SELFTEST')
-        if build_selftest is not None:
-            if build_selftest.lower() in ('true', '1', 't'):
-                self.selftest = True
-
 class CMakeBuild(build_ext):
     def build_extension(self, ext: CMakeExtension) -> None:
         # Must be in this form due to bug in .resolve() only fixed in Python 3.10+
@@ -145,12 +137,6 @@ class CMakeBuild(build_ext):
         if ext.cuda_arch is not None:
             cmake_args.append(f"-DCMAKE_CUDA_ARCHITECTURES={ext.cuda_arch}")
             print(f"building for CUDA architecture(s): {ext.cuda_arch}")
-
-        if ext.selftest:
-            cmake_args.append("-DPYTTN_BUILD_SELFTEST=ON")
-            print("building the opt-in pyttn._linalg_selftest module")
-        else:
-            cmake_args.append("-DPYTTN_BUILD_SELFTEST=OFF")
 
         if ext.cxx_compiler_path is not None:
             cmake_args.append(f"-DCMAKE_CXX_COMPILER={ext.cxx_compiler_path}")

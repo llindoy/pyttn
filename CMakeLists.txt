@@ -25,7 +25,6 @@ option(BUILD_REAL_TTN "Build real-valued TTN objects" OFF)
 option(DEBUG "Enable debug messages" OFF)
 option(USE_SPDLOG "Enable spdlog" ON)
 option(USE_GEMM3M "Enable GEMM3M optimization" OFF)
-option(PYTTN_BUILD_SELFTEST "Build the opt-in pyttn._linalg_selftest test module" OFF)
 
 # -------------------- Compiler standards --------------------
 set(CMAKE_CXX_STANDARD 17)

@@ -114,9 +114,9 @@ namespace ttns
         }
 
         // See variance_subspace_expansion_engine.hpp - this was the same no-op.
-        void set_expansion_nthreads(size_type opsum_nthreads, size_type set_var_nthreads)
+        void set_expansion_nthreads(size_type nthreads)
         {
-            m_ss_expand.set_expansion_nthreads(opsum_nthreads, set_var_nthreads);
+            m_ss_expand.set_expansion_nthreads(nthreads);
         }
 
         bool &eval_but_dont_apply() { return m_ss_expand.eval_but_dont_apply(); }

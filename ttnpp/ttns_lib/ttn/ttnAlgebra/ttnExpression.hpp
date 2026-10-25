@@ -117,7 +117,9 @@ namespace ttns
         ttnExpressionTermBase(const T &coeff) : m_coeff(coeff) {}
         virtual ~ttnExpressionTermBase() = default;
 
-        virtual void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &temp, linalg::matrix<T, backend> &_HA, linalg::matrix<T, backend> &r, linalg::vector<T, backend> &opscratch) = 0;
+        // the leaf node node_index of this term, as the transpose of its matrix, into r (HA: scratch of the same size; ctx: the
+        // context of the statements, whose slots hold the scratch of the site operators they apply)
+        virtual void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &HA, linalg::matrix<T, backend> &r, linalg::indexed::context<T, backend> &ctx) = 0;
         // Make the buffers this term only reads, and that other terms evaluated concurrently may share, valid on both sides, so
         // that the reads in the concurrent evaluations never copy them.
         virtual void prepare_shared_reads() const {}
@@ -248,13 +250,12 @@ namespace ttns
         {
             static const std::vector<std::array<size_t, 2>> one{{{0, 0}}};
             const auto &B = trial.dataview(0);
-            auto *plans = buffer.plans_for(env.id());
             buffer.action_ctx.set_nthreads(1);
-            if (trial.is_leaf()){CALL_AND_RETHROW(buffer.leaf_terms.template apply<false>(buffer.action_ctx, plans ? &plans->leaf : nullptr, A, B, env, cinf, hprim, res, one));}
+            if (trial.is_leaf()){CALL_AND_RETHROW((apply_action(buffer, env, plan_kind::action, action_terms<false, term_kind::action, true>(A, env, cinf, hprim, res, one, &B))));}
             else
             {
-                if (cinf.dense_width() > 0){CALL_AND_HANDLE((dense_core_engine<T, backend>::apply(cinf, A, env, false, res, buffer.dense[0])), "Failed to apply the dense section.");}
-                CALL_AND_RETHROW(buffer.branch_terms.template apply<false>(buffer.action_ctx, plans ? &plans->branch : nullptr, A, B, env, cinf, hprim, res, one));
+                CALL_AND_RETHROW((apply_action(buffer, env, plan_kind::action, action_terms<false, term_kind::action, false>(A, env, cinf, hprim, res, one, &B),
+                                               dense_action_terms<false>(A, env, cinf, res, one, &B))));
             }
         }
     }
@@ -376,7 +377,8 @@ namespace ttns
         using base_type::m_ttn_ref;
 
     public:
-        sop_ttn_contraction(const op_type &op, const ttn_type &A, T coeff = T(1.0)) : base_type(A, coeff), m_operator(op), m_includes_constant(std::abs(op.Eshift()) > 1e-12)
+        // the operator's energy shift is applied when its magnitude exceeds cutoff
+        sop_ttn_contraction(const op_type &op, const ttn_type &A, T coeff = T(1.0), typename linalg::get_real_type<T>::type cutoff = 1e-12) : base_type(A, coeff), m_operator(op), m_includes_constant(std::abs(op.Eshift()) > cutoff)
         {
             const auto &cinf = op.contraction_info();
             ASSERT(has_same_structure(cinf, A), "Cannot perform sop ttn contraction.  The input sop and ttn do not have the same tensor network topologies.");
@@ -398,46 +400,33 @@ namespace ttns
 
         bool is_node_active(size_type node_index) const override{return m_active.empty() || m_active[node_index];}
 
-        void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &temp, linalg::matrix<T, backend> &_HA, linalg::matrix<T, backend> &r, linalg::vector<T, backend> &opscratch) override
+        // HA[ind] = sum_i c_i O_i A over the terms of the leaf (A for an identity term and the energy shift), then r = HA with the
+        // legs of each term transposed: the identity terms are copies, those with no factors zeros, and the rest one statement.
+        void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &HA, linalg::matrix<T, backend> &r, linalg::indexed::context<T, backend> &ctx) override
         {
-            const auto &cinf = m_operator.contraction_info();
+            using namespace linalg::indexed;
+            const auto &op = m_operator.contraction_info()[node_index]();
             const auto &a = m_ttn_ref[node_index].dataview(0);
-            const auto &op = cinf[node_index]();
-
-            // allocate the HA matrix so that it is large enough to store contraction results
-            temp.resize(a.as_matrix().shape());
-
+            const size_type d = a.as_matrix().shape(0), h = a.as_matrix().shape(1);
             ASSERT(op.dense_width() == 0, "Failed to evaluate sop ttn contraction at a leaf node.  Leaf nodes carrying a dense section are not supported.");
 
             bool identity_added = false;
-            const size_type ophrank = op_width(op, identity_added);
-
-            _HA.fill_zeros();
-            auto HA = _HA.reinterpret_shape(ophrank, a.as_matrix().shape(0), a.as_matrix().shape(1));
-
-            // compute the action of each of the primitive operators on each term.
-            for (size_type ind = 0; ind < op.nterms(); ++ind)
+            const size_type w = op_width(op, identity_added);
+            output_stack<T, backend> out{HA.storage(), d, h};
+            for (size_type ind = 0; ind < w; ++ind)
             {
-                // if the mode is the identity operator then we just add on the matrix value of our tensor
-                if (op[ind].is_identity_spf()){HA[ind] += a.as_matrix();}
-                else
-                {
-                    // otherwise we iterate over all of the terms in this term apply the action of the operator
-                    // onto the site tensor and add that to the result
-                    for (size_type i = 0; i < op[ind].nspf_terms(); ++i)
-                    {
-                        auto &indices = op[ind].spf_indexing()[i][0];
-                        CALL_AND_HANDLE(m_operator[indices[0]][indices[1]].apply(a.as_matrix(), temp, opscratch), "Failed to apply leaf operator.");
-                        HA[ind] += op[ind].spf_coeff(i) * temp;
-                    }
-                }
+                if (ind >= op.nterms() || op[ind].is_identity_spf()){CALL_AND_HANDLE(out.spf(ind) = a.as_matrix(), "Failed to copy the leaf tensor for an identity term.");}
+                else if (op[ind].nspf_terms() == 0){CALL_AND_HANDLE(out.spf(ind).fill_zeros(), "Failed to clear a term with no factors.");}
             }
-            // handle the nonzero energy shift term
-            if (m_includes_constant && !identity_added){HA[op.nterms()] = a.as_matrix();}
+            m_plans.resize(m_ttn_ref.size());
+            const auto t = leaf_contraction_terms(m_operator.mode_operators(), op, out, a);
+            const index_set &i = t.index();
+            ctx.set_nthreads(1);
+            CALL_AND_HANDLE(linalg::indexed::evaluate(ctx, m_plans[node_index].statements[4 * std::size_t(plan_kind::spf) + t.variant()].bind(t), into(t.outputs())[t.segments()] = sum(i, t.coeff()[i] * mode_chain(t.ket()[i], t.chains()))),
+                            "Failed to apply the site operators of a leaf.");
 
-            // Map the result into the appropriately sized tensor
-            auto bv = r.reinterpret_shape(ophrank, a.as_matrix().shape(1), a.as_matrix().shape(0));
-            bv = linalg::transpose(HA, {0, 2, 1});
+            auto bv = r.reinterpret_shape(w, h, d);
+            CALL_AND_HANDLE(bv = linalg::transpose(HA.reinterpret_shape(w, d, h), {0, 2, 1}), "Failed to transpose the terms of a leaf.");
         }
 
         void evaluate_branch_node(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, linalg::reinterpreted_tensor<T, 2, backend> &r, bool dense) override
@@ -679,6 +668,8 @@ namespace ttns
         const op_type &m_operator;
         bool m_includes_constant;
         std::vector<bool> m_active;
+        // the plans of the leaf statements, by node (a copy starts empty)
+        plan_store<T, backend> m_plans;
     };
 
     // The owner of the diagonal operator a ttn_hadamard_op contracts with, a base initialised before the sop_ttn_contraction
@@ -752,7 +743,7 @@ namespace ttns
     public:
         ttn_scal_op(const ttn_type &A, T coeff = T(1.0)) : base_type(A, coeff) {}
 
-        void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> & /*temp*/, linalg::matrix<T, backend> & /*_HA*/, linalg::matrix<T, backend> &r, linalg::vector<T, backend> & /*opscratch*/) override
+        void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> & /*HA*/, linalg::matrix<T, backend> &r, linalg::indexed::context<T, backend> & /*ctx*/) override
         {
             const auto &a = m_ttn_ref[node_index]().as_matrix();
             T c = m_ttn_ref[node_index].is_root() ? this->m_coeff : T(1.0);
@@ -1028,15 +1019,14 @@ namespace ttns
             {
                 capacity_policy p;
                 p.allocate_full = false;
-                for (ttn_node_data<T, backend> *n : {&z_merged, &z_fold_a, &z_fold_b, &z_par, &d_node, &o_a, &o_b, &o_c}){n->set_policy(p);}
+                for (ttn_node_data<T, backend> *n : {&z_merged, &z_fold_a, &z_par, &d_node, &o_a, &o_c}){n->set_policy(p);}
             }
 
             linalg::matrix<T, backend> temp1;
             linalg::matrix<T, backend> t1;
             linalg::matrix<T, backend> t2;
-            linalg::matrix<T, backend> t3;
-            // scratch of the site operators applied at a leaf: the terms of concurrently evaluated sub-expressions can share them
-            linalg::vector<T, backend> op_scratch;
+            // the context of the leaf statements, whose slots hold the scratch of the site operators they apply
+            linalg::indexed::context<T, backend> ctx;
 
             // the decomposition engine used in the passes 
             orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value> decomp;
@@ -1057,16 +1047,28 @@ namespace ttns
             // does not allocate once they have grown to the largest node
             ttn_node_data<T, backend> z_merged;
             ttn_node_data<T, backend> z_fold_a;
-            ttn_node_data<T, backend> z_fold_b;
             linalg::matrix<T, backend> z_U;
             linalg::matrix<T, backend> z_V;
-            std::vector<size_type> z_dims;
             // the zipup's node contracted with its carried factor from the parent side
             ttn_node_data<T, backend> z_par;
-            // the fused branch contraction: the node tensor with each child axis contracted in turn, a block of a factor, the result
-            std::vector<linalg::matrix<T, backend>> f_L;
-            linalg::matrix<T, backend> f_blk;
-            linalg::matrix<T, backend> f_Y;
+            // the fused branch contraction (see fused_sparse_merge): each term's operand with its parent axis first and its blocks of
+            // each factor, the factor blocks, the chains of the distinct blocks and their results, the instances and segments, the
+            // merged result, and the plans of the statements by node
+            struct fused_scratch
+            {
+                using op_view = linalg::reinterpreted_tensor<T, 2, backend>;
+                std::vector<linalg::matrix<T, backend>> x, g;
+                linalg::matrix<T, backend> tmp, R, Y;
+                std::vector<op_view> ops;
+                linalg::indexed::shared_mode_chains<op_view> K;
+                std::vector<size_type> input, chain_offset, chain_size;      // per distinct chain
+                std::vector<T> c;                                            // per instance
+                std::vector<size_type> source;
+                std::vector<size_type> seg_offset, start, seg_term, key;     // per segment
+                std::vector<std::vector<size_type>> ext;                     // per term
+                std::vector<size_type> strides, structure;
+                std::vector<std::vector<linalg::indexed::plan<T, backend>>> plans;
+            } f;
             // the zipup's node matricised along the bond it is truncated across, and that matrix with the bond weights applied
             linalg::matrix<T, backend> w_Y;
             linalg::matrix<T, backend> w_Yt;
@@ -1079,7 +1081,6 @@ namespace ttns
             linalg::matrix<T, backend> d_Q;
             // the operator cores the operator's bond weights are built from, with factors applied along their bonds
             ttn_node_data<T, backend> o_a;
-            ttn_node_data<T, backend> o_b;
             ttn_node_data<T, backend> o_c;
             // the exact (qr) decompositions of the zipup, kept apart from decomp so that they never count as truncations
             orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value> qr_decomp;
@@ -1096,15 +1097,14 @@ namespace ttns
                 temp1.set_scratch();
                 t1.set_scratch();
                 t2.set_scratch();
-                t3.set_scratch();
                 b_U.set_scratch();
                 b_tm.set_scratch();
                 b_C.set_scratch();
                 b_X.set_scratch();
                 c_Smat.set_scratch();
-                f_blk.set_scratch();
-                f_Y.set_scratch();
-                for (const auto &l : f_L){l.set_scratch();}
+                for (const auto *m : {&f.tmp, &f.R, &f.Y}){m->set_scratch();}
+                for (const auto &m : f.x){m.set_scratch();}
+                for (const auto &m : f.g){m.set_scratch();}
                 c_Q.set_scratch();
                 c_V.set_scratch();
                 S.set_scratch();
@@ -1490,11 +1490,10 @@ namespace ttns
 
                 ws.t1.resize(1, nelem);
                 ws.t2.resize(1, nelem);
-                ws.t3.resize(1, nelem);
                 ws.mark_buffers_scratch();
 
                 // evaluate the expression into t1
-                CALL_AND_HANDLE(term->evaluate_leaf_node(ni, ws.t3, ws.t2, ws.t1, ws.op_scratch), "Failed to evaluate tensor network expression at leaf node.");
+                CALL_AND_HANDLE(term->evaluate_leaf_node(ni, ws.t2, ws.t1, ws.ctx), "Failed to evaluate tensor network expression at leaf node.");
 
                 // now copy t1 into the correct location in the temp array
                 linalg::dispatch<backend>([&](auto ops){ ops.copy(ws.t1.read(), ws.t1.size(), ws.temp1.read_write() + skip); });
@@ -1600,15 +1599,20 @@ namespace ttns
         }
 
         // The sparse part of branch node ni fused with the factors carried into it (see merge_branch), written to out.  Each block of
-        // each term is the node tensor A at one operator index of every axis, so no axis is ever formed whole: an axis with a
-        // factor is contracted with the factor's rows or columns of that block, the parent axis first and then one child at a time,
-        // and an axis without one keeps the node's own index and is placed at the block's offset.  The blocks are sorted so that
-        // those sharing their leading operator indices share those contractions.  Returns false, with nothing done, when no factor
-        // is carried into the node or a term cannot list its blocks.
+        // each term is the node tensor A at one operator index of every axis, so no axis is ever formed whole: an axis with a factor
+        // is contracted with the factor's rows or columns of that block, the parent axis first and then one child at a time, and an
+        // axis without one keeps the node's own index and is placed at the block's offset.  As two statements:
+        //
+        //      R[q] = chain_q(A_t^T)                         for each distinct chain q (its term t and indices on the factor axes)
+        //      Y[block of g] += sum_{i in g} c_i R[q_i]      for each placement g (the indices on the axes without a factor)
+        //
+        // the chains listed term by term in the order of their indices, so that those sharing their leading indices share those
+        // contractions.  Returns false, with nothing done, when no factor is carried into the node or a term cannot list its blocks.
         bool fused_sparse_merge(size_type ni, bool is_root, const std::vector<const linalg::matrix<T, backend> *> &factors, ttn_node_data<T, backend> &out)
         {
+            using namespace linalg::indexed;
             using branch_block = typename ttnExpressionTermBase<T, backend>::branch_block;
-            using device_value_type = typename linalg::device_type<T, backend>::type;
+            using op_view = typename worker_scratch::fused_scratch::op_view;
 
             const size_type N = factors.size() - 1;
             const linalg::matrix<T, backend> *parent = factors[N];
@@ -1618,15 +1622,16 @@ namespace ttns
             if (fa.empty()){return false;}
 
             // each term's blocks and the offsets of its axes in the merged tensor, as in for_each_term_block
-            std::vector<std::vector<branch_block>> blocks(m_terms.size());
-            std::vector<std::vector<size_type>> offsets(m_terms.size());
+            const size_type nterms = m_terms.size();
+            std::vector<std::vector<branch_block>> blocks(nterms);
+            std::vector<std::vector<size_type>> offsets(nterms), sizes(nterms);
             size_type ti = 0;
             for (auto &&term : m_terms){if (term->operand_node(ni) == nullptr || !term->branch_blocks(ni, blocks[ti++])){return false;}}
             ti = 0;
-            for_each_term_block(ni, is_root, [&](ttnExpressionTermBase<T, backend> &, const std::vector<size_type> &offset){offsets[ti++] = offset;});
+            for_each_term_block(ni, is_root, [&](ttnExpressionTermBase<T, backend> &term, const std::vector<size_type> &offset){offsets[ti] = offset; term.result_size(ni, sizes[ti++]);});
 
             // the result with its parent axis first, (Pout, r_0, ..., r_{N-1}), and the strides of its axes
-            std::vector<size_type> r, shape, stride(N + 1, 1), e(N + 1);
+            std::vector<size_type> r, shape, stride(N + 1, 1);
             const size_type P = get_branch_dimens(ni, is_root, r, shape);
             for (size_type c = 0; c < N; ++c){if (factors[c] != nullptr){r[c] = factors[c]->shape(0);}}
             for (size_type c = N; c-- > 0;){stride[c] = stride[c + 1] * r[c];}
@@ -1634,72 +1639,210 @@ namespace ttns
             const size_type Pout = (parent != nullptr ? parent->shape(1) : P);
 
             worker_scratch &ws = m_ws;
-            if (ws.f_L.size() < N + 2){ws.f_L.resize(N + 2);}
-            ws.f_Y.resize(Pout, stride[0]);
-            ws.mark_buffers_scratch();
-            ws.f_Y.fill_zeros();
+            auto &f = ws.f;
+            f.x.resize(nterms);
+            f.ext.resize(nterms);
+            f.strides = stride;
+            if (f.g.size() < nterms * fa.size()){f.g.resize(nterms * fa.size());}
+            f.ops.clear();
 
-            ti = 0;
-            for (auto &&term : m_terms)
+            // per term: the operand with its rank axis first, (AN, A_0, ..., A_{N-1}), and its blocks of each factor gathered as
+            // (width, rk, Ak), op(t, j, o) the block o of factor fa[j], the first ops index of each term's factor
+            std::vector<size_type> op_first(nterms * fa.size() + 1, 0);
+            std::vector<const ttn_node_data<T, backend> *> nodes;
+            for (auto &&term : m_terms){nodes.push_back(term->operand_node(ni));}
+            for (ti = 0; ti < nterms; ++ti)
             {
-                auto &bl = blocks[ti];
-                const auto &off = offsets[ti++];
-                const auto &a = *term->operand_node(ni);
+                const auto &a = *nodes[ti];
+                const auto &off = offsets[ti];
                 const size_type AN = a.hrank();
-                // the extent of a block along each axis of the result
+                f.x[ti].resize(AN, a.dimen());
+                ws.mark_buffers_scratch();
+                CALL_AND_HANDLE(f.x[ti] = linalg::trans(a.as_matrix()), "Failed to transpose the node tensor for the fused branch contraction.");
+                auto &e = f.ext[ti];
+                e.resize(N + 1);
                 e[0] = (parent != nullptr ? Pout : AN);
                 for (size_type c = 0; c < N; ++c){e[c + 1] = (factors[c] != nullptr ? r[c] : a.dim(c));}
-                std::sort(bl.begin(), bl.end(), [&fa](const branch_block &x, const branch_block &y)
+                for (size_type j = 0; j < fa.size(); ++j)
+                {
+                    const size_type k = fa[j], Ak = (k == N ? AN : a.dim(k)), rk = (k == N ? Pout : r[k]), w = sizes[ti][k] / Ak;
+                    const auto &F = *factors[k];
+                    ASSERT(off[k] + w * Ak <= F.shape(k == N ? 0 : 1), "Failed to fuse the branch contraction.  A term's blocks lie outside a carried factor.");
+                    auto &G = f.g[ti * fa.size() + j];
+                    G.resize(w * rk, Ak);
+                    ws.mark_buffers_scratch();
+                    if (k == N)
+                    {
+                        // the rows [w, AN] of the parent factor, each block transposed: (w, Pout, AN)
+                        CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(linalg::subview_from(F.storage(), off[N] * Pout), {w, AN, Pout}, {0, 2, 1}, G.storage()), "Failed to gather the blocks of the parent factor.");
+                    }
+                    else
+                    {
+                        // the columns [rk, (w Ak)] of a child's factor, as (w, rk, Ak)
+                        f.tmp.resize(rk, w * Ak);
+                        ws.mark_buffers_scratch();
+                        linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(rk, w * Ak, F.read() + off[k], F.shape(1), f.tmp.write(), w * Ak); });
+                        CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(f.tmp.storage(), {rk, w, Ak}, {1, 0, 2}, G.storage()), "Failed to gather the blocks of a child's factor.");
+                    }
+                    op_first[ti * fa.size() + j + 1] = op_first[ti * fa.size() + j] + w;
+                }
+            }
+            f.ops.reserve(op_first.back());
+            for (size_type t = 0; t < nterms; ++t)
+            {
+                const auto &a = *nodes[t];
+                for (size_type j = 0; j < fa.size(); ++j)
+                {
+                    const size_type k = fa[j], Ak = (k == N ? a.hrank() : a.dim(k)), rk = (k == N ? Pout : r[k]);
+                    auto &G = f.g[t * fa.size() + j];
+                    for (size_type o = 0; o < op_first[t * fa.size() + j + 1] - op_first[t * fa.size() + j]; ++o){f.ops.push_back(op_view(linalg::subview(G.storage(), o * rk * Ak, rk * Ak), true, rk, Ak));}
+                }
+            }
+
+            // the distinct chains of each term, in the order of their indices on the factor axes, and the chain of each block
+            struct chain_of { size_type term; const branch_block *b; size_type shared, size; };
+            struct placed { size_type start, term, chain; T coeff; };
+            std::vector<chain_of> chains;
+            std::vector<placed> inst;
+            for (size_type t = 0; t < nterms; ++t)
+            {
+                auto &bl = blocks[t];
+                const auto &off = offsets[t];
+                const auto &a = *nodes[t];
+                const auto &e = f.ext[t];
+                std::stable_sort(bl.begin(), bl.end(), [&fa](const branch_block &x, const branch_block &y)
                 {
                     for (size_type c : fa){if (x.o[c] != y.o[c]){return x.o[c] < y.o[c];}}
                     return false;
                 });
-
-                // the node tensor with its rank axis first: (AN, A_0, ..., A_{N-1})
-                ws.f_L[0].resize(AN, a.dimen());
-                ws.mark_buffers_scratch();
-                CALL_AND_HANDLE(ws.f_L[0] = linalg::trans(a.as_matrix()), "Failed to transpose the node tensor for the fused branch contraction.");
-
+                size_type esize = 1;
+                for (size_type c = 0; c <= N; ++c){esize *= e[c];}
                 const branch_block *prev = nullptr;
                 for (const branch_block &b : bl)
                 {
-                    // contract the factors from the first one whose operator index changed, and find where the block is placed
-                    size_type first = 0, start = 0;
-                    while (prev != nullptr && first < fa.size() && prev->o[fa[first]] == b.o[fa[first]]){++first;}
-                    for (size_type j = first; j < fa.size(); ++j)
-                    {
-                        // axis k of extent Ak, between pre and post, becomes the rk rows (columns for the parent) of the factor's block
-                        const size_type k = fa[j], Ak = (k == N ? AN : a.dim(k)), rk = (k == N ? Pout : r[k]), c0 = off[k] + b.o[k] * Ak;
-                        size_type pre = (k == N ? 1 : e[0]), post = (k == N ? a.dimen() : 1);
-                        for (size_type c = 0; c < k && k != N; ++c){pre *= e[c + 1];}
-                        for (size_type c = k + 1; c < N; ++c){post *= a.dim(c);}
-                        const auto &R = *factors[k];
-                        ASSERT(c0 + Ak <= R.shape(k == N ? 0 : 1), "Failed to fuse the branch contraction.  A block lies outside a carried factor.");
-                        ws.f_L[j + 1].resize(1, pre * rk * post);
-                        ws.f_blk.resize(rk, Ak);
-                        ws.c_Q.resize(Ak, rk);
-                        ws.mark_buffers_scratch();
-                        if (k == N)
-                        {
-                            linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(Ak, rk, R.read() + c0 * rk, rk, ws.c_Q.write(), rk); });
-                            CALL_AND_HANDLE(ws.f_blk = linalg::trans(ws.c_Q), "Failed to transpose a block of the parent factor.");
-                        }
-                        else{linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(rk, Ak, R.read() + c0, R.shape(1), ws.f_blk.write(), Ak); });}
-                        auto s3 = ws.f_L[j].reinterpret_shape(pre, Ak, post);
-                        auto d3 = ws.f_L[j + 1].reinterpret_shape(pre, rk, post);
-                        CALL_AND_HANDLE(d3 = linalg::contract_mode(ws.f_blk, s3), "Failed to contract a carried factor block into the node tensor.");
-                    }
+                    size_type shared = 0;
+                    while (prev != nullptr && shared < fa.size() && prev->o[fa[shared]] == b.o[fa[shared]]){++shared;}
+                    if (prev == nullptr || shared < fa.size()){chains.push_back({t, &b, shared, esize});}
+                    size_type start = 0;
                     for (size_type c = 0; c <= N; ++c)
                     {
-                        if (factors[c] == nullptr){start += (off[c] + b.o[c] * (c == N ? AN : a.dim(c))) * stride[c == N ? 0 : c + 1];}
+                        if (factors[c] == nullptr){start += (off[c] + b.o[c] * (c == N ? a.hrank() : a.dim(c))) * stride[c == N ? 0 : c + 1];}
                     }
-                    CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.scatter_accumulate_block(device_value_type(b.coeff), start, ws.f_L[fa.size()].read(), ws.f_L[fa.size()].size() / e[N], e[N], ws.f_Y.read_write(), e, stride); }),
-                                    "Failed to place a block of the fused branch contraction.");
+                    inst.push_back({start, t, chains.size() - 1, b.coeff});
                     prev = &b;
                 }
             }
+
+            // the chains in runs whose results take no more than the merged result (or the one chain), each run the chains of a pair
+            // of statements, its blocks in segments by placement
+            f.Y.resize(Pout, stride[0]);
+            ws.mark_buffers_scratch();
+            CALL_AND_HANDLE(f.Y.fill_zeros(), "Failed to clear the fused branch contraction.");
+            std::vector<size_type> run_of(chains.size()), run_first{0};
+            for (size_type q = 0, used = 0; q < chains.size(); ++q)
+            {
+                if (used != 0 && used + chains[q].size > f.Y.size()){run_first.push_back(q); used = 0;}
+                used += chains[q].size;
+                run_of[q] = run_first.size() - 1;
+            }
+            run_first.push_back(chains.size());
+            std::stable_sort(inst.begin(), inst.end(), [&run_of](const placed &x, const placed &y){return run_of[x.chain] != run_of[y.chain] ? run_of[x.chain] < run_of[y.chain] : x.start < y.start;});
+            if (f.plans.size() < m_size){f.plans.resize(m_size);}
+            if (f.plans[ni].size() < run_first.size() - 1){f.plans[ni].resize(run_first.size() - 1);}
+
+            struct inputs
+            {
+                using value_type = linalg::matrix<T, backend>;
+                const worker_scratch &w;
+                linalg::reinterpreted_tensor<const T, 2, backend> operator[](std::size_t q) const { const auto &x = w.f.x[w.f.input[q]]; return x.reinterpret_shape(x.size(), 1); }
+            } X{ws};
+            struct results
+            {
+                worker_scratch &w;
+                linalg::reinterpreted_tensor<T, 2, backend> operator[](std::size_t q) const { return {linalg::subview(w.f.R.storage(), w.f.chain_offset[q], w.f.chain_size[q]), true, w.f.chain_size[q], std::size_t(1)}; }
+            } Rq{ws};
+            struct sources
+            {
+                using value_type = linalg::matrix<T, backend>;
+                const worker_scratch &w;
+                linalg::reinterpreted_tensor<const T, 2, backend> operator[](std::size_t i) const
+                {
+                    const std::size_t q = w.f.source[i];
+                    return {linalg::subview(w.f.R.storage(), w.f.chain_offset[q], w.f.chain_size[q]), true, w.f.chain_size[q], std::size_t(1)};
+                }
+            } S{ws};
+            struct blocks_of
+            {
+                worker_scratch &w;
+                strided_block<linalg::matrix<T, backend>> operator[](std::size_t g) const { return {&w.f.Y, w.f.start[g], &w.f.ext[w.f.seg_term[g]], &w.f.strides}; }
+            } Yg{ws};
+            struct binding_of
+            {
+                const std::vector<size_type> &s;
+                void binding(std::vector<std::size_t> &key) const { key.insert(key.end(), s.begin(), s.end()); }
+                void varying(std::vector<T> &) const {}
+                void structure(std::vector<std::size_t> &out) const { out.insert(out.end(), s.begin(), s.end()); }
+            };
+            ws.ctx.set_nthreads(1);
+
+            for (size_type run = 0, i0 = 0; run + 1 < run_first.size(); ++run)
+            {
+                const size_type q0 = run_first[run], q1 = run_first[run + 1];
+                f.K.clear();
+                f.input.clear(); f.chain_offset.clear(); f.chain_size.clear();
+                size_type rsize = 0;
+                for (size_type q = q0; q < q1; ++q)
+                {
+                    // one step per factor axis, axis k of extent Ak between pre and post becoming rk
+                    const chain_of &ch = chains[q];
+                    const auto &a = *nodes[ch.term];
+                    const auto &e = f.ext[ch.term];
+                    for (size_type j = 0; j < fa.size(); ++j)
+                    {
+                        const size_type k = fa[j], Ak = (k == N ? a.hrank() : a.dim(k)), rk = (k == N ? Pout : r[k]);
+                        size_type pre = (k == N ? 1 : e[0]), post = (k == N ? a.dimen() : 1);
+                        for (size_type c = 0; c < k && k != N; ++c){pre *= e[c + 1];}
+                        for (size_type c = k + 1; c < N; ++c){post *= a.dim(c);}
+                        f.K.add(f.ops[op_first[ch.term * fa.size() + j] + ch.b->o[k]], pre, Ak, rk, post);
+                    }
+                    if (q == q0){f.K.mode_chains<op_view>::close();}
+                    else{f.K.close(ch.term == chains[q - 1].term ? ch.shared : 0);}
+                    f.input.push_back(ch.term);
+                    f.chain_offset.push_back(rsize);
+                    f.chain_size.push_back(ch.size);
+                    rsize += ch.size;
+                }
+                f.c.clear(); f.source.clear();
+                f.seg_offset.assign(1, 0); f.start.clear(); f.seg_term.clear(); f.key.clear();
+                for (size_type n = 0; i0 < inst.size() && inst[i0].chain < q1; ++i0, ++n)
+                {
+                    const placed &x = inst[i0];
+                    if (n != 0 && x.start != f.start.back()){f.seg_offset.push_back(n);}
+                    if (n == 0 || x.start != f.start.back()){f.start.push_back(x.start); f.seg_term.push_back(x.term); f.key.push_back(f.key.size());}
+                    ASSERT(f.ext[x.term] == f.ext[f.seg_term.back()], "Failed to fuse the branch contraction.  Blocks of different shapes share a placement.");
+                    f.c.push_back(x.coeff);
+                    f.source.push_back(x.chain - q0);
+                }
+                f.seg_offset.push_back(f.c.size());
+                f.R.resize(1, rsize);
+                ws.mark_buffers_scratch();
+
+                // the plan of the run, selected by everything its statements are made of but the data
+                f.structure.clear();
+                f.K.structure(f.structure);
+                f.structure.push_back(std::size_t(-1));
+                for (const auto *v : {&f.chain_size, &f.seg_offset, &f.start, &f.seg_term, &f.source, &f.strides}){f.structure.insert(f.structure.end(), v->begin(), v->end()); f.structure.push_back(std::size_t(-1));}
+                for (const auto &e : f.ext){f.structure.insert(f.structure.end(), e.begin(), e.end());}
+                for (const T &c : f.c){append_bits(f.structure, c);}
+                const index_set q{f.input.size()}, i{f.c.size()};
+                const segments seg{i, f.seg_offset, f.key};
+                const auto c = coefficients(i, f.c);
+                CALL_AND_HANDLE(linalg::indexed::evaluate(ws.ctx, f.plans[ni][run].bind(binding_of{f.structure}), into(Rq)[q] = mode_chain(family(q, X)[q], f.K), into(Yg)[seg] += sum(i, c[i] * family(i, S)[i])),
+                                "Failed to evaluate the fused branch contraction.");
+            }
+
             out.resize(Pout, r);
-            CALL_AND_HANDLE(out.as_matrix() = linalg::trans(ws.f_Y), "Failed to store the fused branch contraction.");
+            CALL_AND_HANDLE(out.as_matrix() = linalg::trans(f.Y), "Failed to store the fused branch contraction.");
             return true;
         }
 
@@ -1737,7 +1880,7 @@ namespace ttns
                     CALL_AND_HANDLE(evaluate_expression_exact_branch(ws.z_merged.as_matrix(), shape, ni, is_root, false), "Failed to build the raw merged branch tensor.");
                     if (have_raw != nullptr){*have_raw = true;}
                 }
-                Y = &ttn_algebra_detail::apply_child_factors_into(ws.z_merged, factors, ws.z_fold_a, ws.z_fold_b, ws.z_dims);
+                Y = &ttn_algebra_detail::apply_child_factors_into(ws.z_merged, factors, ws.z_fold_a, ws.ctx);
                 if (!dense && F == nullptr){return *Y;}
             }
 
@@ -2002,10 +2145,10 @@ namespace ttns
                     // C = cur matricised along k.
                     std::vector<const linalg::matrix<T, backend> *> own(nmodes_ni, nullptr);
                     own[k] = &m_carried[child_id];
-                    ttn_node_data<T, backend> curw;
-                    CALL_AND_HANDLE(curw = ttn_algebra_detail::apply_child_factors(cur, own), "Failed to fold the child's own factor into the merged tensor in CBC pass B.");
+                    const ttn_node_data<T, backend> *curw = nullptr;
+                    CALL_AND_HANDLE(curw = &ttn_algebra_detail::apply_child_factors_into(cur, own, ws.d_node, ws.ctx), "Failed to fold the child's own factor into the merged tensor in CBC pass B.");
                     CALL_AND_HANDLE(
-                        (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(ws.decomp, curw, ws.b_U, ws.b_X, ws.S, ws.b_tm, k, m_opts.tol, m_opts.nbond, m_opts.rel_truncate, m_opts.trunc_mode, false, true, m_opts.dmode)),
+                        (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(ws.decomp, *curw, ws.b_U, ws.b_X, ws.S, ws.b_tm, k, m_opts.tol, m_opts.nbond, m_opts.rel_truncate, m_opts.trunc_mode, false, true, m_opts.dmode)),
                         "Failed to decompose the whitened merged tensor toward a child node in CBC pass B.");
 
                     const size_type D = cur.dim(k);
@@ -2492,7 +2635,7 @@ namespace ttns
                 const auto &p = static_cast<const ttn_type &>(r)[P].dataview(0);
                 std::vector<const linalg::matrix<T, backend> *> factors(p.nmodes(), nullptr);
                 factors[m_slot[E]] = &ws.w_RT;
-                const ttn_node_data<T, backend> &pn = ttn_algebra_detail::apply_child_factors_into(p, factors, ws.d_node, ws.z_fold_b, ws.z_dims);
+                const ttn_node_data<T, backend> &pn = ttn_algebra_detail::apply_child_factors_into(p, factors, ws.d_node, ws.ctx);
                 const std::vector<size_type> pdims = pn.dims();
                 const size_type phrank = pn.hrank();
                 auto &pv = r[P].dataview(0);
@@ -2618,7 +2761,7 @@ namespace ttns
                             {
                                 std::vector<const linalg::matrix<T, backend> *> factors(X.nmodes(), nullptr);
                                 factors[axis] = &R;
-                                Xw = &ttn_algebra_detail::apply_child_factors_into(X, factors, ws.d_node, ws.z_fold_b, ws.z_dims);
+                                Xw = &ttn_algebra_detail::apply_child_factors_into(X, factors, ws.d_node, ws.ctx);
                             }
                         }
                         for (size_type a : away)
@@ -2748,7 +2891,7 @@ namespace ttns
             auto visit = [&](size_type nb){if (nb != skip && node_active(nb) && m_toward[nb] == x && Rin[nb].size() != 0){place(nb, &Rin[nb]);}};
             if (!r[x].is_root()){visit(m_parent[x]);}
             if (!r[x].is_leaf()){for (size_type c = 0; c < r[x].size(); ++c){visit(r[x][c].id());}}
-            const ttn_node_data<T, backend> *cur = &ttn_algebra_detail::apply_child_factors_into(core, factors, ws.o_a, ws.o_b, ws.z_dims);
+            const ttn_node_data<T, backend> *cur = &ttn_algebra_detail::apply_child_factors_into(core, factors, ws.o_a, ws.ctx);
             if (rank_factor == nullptr){return *cur;}
             ws.w_RT.resize(rank_factor->shape(1), rank_factor->shape(0));
             ws.mark_buffers_scratch();
@@ -2975,7 +3118,7 @@ namespace ttns
         }
 
     protected:
-        // The staging buffers (temp1, t1, t2, t3) are resized at their own use sites (evaluate_exact_leaf,
+        // The staging buffers (temp1, t1, t2) are resized at their own use sites (evaluate_exact_leaf,
         // evaluate_expression_exact_leaf, build_raw_merge_leaf) whenever they are about to be written into, so this only
         // needs to validate that every active node's terms agree on their result rank, and to propagate the minimum
         // truncated bond to the decomposition engine.

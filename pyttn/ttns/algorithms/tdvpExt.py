@@ -25,7 +25,7 @@ from pyttn.ttns.algorithms._subspace_expansion_kwargs import (
     pop_subspace_expansion_kwargs,
     reject_subspace_expansion_kwargs,
 )
-from pyttn.ttns.algorithms._thread_kwargs import resolve_set_var_num_threads
+from pyttn.ttns.algorithms._thread_kwargs import resolve_nthreads
 from pyttn.ttns.operators.mssopOperatorExt import ms_sop_operator
 from pyttn.ttns.operators.sopOperatorExt import sop_operator
 from pyttn.ttns.ttns.msttnExt import ms_ttn
@@ -57,7 +57,7 @@ if _cuda_import:
 
 def _one_site_tdvp(A, H, **kwargs):
     reject_subspace_expansion_kwargs(kwargs, "onesite")
-    resolve_set_var_num_threads(A, kwargs)
+    resolve_nthreads(A, kwargs)
     if A.backend() not in ("blas", "cuda") or A.backend() != H.backend():
         raise RuntimeError("Invalid backend arguments.")
     return select_engine(_ONE_SITE_TDVP, A, H, "Invalid inputs for one site tdvp")(A, H, **kwargs)
@@ -78,7 +78,7 @@ def resolve_adaptive_freeze_estimator(freeze_kwargs):
 
 
 def _subspace_tdvp(A, H, **kwargs):
-    resolve_set_var_num_threads(A, kwargs)
+    resolve_nthreads(A, kwargs)
     if A.backend() not in ("blas", "cuda") or (A.backend() == "cuda" and not _cuda_import):
         raise RuntimeError("Backend not recognised.")
     freeze_kwargs = {name: kwargs.pop(name) for name in (
@@ -118,7 +118,7 @@ class TDVP(metaclass=ABCMeta):
         :param `**kwargs`: Keyword arguments to pass to the tdvp engine constructor. The allowed values depend on the choice of expansion:
     
             - **krylov_dim** (int, optional): The krylov subspace dimension used for the eigensolver steps. (Default: 16)
-            - **num_threads** (int, optional): The number of openmp threads to be used by the solver. (Default: 1)
+            - **nthreads** (int, optional): The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
             - **nstep** (int, optional): The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
             - **subspace_krylov_dim** (int, optional): Only when expansion="subspace". The subspace expansion based krylov subspace dimension. This is only used if expansion="subspace". (Default: 6)
             - **subspace_neigs** (int, optional): Only when expansion="subspace".The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
@@ -126,7 +126,7 @@ class TDVP(metaclass=ABCMeta):
             - **unoccupied_threshold** (float, optional): Only when expansion="subspace". The threshold used to decide whether to spawn a new basis vector based on occupancy of the existing ones; raises ValueError if given with any other expansion. (Default: 1e-5)
             - **minimum_unoccupied** (int, optional): Only when expansion="subspace". The minimum number of unoccupied basis vectors required at each subspace expansion step; raises ValueError if given with any other expansion. (Default: 1)
             - **subspace_eigensolver_tol**, **subspace_eigensolver_reltol**, **subspace_weighting_factor**, **only_apply_when_no_unoccupied**, **eval_but_dont_apply**, **maximum_bond_dimension**, **truncation_mode**: Only when expansion="subspace". Further subspace-expansion engine properties, forwarded unchanged and left at the engine's own default when omitted; raises ValueError if given with any other expansion.
-            - **set_var_num_threads** (int, optional): The number of openmp threads to be used by the solver for parallelising over the set variable.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+            - **num_threads**, **set_var_num_threads** (int, optional): Deprecated aliases of nthreads; raise a DeprecationWarning.
             - **allocate_full** (bool, optional): Which capacity the environment/Krylov/subspace-expansion/orthogonality scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events, so an adaptive run starting well below its cap does not pay full-capacity memory from step 0; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)
 
         .. note::
@@ -269,9 +269,10 @@ class OneSiteTDVP(TDVP):
         A: Union[ttn, ms_ttn],
         H: Union[sop_operator, ms_sop_operator],
         krylov_dim: int = 16,
-        num_threads: int = 1,
+        nthreads: Optional[int] = None,
         set_var_num_threads: Optional[int] = None,
-        nstep: int = 1
+        nstep: int = 1,
+        num_threads: Optional[int] = None,
     ) -> "OneSiteTDVP":
         """A factory method for constructing an object used for performing single set tdvp calculations
 
@@ -281,10 +282,12 @@ class OneSiteTDVP(TDVP):
         :type H: Union[sop_operator, ms_sop_operator]
         :param krylov_dim: The krylov subspace dimension used for the eigensolver steps. (Default: 16)
         :type krylov_dim: int, optional
-        :param num_threads: The number of openmp threads to be used by the solver for parallelising over the Hamiltonian sum. (Default: 1)
-        :type num_threads: int, optional
-        :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
+        :param set_var_num_threads: Deprecated alias of nthreads. (Default: None)
         :type set_var_num_threads: int, optional
+        :param num_threads: Deprecated alias of nthreads. (Default: None)
+        :type num_threads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
 
@@ -296,14 +299,13 @@ class OneSiteTDVP(TDVP):
                 "Hamiltonian and operator do not have compatible backends."
             )
 
-        return _one_site_tdvp(A, H, krylov_dim=krylov_dim, num_threads=num_threads, nstep=nstep, set_var_num_threads=set_var_num_threads)
+        return _one_site_tdvp(A, H, krylov_dim=krylov_dim, nthreads=nthreads, nstep=nstep, num_threads=num_threads, set_var_num_threads=set_var_num_threads)
 
     def initialise(
         A: Union[ttn, ms_ttn],
         H: Union[sop_operator, ms_sop_operator],
         krylov_dim: int = 16,
-        num_threads: int = 1,
-        set_var_num_threads: Optional[int] = None,
+        nthreads: Optional[int] = None,
         nstep: int = 1,
     ) -> "OneSiteTDVP":
         """Initialise the internal buffers of the tdvp object needed to perform tdvp on a Tree Tensor Network A, with Hamiltonian H.
@@ -314,8 +316,8 @@ class OneSiteTDVP(TDVP):
         :type H: Union[sop_operator, ms_sop_operator]
         :param krylov_dim: The krylov subspace dimension used for the eigensolver steps. (Default: 16)
         :type krylov_dim: int, optional
-        :param num_threads: The number of openmp threads to be used by the solver for parallelising over the Hamiltonian sum. (Default: 1)
-        :type num_threads: int, optional
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
 
@@ -376,7 +378,7 @@ class SubspaceExpansionTDVP(TDVP):
         krylov_dim: int = 16,
         subspace_krylov_dim: int = 4,
         subspace_neigs: int = 2,
-        num_threads: int = 1,
+        nthreads: Optional[int] = None,
         nstep: int = 1,
         freeze_sets: bool = False,
         freeze_weight_relative_tolerance: float = 0.0,
@@ -389,6 +391,7 @@ class SubspaceExpansionTDVP(TDVP):
         spawning_threshold: float = SUBSPACE_EXPANSION_DEFAULTS["spawning_threshold"],
         unoccupied_threshold: float = SUBSPACE_EXPANSION_DEFAULTS["unoccupied_threshold"],
         minimum_unoccupied: int = SUBSPACE_EXPANSION_DEFAULTS["minimum_unoccupied"],
+        num_threads: Optional[int] = None,
     ) -> "SubspaceExpansionTDVP":
         """A factory method for constructing an object used for performing single set tdvp calculations
 
@@ -402,8 +405,8 @@ class SubspaceExpansionTDVP(TDVP):
         :type subspace_krylov_dim: int, optional
         :param subspace_neigs: The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
         :type subspace_neigs: int, optional
-        :param num_threads: The number of openmp threads to be used by the solver. (Default: 1)
-        :type num_threads: int, optional
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
         :param freeze_estimator_actions: The order of the lookahead that decides which sets are frozen, or ``"adaptive"``. (Default: 1)
@@ -431,6 +434,7 @@ class SubspaceExpansionTDVP(TDVP):
             krylov_dim=krylov_dim,
             subspace_krylov_dim=subspace_krylov_dim,
             subspace_neigs=subspace_neigs,
+            nthreads=nthreads,
             num_threads=num_threads,
             nstep=nstep,
             freeze_sets=freeze_sets,
@@ -453,7 +457,7 @@ class SubspaceExpansionTDVP(TDVP):
         krylov_dim: int = 16,
         subspace_krylov_dim: int = 4,
         subspace_neigs: int = 2,
-        num_threads: int = 1,
+        nthreads: Optional[int] = None,
         nstep: int = 1,
         freeze_sets: bool = False,
         freeze_weight_relative_tolerance: float = 0.0,
@@ -475,8 +479,8 @@ class SubspaceExpansionTDVP(TDVP):
         :type subspace_krylov_dim: int, optional
         :param subspace_neigs: The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
         :type subspace_neigs: int, optional
-        :param num_threads: The number of openmp threads to be used by the solver. (Default: 1)
-        :type num_threads: int, optional
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
         """

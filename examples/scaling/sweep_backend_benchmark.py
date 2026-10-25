@@ -275,10 +275,7 @@ def main():
                         "overrides it). Errors if combined with an explicit "
                         "--gpu-threshold.")
     p.add_argument("--sweep-threads", type=int, default=1,
-                   help="tdvp(num_threads=): workers over the operator sum / set blocks.")
-    p.add_argument("--set-var-threads", type=int, default=1,
-                   help="tdvp(set_var_num_threads=): workers over the set variable "
-                        "(multiset, fixed-chi tdvp only).")
+                   help="tdvp(nthreads=): workers over the operator terms and sets.")
     p.add_argument("--nstreams", type=int, default=1,
                    help="cuda only: streams given to the cuda environment; workers above "
                         "1 only run concurrently on the device when this is > 1.")
@@ -310,11 +307,7 @@ def main():
     # the placement policy is a property of the state, so it is set before the
     # sweeping object that will read it is built
     _apply_residency_policy(args, A)
-    sweep_kwargs = dict(num_threads=args.sweep_threads)
-    if args.set_var_threads > 1:
-        if args.adaptive or args.case == "sbm_dmrg":
-            p.error("--set-var-threads is only accepted by the fixed-chi tdvp factory")
-        sweep_kwargs["set_var_num_threads"] = args.set_var_threads
+    sweep_kwargs = dict(nthreads=args.sweep_threads)
     if args.freeze_sets:
         if args.case != "holstein_tdvp":
             p.error("--freeze-sets applies to the multiset holstein_tdvp case only")
@@ -426,7 +419,7 @@ def main():
         slow_resolutions=residency_stats["slow_resolutions"],
         cache_hits=residency_stats["cache_hits"],
         nstreams=(pyttn.ttnpp.cuda.linalg.backend.nstreams() if args.backend == "cuda" else ""),
-        sweep_threads=args.sweep_threads, set_var_threads=args.set_var_threads,
+        sweep_threads=args.sweep_threads,
     )
     print("RESULT " + " ".join(f"{k}={v}" for k, v in row.items()), flush=True)
     if args.csv:

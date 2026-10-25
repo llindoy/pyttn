@@ -24,6 +24,7 @@
 #include <array>
 #include <cstddef>
 #include <memory>
+#include <numeric>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -80,13 +81,14 @@ namespace linalg
                         m_key = 0;
                         m_limits = grouped_gemm_small_limits();
                         m_outputs.clear(); m_output_refs.clear(); m_products.clear(); m_product_refs.clear(); m_diagonals.clear(); m_diagonal_refs.clear();
+                        m_scatters.clear(); m_scatter_refs.clear(); m_sources.clear(); m_source_refs.clear();
                         m_arena_size = 0;
                         m_group = 0;
                         m_statement_end.clear();
                         m_fallback.resize(sizeof...(Statements));
                         m_zero_first.assign(sizeof...(Statements), 0);
                         std::size_t k = 0;
-                        if (!(lower(statements, k++) && ...) || m_products.empty()){return;}
+                        if (!(lower(statements, k++) && ...) || (m_products.empty() && m_scatters.empty())){return;}
                         m_key = key;
                     }
                     lowered = true;
@@ -106,6 +108,10 @@ namespace linalg
                 return lowered;
             }
 
+            // whether the last run lowered its statements, and how many of their units it left to the instance by instance evaluation
+            bool lowered() const { return m_plan.built(); }
+            std::size_t left_out() const { std::size_t n = 0; for (const auto &f : m_fallback){n += f.size();} return n; }
+
         private:
             static constexpr std::size_t npos = std::size_t(-1);
 
@@ -116,13 +122,14 @@ namespace linalg
             {
                 m_replay = true;
                 m_ok = true;
-                m_out_cursor = m_prod_cursor = m_diag_cursor = 0;
+                m_out_cursor = m_prod_cursor = m_diag_cursor = m_scat_cursor = m_src_cursor = 0;
                 m_arena_size = 0;
                 m_group = 0;
                 std::size_t k = 0;
                 (lower(statements, k++), ...);
                 m_replay = false;
-                return m_ok && m_out_cursor == m_outputs.size() && m_prod_cursor == m_products.size() && m_diag_cursor == m_diagonals.size();
+                return m_ok && m_out_cursor == m_outputs.size() && m_prod_cursor == m_products.size() && m_diag_cursor == m_diagonals.size() &&
+                       m_scat_cursor == m_scatters.size() && m_src_cursor == m_sources.size();
             }
 
             // a view's buffer, or (p null) the arena, at an element offset
@@ -140,7 +147,9 @@ namespace linalg
                 T alpha = T(1.0);
                 std::size_t first = 0, last = 0, depth = 0;
                 std::size_t diagonal = npos;   // the diagonal item that computes it, if one does
+                bool borrowed = false;         // the result of an earlier instance's chain, which its outputs may not be rescaled for
                 bool computed() const { return first != last || diagonal != npos; }
+                bool scalable() const { return computed() && !borrowed; }
             };
 
             // A gemm operand: the rows x cols matrix op(B) of the contiguous column major buffer B.
@@ -182,6 +191,21 @@ namespace linalg
                 bool operator==(const diagonal_record &o) const { return group == o.group && npre == o.npre && d == o.d && npost == o.npost && rotate == o.rotate && alpha == o.alpha; }
             };
 
+            // a scatter (see grouped_gemm_plan::add_scatter): its group and the m x n column major block (leading dimension ld) it
+            // writes, and its sources [sbegin, send), each a contiguous m x n block times its alpha
+            struct scatter_record
+            {
+                std::size_t group, m, n, ld;
+                bool accumulate;
+                std::size_t sbegin, send;
+                bool operator==(const scatter_record &o) const { return group == o.group && m == o.m && n == o.n && ld == o.ld && accumulate == o.accumulate && sbegin == o.sbegin && send == o.send; }
+            };
+            struct source_record
+            {
+                T alpha;
+                bool operator==(const source_record &o) const { return alpha == o.alpha; }
+            };
+
             struct product_record
             {
                 std::size_t output, k, lda, ldb;
@@ -217,23 +241,98 @@ namespace linalg
             }
 
             // each segment a unit: its instances (times the factor, distributed over them) summed into its output
-            template <typename Out, typename A, typename F>
-            bool lower(assignment_segmented<Out, A, F> &st, std::size_t k)
+            template <typename Out, typename A, typename F, typename Seg>
+            bool lower(assignment_segmented<Out, A, F, Seg> &st, std::size_t k)
             {
+                if constexpr (is_strided_block<std::decay_t<decltype(st.out[st.seg.key[0]])>>::value){return lower_strided(st, k);}
+                else
+                {
+                    lower_units(k, st.seg.size(), [&](std::size_t g)
+                    {
+                        auto &&o = st.out[st.seg.key[g]];
+                        void *ptr = st.accumulate ? static_cast<void *>(o.read_write()) : static_cast<void *>(o.write());
+                        target t{true, true, st.accumulate, 0, ref{ptr, 0}, o.size()};
+                        m_root.clear();
+                        const std::size_t first = st.seg.offset[g], last = st.seg.offset[g + 1];
+                        if (first == last){m_ok = false;}
+                        for (std::size_t p = first; p < last && m_ok; ++p)
+                        {
+                            if constexpr (std::is_same<F, no_factor>::value){add(st.s.a, p, t, T(1.0));}
+                            else{add(product<A, F>{{}, st.s.a, st.f}, p, t, T(1.0));}
+                        }
+                    });
+                    return true;
+                }
+            }
+
+            // Each segment a unit adding into its strided block: the value of each of its instances (its coefficient taken apart) is a
+            // source of one scatter per piece of the block, in the group after the deepest of them.
+            template <typename Out, typename A, typename F, typename Seg>
+            bool lower_strided(assignment_segmented<Out, A, F, Seg> &st, std::size_t k)
+            {
+                if (!std::is_same<F, no_factor>::value || !st.accumulate){return false;}
                 lower_units(k, st.seg.size(), [&](std::size_t g)
                 {
-                    auto &&o = st.out[st.seg.key[g]];
-                    void *ptr = st.accumulate ? static_cast<void *>(o.read_write()) : static_cast<void *>(o.write());
-                    target t{true, true, st.accumulate, 0, ref{ptr, 0}, o.size()};
-                    m_root.clear();
-                    const std::size_t first = st.seg.offset[g], last = st.seg.offset[g + 1];
-                    if (first == last){m_ok = false;}
+                    const auto o = st.out[st.seg.key[g]];
+                    const std::size_t first = st.seg.offset[g], last = st.seg.offset[g + 1], size = o.size();
+                    m_values.clear();
+                    std::size_t depth = 0;
                     for (std::size_t p = first; p < last && m_ok; ++p)
                     {
-                        if constexpr (std::is_same<F, no_factor>::value){add(st.s.a, p, t, T(1.0));}
-                        else{add(product<A, F>{{}, st.s.a, st.f}, p, t, T(1.0));}
+                        T alpha(1.0);
+                        operand a = root_value(st.s.a, p, alpha);
+                        if (!m_ok || a.rank != 2 || a.trans || a.conj || a.identity || a.shape[0] * a.shape[1] != size){m_ok = false; break;}
+                        m_values.push_back({a.p, alpha * a.alpha});
+                        depth = std::max(depth, a.depth);
                     }
+                    if (!m_ok || m_values.empty()){return;}
+                    const ref base{static_cast<void *>(o.dest->read_write()), 0};
+                    o.pieces([&](std::size_t src, std::size_t dst, std::size_t rows, std::size_t cols, std::size_t ld)
+                    {
+                        // the row major rows x cols piece, as the column major cols x rows block, its leading dimension ld
+                        if (m_replay)
+                        {
+                            if (m_scat_cursor == m_scatters.size()){m_ok = false; return;}
+                            m_scatter_refs[m_scat_cursor++] = ref{base.p, dst};
+                        }
+                        else
+                        {
+                            m_scatters.push_back({m_group + depth, cols, rows, ld, true, m_sources.size(), m_sources.size() + m_values.size()});
+                            m_scatter_refs.push_back(ref{base.p, dst});
+                        }
+                        for (const auto &v : m_values)
+                        {
+                            if (m_replay)
+                            {
+                                if (m_src_cursor == m_sources.size()){m_ok = false; return;}
+                                m_source_refs[m_src_cursor++] = ref{v.p.p, v.p.offset + src};
+                            }
+                            else
+                            {
+                                m_sources.push_back({v.alpha});
+                                m_source_refs.push_back(ref{v.p.p, v.p.offset + src});
+                            }
+                        }
+                    });
                 });
+                return true;
+            }
+
+            // the value of a root, its coefficients taken into alpha
+            template <typename N>
+            operand root_value(const N &n, std::size_t r, T &alpha)
+            {
+                if constexpr (is_scaled<N>::value){alpha *= n.c(r); return root_value(n.a, r, alpha);}
+                else{return value(n, r);}
+            }
+
+            // a dense contraction runs instance by instance through the backend's tensordot, at its place among the groups
+            template <typename Out, typename D>
+            bool lower(dense_assignment<Out, D> &st, std::size_t k)
+            {
+                m_fallback[k].resize(st.d.index().n);
+                std::iota(m_fallback[k].begin(), m_fallback[k].end(), std::size_t(0));
+                if (!m_replay){m_statement_end.push_back(m_group);}
                 return true;
             }
 
@@ -246,6 +345,7 @@ namespace linalg
             template <typename F>
             void lower_units(std::size_t k, std::size_t n, F &&unit)
             {
+                m_chain_owner = nullptr;
                 if (m_replay)
                 {
                     const std::vector<std::size_t> &left_out = m_fallback[k];
@@ -257,23 +357,28 @@ namespace linalg
                     return;
                 }
                 m_fallback[k].clear();
-                const std::size_t first_output = m_outputs.size();
+                const std::size_t first_output = m_outputs.size(), first_scatter = m_scatters.size();
                 for (std::size_t u = 0; u < n; ++u)
                 {
                     const std::size_t no = m_outputs.size(), np = m_products.size(), nd = m_diagonals.size(), na = m_arena_size;
+                    const std::size_t ns = m_scatters.size(), nq = m_sources.size();
                     m_ok = true;
                     unit(u);
                     if (m_ok){continue;}
                     m_outputs.resize(no); m_output_refs.resize(no); m_products.resize(np); m_product_refs.resize(np);
                     m_diagonals.resize(nd); m_diagonal_refs.resize(nd);
+                    m_scatters.resize(ns); m_scatter_refs.resize(ns); m_sources.resize(nq); m_source_refs.resize(nq);
                     m_arena_size = na;
+                    m_chain_owner = nullptr;
                     for (std::size_t &o : m_root){if (o != npos && o >= no){o = npos;}}
                     m_fallback[k].push_back(u);
                 }
                 std::size_t last_group = m_group;
                 for (std::size_t o = first_output; o < m_outputs.size(); ++o){last_group = std::max(last_group, m_outputs[o].group);}
+                for (std::size_t q = first_scatter; q < m_scatters.size(); ++q){last_group = std::max(last_group, m_scatters[q].group);}
                 for (std::size_t o = first_output; o < m_outputs.size(); ++o){if (m_outputs[o].root){m_outputs[o].group = last_group;}}
-                if (first_output != m_outputs.size()){m_group = last_group + 1;}
+                for (std::size_t q = first_scatter; q < m_scatters.size(); ++q){m_scatters[q].group = last_group;}
+                if (first_output != m_outputs.size() || first_scatter != m_scatters.size()){m_group = last_group + 1;}
                 m_statement_end.push_back(m_group);
             }
 
@@ -332,7 +437,7 @@ namespace linalg
             operand value(const scaled<V, A> &n, std::size_t r)
             {
                 operand a = value(n.a, r);
-                if (a.computed()){scale(a, n.c(r));}
+                if (a.scalable()){scale(a, n.c(r));}
                 else{a.alpha *= n.c(r);}
                 return a;
             }
@@ -340,76 +445,125 @@ namespace linalg
             template <typename A>
             operand value(const vectorised<A> &n, std::size_t r) { return flatten(value(n.a, r)); }
 
-            template <typename M>
-            operand value(const optional_element<M> &n, std::size_t r)
+            template <typename M, typename C>
+            operand value(const optional_element<M, C> &n, std::size_t r)
             {
-                if (n.items[r] == nullptr){operand a; a.identity = true; return a;}
-                operand a = leaf(*n.items[r]);
+                const M *m = n.items[r];
+                if (m == nullptr){operand a; a.identity = true; return a;}
+                operand a = leaf(*m);
                 if (n.transposed){a.trans = !a.trans;}
                 return a;
             }
 
             // each step a group of outputs, one per leading slice: slice e of the result is op x_e (a general operator step is left
-            // to the instance by instance evaluation)
-            template <typename X, typename M, typename G, typename D>
-            operand value(const chained<X, M, G, D> &n, std::size_t r)
+            // to the instance by instance evaluation, an identity skipped)
+            template <typename X, typename K>
+            operand value(const chained<X, K> &n, std::size_t r) { return chain(n, r, nullptr, T(1.0)); }
+
+            // The steps of chain r applied to its input, each a group after the last.  With root, the last step (a matrix one) writes
+            // the target root times alpha directly, and m_rooted says so.  A chain of shared leading steps takes those it shares with
+            // the one before it, which this program recorded last for the same chains, from that one (and is never rotated, so that
+            // the steps of every chain are kept in the same layout); one shared whole is the earlier one's result, which may not be
+            // rescaled.
+            template <typename X, typename K>
+            operand chain(const chained<X, K> &n, std::size_t r, target *root, const T &alpha)
             {
-                operand cur = value(n.x, r);
+                constexpr bool shared = has_prefix<K>::value;
+                const auto steps = n.chains.chain(r);
+                std::size_t p = 0, last = 0, j = 0;
+                if constexpr (shared)
+                {
+                    p = (r != 0 && m_chain_owner == static_cast<const void *>(&n.chains) && m_chain_last + 1 == r) ? n.chains.prefix(r) : 0;
+                    p = std::min(p, m_chain_after.size());
+                }
+                for (const auto &st : steps){++j; if (!st.identity()){last = j;}}
+                operand cur = p == 0 ? value(n.x, r) : m_chain_after[p - 1];
                 if (cur.trans || cur.conj || cur.rank != 2){m_ok = false;}
                 const std::size_t cols = cur.shape[1];
-                if (m_ok && rotates(n.chains, r, cur.shape[0] * cols, cols)){return rotated(n.chains, r, cur);}
-                for (std::size_t i = n.chains.begin[r]; i < n.chains.begin[r + 1] && m_ok; ++i)
+                if constexpr (!shared){if (m_ok && root == nullptr && rotates(steps, cur.shape[0] * cols, cols)){return rotated(steps, cur);}}
+                j = 0;
+                bool own = false;
+                for (const auto &st : steps)
                 {
-                    const mode_step<M, G, D> &st = n.chains.steps[i];
-                    if (st.diag != nullptr){cur = diagonal(st, cur, {{st.npre * st.d_out * st.npost / cols, cols, 1}}, false); continue;}
-                    if (st.op == nullptr){m_ok = false; break;}
-                    const operand op = leaf(*st.op);
-                    if (st.npre * st.d_in * st.npost != cur.shape[0] * cols || op.shape[0] != st.d_out || op.shape[1] != st.d_in){m_ok = false; break;}
-                    target t{false, false, false, 0, ref{nullptr, 0}, 0};
-                    operand res = bind(t, 2, {{st.npre * st.d_out * st.npost / cols, cols, 1}}, cur.depth);
-                    for (std::size_t e = 0; e < st.npre; ++e)
+                    if (!m_ok){break;}
+                    if (j++ < p){continue;}
+                    if (!st.identity()){own = true; cur = step(st, cur, cols, j == last ? root : nullptr, alpha);}
+                    if constexpr (shared)
                     {
-                        const std::size_t in = e * st.d_in * st.npost, out = e * st.d_out * st.npost;
-                        multiply(output(t, e, st.d_out, st.npost, out, T(1.0)), as_matrix(op), as_matrix(block(cur, in, st.d_in, st.npost)));
+                        if (m_chain_after.size() < j){m_chain_after.resize(j);}
+                        m_chain_after[j - 1] = cur;
                     }
-                    cur = close(res);
+                }
+                if constexpr (shared)
+                {
+                    if (!m_ok){m_chain_owner = nullptr; return cur;}
+                    // a result written to the root is only complete at the end of its statement, so it is not shared
+                    m_chain_after.resize(m_rooted && root != nullptr ? last - 1 : j);
+                    m_chain_owner = static_cast<const void *>(&n.chains);
+                    m_chain_last = r;
+                    if (!own && p != 0){cur.borrowed = true;}
                 }
                 return cur;
             }
 
-            // whether chain r steps through every mode before the last in turn, with a step that would split into slices
-            template <typename M, typename G, typename D>
-            static bool rotates(const mode_chains<M, G, D> &K, std::size_t r, std::size_t size, std::size_t cols)
+            // A step (not the identity) of a chain on cur, whose rows are cols wide, into the arena or (a matrix step) root: one output
+            // per leading slice, or one product when the step acts on the last index.
+            template <typename Step>
+            operand step(const Step &st, const operand &cur, std::size_t cols, target *root, const T &alpha)
             {
-                const std::size_t first = K.begin[r], last = K.begin[r + 1];
-                if (first == last || K.steps[first].npre != 1){return false;}
-                bool sliced = false;
-                for (std::size_t i = first; i < last; ++i)
+                if (st.diag != nullptr){return diagonal(st, cur, {{st.npre * st.d_out * st.npost / cols, cols, 1}}, false);}
+                if (st.op == nullptr){m_ok = false; return cur;}
+                const operand op = leaf(*st.op);
+                if (st.npre * st.d_in * st.npost != cur.shape[0] * cols || op.shape[0] != st.d_out || op.shape[1] != st.d_in){m_ok = false; return cur;}
+                target arena{false, false, false, 0, ref{nullptr, 0}, 0};
+                target &t = root != nullptr ? *root : arena;
+                const T s = root != nullptr ? alpha : T(1.0);
+                operand res = bind(t, 2, {{st.npre * st.d_out * st.npost / cols, cols, 1}}, cur.depth);
+                if (st.npost == 1){multiply(output(t, 0, st.npre, st.d_out, 0, s), as_matrix(block(cur, 0, st.npre, st.d_in)), transpose(as_matrix(op)));}
+                else
                 {
-                    const mode_step<M, G, D> &st = K.steps[i];
-                    if ((st.op == nullptr && st.diag == nullptr) || st.npre * st.d_in * st.npost != size){return false;}
-                    const bool next = i + 1 < last;
-                    if (next && (K.steps[i + 1].npre != st.npre * st.d_out || st.npost != K.steps[i + 1].d_in * K.steps[i + 1].npost)){return false;}
-                    if (!next && st.npost != cols){return false;}
-                    sliced = sliced || st.npre != 1;
-                    size = size / st.d_in * st.d_out;
+                    for (std::size_t e = 0; e < st.npre; ++e)
+                    {
+                        const std::size_t in = e * st.d_in * st.npost, out = e * st.d_out * st.npost;
+                        multiply(output(t, e, st.d_out, st.npost, out, s), as_matrix(op), as_matrix(block(cur, in, st.d_in, st.npost)));
+                    }
                 }
-                return sliced;
+                if (root != nullptr){m_rooted = true;}
+                return close(res);
             }
 
-            // Chain r applied leg by leg: each step contracts the leading leg of [a_s .. a_{n-1}, K, b_0 .. b_{s-1}] and appends
-            // its result, one product, so that the last leaves [K, b_0 .. b_{n-1}], the transpose of the result.
-            template <typename M, typename G, typename D>
-            operand rotated(const mode_chains<M, G, D> &K, std::size_t r, operand cur)
+            // whether a chain steps through every mode before the last in turn, with a step that would split into slices
+            template <typename Steps>
+            static bool rotates(const Steps &steps, std::size_t size, std::size_t cols)
+            {
+                bool sliced = false, any = false;
+                std::decay_t<decltype(*steps.begin())> prev{};
+                for (const auto &st : steps)
+                {
+                    if (any ? (st.npre != prev.npre * prev.d_out || prev.npost != st.d_in * st.npost) : st.npre != 1){return false;}
+                    if ((st.op == nullptr && st.diag == nullptr && !st.identity()) || st.npre * st.d_in * st.npost != size){return false;}
+                    sliced = sliced || st.npre != 1;
+                    size = size / st.d_in * st.d_out;
+                    prev = st;
+                    any = true;
+                }
+                return any && sliced && prev.npost == cols;
+            }
+
+            // A chain applied leg by leg: each step contracts the leading leg of [a_s .. a_{n-1}, K, b_0 .. b_{s-1}] and appends its
+            // result, one product (by the identity for an identity step), so that the last leaves [K, b_0 .. b_{n-1}], the transpose of
+            // the result.
+            template <typename Steps>
+            operand rotated(const Steps &steps, operand cur)
             {
                 const std::size_t cols = cur.shape[1];
                 std::size_t size = cur.shape[0] * cols;
-                for (std::size_t i = K.begin[r]; i < K.begin[r + 1] && m_ok; ++i)
+                for (const auto &st : steps)
                 {
-                    const mode_step<M, G, D> &st = K.steps[i];
+                    if (!m_ok){break;}
                     const std::size_t rest = size / st.d_in;
                     if (st.diag != nullptr){cur = diagonal(st, block(cur, 0, st.d_in, rest), {{rest, st.d_out, 1}}, true); size = rest * st.d_out; continue;}
-                    const operand op = leaf(*st.op);
+                    const operand op = leaf(st.op != nullptr ? *st.op : identity(st.d_in));
                     if (op.shape[0] != st.d_out || op.shape[1] != st.d_in){m_ok = false; break;}
                     target t{false, false, false, 0, ref{nullptr, 0}, 0};
                     operand res = bind(t, 2, {{rest, st.d_out, 1}}, cur.depth);
@@ -424,10 +578,10 @@ namespace linalg
 
             // A diagonal step of x (contiguous, read as (npre, d, npost)) in a fresh arena buffer of the given shape, in the group
             // after x's: the (npost, d) transpose when rotating.
-            template <typename M, typename G, typename D>
-            operand diagonal(const mode_step<M, G, D> &st, const operand &x, const std::array<std::size_t, 3> &shape, bool rotate)
+            template <typename Step>
+            operand diagonal(const Step &st, const operand &x, const std::array<std::size_t, 3> &shape, bool rotate)
             {
-                if constexpr (std::is_same<D, no_operator>::value){m_ok = false; return x;}
+                if constexpr (std::is_same<typename Step::diagonal_type, no_operator>::value){m_ok = false; return x;}
                 else
                 {
                     const std::size_t n = rotate ? x.shape[0] * x.shape[1] : st.npre * st.d_in * st.npost;
@@ -487,10 +641,13 @@ namespace linalg
             }
 
             // a mode chain written to a statement's output: its result times the identity
-            template <typename X, typename M, typename G, typename D>
-            operand contribute(const chained<X, M, G, D> &n, std::size_t r, target &t, const T &alpha)
+            template <typename X, typename K>
+            operand contribute(const chained<X, K> &n, std::size_t r, target &t, const T &alpha)
             {
-                operand a = value(n, r), b;
+                // a target of its own (not one shared by the instances of a sum) is written by the chain's last step
+                m_rooted = false;
+                operand a = chain(n, r, t.shared ? nullptr : &t, alpha), b;
+                if (m_rooted || !m_ok){return a;}
                 b.identity = true;
                 return times(a, b, t, alpha);
             }
@@ -596,8 +753,8 @@ namespace linalg
                 alpha *= a.alpha * b.alpha;
                 a.alpha = b.alpha = T(1.0);
                 if (!t.shared || alpha == T(1.0)){return alpha;}
-                if (b.computed()){scale(b, alpha);}
-                else if (a.computed()){scale(a, alpha);}
+                if (b.scalable()){scale(b, alpha);}
+                else if (a.scalable()){scale(a, alpha);}
                 else{a = scaled_copy(a, alpha);}
                 return T(1.0);
             }
@@ -749,13 +906,14 @@ namespace linalg
             void stage(bool replay, linalg::matrix<T, backend> &arena_buffer)
             {
                 if (!replay){order_records();}
-                const bool same = replay || (m_plan.built() && m_outputs == m_last_outputs && m_products == m_last_products && m_diagonals == m_last_diagonals);
+                const bool same = replay || (m_plan.built() && m_outputs == m_last_outputs && m_products == m_last_products && m_diagonals == m_last_diagonals &&
+                                             m_scatters == m_last_scatters && m_sources == m_last_sources);
                 // the diagonals' pointers follow the gemms', three each, group by group
-                const std::size_t ngemm = m_outputs.size() + 2 * m_products.size();
+                const std::size_t ngemm = m_outputs.size() + 2 * m_products.size(), nscatter_base = ngemm + 3 * m_diagonals.size();
                 if (!same)
                 {
                     m_plan.clear();
-                    std::size_t index = 0, g = 0, di = 0;
+                    std::size_t index = 0, g = 0, di = 0, si = 0, sp = nscatter_base;
                     auto close_group = [&]()
                     {
                         for (; di < m_diagonal_begin[g + 1]; ++di)
@@ -763,6 +921,12 @@ namespace linalg
                             const diagonal_record &x = m_diagonals[m_diagonal_order[di]];
                             const std::size_t k = ngemm + 3 * di;
                             m_plan.add_diagonal(k, k + 1, k + 2, x.npre, x.d, x.npost, x.rotate, dvt(x.alpha));
+                        }
+                        for (; si < m_scatter_begin[g + 1]; ++si)
+                        {
+                            const scatter_record &x = m_scatters[m_scatter_order[si]];
+                            m_plan.add_scatter(sp++, x.m, x.n, x.ld, x.accumulate);
+                            for (std::size_t q = x.sbegin; q < x.send; ++q){m_plan.add_source(sp++, dvt(m_sources[q].alpha));}
                         }
                         m_plan.end_group();
                         ++g;
@@ -779,10 +943,12 @@ namespace linalg
                         }
                     }
                     while (g < m_group){close_group();}
-                    m_plan.finalise(ngemm + 3 * m_diagonals.size(), m_limits);
+                    m_plan.finalise(nscatter_base + m_scatters.size() + m_sources.size(), m_limits);
                     m_last_outputs = m_outputs;
                     m_last_products = m_products;
                     m_last_diagonals = m_diagonals;
+                    m_last_scatters = m_scatters;
+                    m_last_sources = m_sources;
                 }
                 else{m_plan.ensure(m_limits);}
 
@@ -809,6 +975,12 @@ namespace linalg
                     p[index++] = at(m_diagonal_refs[d].out);
                     p[index++] = at(m_diagonal_refs[d].diag);
                     p[index++] = at(m_diagonal_refs[d].in);
+                }
+                for (std::size_t q : m_scatter_order)
+                {
+                    const scatter_record &x = m_scatters[q];
+                    p[index++] = at(m_scatter_refs[q]);
+                    for (std::size_t c = x.sbegin; c < x.send; ++c){p[index++] = at(m_source_refs[c]);}
                 }
                 p[index++] = m_plan.scratch_elements() == 0 ? nullptr : static_cast<void *>(arena + m_arena_size);
                 m_table.stage(index, m_plan);
@@ -837,13 +1009,20 @@ namespace linalg
                 m_fill.assign(m_diagonal_begin.begin(), m_diagonal_begin.end() - 1);
                 m_diagonal_order.resize(m_diagonals.size());
                 for (std::size_t d = 0; d < m_diagonals.size(); ++d){m_diagonal_order[m_fill[m_diagonals[d].group]++] = d;}
+                // and the scatters by group
+                m_scatter_begin.assign(m_group + 2, 0);
+                for (const scatter_record &x : m_scatters){++m_scatter_begin[x.group + 1];}
+                for (std::size_t g = 0; g <= m_group; ++g){m_scatter_begin[g + 1] += m_scatter_begin[g];}
+                m_fill.assign(m_scatter_begin.begin(), m_scatter_begin.end() - 1);
+                m_scatter_order.resize(m_scatters.size());
+                for (std::size_t q = 0; q < m_scatters.size(); ++q){m_scatter_order[m_fill[m_scatters[q].group]++] = q;}
             }
 
             struct product_refs { ref a, b; };
             struct diagonal_refs { ref out, diag, in; };
 
             bool m_ok = true, m_replay = false;
-            std::size_t m_key = 0, m_out_cursor = 0, m_prod_cursor = 0, m_diag_cursor = 0;
+            std::size_t m_key = 0, m_out_cursor = 0, m_prod_cursor = 0, m_diag_cursor = 0, m_scat_cursor = 0, m_src_cursor = 0;
             grouped_gemm_limits m_limits;
             std::size_t m_group = 0, m_arena_size = 0;
             std::vector<std::size_t> m_root, m_statement_end;
@@ -856,6 +1035,17 @@ namespace linalg
             std::vector<diagonal_record> m_diagonals, m_last_diagonals;
             std::vector<diagonal_refs> m_diagonal_refs;
             std::vector<std::size_t> m_diagonal_order, m_diagonal_begin;
+            std::vector<scatter_record> m_scatters, m_last_scatters;
+            std::vector<ref> m_scatter_refs, m_source_refs;
+            std::vector<source_record> m_sources, m_last_sources;
+            std::vector<std::size_t> m_scatter_order, m_scatter_begin;
+            struct value_ref { ref p; T alpha; };
+            std::vector<value_ref> m_values;                   // the values of the instances of a strided segment
+            // the steps of the chain of shared leading steps recorded last: instance m_chain_last of the chains at m_chain_owner
+            const void *m_chain_owner = nullptr;
+            bool m_rooted = false;
+            std::size_t m_chain_last = 0;
+            std::vector<operand> m_chain_after;
             std::vector<std::size_t> m_output_order, m_product_begin, m_product_order, m_fill;
             grouped_gemm_plan<dvt, backend> m_plan;
             ptr_batch_table<backend> m_table;

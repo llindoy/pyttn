@@ -78,6 +78,15 @@ void init_ttn(py::module &m, const std::string &label)
 
      using conv = linalg::pybuffer_converter<backend>;
 
+     // B = coeff Op A, contracted exactly and orthogonalised
+     auto contract = [](const sop &Op, const _ttn &A, _ttn &B, T coeff, real_type cutoff)
+     {
+          ttnExpression<T, backend> expr;
+          expr += sop_ttn_contraction<_ttn>(Op, A, coeff, cutoff);
+          CALL_AND_HANDLE(expr.evaluate(B), "Failed to contract the operator with the ttn.");
+          CALL_AND_HANDLE(B.orthogonalise(true), "Failed to orthogonalise the ttn after the contraction.");
+     };
+
 #ifdef PYTTN_BUILD_CUDA
      using otherbackend = typename other_backend<backend>::type;
 #endif
@@ -752,11 +761,10 @@ void init_ttn(py::module &m, const std::string &label)
               { CALL_AND_RETHROW(return ttns::apply_operator(o, op)); })
          .def("__imatmul__", [](_ttn &o, prodop &op)
               { CALL_AND_RETHROW(return o.apply_operator(op)); })
-         .def("__imatmul__", [](_ttn &o, sop &op)
+         .def("__imatmul__", [contract](_ttn &o, sop &op)
               {
                     _ttn i;
-                    using contr = sop_ttn_contraction_engine<T, backend>;
-                    CALL_AND_RETHROW(contr::sop_ttn_contraction(op, o, i, numpy_type(1)));
+                    CALL_AND_RETHROW(contract(op, o, i, T(1), real_type(1e-12)));
                     o = i;
                     return o; }, "For details see :meth:`pyttn.ttn_dtype.__imatmul__`")
          .def("__rmatmul__", [](const _ttn &o, siteop &op)
@@ -776,7 +784,7 @@ void init_ttn(py::module &m, const std::string &label)
               {
                     _ttn i(o);
                     CALL_AND_RETHROW(return i.apply_operator(op)); })
-         .def("__rmatmul__", [](const _ttn &o, sop &op) -> py::object
+         .def("__rmatmul__", [contract](const _ttn &o, sop &op) -> py::object
               {
                     if (python_bindings::is_lazy_active())
                     {
@@ -785,8 +793,7 @@ void init_ttn(py::module &m, const std::string &label)
                          return py::cast(expr);
                     }
                     _ttn i;
-                    using contr = sop_ttn_contraction_engine<T, backend>;
-                    CALL_AND_RETHROW(contr::sop_ttn_contraction(op, o, i));
+                    CALL_AND_RETHROW(contract(op, o, i, T(1), real_type(1e-12)));
                     return py::cast(i); }, "Returns o @ op - a concrete ttn by default, or a lazy ttnExpression inside a pyttn.lazy() scope.")
          .def("__matmul__", [](const _ttn &o, siteop &op)
               {
@@ -800,7 +807,7 @@ void init_ttn(py::module &m, const std::string &label)
               {
                     _ttn i(o);
                     CALL_AND_RETHROW(return i.apply_operator(op)); })
-         .def("__matmul__", [](const _ttn &o, sop &op) -> py::object
+         .def("__matmul__", [contract](const _ttn &o, sop &op) -> py::object
               {
                     if (python_bindings::is_lazy_active())
                     {
@@ -809,8 +816,7 @@ void init_ttn(py::module &m, const std::string &label)
                          return py::cast(expr);
                     }
                     _ttn i;
-                    using contr = sop_ttn_contraction_engine<T, backend>;
-                    CALL_AND_RETHROW(contr::sop_ttn_contraction(op, o, i));
+                    CALL_AND_RETHROW(contract(op, o, i, T(1), real_type(1e-12)));
                     return py::cast(i); }, "Returns o @ op.")
          .def_property_readonly("state_kind", [](const _ttn &)
               { return std::string(node_policy<_ttn>::state_kind); }, "The kind of state, which the python layer dispatches on: \"dense\" for a ttn, \"multiset\" for an ms_ttn.")
@@ -833,10 +839,9 @@ void init_ttn(py::module &m, const std::string &label)
           The pybind11 wrapper class for handling a general tree tensor network
           )mydelim";
 
-     m.def("apply_sop_to_ttn", [](const sop &Op, const _ttn &A, _ttn &B, numpy_type coeff, real_type cutoff)
+     m.def("apply_sop_to_ttn", [contract](const sop &Op, const _ttn &A, _ttn &B, numpy_type coeff, real_type cutoff)
            {
-                using cont_eng = sop_ttn_contraction_engine<T, backend>;
-                CALL_AND_RETHROW(cont_eng::sop_ttn_contraction(Op, A, B, T(coeff), cutoff)); 
+                CALL_AND_RETHROW(contract(Op, A, B, T(coeff), cutoff)); 
           }, py::arg(), py::arg(), py::arg(), py::arg("coeff") = numpy_type(1), py::arg("cutoff") = real_type(1e-12));
 }
 

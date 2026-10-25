@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <complex>
 #include <cstring>
 #include <limits>
 #include <vector>
@@ -67,6 +68,11 @@ namespace linalg
         // the same layout or (rotate, with npre = 1) as the (npost, d) transpose.  Its elements are begin, begin + 1, ... of its
         // group's diagonal launch, and alpha is the coef-th coefficient (as a pair with beta zero).
         struct diagonal_record { std::int32_t out, diag, in, npre, d, npost, rotate, coef; std::int64_t begin; };
+        // One scatter item: out = table[out] (m x n, column major with leading dimension ldc) becomes sum_p alpha_p in_p (plus out when
+        // accumulate) over its sources [sbegin, send), in_p = table[in] the contiguous m x n column major source and alpha_p its
+        // coef-th coefficient.  Its elements are begin, begin + 1, ... of its group's scatter launch.
+        struct scatter_record { std::int32_t out, m, n, ldc, accumulate, sbegin, send, pad; std::int64_t begin; };
+        struct source_record { std::int32_t in, coef; };
 
         // the smallest tile side of the small-problem kernel, and the sides it is built for
         static constexpr std::size_t tile = 16;
@@ -177,14 +183,17 @@ namespace linalg
 
     // The launches of a grouped gemm over a pointer table (ptr_batch_table): groups, run in order, of items that are independent of
     // each other within a group.  An item is either
-    //   - a batch: count equal-shaped gemms C_i = alpha op(A_i) op(B_i) + beta C_i whose pointers are at table[offset + i],
-    //     table[offset + count + i] and table[offset + 2 count + i] (the layout ptr_batch_table::gemm reads), or
     //   - an output: C = table[c] becomes alpha sum_p op(A_p) op(B_p) + beta C over the products added after it (at least one), or
-    //   - a diagonal: table[out] = alpha diag(table[diag]) table[in] on a middle index (diagonal_record), always run by its kernel.
-    // finalise() routes each item: the small ones (grouped_gemm_limits) become records of the small-problem kernel, staged behind the
-    // pointers in the same copy, and the rest are left to cuBLAS.  The records hold indices into the table rather than pointers, so a
+    //   - a diagonal: table[out] = alpha diag(table[diag]) table[in] on a middle index (diagonal_record), always run by its kernel, or
+    //   - a scatter: the strided block table[out] (+)= sum_p alpha_p table[in_p] (scatter_record), always run by its kernel.
+    // finalise() routes each output: the small ones (grouped_gemm_limits) of a type the kernels are built for (grouped_kernel_type)
+    // become records of the small-problem kernel, staged behind the pointers in the same copy, and the rest are left to cuBLAS.  The records hold indices into the table rather than pointers, so a
     // plan stays valid while the pointers change from call to call; only the shapes must not change.  op_c (conjugate without
     // transpose) is not supported.
+    // the element types the small-problem kernels are built for (the device's complex double specialises it beside the kernels)
+    template <typename T>
+    struct grouped_kernel_type : std::integral_constant<bool, std::is_same<T, double>::value || std::is_same<T, std::complex<double>>::value> {};
+
     template <typename T, typename backend>
     class grouped_gemm_plan
     {
@@ -194,15 +203,18 @@ namespace linalg
         using output_record = grouped_gemm_detail::output_record;
         using product_record = grouped_gemm_detail::product_record;
         using diagonal_record = grouped_gemm_detail::diagonal_record;
+        using scatter_record = grouped_gemm_detail::scatter_record;
+        using source_record = grouped_gemm_detail::source_record;
 
-        struct batch_item { transform_type opA, opB; int_type m, n, k, lda, ldb, ldc; T alpha, beta; std::size_t offset, count; };
         struct output_item { std::size_t c; int_type m, n, ldc; T alpha, beta; std::size_t pbegin, pend; };
         struct product_item { std::size_t a, b; int_type k, lda, ldb; transform_type opA, opB; };
         struct diagonal_item { std::size_t out, diag, in, npre, d, npost; bool rotate; T alpha; };
-        struct large_item { bool batch; std::size_t index; };
+        struct scatter_item { std::size_t out, m, n, ldc; bool accumulate; std::size_t sbegin, send; };
+        struct source_item { std::size_t in; T alpha; };
+        struct large_item { std::size_t index; };
         struct group_info
         {
-            std::size_t batch_end = 0, output_end = 0;             // the items added up to the end of the group
+            std::size_t output_end = 0;                            // the outputs added up to the end of the group
             std::size_t small_begin = 0, small_end = 0, tiles = 0; // its outputs among the kernel records, and their tile (or vector block) count
             std::size_t tile = grouped_gemm_detail::tile;          // the tile side of its small-problem launch
             std::size_t chunk = 0, scratch = 0;                    // its terms a chunk (a thread a chunk, in a vector group), and the scratch its partial sums take
@@ -210,6 +222,8 @@ namespace linalg
             bool vector = false;                                   // its small outputs are all single columns, run by the vector kernel
             std::size_t diagonal_end = 0;                          // the diagonals added up to the end of the group
             std::size_t elements = 0;                              // the elements of its diagonals, one launch
+            std::size_t scatter_end = 0;                           // the scatters added up to the end of the group
+            std::size_t scatter_elements = 0;                      // the elements of its scatters, one launch
         };
 
         void clear(){*this = grouped_gemm_plan();}
@@ -220,21 +234,16 @@ namespace linalg
         std::size_t nptr() const {return m_nptr;}
         std::size_t scratch_slot() const {return m_nptr - 1;}
         std::size_t scratch_elements() const {return m_scratch;}
-        std::size_t nbatches() const {return m_batches.size();}
-        std::size_t noutputs() const {return m_outputs.size();}
         std::size_t nproducts() const {return m_products.size();}
         std::size_t ngroups() const {return m_groups.size();}
         const group_info &group(std::size_t g) const {return m_groups[g];}
-        std::size_t group_batch_begin(std::size_t g) const {return g == 0 ? 0 : m_groups[g - 1].batch_end;}
         std::size_t group_output_begin(std::size_t g) const {return g == 0 ? 0 : m_groups[g - 1].output_end;}
         std::size_t group_diagonal_begin(std::size_t g) const {return g == 0 ? 0 : m_groups[g - 1].diagonal_end;}
-        std::size_t ndiagonals() const {return m_diagonals.size();}
-        const batch_item &batch(std::size_t i) const {return m_batches[i];}
+        std::size_t group_scatter_begin(std::size_t g) const {return g == 0 ? 0 : m_groups[g - 1].scatter_end;}
         const output_item &output(std::size_t i) const {return m_outputs[i];}
         const large_item &large(std::size_t i) const {return m_large[i];}
         std::size_t nsmall() const {return m_nsmall;}  // outputs computed by the kernel
         std::size_t nlarge() const {return m_large.size();}  // items left to cuBLAS
-        std::size_t nkernel_groups() const {std::size_t r = 0; for (const auto &g : m_groups){r += g.tiles != 0 ? 1 : 0;} return r;}
         const grouped_gemm_limits &limits() const {return m_limits;}
 
         // The kernel records start record_offset() pointers into the staged table (so 16 byte aligned), which then takes
@@ -246,36 +255,13 @@ namespace linalg
         std::size_t coef_offset() const {return m_coef_offset;}
         std::size_t product_offset() const {return m_product_offset;}
         std::size_t diagonal_offset() const {return m_diagonal_offset;}
-
-        void add_batch(transform_type opA, transform_type opB, int_type m, int_type n, int_type k, int_type lda, int_type ldb, int_type ldc, T alpha, T beta, std::size_t offset, std::size_t count)
-        {
-            check_op(opA);
-            check_op(opB);
-            m_built = false;
-            m_batches.push_back({opA, opB, m, n, k, lda, ldb, ldc, alpha, beta, offset, count});
-        }
-
-        // whether batch i is the one add_batch would add from these arguments
-        bool same_batch(std::size_t i, transform_type opA, transform_type opB, int_type m, int_type n, int_type k, int_type lda, int_type ldb, int_type ldc, T alpha, T beta, std::size_t offset, std::size_t count) const
-        {
-            if (i >= m_batches.size()){return false;}
-            const batch_item &x = m_batches[i];
-            return x.opA == opA && x.opB == opB && x.m == m && x.n == n && x.k == k && x.lda == lda && x.ldb == ldb && x.ldc == ldc &&
-                   x.alpha == alpha && x.beta == beta && x.offset == offset && x.count == count;
-        }
+        std::size_t scatter_offset() const {return m_scatter_offset;}
+        std::size_t source_offset() const {return m_source_offset;}
 
         void add_output(std::size_t c, int_type m, int_type n, int_type ldc, T alpha, T beta)
         {
             m_built = false;
             m_outputs.push_back({c, m, n, ldc, alpha, beta, m_products.size(), m_products.size()});
-        }
-
-        // whether output i is the one add_output would add from these arguments
-        bool same_output(std::size_t i, std::size_t c, int_type m, int_type n, int_type ldc, T alpha, T beta) const
-        {
-            if (i >= m_outputs.size()){return false;}
-            const output_item &x = m_outputs[i];
-            return x.c == c && x.m == m && x.n == n && x.ldc == ldc && x.alpha == alpha && x.beta == beta;
         }
 
         // a product of the last output added, which must be in the open group
@@ -289,18 +275,26 @@ namespace linalg
             m_outputs.back().pend = m_products.size();
         }
 
-        // whether product i is the one add_product would add from these arguments
-        bool same_product(std::size_t i, std::size_t a, std::size_t b, int_type k, int_type lda, int_type ldb, transform_type opA, transform_type opB) const
-        {
-            if (i >= m_products.size()){return false;}
-            const product_item &x = m_products[i];
-            return x.a == a && x.b == b && x.k == k && x.lda == lda && x.ldb == ldb && x.opA == opA && x.opB == opB;
-        }
-
         void add_diagonal(std::size_t out, std::size_t diag, std::size_t in, std::size_t npre, std::size_t d, std::size_t npost, bool rotate, T alpha)
         {
             m_built = false;
             m_diagonals.push_back({out, diag, in, npre, d, npost, rotate, alpha});
+        }
+
+        // a scatter into the m x n block at table[out] (leading dimension ldc), whose sources are added after it with add_source
+        void add_scatter(std::size_t out, std::size_t m, std::size_t n, std::size_t ldc, bool accumulate)
+        {
+            m_built = false;
+            m_scatters.push_back({out, m, n, ldc, accumulate, m_sources.size(), m_sources.size()});
+        }
+
+        // a source of the last scatter added: table[in], contiguous m x n column major, times alpha
+        void add_source(std::size_t in, T alpha)
+        {
+            if (m_scatters.size() == group_scatter_begin(m_groups.size())){RAISE_EXCEPTION("A grouped gemm scatter source was added with no open scatter to add it to.");}
+            m_built = false;
+            m_sources.push_back({in, alpha});
+            m_scatters.back().send = m_sources.size();
         }
 
         // close the group: the items added since the last end_group run after the earlier groups, in any order among themselves
@@ -308,16 +302,16 @@ namespace linalg
         {
             m_built = false;
             group_info g;
-            g.batch_end = m_batches.size();
             g.output_end = m_outputs.size();
             g.diagonal_end = m_diagonals.size();
+            g.scatter_end = m_scatters.size();
             m_groups.push_back(g);
         }
 
         // Route the items for a table of nptr pointers, closing an open group, and lay out the kernel records.
         void finalise(std::size_t nptr, const grouped_gemm_limits &limits)
         {
-            if (m_batches.size() != group_batch_begin(m_groups.size()) || m_outputs.size() != group_output_begin(m_groups.size()) || m_diagonals.size() != group_diagonal_begin(m_groups.size())){end_group();}
+            if (m_outputs.size() != group_output_begin(m_groups.size()) || m_diagonals.size() != group_diagonal_begin(m_groups.size()) || m_scatters.size() != group_scatter_begin(m_groups.size())){end_group();}
             m_built = false;
             m_nptr = nptr + 1;
             m_scratch = 0;
@@ -327,6 +321,8 @@ namespace linalg
             std::vector<output_record> outs;
             std::vector<product_record> prods;
             std::vector<diagonal_record> diags;
+            std::vector<scatter_record> scats;
+            std::vector<source_record> srcs;
             std::vector<T> coefs;
             for (std::size_t g = 0; g < m_groups.size(); ++g)
             {
@@ -341,21 +337,6 @@ namespace linalg
                     outs.push_back({index(c), narrow(m), narrow(n), narrow(ldc), narrow(pbegin), narrow(prods.size()), 0, coef, 1, 0});
                 };
 
-                for (std::size_t i = group_batch_begin(g); i < gr.batch_end; ++i)
-                {
-                    const batch_item &x = m_batches[i];
-                    if (x.count == 0 || x.m == 0 || x.n == 0){continue;}
-                    if (x.offset + 3 * x.count > nptr){RAISE_EXCEPTION("A grouped gemm batch reads past its pointer table.");}
-                    if (!limits.small(static_cast<std::size_t>(x.m), static_cast<std::size_t>(x.n), static_cast<std::size_t>(x.k))){m_large.push_back({true, i}); continue;}
-                    const std::int32_t ops = op_code(x.opA) + 4 * op_code(x.opB);
-                    for (std::size_t e = 0; e < x.count; ++e)
-                    {
-                        const std::size_t pbegin = prods.size();
-                        prods.push_back({index(x.offset + e), index(x.offset + x.count + e), narrow(x.k), narrow(x.lda), narrow(x.ldb), ops});
-                        add_record(x.offset + 2 * x.count + e, x.m, x.n, x.ldc, pbegin, x.alpha, x.beta);
-                    }
-                }
-
                 for (std::size_t o = group_output_begin(g); o < gr.output_end; ++o)
                 {
                     const output_item &x = m_outputs[o];
@@ -363,14 +344,14 @@ namespace linalg
                     if (x.m == 0 || x.n == 0){continue;}
                     if (x.c >= nptr){RAISE_EXCEPTION("A grouped gemm output reads past its pointer table.");}
                     // the whole output goes where its largest product would
-                    bool small = true;
+                    bool small = grouped_kernel_type<T>::value;
                     for (std::size_t p = x.pbegin; p < x.pend; ++p)
                     {
                         const product_item &q = m_products[p];
                         if (q.a >= nptr || q.b >= nptr){RAISE_EXCEPTION("A grouped gemm product reads past its pointer table.");}
                         small = small && limits.small(static_cast<std::size_t>(x.m), static_cast<std::size_t>(x.n), static_cast<std::size_t>(q.k));
                     }
-                    if (!small){m_large.push_back({false, o}); continue;}
+                    if (!small){m_large.push_back({o}); continue;}
                     const std::size_t pbegin = prods.size();
                     for (std::size_t p = x.pbegin; p < x.pend; ++p)
                     {
@@ -415,6 +396,17 @@ namespace linalg
                     diags.push_back({index(x.out), index(x.diag), index(x.in), narrow(x.npre), narrow(x.d), narrow(x.npost), x.rotate ? 1 : 0, coefficient(coefs, x.alpha, T(0.0)), static_cast<std::int64_t>(gr.elements)});
                     gr.elements += x.npre * x.d * x.npost;
                 }
+
+                gr.scatter_elements = 0;
+                for (std::size_t i = group_scatter_begin(g); i < gr.scatter_end; ++i)
+                {
+                    const scatter_item &x = m_scatters[i];
+                    if (x.ldc < x.m){RAISE_EXCEPTION("A grouped gemm scatter has a leading dimension shorter than its rows.");}
+                    const std::size_t sbegin = srcs.size();
+                    for (std::size_t q = x.sbegin; q < x.send; ++q){srcs.push_back({index(m_sources[q].in), coefficient(coefs, m_sources[q].alpha, T(0.0))});}
+                    scats.push_back({index(x.out), narrow(x.m), narrow(x.n), narrow(x.ldc), x.accumulate ? 1 : 0, narrow(sbegin), narrow(srcs.size()), 0, static_cast<std::int64_t>(gr.scatter_elements)});
+                    gr.scatter_elements += x.m * x.n;
+                }
             }
             m_nsmall = outs.size();
 
@@ -422,11 +414,15 @@ namespace linalg
             m_coef_offset = grouped_gemm_detail::align16(outs.size() * sizeof(output_record));
             m_product_offset = m_coef_offset + grouped_gemm_detail::align16(coefs.size() * sizeof(T));
             m_diagonal_offset = m_product_offset + grouped_gemm_detail::align16(prods.size() * sizeof(product_record));
-            m_records.assign(m_diagonal_offset + grouped_gemm_detail::align16(diags.size() * sizeof(diagonal_record)), static_cast<unsigned char>(0));
+            m_scatter_offset = m_diagonal_offset + grouped_gemm_detail::align16(diags.size() * sizeof(diagonal_record));
+            m_source_offset = m_scatter_offset + grouped_gemm_detail::align16(scats.size() * sizeof(scatter_record));
+            m_records.assign(m_source_offset + grouped_gemm_detail::align16(srcs.size() * sizeof(source_record)), static_cast<unsigned char>(0));
             if (!outs.empty()){std::memcpy(m_records.data(), static_cast<const void *>(outs.data()), outs.size() * sizeof(output_record));}
             if (!coefs.empty()){std::memcpy(m_records.data() + m_coef_offset, static_cast<const void *>(coefs.data()), coefs.size() * sizeof(T));}
             if (!prods.empty()){std::memcpy(m_records.data() + m_product_offset, static_cast<const void *>(prods.data()), prods.size() * sizeof(product_record));}
             if (!diags.empty()){std::memcpy(m_records.data() + m_diagonal_offset, static_cast<const void *>(diags.data()), diags.size() * sizeof(diagonal_record));}
+            if (!scats.empty()){std::memcpy(m_records.data() + m_scatter_offset, static_cast<const void *>(scats.data()), scats.size() * sizeof(scatter_record));}
+            if (!srcs.empty()){std::memcpy(m_records.data() + m_source_offset, static_cast<const void *>(srcs.data()), srcs.size() * sizeof(source_record));}
             m_built = true;
         }
 
@@ -466,6 +462,22 @@ namespace linalg
             }
         }
 
+        // scatter i over table, which holds pointers on the host
+        void loop_scatter(std::size_t i, void *const *table) const
+        {
+            const scatter_item &x = m_scatters[i];
+            T *out = static_cast<T *>(table[x.out]);
+            for (std::size_t j = 0; j < x.n; ++j)
+            {
+                for (std::size_t l = 0; l < x.m; ++l)
+                {
+                    T v = x.accumulate ? out[l + j * x.ldc] : T(0.0);
+                    for (std::size_t q = x.sbegin; q < x.send; ++q){v += m_sources[q].alpha * static_cast<const T *>(table[m_sources[q].in])[l + j * x.m];}
+                    out[l + j * x.ldc] = v;
+                }
+            }
+        }
+
     private:
         static void check_op(transform_type op)
         {
@@ -494,14 +506,15 @@ namespace linalg
             return narrow(coefs.size() / 2 - 1);
         }
 
-        std::vector<batch_item> m_batches;
         std::vector<output_item> m_outputs;
         std::vector<product_item> m_products;
         std::vector<diagonal_item> m_diagonals;
+        std::vector<scatter_item> m_scatters;
+        std::vector<source_item> m_sources;
         std::vector<group_info> m_groups;
         std::vector<large_item> m_large;
         std::vector<unsigned char> m_records;
-        std::size_t m_nptr = 0, m_scratch = 0, m_nsmall = 0, m_coef_offset = 0, m_product_offset = 0, m_diagonal_offset = 0;
+        std::size_t m_nptr = 0, m_scratch = 0, m_nsmall = 0, m_coef_offset = 0, m_product_offset = 0, m_diagonal_offset = 0, m_scatter_offset = 0, m_source_offset = 0;
         grouped_gemm_limits m_limits;
         bool m_built = false;
     };

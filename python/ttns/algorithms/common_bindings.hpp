@@ -68,13 +68,11 @@ namespace python_bindings
                    << ":param subspace_neigs: The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion=\"subspace\". (Default: 2)\n"
                    << ":type subspace_neigs: int, optional\n";
             }
-            ss  << ":param num_threads: The number of openmp threads to be used for parallelising over the Hamiltonian sum in the solver. (Default: 1)\n"
-                << ":type num_threads: int, optional\n"
-                << ":param set_var_num_threads: The number of openmp threads to be used for parallelising over the set by the solver. (Default: 1)\n"
-                << ":type set_var_num_threads: int, optional\n"
+            ss  << ":param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms (and, for a multiset ttn, its sets) over. (Default: 1)\n"
+                << ":type nthreads: int, optional\n"
                 << "\n"
                 << ".. note::\n"
-                << "   Both of the above control pyTTN's own openmp dispatch and are per-object settings.  The thread count used *inside* the linked BLAS library is separate, genuinely process-wide state and is set with :func:`pyttn.set_blas_num_threads`.  It defaults to 1 on purpose: BLAS's own internal threading is uncoordinated with the dispatch-level parallelism above, and letting both thread at once oversubscribes the machine - for the matrix sizes typical here that is measurably slower in wall-clock time than leaving BLAS serial.\n"
+                << "   This controls pyTTN's own openmp dispatch and is a per-object setting.  The thread count used *inside* the linked BLAS library is separate, genuinely process-wide state and is set with :func:`pyttn.set_blas_num_threads`.  It defaults to 1 on purpose: BLAS's own internal threading is uncoordinated with the dispatch-level parallelism above, and letting both thread at once oversubscribes the machine - for the matrix sizes typical here that is measurably slower in wall-clock time than leaving BLAS serial.\n"
                 << ":param allocate_full: Which capacity the environment/Krylov/subspace-expansion/orthogonality scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events, so an adaptive run starting well below its cap does not pay full-capacity memory from step 0; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)\n"
                 << ":type allocate_full: bool, optional\n"
                 << "\n"

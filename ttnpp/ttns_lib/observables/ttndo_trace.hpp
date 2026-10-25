@@ -18,7 +18,6 @@
 #include "../core/observable_node.hpp"
 #include "../core/matrix_element_core.hpp"
 #include "../core/matrix_element_buffer.hpp"
-#include "../core/kronecker_product_operator_helper.hpp"
 #include "../operators/site_operators/site_operator.hpp"
 #include "../ttn/ttn.hpp"
 
@@ -98,10 +97,8 @@ namespace ttns
 
                 use_capacity = use_capacity && A.allocate_full();
 
-                bool touched = false;
                 if (!has_same_structure(A, m_matel))
                 {
-                    touched = true;
                     m_matel.clear();
                     CALL_AND_HANDLE(m_matel.construct_topology(A), "Failed to construct the topology of the matrix element buffer tree.");
                 }
@@ -113,19 +110,16 @@ namespace ttns
                     {
                         if (m_matel[ind]().size() == 0)
                         {
-                            touched = true;
                             CALL_AND_HANDLE(m_matel[ind]().resize(numbuff), "Failed to resize matrix element container.");
                         }
                         else
                         {
-                            touched = true;
                             CALL_AND_HANDLE(m_matel[ind]().expand_buffer(numbuff), "Failed to resize matrix element container.");
                         }
                     }
                     size_t ncap = A[ind].maxhrank(use_capacity) * A[ind].maxhrank(use_capacity);
                     if (m_matel[ind]().matrix_capacity() < ncap)
                     {
-                        touched = true;
                         CALL_AND_HANDLE(m_matel[ind]().reallocate_matrices(ncap), "Failed to reallocate mel tensors.");
                     }
                     auto melsize = m_matel[ind]().matrix_size();
@@ -145,7 +139,6 @@ namespace ttns
                     m_buf.reallocate(maxcapacity, numbuff);
                     m_buf.resize(1, maxcapacity);
                 }
-                if (touched){m_core_store.invalidate();}
                 m_core_store.resize(A.size());
                 m_buf.core_plans = &m_core_store;
             }

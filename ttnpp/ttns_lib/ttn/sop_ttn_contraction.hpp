@@ -19,15 +19,17 @@
 
 #include <linalg/linalg.hpp>
 #include <linalg/backends/dispatch.hpp>
-#include <common/work_dispatcher.hpp>
 
 #include "ttn.hpp"
 #include "ttn_node_utils.hpp"
-#include "../core/dense_core_engine.hpp"
+#include <linalg/algebra/indexed/dense_core.hpp>
 #include "../operators/sop_operator.hpp"
 
 namespace ttns
 {
+    using linalg::indexed::dense_core_block_bytes;
+    template <typename T, typename backend = linalg::blas_backend>
+    using dense_core_workspace = linalg::indexed::dense_workspace<T, backend>;
 
     // The action of the dense section of the operator node op on the node tensor a, scaled by coeff and added to dest.  Legs
     // 0..n-1 are the children and leg n is the parent bond.  Along leg i the terms of an expression lie side by side on the
@@ -49,7 +51,7 @@ namespace ttns
                            dense_core_workspace<T, backend> &ws)
     {
         using size_type = typename backend::size_type;
-        using engine = dense_core_engine<T, backend>;
+        using engine = linalg::indexed::dense_core<T, backend>;
         const size_type n = a.nmodes();
         ASSERT(op.dense_child_dims().size() == n, "Failed to apply a dense section.  Its child dimensions do not match the node's number of children.");
 
@@ -127,10 +129,8 @@ namespace ttns
     {
     public:
         using backend = linalg::blas_backend;
-        using sop_type = sop_operator<T, backend>;
         using ttn_type = ttn<T, backend>;
         using size_type = typename ttn_type::size_type;
-        using real_type = typename ttn_type::real_type;
 
         template <typename ntype>
         static inline bool node_has_identity(const ntype &op)
@@ -145,243 +145,6 @@ namespace ttns
                 }
             }
             return has_identity;
-        }
-
-        // function for resizing the output tensor so that it is large enough to store the result of the contraction of op and A.
-        // This also validates the sizes of op and A to ensure that all of the operators are valid sizes.
-        static inline bool resize_output_network(const sop_type &Op, const ttn_type &A, ttn_type &B, real_type cutoff = real_type(1e-12))
-        {
-            const auto &cinf = Op.contraction_info();
-            ASSERT(has_same_structure(cinf, A), "Cannot perform sop ttn contraction.  The input sop and ttn do not have the same tensor network topologies.");
-
-            // if B does not have the same topology as A.  Then we will allocate an empty ttn using the construct topology function.
-            // This sets up the node structure but doesn't ever allocate the node sizes.
-            if (!has_same_structure(A, B))
-            {
-                B.reallocate(A);
-                B.copy_mode_structure(A);
-            }
-
-            // B is placed the same way as A, and A's own nodes are (re-)stamped from their
-            // current sizes before they are read below.
-            B.copy_residency_policy(A);
-            A.apply_residency_policy();
-
-            bool include_constant_contribution = (std::abs(Op.Eshift()) > cutoff);
-
-            // now we iterate over every node in the tensor networks and we use the sizes of op and A to determine the sizes of B.
-            for (size_type i = 0; i < A.size(); ++i)
-            {
-                bool is_leaf = A[i].is_leaf();
-                const auto &op = cinf[i];
-                const auto &a = A[i]();
-                auto &b = B[i]();
-
-                // determine the bond dimension pointing up the node and optionally add on the identity term if it isn't present
-                // and the sop includes a constant contribution
-                size_type ophrank = op().nterms();
-
-                if (include_constant_contribution)
-                {
-                    ophrank += node_has_identity(op()) ? 0 : 1;
-                }
-                // if this is an interior node.  Then B is just the tensor kronecker product of the two nodes
-                if (!is_leaf)
-                {
-                    try
-                    {
-                        size_type maxhrank = a.max_hrank();
-
-                        size_type bhrank = a.hrank() * ophrank;
-
-                        if (bhrank > maxhrank)
-                        {
-                            maxhrank = bhrank;
-                        }
-
-                        std::vector<size_type> dimen(A[i].size());
-                        std::vector<size_type> maxdimen(A[i].size());
-                        for (size_type cind = 0; cind < A[i].size(); ++cind)
-                        {
-                            // determine the bond dimension pointing downwards to the child node and optionally add on the identity term if it isn't present
-                            // and the sop includes a constant contribution
-                            size_type opmode_dim = op[cind]().nterms();
-                            if (include_constant_contribution)
-                            {
-                                opmode_dim += node_has_identity(op[cind]()) ? 0 : 1;
-                            }
-
-                            // work out the bond dimensions pointing to each of the children nodes
-                            dimen[cind] = a.dim(cind) * (opmode_dim);
-                            maxdimen[cind] = a.dim(cind, true);
-                            if (dimen[cind] > maxdimen[cind])
-                            {
-                                maxdimen[cind] = dimen[cind];
-                            }
-                        }
-
-                        // allocate the new b array object
-                        b.reallocate(maxhrank, maxdimen);
-                        b.resize(bhrank, dimen);
-                    }
-                    catch (const std::exception &ex)
-                    {
-                        logging::error(ex.what());
-                        RAISE_EXCEPTION("Failed to determine size of output TN.  Error at branch node.");
-                    }
-                    B.stamp_node(i);
-                }
-                // if we are at a leaf node.  First we check to make sure we can perform the requested truncation then
-                else
-                {
-
-                    try
-                    {
-                        size_type maxhrank = a.max_hrank();
-                        size_type bhrank = a.hrank() * ophrank;
-
-                        if (bhrank > maxhrank)
-                        {
-                            maxhrank = bhrank;
-                        }
-
-                        std::vector<size_type> dimen(1);
-                        dimen[0] = a.dimen();
-
-                        b.reallocate(maxhrank, dimen);
-                        b.resize(bhrank, dimen);
-                    }
-                    catch (const std::exception &ex)
-                    {
-                        logging::error(ex.what());
-                        RAISE_EXCEPTION("Failed to determine size of output TN.  Error at branch node.");
-                    }
-                    B.stamp_node(i);
-                }
-            }
-
-            return include_constant_contribution;
-        }
-
-        static inline void sop_ttn_contraction(const sop_type &Op, const ttn_type &A, ttn_type &B, T coeff = T(1.0), real_type cutoff = real_type(1e-12))
-        {
-            bool include_constant = false;
-            CALL_AND_HANDLE(include_constant = resize_output_network(Op, A, B, cutoff), "Failed to perform sop ttn contraction.  Failed to resize output TTN.");
-
-            const auto &cinf = Op.contraction_info();
-            // now we know that B is the correct size we perform the exact contractions.
-            // For all interior nodes.  This just corresponds to a kronecker product.
-            // For all exterior nodes.  We actually need to perform the required contractions.
-
-            dispatch_work_items<backend>(A.size(), backend::get_internal_dispatch_num_threads(), 0, [&](size_type i, size_type)
-            {
-                linalg::side_scope<backend> _side(B.node_side(i));
-
-                const auto &op = cinf[i];
-                const auto &a = A[i]();
-                auto &b = B[i]();
-                // start by filling the output matrix with zeros
-                b.as_matrix().fill_zeros();
-
-                if (A[i].is_leaf())
-                {
-                    CALL_AND_HANDLE(sop_ttn_contraction_leaf(Op, op(), a, b, include_constant), "Failed to perform leaf contraction.")
-                }
-                else
-                {
-                    CALL_AND_HANDLE(sop_ttn_contraction_branch(op, a, b, include_constant, Op.Eshift(), coeff), "Failed to perform branch contraction.")
-                }
-            });
-
-            //force orthogonalisation after the contraction
-            CALL_AND_HANDLE(B.orthogonalise(true), "Failed to orthogonalise ttn after sop ttn contraction.");
-        }
-
-        static inline void sop_ttn_contraction_zip_up(const sop_type &Op, const ttn_type &A, ttn_type &B, T coeff = T(1.0), real_type tol = real_type(0), size_type nchi = 0, real_type cutoff = real_type(1e-12))
-        {
-            bool include_constant = false;
-            CALL_AND_HANDLE(include_constant = resize_output_network(Op, A, B, cutoff), "Failed to perform sop ttn contraction.  Failed to resize output TTN.");
-
-            const auto &cinf = Op.contraction_info();
-            // now we know that B is the correct size we perform the exact contractions.
-            // For all interior nodes.  This just corresponds to a kronecker product.
-            // For all exterior nodes.  We actually need to perform the required contractions.
-
-            for (size_type i = 0; i < A.size(); ++i)
-            {
-                linalg::side_scope<backend> _side(B.node_side(i));
-
-                const auto &op = cinf[i];
-                const auto &a = A[i]();
-                auto &b = B[i]();
-                // start by filling the output matrix with zeros
-                b.as_matrix().fill_zeros();
-
-                if (A[i].is_leaf())
-                {
-                    CALL_AND_HANDLE(sop_ttn_contraction_leaf(Op, op(), a, b, include_constant), "Failed to perform leaf contraction.")
-                }
-                else
-                {
-                    CALL_AND_HANDLE(sop_ttn_contraction_branch(op, a, b, include_constant, Op.Eshift(), coeff), "Failed to perform branch contraction.")
-                }
-            }
-
-            //force orthogonalisation after contraction
-            CALL_AND_HANDLE(B.orthogonalise(true), "Failed to orthogonalise ttn after sop ttn contraction.");
-        }
-
-    public:
-        template <typename Optype, typename Atype, typename Btype>
-        static inline void sop_ttn_contraction_leaf(const sop_type &Op, const Optype &op, const Atype &a, Btype &b, bool include_constant_contribution)
-        {
-            // allocate the HA matrix so that it is large enough to store contraction results
-            linalg::matrix<T, backend> temp(a.as_matrix().shape());
-            // the leaves are contracted concurrently and copies of an operator share its site operators
-            linalg::vector<T, backend> opscratch;
-
-            ASSERT(op.dense_width() == 0, "Failed to perform leaf contraction.  Leaf nodes carrying a dense section are not supported.");
-
-            bool identity_added = false;
-            size_type ophrank = op.nterms();
-            if (include_constant_contribution)
-            {
-                identity_added = node_has_identity(op);
-                ophrank += identity_added ? 0 : 1;
-            }
-
-            linalg::tensor<T, 3, backend> HA(ophrank, a.as_matrix().shape(0), a.as_matrix().shape(1));
-            HA.fill_zeros();
-
-            // compute the action of each of the primitive operators on each term.
-            for (size_type ind = 0; ind < op.nterms(); ++ind)
-            {
-                // if the mode is the identity operator then we just add on the matrix value of our tensor
-                if (op[ind].is_identity_spf())
-                {
-                    HA[ind] += a.as_matrix();
-                }
-                else
-                {
-                    // otherwise we iterate over all of the terms in this term apply the action of the operator
-                    // onto the site tensor and add that to the result
-                    for (size_type i = 0; i < op[ind].nspf_terms(); ++i)
-                    {
-                        auto &indices = op[ind].spf_indexing()[i][0];
-                        CALL_AND_HANDLE(Op[indices[0]][indices[1]].apply(a.as_matrix(), temp, opscratch), "Failed to apply leaf operator.");
-                        HA[ind] += op[ind].spf_coeff(i) * temp;
-                    }
-                }
-            }
-            // if we have had to augment the operator with an additional identity term we add this at the end
-            if (include_constant_contribution && !identity_added)
-            {
-                HA[op.nterms()] = a.as_matrix();
-            }
-
-            // and transpose the result so that we have the correct structure
-            auto bv = b.as_matrix().reinterpret_shape(a.as_matrix().shape(0), ophrank, a.as_matrix().shape(1));
-            bv = linalg::transpose(HA, {1, 0, 2});
         }
 
         template <typename Optype, typename Atype, typename Btype>
@@ -649,10 +412,8 @@ namespace ttns
     {
     public:
         using backend = linalg::cuda_backend;
-        using sop_type = sop_operator<T, backend>;
         using ttn_type = ttn<T, backend>;
         using size_type = typename ttn_type::size_type;
-        using real_type = typename ttn_type::real_type;
 
         template <typename ntype>
         static inline bool node_has_identity(const ntype &op)
@@ -670,209 +431,6 @@ namespace ttns
             return has_identity;
         }
 
-        static inline bool resize_output_network(const sop_type &Op, const ttn_type &A, ttn_type &B, real_type cutoff = real_type(1e-12))
-        {
-            const auto &cinf = Op.contraction_info();
-            ASSERT(has_same_structure(cinf, A), "Cannot perform sop ttn contraction.  The input sop and ttn do not have the same tensor network topologies.");
-
-            if (!has_same_structure(A, B))
-            {
-                B.reallocate(A);
-                B.copy_mode_structure(A);
-            }
-
-            // B is placed the same way as A, and A's own nodes are (re-)stamped from their
-            // current sizes before they are read below.
-            B.copy_residency_policy(A);
-            A.apply_residency_policy();
-
-            bool include_constant_contribution = (std::abs(Op.Eshift()) > cutoff);
-
-            for (size_type i = 0; i < A.size(); ++i)
-            {
-                bool is_leaf = A[i].is_leaf();
-                const auto &op = cinf[i];
-                const auto &a = A[i]();
-                auto &b = B[i]();
-
-                size_type ophrank = op().nterms();
-
-                if (include_constant_contribution)
-                {
-                    ophrank += node_has_identity(op()) ? 0 : 1;
-                }
-                if (!is_leaf)
-                {
-                    try
-                    {
-                        size_type maxhrank = a.max_hrank();
-
-                        size_type bhrank = a.hrank() * ophrank;
-
-                        if (bhrank > maxhrank)
-                        {
-                            maxhrank = bhrank;
-                        }
-
-                        std::vector<size_type> dimen(A[i].size());
-                        std::vector<size_type> maxdimen(A[i].size());
-                        for (size_type cind = 0; cind < A[i].size(); ++cind)
-                        {
-                            size_type opmode_dim = op[cind]().nterms();
-                            if (include_constant_contribution)
-                            {
-                                opmode_dim += node_has_identity(op[cind]()) ? 0 : 1;
-                            }
-
-                            dimen[cind] = a.dim(cind) * (opmode_dim);
-                            maxdimen[cind] = a.dim(cind, true);
-                            if (dimen[cind] > maxdimen[cind])
-                            {
-                                maxdimen[cind] = dimen[cind];
-                            }
-                        }
-
-                        b.reallocate(maxhrank, maxdimen);
-                        b.resize(bhrank, dimen);
-                    }
-                    catch (const std::exception &ex)
-                    {
-                        logging::error(ex.what());
-                        RAISE_EXCEPTION("Failed to determine size of output TN.  Error at branch node.");
-                    }
-                    B.stamp_node(i);
-                }
-                else
-                {
-                    try
-                    {
-                        size_type maxhrank = a.max_hrank();
-                        size_type bhrank = a.hrank() * ophrank;
-
-                        if (bhrank > maxhrank)
-                        {
-                            maxhrank = bhrank;
-                        }
-
-                        std::vector<size_type> dimen(1);
-                        dimen[0] = a.dimen();
-
-                        b.reallocate(maxhrank, dimen);
-                        b.resize(bhrank, dimen);
-                    }
-                    catch (const std::exception &ex)
-                    {
-                        logging::error(ex.what());
-                        RAISE_EXCEPTION("Failed to determine size of output TN.  Error at branch node.");
-                    }
-                    B.stamp_node(i);
-                }
-            }
-
-            return include_constant_contribution;
-        }
-
-        static inline void sop_ttn_contraction(const sop_type &Op, const ttn_type &A, ttn_type &B, T coeff = T(1.0), real_type cutoff = real_type(1e-12))
-        {
-            bool include_constant = false;
-            CALL_AND_HANDLE(include_constant = resize_output_network(Op, A, B, cutoff), "Failed to perform sop ttn contraction.  Failed to resize output TTN.");
-
-            const auto &cinf = Op.contraction_info();
-            for (size_type i = 0; i < A.size(); ++i)
-            {
-                linalg::side_scope<backend> _side(B.node_side(i));
-
-                const auto &op = cinf[i];
-                const auto &a = A[i]();
-                auto &b = B[i]();
-                b.as_matrix().fill_zeros();
-
-                if (A[i].is_leaf())
-                {
-                    CALL_AND_HANDLE(sop_ttn_contraction_leaf(Op, op(), a, b, include_constant), "Failed to perform leaf contraction.")
-                }
-                else
-                {
-                    CALL_AND_HANDLE(sop_ttn_contraction_branch(op, a, b, include_constant, Op.Eshift(), coeff), "Failed to perform branch contraction.")
-                }
-            }
-
-            CALL_AND_HANDLE(B.orthogonalise(true), "Failed to orthogonalise ttn after sop ttn contraction.");
-        }
-
-        static inline void sop_ttn_contraction_zip_up(const sop_type &Op, const ttn_type &A, ttn_type &B, T coeff = T(1.0), real_type tol = real_type(0), size_type nchi = 0, real_type cutoff = real_type(1e-12))
-        {
-            bool include_constant = false;
-            CALL_AND_HANDLE(include_constant = resize_output_network(Op, A, B, cutoff), "Failed to perform sop ttn contraction.  Failed to resize output TTN.");
-
-            const auto &cinf = Op.contraction_info();
-            for (size_type i = 0; i < A.size(); ++i)
-            {
-                linalg::side_scope<backend> _side(B.node_side(i));
-
-                const auto &op = cinf[i];
-                const auto &a = A[i]();
-                auto &b = B[i]();
-                b.as_matrix().fill_zeros();
-
-                if (A[i].is_leaf())
-                {
-                    CALL_AND_HANDLE(sop_ttn_contraction_leaf(Op, op(), a, b, include_constant), "Failed to perform leaf contraction.")
-                }
-                else
-                {
-                    CALL_AND_HANDLE(sop_ttn_contraction_branch(op, a, b, include_constant, Op.Eshift(), coeff), "Failed to perform branch contraction.")
-                }
-            }
-
-            CALL_AND_HANDLE(B.orthogonalise(true), "Failed to orthogonalise ttn after sop ttn contraction.");
-        }
-
-    public:
-        template <typename Optype, typename Atype, typename Btype>
-        static inline void sop_ttn_contraction_leaf(const sop_type &Op, const Optype &op, const Atype &a, Btype &b, bool include_constant_contribution)
-        {
-            linalg::matrix<T, backend> temp(a.as_matrix().shape());
-            // the leaves are contracted concurrently and copies of an operator share its site operators
-            linalg::vector<T, backend> opscratch;
-
-            ASSERT(op.dense_width() == 0, "Failed to perform leaf contraction.  Leaf nodes carrying a dense section are not supported.");
-
-            bool identity_added = false;
-            size_type ophrank = op.nterms();
-            if (include_constant_contribution)
-            {
-                identity_added = node_has_identity(op);
-                ophrank += identity_added ? 0 : 1;
-            }
-
-            linalg::tensor<T, 3, backend> HA(ophrank, a.as_matrix().shape(0), a.as_matrix().shape(1));
-            HA.fill_zeros();
-
-            for (size_type ind = 0; ind < op.nterms(); ++ind)
-            {
-                if (op[ind].is_identity_spf())
-                {
-                    HA[ind] += a.as_matrix();
-                }
-                else
-                {
-                    for (size_type i = 0; i < op[ind].nspf_terms(); ++i)
-                    {
-                        auto &indices = op[ind].spf_indexing()[i][0];
-                        CALL_AND_HANDLE(Op[indices[0]][indices[1]].apply(a.as_matrix(), temp, opscratch), "Failed to apply leaf operator.");
-                        HA[ind] += op[ind].spf_coeff(i) * temp;
-                    }
-                }
-            }
-            if (include_constant_contribution && !identity_added)
-            {
-                HA[op.nterms()] = a.as_matrix();
-            }
-
-            auto bv = b.as_matrix().reinterpret_shape(a.as_matrix().shape(0), ophrank, a.as_matrix().shape(1));
-            bv = linalg::transpose(HA, {1, 0, 2});
-        }
         template <typename Optype, typename Atype, typename Btype>
         static inline void sop_ttn_contraction_branch(const Optype &cinf, const Atype &a, Btype &b, bool include_constant_contribution, const T &Eshift, T coeff = T(1.0), const std::vector<size_type> &dest_dims_in = {}, const std::vector<size_type> &offset_in = {}, bool dense = true)
         {

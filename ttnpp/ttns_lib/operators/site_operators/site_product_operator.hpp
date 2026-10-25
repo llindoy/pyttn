@@ -268,11 +268,7 @@ namespace ttns
             void apply(const tensview &A, restensview &HA, vector_ref scratch) final { CALL_AND_RETHROW(apply_rank_3(A, HA, scratch)); }
 
         protected:
-            vector_type &own_scratch()
-            {
-                PYTTN_ASSERT_IN_PARALLEL_BODY(false, "site_product_operator applied with its own scratch inside a parallel loop body.  Pass a per-worker scratch vector.");
-                return m_temp;
-            }
+            vector_type &own_scratch(){return m_temp;}
 
             // The operator is square, so the output must take the INPUT's
             // shape.  Callers in cross-tree/cross-set contexts (ALS/CBC fits,

@@ -137,22 +137,17 @@ namespace linalg
         template <typename T>
         void stage(std::size_t, const grouped_gemm_plan<T, blas_backend> &) {}
 
-        // group g of plan: each batch through gemm(), each output as a loop of gemms that sums its products, each diagonal as a loop
+        // group g of plan: each output as a loop of gemms that sums its products, each diagonal and scatter as a loop
         template <typename T>
         void grouped(const grouped_gemm_plan<T, blas_backend> &plan, std::size_t g)
         {
             const auto &gr = plan.group(g);
-            for (std::size_t i = plan.group_batch_begin(g); i < gr.batch_end; ++i)
-            {
-                const auto &x = plan.batch(i);
-                if (x.count == 0 || x.m == 0 || x.n == 0){continue;}
-                CALL_AND_RETHROW(gemm<T>(x.opA, x.opB, x.m, x.n, x.k, x.alpha, x.lda, x.ldb, x.beta, x.ldc, x.offset, x.count));
-            }
             for (std::size_t o = plan.group_output_begin(g); o < gr.output_end; ++o)
             {
                 CALL_AND_RETHROW(plan.loop_output(o, m_ptrs.data(), [](auto &&...a){backend_algebra<blas_backend>::gemm(a...);}));
             }
             for (std::size_t i = plan.group_diagonal_begin(g); i < gr.diagonal_end; ++i){plan.loop_diagonal(i, m_ptrs.data());}
+            for (std::size_t i = plan.group_scatter_begin(g); i < gr.scatter_end; ++i){plan.loop_scatter(i, m_ptrs.data());}
         }
 
         void finish() {}

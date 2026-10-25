@@ -2,9 +2,8 @@
 
 The cost model (``pyttn.set_host_svd`` / ``pyttn.set_host_svd_costs``) only chooses the side a
 node's decomposition step runs on.  A cuda truncation sweep must give the same state whichever
-side it picks.  The tests that drive the opt-in ``pyttn._svd_selftest`` module, assert cost model
-placement of individual decompositions or measure time live in
-``tests/pyttn/local/test_host_svd_selftest_route.py``.
+side it picks.  The checks of the decomposition engines themselves and of the cost model's
+verdicts are in the untracked Catch2 development suite (``src/test/catch2/test_decompositions.cu``).
 """
 
 import numpy as np

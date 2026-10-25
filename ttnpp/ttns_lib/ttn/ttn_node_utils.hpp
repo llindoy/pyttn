@@ -18,6 +18,7 @@
 #include <vector>
 #include <linalg/linalg.hpp>
 #include <linalg/backends/dispatch.hpp>
+#include <linalg/algebra/indexed/indexed.hpp>
 #include "ttn_nodes/ttn_node.hpp"
 
 namespace ttns
@@ -81,44 +82,51 @@ namespace ttns
             }
         }
 
+        // a with the factors carried into it contracted along its child axes, factors[c] (r_c x A_c, null for none) along axis c, as
+        // one statement (a chain of the factors applied to a) through ctx into out; a itself when no factor is carried.
         template <typename T, typename backend>
         const ttn_node_data<T, backend> &apply_child_factors_into(const ttn_node_data<T, backend> &a, const std::vector<const linalg::matrix<T, backend> *> &factors,
-                                                                 ttn_node_data<T, backend> &buf0, ttn_node_data<T, backend> &buf1, std::vector<typename backend::size_type> &dims)
+                                                                 ttn_node_data<T, backend> &out, linalg::indexed::context<T, backend> &ctx)
         {
+            using namespace linalg::indexed;
             using size_type = typename backend::size_type;
-            const ttn_node_data<T, backend> *cur = &a;
-            ttn_node_data<T, backend> *bufs[2] = {&buf0, &buf1};
-            size_type which = 0;
-            for (size_type mode = 0; mode < cur->nmodes(); ++mode)
+            mode_chains<linalg::matrix<T, backend>> K;
+            std::vector<size_type> dims(a.nmodes());
+            size_type size = a.as_matrix().size(), pre = 1;
+            for (size_type mode = 0; mode < a.nmodes(); ++mode)
             {
-                if (mode >= factors.size() || factors[mode] == nullptr){continue;}
-                const auto &R = *factors[mode];
-                ASSERT(R.shape(1) == cur->dim(mode), "Failed to apply child factor.  The carried factor's column count does not match the merged tensor's child axis size.");
-
-                dims.resize(cur->nmodes());
-                for (size_type i = 0; i < cur->nmodes(); ++i){dims[i] = (i == mode) ? R.shape(0) : cur->dim(i);}
-
-                ttn_node_data<T, backend> &next = *bufs[which];
-                next.resize(cur->hrank(), dims);
-                auto pa_3 = cur->as_rank_3(mode);
-                auto pt_3 = next.as_rank_3(mode);
-                CALL_AND_HANDLE(pt_3 = contract_mode(R, pa_3), "Failed to contract carried factor into merged tensor.");
-                cur = &next;
-                which ^= 1;
+                dims[mode] = a.dim(mode);
+                if (mode < factors.size() && factors[mode] != nullptr)
+                {
+                    const auto &R = *factors[mode];
+                    ASSERT(R.shape(1) == dims[mode], "Failed to apply child factor.  The carried factor's column count does not match the merged tensor's child axis size.");
+                    K.add(R, pre, dims[mode], R.shape(0), size / (pre * dims[mode]));
+                    size = size / dims[mode] * R.shape(0);
+                    dims[mode] = R.shape(0);
+                }
+                pre *= dims[mode];
             }
-            return *cur;
+            if (K.steps.empty()){return a;}
+            K.close();
+            CALL_AND_HANDLE(out.resize(a.hrank(), dims), "Failed to resize the node tensor with the carried factors applied.");
+            struct column
+            {
+                ttn_node_data<T, backend> &n;
+                linalg::reinterpreted_tensor<T, 2, backend> operator[](std::size_t) const { auto &&m = n.as_matrix(); return m.reinterpret_shape(m.size(), 1); }
+            } y{out};
+            const index_set I{1};
+            CALL_AND_HANDLE(linalg::indexed::evaluate(ctx, into(y)[I] = mode_chain(a.as_matrix().reinterpret_shape(a.as_matrix().size(), 1), K)), "Failed to contract the carried factors into a node tensor.");
+            return out;
         }
 
-        // The by-value form of apply_child_factors_into, for callers with no scratch buffers of their own to reuse
-        // between calls.
+        // The by-value form of apply_child_factors_into, for callers with no scratch of their own to reuse between calls.
         template <typename T, typename backend>
         ttn_node_data<T, backend> apply_child_factors(const ttn_node_data<T, backend> &a, const std::vector<const linalg::matrix<T, backend> *> &factors)
         {
-            ttn_node_data<T, backend> buf0, buf1;
-            std::vector<typename backend::size_type> dims;
-            const ttn_node_data<T, backend> &result = apply_child_factors_into(a, factors, buf0, buf1, dims);
-            if (&result == &buf0){return std::move(buf0);}
-            if (&result == &buf1){return std::move(buf1);}
+            ttn_node_data<T, backend> out;
+            linalg::indexed::context<T, backend> ctx;
+            const ttn_node_data<T, backend> &result = apply_child_factors_into(a, factors, out, ctx);
+            if (&result == &out){return out;}
             return a;
         }
     } // namespace ttn_algebra_detail

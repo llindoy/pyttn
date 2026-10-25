@@ -44,6 +44,7 @@ except ImportError:
 from pyttn.ttns.operators.sopOperatorExt import sop_operator  # noqa: F401
 from pyttn.ttns.ttns.ttnExt import ttn
 from pyttn.ttns.ttns.ttnExpressionExt import ttnExpression
+from pyttn.ttns.algorithms._thread_kwargs import resolve_nthreads
 
 __all__ = ["ALS"]
 
@@ -63,6 +64,7 @@ def _als_cuda(A, target, **kwargs):
 
 
 def _als(A, target, **kwargs):
+    resolve_nthreads(A, kwargs)
     if A.backend() == "blas":
         return _als_blas(A, target, **kwargs)
     elif _cuda_import and A.backend() == "cuda":
@@ -97,9 +99,10 @@ class ALS(metaclass=ABCMeta):
         A: ttn,
         target: ttnExpression,
         damping: float = 1.0,
-        num_threads: int = 1,
-        set_var_num_threads: int = 1,
+        nthreads: int = 1,
+        set_var_num_threads: Optional[int] = None,
         allocate_full: Optional[bool] = None,
+        num_threads: Optional[int] = None,
     ) -> "ALS":
         """A factory method for constructing an ALS object bound to A's backend/dtype.
 
@@ -109,12 +112,14 @@ class ALS(metaclass=ABCMeta):
         :type target: ttnExpression
         :param damping: Damping factor for the local tensor update - 1.0 (default) performs a plain assignment; values below 1 blend the new local tensor with the previous one.
         :type damping: float, optional
-        :param num_threads: The number of openmp threads to be used for parallelising over the expression's own term sum. (Default: 1)
-        :type num_threads: int, optional
-        :param set_var_num_threads: The number of openmp threads to be used for parallelising over the set by the solver. (Default: 1)
+        :param nthreads: The number of openmp threads the solver splits the expression's terms over. (Default: 1)
+        :type nthreads: int, optional
+        :param set_var_num_threads: Deprecated alias of nthreads. (Default: None)
         :type set_var_num_threads: int, optional
         :param allocate_full: Which capacity the environment scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)
         :type allocate_full: bool, optional
+        :param num_threads: Deprecated alias of nthreads. (Default: None)
+        :type num_threads: int, optional
         :returns: The ALS evaluation object
         :rtype: ALS
         """
@@ -122,6 +127,7 @@ class ALS(metaclass=ABCMeta):
             A,
             target,
             damping=damping,
+            nthreads=nthreads,
             num_threads=num_threads,
             set_var_num_threads=set_var_num_threads,
             allocate_full=allocate_full,
@@ -133,8 +139,7 @@ class ALS(metaclass=ABCMeta):
         A: ttn,
         target: ttnExpression,
         damping: float = 1.0,
-        num_threads: int = 1,
-        set_var_num_threads: int = 1,
+        nthreads: int = 1,
         allocate_full: Optional[bool] = None,
     ):
         """Reinitialise this ALS object for a new trial Tree Tensor Network and target ttnExpression.
@@ -145,10 +150,8 @@ class ALS(metaclass=ABCMeta):
         :type target: ttnExpression
         :param damping: Damping factor for the local tensor update. (Default: 1.0)
         :type damping: float, optional
-        :param num_threads: The number of openmp threads used for parallelising over the expression's own term sum. (Default: 1)
-        :type num_threads: int, optional
-        :param set_var_num_threads: The number of openmp threads used for parallelising over the set by the solver. (Default: 1)
-        :type set_var_num_threads: int, optional
+        :param nthreads: The number of openmp threads the solver splits the expression's terms over. (Default: 1)
+        :type nthreads: int, optional
         :param allocate_full: Which capacity the environment scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)
         :type allocate_full: bool, optional
         """

@@ -51,7 +51,7 @@ namespace ttns
 
     public:
         _als() : base_type() { base_type::freeze_saturated_nodes() = false; }
-        _als(const ttn_type &A, const env_type &target, real_type damping = 1.0, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, target, {damping}, {opsum_nthreads, allocate_full}, {}, set_var_nthreads) { base_type::freeze_saturated_nodes() = false; }
+        _als(const ttn_type &A, const env_type &target, real_type damping = 1.0, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, target, {damping}, {nthreads, allocate_full}, {}) { base_type::freeze_saturated_nodes() = false; }
 
         _als(const _als &o) = default;
         _als(_als &&o) = default;
@@ -59,9 +59,9 @@ namespace ttns
         _als &operator=(const _als &o) = default;
         _als &operator=(_als &&o) = default;
 
-        void initialise(const ttn_type &A, const env_type &target, real_type damping = 1.0, size_type opsum_nthreads = 1, size_type set_var_nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
+        void initialise(const ttn_type &A, const env_type &target, real_type damping = 1.0, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
         {
-            CALL_AND_RETHROW(base_type::initialise(A, target, {damping}, {opsum_nthreads, allocate_full}, {}, set_var_nthreads));
+            CALL_AND_RETHROW(base_type::initialise(A, target, {damping}, {nthreads, allocate_full}, {}));
             base_type::freeze_saturated_nodes() = false;
         }
 

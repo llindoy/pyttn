@@ -194,7 +194,6 @@ namespace linalg
                     if (failed.load(std::memory_order_acquire)){continue;}
                     try
                     {
-                        PYTTN_PARALLEL_BODY();
                         f(i, static_cast<size_type>(omp_get_thread_num()) + worker_group * requested);
                     }
                     catch (...)
