@@ -18,7 +18,7 @@
 #include <algorithm>
 #include <type_traits>
 
-#include "../../core/expansion_terms.hpp"
+#include "../../core/sop_terms.hpp"
 #include "../environment/sum_of_product_operator_env.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
 #include <common/work_dispatcher.hpp>
@@ -138,24 +138,22 @@ namespace ttns
             evaluate(ctx, into(res)[r] -= mode_product(tensordot(R[r], conj(A3), axes(0, 2), axes(0, 2)), A3, 1));
         }
 
-        // R_r = sum_i c_i K_i(A F) for the terms t of the lower node, its dense terms included (see expansion_term_view)
-        template <typename terms_type>
-        static void lower_terms(context_type &ctx, const terms_type &t)
+        // The two site energy terms hinds (of the blocks cis of set row) of node A whose environment node is h (see sop_terms): of the
+        // lower node, R_r = sum_i c_i K_i(A F) with kets AF; or of the upper one (h the parent of the child the bond leads to, leg open
+        // to it), R_r = sum_i c_i K_i(A) M_i^T.  The dense terms included, with a transient plan.
+        template <typename C, typename E, typename N, typename H, typename R>
+        static void energy_terms(context_type &ctx, bool upper, std::size_t open, const C &cinf, E &&h, const N &A, std::size_t row, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> *cis,
+                                 const H &hprim, const triad *AF, std::vector<R> &res, size_type nworkers)
         {
-            using namespace linalg::indexed;
-            const index_set &r = t.index();
-            CALL_AND_HANDLE(evaluate(ctx, into(t.dense().outputs()) = dense_contract(t.dense()), into(t.outputs())[t.segments()] = sum(r, t.coeff()[r] * mode_chain(t.ket()[r], t.chains()))),
-                            "Failed to construct the two site energy terms of the lower node.");
-        }
-
-        // R_r = sum_i c_i K_i(A) M_i^T for the terms t of the upper node, its dense terms included (see expansion_term_view)
-        template <typename terms_type>
-        static void upper_terms(context_type &ctx, const terms_type &t)
-        {
-            using namespace linalg::indexed;
-            const index_set &r = t.index();
-            CALL_AND_HANDLE(evaluate(ctx, into(t.dense().outputs()) = dense_contract(t.dense()), into(t.outputs())[t.segments()] = sum(r, t.coeff()[r] * mode_chain(t.ket()[r], t.chains()) * t.mean_fields()[r])),
-                            "Failed to construct the two site energy terms of the upper node.");
+            using terms_type = sop_terms<T, backend>;
+            terms_type s;
+            typename terms_type::plan_type p;
+            std::vector<std::array<std::size_t, 2>> pairs;
+            s.begin(upper ? terms_type::statement::upper : terms_type::statement::lower, open);
+            CALL_AND_RETHROW(s.gather(cinf(), upper ? &cinf.parent()() : nullptr, h, A, A, terms_type::selected_pairs(row, cis, pairs), !upper && h.is_leaf(), terms_type::ops_of(hprim)));
+            if (!upper){s.columns(*AF);}
+            s.select(hinds, cis, res);
+            CALL_AND_HANDLE(s.evaluate(ctx, p, nworkers), "Failed to construct the two site energy terms.");
         }
 
         // The terms hinds of the node A further from the root (environment node h), each times the bond matrix rmat, projected onto the
@@ -174,9 +172,7 @@ namespace ttns
                 context_type local;
                 context_type &c = ctx != nullptr ? *ctx : local;
                 c.set_nthreads(nworkers);
-                using cinf_type = sttn_node_data<T, backend>;
-                if (A.is_leaf()){CALL_AND_RETHROW(lower_terms(c, expansion_term_view<false, false, true, cinf_type, const env_node_type, hdata, env_type, mat>(hinf(), nullptr, h, A(), &hprim, &AF, 0, hinds, nullptr, 0, res)));}
-                else{CALL_AND_RETHROW(lower_terms(c, expansion_term_view<false, false, false, cinf_type, const env_node_type, hdata, env_type, mat>(hinf(), nullptr, h, A(), &hprim, &AF, 0, hinds, nullptr, 0, res)));}
+                CALL_AND_RETHROW(energy_terms(c, false, size_type(-1), hinf, h, A(), 0, hinds, nullptr, hprim, &AF, res, nworkers));
                 if (apply_projector){CALL_AND_HANDLE(project_lower(c, a, res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
             }
             catch (const std::exception &ex)
@@ -199,8 +195,7 @@ namespace ttns
                 context_type local;
                 context_type &c = ctx != nullptr ? *ctx : local;
                 c.set_nthreads(nworkers);
-                using cinf_type = sttn_node_data<T, backend>;
-                CALL_AND_RETHROW(upper_terms(c, expansion_term_view<false, true, false, cinf_type, const env_node_type, hdata, env_type, linalg::tensor<T, 3, backend>>(hinf(), &hinf.parent()(), h_p, A(), nullptr, nullptr, 0, hinds, nullptr, mode, res)));
+                CALL_AND_RETHROW(energy_terms(c, true, mode, hinf, h_p, A(), 0, hinds, nullptr, sop_terms<T, backend>::no_site_ops(), nullptr, res, nworkers));
                 if (apply_projector){CALL_AND_HANDLE(project_upper(c, A().as_rank_3(mode), res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
             }
             catch (const std::exception &ex)

@@ -22,12 +22,9 @@
 #include "../../operators/multiset_sop_operator.hpp"
 
 #include "../../core/matrix_element_buffer.hpp"
-#include "../../core/single_particle_operator.hpp"
-#include "../../core/mean_field_operator.hpp"
+#include "../../core/sop_environment_core.hpp"
 #include "../../core/capacity_basis.hpp"
 #include "../../ttn/multiset_helpers/multiset_action_selection.hpp"
-
-#include "sop_environment_traits.hpp"
 
 #include <optional>
 
@@ -44,12 +41,8 @@ namespace ttns
         using container_type = typename traits_type::container_type;
         using environment_type = typename traits_type::environment_type;
 
-        using bond_action = typename traits_type::bond_action;
-        using site_action_leaf = typename traits_type::site_action_leaf;
-        using site_action_branch = typename traits_type::site_action_branch;
-
-        using spo_core = single_particle_operator_engine<T, backend>;
-        using mfo_core = mean_field_operator_engine<T, backend>;
+        using action_type = typename traits_type::action_type;
+        using core_type = sop_environment_core<T, backend>;
 
         using node_type = typename container_type::node_type;
         using data_type = typename container_type::value_type;
@@ -85,9 +78,7 @@ namespace ttns
         buffer_type m_buf;
         // the plans of the statements of every node of the environment, kept for as long as it is
         plan_store<T, backend> m_plans;
-        bond_action fha;
-        site_action_leaf cel;
-        site_action_branch ceb;
+        action_type bond{plan_kind::bond}, site{plan_kind::action};
         size_type m_nthreads = 1;
         size_type m_maxcapacity = 0;
         size_type m_maxsize = 0;
@@ -146,9 +137,8 @@ namespace ttns
                 {
                     m_buf.reallocate(maxcapacity, nt);
                     m_buf.resize(1, maxsize);
-                    fha = bond_action(nt);
-                    cel = site_action_leaf(nt);
-                    ceb = site_action_branch(nt);
+                    bond = action_type(plan_kind::bond, nt);
+                    site = action_type(plan_kind::action, nt);
                 }
                 catch (const std::exception &ex)
                 {
@@ -199,7 +189,9 @@ namespace ttns
             logging::trace("updating all mean field operators in the sum of product operator environment.");
 #endif
             m_buf.plans = &m_plans;
-            CALL_AND_HANDLE(mfo_core::evaluate(op.contraction_info()[_h.id()], _a1, m_buf, _h, m_nthreads, traits_type::active_selection(op, _a1)), "Failed to evaluate the mean field operator.");
+            if (_h.is_root()){return;}
+            const auto &hinf = op.contraction_info()[_h.id()];
+            CALL_AND_HANDLE(core_type::mf(hinf(), hinf.parent()(), _a1, _a1, _h, m_buf, {false, true, m_nthreads, traits_type::active_selection(op, _a1)}), "Failed to evaluate the mean field operator.");
         }
 
         inline void update_env_up(const environment_type &op, const hnode &_a1, node_type &_h, bool force_update = true)
@@ -208,7 +200,7 @@ namespace ttns
             logging::trace("updating all single particle operators in the sum of product operator environment.");
 #endif
             m_buf.plans = &m_plans;
-            CALL_AND_HANDLE(spo_core::evaluate(op, op.contraction_info()[_h.id()], _a1, _h, m_buf, false, force_update, m_nthreads, traits_type::active_selection(op, _a1)), "Failed to evaluate the single particle operator.");
+            CALL_AND_HANDLE(core_type::spf(op, op.contraction_info()[_h.id()](), _a1, _a1, _h, m_buf, {false, force_update, m_nthreads, traits_type::active_selection(op, _a1)}), "Failed to evaluate the single particle operator.");
         }
 
         //resize working buffers for A tensor that has grown in size - currently does not deal with tensor A at all
@@ -267,9 +259,8 @@ namespace ttns
         {
             m_buf.reallocate(m_maxcapacity, m_nthreads);
             m_buf.resize(1, m_maxsize);
-            fha = bond_action(m_nthreads);
-            cel = site_action_leaf(m_nthreads);
-            ceb = site_action_branch(m_nthreads);
+            bond = action_type(plan_kind::bond, m_nthreads);
+            site = action_type(plan_kind::action, m_nthreads);
         }
         catch (const std::exception &ex)
         {

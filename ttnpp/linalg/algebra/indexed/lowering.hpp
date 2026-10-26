@@ -68,7 +68,7 @@ namespace linalg
             // a statement is of a kind it does not know or no instance at all can be lowered.
             //
             // A nonzero key promises that the statements have the structure they had when last run with that key (the same
-            // instances, shapes and coefficients): the recorded program is then replayed, only its pointers taken afresh.
+            // instances and shapes): the recorded program is then replayed, its pointers and coefficients taken afresh.
             template <typename Context, typename... Statements>
             bool run(Context &ctx, std::size_t key, Statements &...statements)
             {
@@ -221,7 +221,7 @@ namespace linalg
                 const sum_over<A> &s = st.expr;
                 m_root.clear();
                 target t{true, true, false, 0, ref{static_cast<void *>(st.out.write()), 0}, st.out.size()};
-                lower_units(k, s.I.n, [&](std::size_t r){add(s.a, r, t, T(1.0));});
+                lower_units(k, s.I.n, s.I.n, [&](std::size_t r){add(s.a, r, t, T(1.0));});
                 // with no instance lowered nothing writes the output before the left out instances are added into it
                 m_zero_first[k] = m_fallback[k].size() == s.I.n;
                 return true;
@@ -230,7 +230,7 @@ namespace linalg
             template <typename Out, typename A>
             bool lower(assignment_each<Out, A> &st, std::size_t k)
             {
-                lower_units(k, st.I.n, [&](std::size_t r)
+                lower_units(k, st.I.n, st.I.n, [&](std::size_t r)
                 {
                     auto &&o = st.out[r];
                     void *p = st.subtract ? static_cast<void *>(o.read_write()) : static_cast<void *>(o.write());
@@ -247,7 +247,7 @@ namespace linalg
                 if constexpr (is_strided_block<std::decay_t<decltype(st.out[st.seg.key[0]])>>::value){return lower_strided(st, k);}
                 else
                 {
-                    lower_units(k, st.seg.size(), [&](std::size_t g)
+                    lower_units(k, st.seg.size(), st.seg.I.n, [&](std::size_t g)
                     {
                         auto &&o = st.out[st.seg.key[g]];
                         void *ptr = st.accumulate ? static_cast<void *>(o.read_write()) : static_cast<void *>(o.write());
@@ -271,7 +271,7 @@ namespace linalg
             bool lower_strided(assignment_segmented<Out, A, F, Seg> &st, std::size_t k)
             {
                 if (!std::is_same<F, no_factor>::value || !st.accumulate){return false;}
-                lower_units(k, st.seg.size(), [&](std::size_t g)
+                lower_units(k, st.seg.size(), st.seg.I.n, [&](std::size_t g)
                 {
                     const auto o = st.out[st.seg.key[g]];
                     const std::size_t first = st.seg.offset[g], last = st.seg.offset[g + 1], size = o.size();
@@ -305,6 +305,7 @@ namespace linalg
                             if (m_replay)
                             {
                                 if (m_src_cursor == m_sources.size()){m_ok = false; return;}
+                                m_sources[m_src_cursor].alpha = v.alpha;
                                 m_source_refs[m_src_cursor++] = ref{v.p.p, v.p.offset + src};
                             }
                             else
@@ -340,12 +341,14 @@ namespace linalg
             template <typename S>
             bool lower(S &, std::size_t) { return false; }
 
-            // Record each unit (an instance, or a segment of them) of statement k; those that cannot be lowered are left out (their
-            // records undone) for the fallback.  The statement's outputs then go in the group after its deepest computed node.
+            // Record each of the n units (an instance, or a segment of them) of statement k, of instances instances in all; those
+            // that cannot be lowered are left out (their records undone) for the fallback.  The statement's outputs then go in the
+            // group after its deepest computed node.
             template <typename F>
-            void lower_units(std::size_t k, std::size_t n, F &&unit)
+            void lower_units(std::size_t k, std::size_t n, std::size_t instances, F &&unit)
             {
                 m_chain_owner = nullptr;
+                m_instances = instances;
                 if (m_replay)
                 {
                     const std::vector<std::size_t> &left_out = m_fallback[k];
@@ -480,7 +483,9 @@ namespace linalg
                 operand cur = p == 0 ? value(n.x, r) : m_chain_after[p - 1];
                 if (cur.trans || cur.conj || cur.rank != 2){m_ok = false;}
                 const std::size_t cols = cur.shape[1];
-                if constexpr (!shared){if (m_ok && root == nullptr && rotates(steps, cur.shape[0] * cols, cols)){return rotated(steps, cur);}}
+                // a statement of one instance keeps the sliced form: its slices are one launch, where rotating adds a product over
+                // the whole tensor for each identity step
+                if constexpr (!shared){if (m_ok && root == nullptr && m_instances > 1 && rotates(steps, cur.shape[0] * cols, cols)){return rotated(steps, cur);}}
                 j = 0;
                 bool own = false;
                 for (const auto &st : steps)
@@ -593,6 +598,7 @@ namespace linalg
                     {
                         if (m_diag_cursor == m_diagonals.size()){m_ok = false; return x;}
                         res.diagonal = m_diag_cursor;
+                        m_diagonals[m_diag_cursor].alpha = T(1.0);
                         m_diagonal_refs[m_diag_cursor++] = {t.base, d, x.p};
                     }
                     else
@@ -736,18 +742,23 @@ namespace linalg
                 res.rank = rank;
                 res.shape = shape;
                 res.depth = level + 1;
-                res.first = m_outputs.size();
+                res.first = next_output();
                 return res;
             }
 
             operand close(operand res)
             {
-                res.last = m_outputs.size();
+                res.last = next_output();
                 return res;
             }
 
+            // the index of the next output: the size of the program recorded so far, or in a replay the cursor into it (so that the
+            // operands of a replay are computed by the same outputs as when recorded)
+            std::size_t next_output() const { return m_replay ? m_out_cursor : m_outputs.size(); }
+
             // The scale of a node's new outputs.  The outputs of a sum are shared by every instance, so an instance's scale is
-            // moved onto the outputs of one of its computed operands instead, or of a scaled copy of a when neither is computed.
+            // moved onto the outputs of one of its computed operands instead, or of a scaled copy of a when neither is computed (so
+            // a unit scale there is structure: a replay that meets another one no longer matches and records afresh).
             T settle(const target &t, T alpha, operand &a, operand &b)
             {
                 alpha *= a.alpha * b.alpha;
@@ -785,7 +796,6 @@ namespace linalg
 
             void scale(operand &a, const T &c)
             {
-                if (m_replay){return;}
                 if (a.diagonal != npos){m_diagonals[a.diagonal].alpha *= c;}
                 for (std::size_t o = a.first; o < a.last; ++o){m_outputs[o].alpha *= c;}
             }
@@ -804,6 +814,7 @@ namespace linalg
                 {
                     if (m_out_cursor == m_outputs.size()){m_ok = false; return 0;}
                     const std::size_t o = m_out_cursor++;
+                    m_outputs[o].alpha = alpha;
                     m_output_refs[o] = ref{t.base.p, t.base.offset + offset};
                     if (t.shared)
                     {
@@ -902,12 +913,13 @@ namespace linalg
             // ---------------------------------------------------------------- issue
 
             // Record the plan (unless it is the one of the last call) in emission order: group by group, each output in the order
-            // it was made followed by its products; then fill and stage the pointer table.  A replay keeps the plan and its order.
+            // it was made followed by its products; then fill and stage the pointer table.  A replay keeps the order, and the plan
+            // too unless its coefficients changed.
             void stage(bool replay, linalg::matrix<T, backend> &arena_buffer)
             {
                 if (!replay){order_records();}
-                const bool same = replay || (m_plan.built() && m_outputs == m_last_outputs && m_products == m_last_products && m_diagonals == m_last_diagonals &&
-                                             m_scatters == m_last_scatters && m_sources == m_last_sources);
+                const bool same = m_plan.built() && m_outputs == m_last_outputs && m_products == m_last_products && m_diagonals == m_last_diagonals &&
+                                  m_scatters == m_last_scatters && m_sources == m_last_sources;
                 // the diagonals' pointers follow the gemms', three each, group by group
                 const std::size_t ngemm = m_outputs.size() + 2 * m_products.size(), nscatter_base = ngemm + 3 * m_diagonals.size();
                 if (!same)
@@ -952,9 +964,11 @@ namespace linalg
                 }
                 else{m_plan.ensure(m_limits);}
 
-                // the arena holds the nodes' buffers and then the plan's scratch
+                // the arena holds the nodes' buffers and then the plan's scratch.  It grows by half again at least: grown to each
+                // slightly larger size as the bonds grow, its reallocations each reserved fresh address space with the driver until
+                // the process ran out of it
                 const std::size_t arena_size = m_arena_size + m_plan.scratch_elements();
-                if (arena_buffer.size() < arena_size){arena_buffer.resize(1, arena_size);}
+                if (arena_buffer.size() < arena_size){arena_buffer.resize(1, std::max(arena_size, arena_buffer.size() + arena_buffer.size() / 2));}
                 arena_buffer.set_scratch();
                 dvt *arena = arena_size == 0 ? nullptr : static_cast<dvt *>(static_cast<void *>(arena_buffer.write()));
                 auto at = [arena](const ref &x){return static_cast<void *>((x.p == nullptr ? arena : static_cast<dvt *>(x.p)) + x.offset);};
@@ -1043,6 +1057,7 @@ namespace linalg
             std::vector<value_ref> m_values;                   // the values of the instances of a strided segment
             // the steps of the chain of shared leading steps recorded last: instance m_chain_last of the chains at m_chain_owner
             const void *m_chain_owner = nullptr;
+            std::size_t m_instances = 0;                       // the instances of the statement being lowered (lower_units)
             bool m_rooted = false;
             std::size_t m_chain_last = 0;
             std::vector<operand> m_chain_after;

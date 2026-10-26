@@ -20,7 +20,7 @@
 #include "../core/matrix_element_core.hpp"
 #include "../core/matrix_element_buffer.hpp"
 #include "../core/matrix_element_buffer.hpp"
-#include "../core/single_particle_operator.hpp"
+#include "../core/sop_environment_core.hpp"
 
 #include "../operators/site_operators/site_operator.hpp"
 #include "../operators/product_operator.hpp"
@@ -659,7 +659,6 @@ namespace ttns
         {
             try
             {
-                using spo = single_particle_operator_engine<T, backend>;
                 ASSERT(has_same_structure(psi, sop.contraction_info()), "The input hiearchical tucker tensors do not both have the same topology as the matrix_element object.");
                 ASSERT(psi.nset() == sop.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
                 auto &matel = m_sop_matel;
@@ -711,7 +710,7 @@ namespace ttns
                                 const auto &h = sop.contraction_info()[ind];
                                 CALL_AND_RETHROW(m_buf.resize(psi[ind](set_index).shape(0), psi[ind](set_index).shape(1)));
 
-                                CALL_AND_HANDLE(spo::evaluate(sop, h, psi[ind], psi[ind], set_index, nr, matel[ind], m_buf, compute_identity), "Failed to compute expectation value.");
+                                CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(sop, h(), psi[ind], psi[ind], matel[ind], m_buf, {compute_identity, true, 1, nullptr, {{set_index, nr}}})), "Failed to compute expectation value.");
                             }
                             m_buf.plans = nullptr;
                             const auto &hr = sop.contraction_info().root()();
@@ -744,7 +743,6 @@ namespace ttns
             }
             try
             {
-                using spo = single_particle_operator_engine<T, backend>;
                 ASSERT(has_same_structure(bra, sop.contraction_info()) && has_same_structure(ket, bra), "The input hiearchical tucker tensors do not both have the same topology as the matrix_element object.");
                 ASSERT(ket.nset() == sop.nset() && bra.nset() == ket.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
                 auto &matel = m_sop_matel;
@@ -769,7 +767,7 @@ namespace ttns
                             side_scope _side(bra.pair_side(ind, ket));
                             const auto &h = sop.contraction_info()[ind];
                             CALL_AND_RETHROW(m_buf.resize(ket[ind](set_index).shape(0), ket[ind](set_index).shape(1)));
-                            CALL_AND_HANDLE(spo::evaluate(sop, h, bra[ind], ket[ind], set_index, nr, matel[ind], m_buf, compute_identity), "Failed to compute expectation value.");
+                            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(sop, h(), bra[ind], ket[ind], matel[ind], m_buf, {compute_identity, true, 1, nullptr, {{set_index, nr}}})), "Failed to compute expectation value.");
                         }
                         m_buf.plans = nullptr;
 

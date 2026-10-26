@@ -25,6 +25,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <algorithm>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
@@ -100,13 +102,32 @@ namespace linalg
 
         inline void destroy_tensor_descriptor(cutensorTensorDescriptor_t desc){CALL_AND_HANDLE(cutensor_safe_call(cutensorDestroyTensorDescriptor(desc)), "Failed to destroy cutensor descriptor");}
 
+        // The alignment a plan of p is keyed on: cap where p has it, otherwise at most 16 bytes (the widest load), so that the views
+        // at the many offsets into one buffer share a plan rather than one for each power of two they happen to be aligned to.
         inline uint32_t pointer_alignment(const void *p, uint32_t cap = 256)
         {
             const std::uintptr_t a = reinterpret_cast<std::uintptr_t>(p);
             if (a == 0){return cap;}
 
             const std::uintptr_t low = a & (~a + std::uintptr_t(1));
-            return low >= static_cast<std::uintptr_t>(cap) ? cap : static_cast<uint32_t>(low);
+            return low >= static_cast<std::uintptr_t>(cap) ? cap : static_cast<uint32_t>(low < 16 ? low : 16);
+        }
+
+        // The number of elements of a permutation of A into B (B's mode i A's mode inds[i]) that only moves legs of extent one, so
+        // that both have the same dense layout and it is a copy; zero otherwise.
+        inline std::size_t permutation_copy_size(const std::vector<int64_t> &extentB, const std::vector<int64_t> &strideA, const std::vector<int64_t> &strideB, const std::vector<size_type> &inds)
+        {
+            std::vector<std::pair<int64_t, int64_t>> legs;
+            for (std::size_t i = 0; i < inds.size(); ++i)
+            {
+                if (extentB[i] == 1){continue;}
+                if (strideB[i] != strideA[inds[i]]){return 0;}
+                legs.push_back({strideB[i], extentB[i]});
+            }
+            std::sort(legs.begin(), legs.end());
+            int64_t n = 1;
+            for (const auto &l : legs){if (l.first != n){return 0;} n *= l.second;}
+            return static_cast<std::size_t>(n);
         }
 
         //Out of place tensor permutation, B = A 
@@ -118,6 +139,13 @@ namespace linalg
                 using ctt = cutensor_type<T>;
 
                 ASSERT(inds.size() < 26, "The cutensor wrapper currently only supports tensors with 26 or fewer modes.");
+
+                // a permutation of legs of extent one is a copy, with no plan
+                if (const std::size_t n = permutation_copy_size(extentB, strideA, strideB, inds); n != 0)
+                {
+                    CALL_AND_HANDLE(cuda_safe_call(cudaMemcpyAsync(B, A, n * sizeof(T), cudaMemcpyDeviceToDevice, stream)), "Failed to copy a permutation of legs of extent one.");
+                    return;
+                }
 
                 // get the modes of A (the tensor we are not permuting
                 std::vector<int32_t> modesA(inds.size());

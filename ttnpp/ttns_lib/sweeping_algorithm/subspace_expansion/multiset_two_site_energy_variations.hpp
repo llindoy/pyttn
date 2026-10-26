@@ -148,9 +148,7 @@ namespace ttns
                 context_type local;
                 context_type &c = ctx != nullptr ? *ctx : local;
                 c.set_nthreads(nworkers);
-                using cinf_type = std::decay_t<decltype(hinf())>;
-                if (A.is_leaf()){CALL_AND_RETHROW(single_set::lower_terms(c, expansion_term_view<true, false, true, cinf_type, ms_env_node_type, hnode, ms_env_type, mat>(hinf(), nullptr, h, A, &hprim, &AF, row, hinds, &cis, 0, res)));}
-                else{CALL_AND_RETHROW(single_set::lower_terms(c, expansion_term_view<true, false, false, cinf_type, ms_env_node_type, hnode, ms_env_type, mat>(hinf(), nullptr, h, A, &hprim, &AF, row, hinds, &cis, 0, res)));}
+                CALL_AND_RETHROW(single_set::energy_terms(c, false, size_type(-1), hinf, h, A, row, hinds, &cis, hprim, &AF, res, nworkers));
                 if (apply_projector){CALL_AND_HANDLE(single_set::project_lower(c, A(row).as_matrix(), res, hinds.size(), nworkers), "Failed to project the multiset two site energy terms.");}
             }
             catch (const std::exception &ex)
@@ -172,8 +170,7 @@ namespace ttns
                 context_type local;
                 context_type &c = ctx != nullptr ? *ctx : local;
                 c.set_nthreads(nworkers);
-                using cinf_type = std::decay_t<decltype(hinf())>;
-                CALL_AND_RETHROW(single_set::upper_terms(c, expansion_term_view<true, true, false, cinf_type, std::remove_reference_t<decltype(h_p)>, hnode, ms_env_type, linalg::tensor<T, 3, backend>>(hinf(), &hinf.parent()(), h_p, A, nullptr, nullptr, row, hinds, &cis, mode, res)));
+                CALL_AND_RETHROW(single_set::energy_terms(c, true, mode, hinf, h_p, A, row, hinds, &cis, sop_terms<T, backend>::no_site_ops(), nullptr, res, nworkers));
                 if (apply_projector){CALL_AND_HANDLE(single_set::project_upper(c, A(row).as_rank_3(mode), res, hinds.size(), nworkers), "Failed to project the multiset two site energy terms.");}
             }
             catch (const std::exception &ex)

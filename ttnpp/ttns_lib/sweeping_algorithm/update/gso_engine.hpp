@@ -197,8 +197,7 @@ namespace ttns
                 }
                 action.unset_pointer();
             };
-            if (!A.is_leaf()){solve(env.ceb);}
-            else{solve(env.cel);}
+            solve(env.site);
             m_order_est.observe(h.id(), order_used);
             return ret;
         }

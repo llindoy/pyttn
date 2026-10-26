@@ -252,7 +252,7 @@ namespace ttns
                     throw;
                 }
             };
-            if (centre.is_leaf()){run(env.cel);} else{run(env.ceb);}
+            run(env.site);
             return executed;
         }
 
@@ -263,10 +263,9 @@ namespace ttns
 #endif
             try
             {
-                if (!A.is_leaf()){return evolve_site_tensor(A, env.ceb, env, h, op);}
-                // if we are at a leaf node we update its child operators.  This is simply done by calling the update yunction
-                CALL_AND_HANDLE(op.update(A.leaf_index(), m_t, m_dt / real_type(2.0)), "Failed to update primitive Hamiltonian object.");
-                return evolve_site_tensor(A, env.cel, env, h, op);
+                // at a leaf the site operators are brought to the time of the step first
+                if (A.is_leaf()){CALL_AND_HANDLE(op.update(A.leaf_index(), m_t, m_dt / real_type(2.0)), "Failed to update primitive Hamiltonian object.");}
+                return evolve_site_tensor(A, env.site, env, h, op);
             }
             catch (const common::invalid_value &ex)
             {
@@ -330,19 +329,19 @@ namespace ttns
                 {
                     size_type order_used, dtsteps_used;
                     size_type guess = m_bond_order_est.guess(h.id(), size_type(2));
-                    CALL_AND_HANDLE(m_expmv(x, -m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, env.fha, h, op, env.buffer()), "Failed to time evolve the r matrix backwards in time.");
+                    CALL_AND_HANDLE(m_expmv(x, -m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, env.bond, h, op, env.buffer()), "Failed to time evolve the r matrix backwards in time.");
                     m_bond_order_est.observe(h.id(), order_used);
                 };
+                env.bond.set_pointer(&(r));
                 if constexpr (!has_selection){(void)selection; evolve(r);}
                 else
                 {
                     auto &x = mbuf.gather(r, selection);
-                    env.fha.set_pointer(&(r));
-                    if (selection) env.fha.bind_selection(*selection);
+                    if (selection) env.bond.bind_selection(*selection);
                     evolve(x);
-                    env.fha.unset_pointer();
                     mbuf.scatter(r, selection);
                 }
+                env.bond.unset_pointer();
             }
             catch (const common::invalid_value &ex)
             {

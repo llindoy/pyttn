@@ -336,8 +336,7 @@ namespace ttns
                 }
                 action.unset_pointer();
             };
-            if (!A.is_leaf()){solve(env.ceb);}
-            else{solve(env.cel);}
+            solve(env.site);
             // a discarded solve's eigenvalue is not an energy
             if (!m_discarded_solve){m_curr_E = Einv - m_shift;}
             return ret;

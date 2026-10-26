@@ -178,15 +178,13 @@ namespace ttns
         template <typename buffer_type>
         static inline void contract_branch(buffer_type &buf, bool conjugate, const hdata &b, const hdata &k, observable_node &res, size_type r, const boolnode *is_id)
         {
-            using namespace linalg::indexed;
-            ASSERT(k.nmodes() < 64, "A block of a matrix element has at most 63 children.");
-            std::uint64_t identity = 0;
-            for (size_type j = 0; j < k.nmodes(); ++j){if (is_id != nullptr && (*is_id)[j]()){identity |= std::uint64_t(1) << j;}}
-            const auto t = block_terms(buf.block_table(k.nmodes(), r, identity), res, b, k);
-            const index_set &i = t.index();
-            buf.action_ctx.set_nthreads(1);
-            if (conjugate){CALL_AND_RETHROW((evaluate(buf.action_ctx, buf.plan(res, plan_kind::mel, t), into(t.outputs())[t.segments()] = sum(i, adjoint(t.bra()[i]) * mode_chain(t.ket()[i], t.chains())))));}
-            else{CALL_AND_RETHROW((evaluate(buf.action_ctx, buf.plan(res, plan_kind::trace, t), into(t.outputs())[t.segments()] = sum(i, trans(t.bra()[i]) * mode_chain(t.ket()[i], t.chains())))));}
+            auto &s = buf.terms;
+            s.begin(decltype(buf.terms)::statement::block, size_type(-1), {false, false, true, conjugate});
+            s.gather_block(b, k);
+            for (size_type j = 0; j < k.nmodes(); ++j){s.matrix(is_id != nullptr && (*is_id)[j]() ? nullptr : &res[j]()[r]);}
+            auto &out = res()[r];
+            s.result(out, out.shape(0), out.shape(1));
+            CALL_AND_RETHROW(s.evaluate(buf.action_ctx, buf.plan_of(res, conjugate ? plan_kind::mel : plan_kind::trace, 0), 1));
         }
 
         template <typename buffer_type>

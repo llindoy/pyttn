@@ -19,7 +19,6 @@
 #include <atomic>
 #include <array>
 #include <cstddef>
-#include <cstring>
 #include <memory>
 #include <type_traits>
 #include <vector>
@@ -182,7 +181,7 @@ namespace linalg
         public:
             context() = default;
             context(const context &o) : m_nthreads(o.m_nthreads), m_capacity(o.m_capacity) {}
-            context &operator=(const context &o) { m_nthreads = o.m_nthreads; m_capacity = o.m_capacity; m_slots.clear(); m_acc.clear(); m_dense.clear(); return *this; }
+            context &operator=(const context &o) { m_nthreads = o.m_nthreads; m_capacity = o.m_capacity; m_slots.clear(); m_acc.clear(); m_dense.clear(); m_copies.clear(); return *this; }
 
             void set_nthreads(std::size_t n) { m_nthreads = std::max<std::size_t>(n, 1); }
             std::size_t nthreads() const { return m_nthreads; }
@@ -208,6 +207,8 @@ namespace linalg
 
             // the scratch of the lowered programs, shared by all of them since one runs at a time
             linalg::matrix<T, backend> &arena() { return m_arena; }
+            // the copies of operands an evaluation reads in another layout (see opexpr::plan), shared since one runs at a time
+            std::vector<linalg::matrix<T, backend>> &copies() { return m_copies; }
 
             // out = sum over r of a (conjugated if requested): serially with one slot, otherwise over contiguous blocks of
             // instances per slot, the slots' partial sums added in slot order (dispatch_reduce).
@@ -520,12 +521,13 @@ namespace linalg
             std::size_t m_nslot_used = 1;
             program_t<T, backend> m_transient;
             linalg::matrix<T, backend> m_arena;
+            std::vector<linalg::matrix<T, backend>> m_copies;
         };
 
-        // The recorded evaluations of statements of a few structures (their instances, shapes and coefficients, as the owner
-        // describes them): select(structure) before each evaluation picks the program recorded for that structure, or records one
-        // afresh in the least recently used slot, and evaluate(ctx, plan, ...) replays it, only its pointers taken afresh.  So
-        // statements that change only in the data they point at, or alternate between a few structures, are not recorded again.
+        // The recorded evaluations of statements of a few structures (their instances and shapes, as the owner describes them):
+        // select(structure) before each evaluation picks the program recorded for that structure, or records one afresh in the least
+        // recently used slot, and evaluate(ctx, plan, ...) replays it, its pointers and coefficients taken afresh.  So statements that
+        // change only in the data and coefficients they point at, or alternate between a few structures, are not recorded again.
         // The owner decides its lifetime, so nothing is cached that it did not ask for; a copy starts empty.
         template <typename T, typename backend>
         class plan
@@ -539,19 +541,16 @@ namespace linalg
             plan &operator=(const plan &o) { m_nslots = o.m_nslots; m_slots.clear(); m_current = 0; m_bound = false; return *this; }
 
             // Select the program of the statements that b describes: b.binding(key) appends what their terms are made of (the
-            // operators' identities, the shapes, the options), b.varying(c) the coefficients that can change under one binding, and
-            // b.structure(s) what a recorded program depends on.  The structure is only made afresh when either of the first changed.
+            // operators' identities, the shapes, the options), and b.structure(s) what a recorded program depends on (never the
+            // values of the coefficients), only made afresh when the binding changed.
             template <typename Binding>
             plan &bind(const Binding &b)
             {
                 m_next.clear();
                 b.binding(m_next);
-                m_next_coeffs.clear();
-                b.varying(m_next_coeffs);
-                if (!m_bound || m_next != m_binding || m_next_coeffs != m_coeffs)
+                if (!m_bound || m_next != m_binding)
                 {
                     m_binding.swap(m_next);
-                    m_coeffs.swap(m_next_coeffs);
                     m_structure.clear();
                     b.structure(m_structure);
                     select(m_structure);
@@ -586,22 +585,10 @@ namespace linalg
             std::size_t m_nslots = default_slots;
             std::vector<slot> m_slots;
             std::size_t m_current = 0, m_clock = 0;
-            // the binding and coefficients of the last bind, and scratch
+            // the binding of the last bind, and scratch
             bool m_bound = false;
             std::vector<std::size_t> m_binding, m_next, m_structure;
-            std::vector<T> m_coeffs, m_next_coeffs;
         };
-
-        // The bits of a value, appended to a structure (coefficients are part of a recorded program).
-        template <typename T>
-        void append_bits(std::vector<std::size_t> &structure, const T &v)
-        {
-            static_assert(std::is_trivially_copyable<T>::value, "Only trivially copyable values have bits.");
-            constexpr std::size_t n = (sizeof(T) + sizeof(std::size_t) - 1) / sizeof(std::size_t);
-            std::size_t w[n] = {};
-            std::memcpy(w, &v, sizeof(T));
-            structure.insert(structure.end(), w, w + n);
-        }
 
         // Evaluate the statements in order, with no recorded program kept.
         template <typename T, typename backend, typename... Statements>

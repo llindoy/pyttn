@@ -227,18 +227,6 @@ namespace linalg
             }
         };
 
-        template <typename C>
-        struct optional_family_of
-        {
-            using M = std::remove_const_t<std::remove_pointer_t<std::decay_t<decltype(std::declval<const C &>()[0])>>>;
-            const C &items;
-            bool transposed;
-            optional_element<M, C> operator[](const index_set &) const { return {{}, items, transposed}; }
-        };
-
-        template <typename C>
-        optional_family_of<C> optional_family(const index_set &, const C &items, bool transposed = false) { return {items, transposed}; }
-
         // The type of the general operators of a mode chain that has none.  A general operator is one the chain can only apply
         // through its apply(in, out), on a whole matrix (a site operator, say), in place of a matrix step.
         struct no_operator {};
@@ -753,7 +741,7 @@ namespace linalg
         //      X[b_0..b_n]         = sum W[r_0..r_n] S_0[r_0] .. S_n[r_n] A                    (o > n: no leg open)
         //      Z_j[b_o, k_o]       = sum conj(B)[b_i (i != o)] W[..j..] (x_{i != o} S_i[r_i]) A   (j < r_o)
         //
-        // d.dims(r, rd, kd, bd) gives the legs' core, ket and bra dimensions.  A source that keeps the open leg (D::keeps_open) has no bra
+        // d.dims(r, rd, kd, bd) gives the legs' core, ket and bra dimensions.  An instance that keeps the open leg (d.keeps_open(r)) has no bra
         // and leaves leg o in place, X_j[b_i (i < o), k_o, b_i (i > o)].  into(out) = dense_contract(d) writes out[r][0] = X, or *out[r].at(j) = Z_j (or X_j)
         // for every j with an output (+= adds).  Adjacent instances of equal d.key(r) share an output and run in order.  The products go through
         // the backend's tensordot (dense_core), at the statement's place in a program.

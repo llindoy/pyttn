@@ -44,9 +44,7 @@
 #include "../../core/als_env_node.hpp"
 #include "../../core/matrix_element_buffer.hpp"
 #include "../../core/prepare_inputs.hpp"
-#include "../../core/single_particle_operator.hpp"
-#include "../../core/mean_field_operator.hpp"
-#include "../../sweeping_algorithm/environment/sop_environment_traits.hpp"
+#include "../../core/sop_environment_core.hpp"
 #include "../../sweeping_algorithm/als.hpp"
 
 namespace ttns
@@ -248,15 +246,8 @@ namespace ttns
         void als_action(const cinf_type &cinf, const op_type &hprim, const ttn_node_data<T, backend> &A, const typename ttn<T, backend>::node_type &trial, als_env_slice<T, backend> env,
                         const matrix_element_buffer<T, backend> &buffer, linalg::matrix<T, backend> &res)
         {
-            static const std::vector<std::array<size_t, 2>> one{{{0, 0}}};
             const auto &B = trial.dataview(0);
-            buffer.action_ctx.set_nthreads(1);
-            if (trial.is_leaf()){CALL_AND_RETHROW((apply_action(buffer, env, plan_kind::action, action_terms<false, term_kind::action, true>(A, env, cinf, hprim, res, one, &B))));}
-            else
-            {
-                CALL_AND_RETHROW((apply_action(buffer, env, plan_kind::action, action_terms<false, term_kind::action, false>(A, env, cinf, hprim, res, one, &B),
-                                               dense_action_terms<false>(A, env, cinf, res, one, &B))));
-            }
+            CALL_AND_RETHROW((sop_environment_core<T, backend>::action(buffer, plan_kind::action, cinf, hprim, A, env, res, {}, &B)));
         }
     }
 
@@ -401,7 +392,7 @@ namespace ttns
         bool is_node_active(size_type node_index) const override{return m_active.empty() || m_active[node_index];}
 
         // HA[ind] = sum_i c_i O_i A over the terms of the leaf (A for an identity term and the energy shift), then r = HA with the
-        // legs of each term transposed: the identity terms are copies, those with no factors zeros, and the rest one statement.
+        // legs of each term transposed: the identity terms are copies, and the rest one statement (see sop_terms).
         void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &HA, linalg::matrix<T, backend> &r, linalg::indexed::context<T, backend> &ctx) override
         {
             using namespace linalg::indexed;
@@ -412,18 +403,17 @@ namespace ttns
 
             bool identity_added = false;
             const size_type w = op_width(op, identity_added);
-            output_stack<T, backend> out{HA.storage(), d, h};
+            auto term = [&](size_type ind){return linalg::reinterpreted_tensor<T, 2, backend>(linalg::subview(HA.storage(), ind * d * h, d * h), true, d, h);};
             for (size_type ind = 0; ind < w; ++ind)
             {
-                if (ind >= op.nterms() || op[ind].is_identity_spf()){CALL_AND_HANDLE(out.spf(ind) = a.as_matrix(), "Failed to copy the leaf tensor for an identity term.");}
-                else if (op[ind].nspf_terms() == 0){CALL_AND_HANDLE(out.spf(ind).fill_zeros(), "Failed to clear a term with no factors.");}
+                if (ind >= op.nterms() || op[ind].is_identity_spf()){CALL_AND_HANDLE(term(ind) = a.as_matrix(), "Failed to copy the leaf tensor for an identity term.");}
             }
             m_plans.resize(m_ttn_ref.size());
-            const auto t = leaf_contraction_terms(m_operator.mode_operators(), op, out, a);
-            const index_set &i = t.index();
-            ctx.set_nthreads(1);
-            CALL_AND_HANDLE(linalg::indexed::evaluate(ctx, m_plans[node_index].statements[4 * std::size_t(plan_kind::spf) + t.variant()].bind(t), into(t.outputs())[t.segments()] = sum(i, t.coeff()[i] * mode_chain(t.ket()[i], t.chains()))),
-                            "Failed to apply the site operators of a leaf.");
+            sop_terms<T, backend> s;
+            s.begin(sop_terms<T, backend>::statement::spf, size_type(-1), {false, false, false});
+            s.gather_leaf(op, a, sop_terms<T, backend>::ops_of(m_operator.mode_operators()));
+            for (size_type ind = 0; ind < w; ++ind){s.result(term(ind), d, h);}
+            CALL_AND_HANDLE(s.evaluate(ctx, m_plans[node_index].terms[4 * std::size_t(plan_kind::spf)], 1), "Failed to apply the site operators of a leaf.");
 
             auto bv = r.reinterpret_shape(w, h, d);
             CALL_AND_HANDLE(bv = linalg::transpose(HA.reinterpret_shape(w, d, h), {0, 2, 1}), "Failed to transpose the terms of a leaf.");
@@ -614,21 +604,18 @@ namespace ttns
 
         void als_update_env_up(size_type node_index, const als_hnode &trial_node, als_slice_type env, als_buffer_type &buffer) override
         {
-            using spo_core = single_particle_operator_engine<T, backend>;
             const auto &cinf = m_operator.contraction_info();
-            CALL_AND_HANDLE((spo_core::evaluate(m_operator, cinf[node_index], trial_node, m_ttn_ref[node_index], env, buffer)),"Failed to evaluate ALS single particle operator environment update (sop_ttn_contraction term).");
+            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(m_operator, cinf[node_index](), trial_node, m_ttn_ref[node_index], env, buffer)), "Failed to evaluate ALS single particle operator environment update (sop_ttn_contraction term).");
         }
 
         void als_update_env_down(size_type node_index, const als_hnode &trial_parent_node, als_slice_type env, als_buffer_type &buffer) override
         {
-            using mfo_core = mean_field_operator_engine<T, backend>;
             const auto &cinf = m_operator.contraction_info();
             const auto &cinf_node = cinf[node_index];
             const auto &cinf_p = cinf_node.parent();
-            size_type mode = env.child_id();
             const auto &B = trial_parent_node.dataview(0);
             const auto &A = m_ttn_ref[node_index].parent().dataview(0);
-            CALL_AND_HANDLE((mfo_core::_evaluate_term(cinf_node(), cinf_p(), mode, B, A, buffer, env)),"Failed to evaluate ALS mean field operator environment update (sop_ttn_contraction term).");
+            CALL_AND_HANDLE((sop_environment_core<T, backend>::mf(cinf_node(), cinf_p(), B, A, env, buffer)), "Failed to evaluate ALS mean field operator environment update (sop_ttn_contraction term).");
         }
 
         void als_env_tensor(size_type node_index, const als_hnode &trial_node, als_slice_type env, const als_buffer_type &buffer, linalg::matrix<T, backend> &result) const override
@@ -798,21 +785,18 @@ namespace ttns
         // the environments of the identity: the overlaps alone
         void als_update_env_up(size_type node_index, const als_hnode &trial_node, als_slice_type env, als_buffer_type &buffer) override
         {
-            using spo_core = single_particle_operator_engine<T, backend>;
             const auto &id = ttn_algebra_detail::identity_cinf<T, backend>();
             const auto &B = trial_node.dataview(0);
             const auto &A = m_ttn_ref[node_index].dataview(0);
-            if (trial_node.is_leaf()){CALL_AND_HANDLE(spo_core::evaluate_leaf(ttn_algebra_detail::scaled_identity<T, backend>::no_site_operators(), id, B, A, buffer, env, true), "Failed to evaluate the ALS overlap at a leaf node (ttn_scal_op term).");}
-            else{CALL_AND_HANDLE(spo_core::evaluate_branch(id, B, A, buffer, env, true), "Failed to evaluate the ALS overlap at a branch node (ttn_scal_op term).");}
+            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(ttn_algebra_detail::scaled_identity<T, backend>::no_site_operators(), id, B, A, env, buffer, {true})), "Failed to evaluate the ALS overlap (ttn_scal_op term).");
         }
 
         void als_update_env_down(size_type node_index, const als_hnode &trial_parent_node, als_slice_type env, als_buffer_type &buffer) override
         {
-            using mfo_core = mean_field_operator_engine<T, backend>;
             const auto &id = ttn_algebra_detail::identity_cinf<T, backend>();
             const auto &B = trial_parent_node.dataview(0);
             const auto &A = m_ttn_ref[node_index].parent().dataview(0);
-            CALL_AND_HANDLE((mfo_core::_evaluate_term(id, id, env.child_id(), B, A, buffer, env)), "Failed to evaluate the ALS overlap mean field (ttn_scal_op term).");
+            CALL_AND_HANDLE((sop_environment_core<T, backend>::mf(id, id, B, A, env, buffer)), "Failed to evaluate the ALS overlap mean field (ttn_scal_op term).");
         }
 
         // the action of coeff times the identity
@@ -1780,7 +1764,6 @@ namespace ttns
             {
                 const std::vector<size_type> &s;
                 void binding(std::vector<std::size_t> &key) const { key.insert(key.end(), s.begin(), s.end()); }
-                void varying(std::vector<T> &) const {}
                 void structure(std::vector<std::size_t> &out) const { out.insert(out.end(), s.begin(), s.end()); }
             };
             ws.ctx.set_nthreads(1);
@@ -1827,13 +1810,12 @@ namespace ttns
                 f.R.resize(1, rsize);
                 ws.mark_buffers_scratch();
 
-                // the plan of the run, selected by everything its statements are made of but the data
+                // the plan of the run, selected by everything its statements are made of but the data and coefficients
                 f.structure.clear();
                 f.K.structure(f.structure);
                 f.structure.push_back(std::size_t(-1));
                 for (const auto *v : {&f.chain_size, &f.seg_offset, &f.start, &f.seg_term, &f.source, &f.strides}){f.structure.insert(f.structure.end(), v->begin(), v->end()); f.structure.push_back(std::size_t(-1));}
                 for (const auto &e : f.ext){f.structure.insert(f.structure.end(), e.begin(), e.end());}
-                for (const T &c : f.c){append_bits(f.structure, c);}
                 const index_set q{f.input.size()}, i{f.c.size()};
                 const segments seg{i, f.seg_offset, f.key};
                 const auto c = coefficients(i, f.c);

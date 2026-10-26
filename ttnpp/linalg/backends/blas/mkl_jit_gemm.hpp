@@ -88,17 +88,15 @@ namespace linalg
 
             // The JIT kernels of one thread for one value type: an open addressing table keyed by
             // the shape, the two ops, beta in {0, 1}, the three leading dimensions and the bits of
-            // alpha, all of which MKL bakes into a kernel.  A kernel takes tens of microseconds to
-            // create and tens of kilobytes to hold, against well under a microsecond saved per
-            // product, so:
-            //  - a key earns its kernel on its admit-th sighting, counted approximately in a small
-            //    array of saturating counters indexed by the hash of the key;
+            // alpha, all of which MKL bakes into a kernel.  Whether a product runs through a JIT
+            // kernel or the standard call depends only on its key, never on the calls before it,
+            // because the two round differently and results must not depend on history:
+            //  - a key gets its kernel on its first sighting;
             //  - a key MKL declines stays in the table with a null kernel, so it is asked for once;
             //  - keys with alpha != 1 are confined to half of the table, so that a stream of
             //    distinct coefficients cannot crowd out the unit alpha kernels;
             //  - a full table is emptied and refilled with the keys then in use (the shapes of an
-            //    adaptive calculation drift), but only once its kernels have served hits_per_kernel
-            //    products each on average; until then new keys go to the standard call.
+            //    adaptive calculation drift).
             template <typename T>
             class kernel_cache
             {
@@ -107,9 +105,6 @@ namespace linalg
                 static constexpr std::size_t nslots = 8192;     // power of two
                 static constexpr std::size_t max_entries = 4096;
                 static constexpr std::size_t max_scaled = 2048; // entries with alpha != 1
-                static constexpr std::uint64_t hits_per_kernel = 1024;
-                static constexpr std::size_t nsightings = 16384; // power of two
-                static constexpr std::uint8_t admit = 32;
 
                 static PYTTN_FORCE_INLINE kernel_cache &local()
                 {
@@ -164,7 +159,6 @@ namespace linalg
                         return false;
                     }
                     e->kernel(e->jitter, const_cast<T *>(A), const_cast<T *>(B), C);
-                    ++m_hits;
                     return true;
                 }
 
@@ -192,19 +186,16 @@ namespace linalg
                         }
                         e = entry();
                     }
-                    std::fill(m_sightings.begin(), m_sightings.end(), std::uint8_t(0));
                     m_last = nullptr;
                     m_entries = m_scaled = 0;
-                    m_hits = 0;
                 }
 
-                // The entry of a key, created once the key is admitted; null while it is not.
+                // The entry of a key, created on its first sighting.
                 entry *find(const key_type &key, const T &ALPHA, const T &BETA, unsigned opa, unsigned opb, MKL_INT M, MKL_INT N, MKL_INT K, MKL_INT LDA, MKL_INT LDB, MKL_INT LDC)
                 {
                     if (m_table.empty())
                     {
                         m_table.resize(nslots);
-                        m_sightings.resize(nsightings);
                     }
                     std::uint64_t h = key.a * 0x9E3779B97F4A7C15ull;
                     h = (h ^ key.b) * 0xC2B2AE3D27D4EB4Full;
@@ -220,19 +211,9 @@ namespace linalg
                         }
                         if (e.key.a == 0)
                         {
-                            std::uint8_t &seen = m_sightings[static_cast<std::size_t>(h >> 20) & (nsightings - 1)];
-                            if (seen + 1 < admit)
-                            {
-                                ++seen;
-                                return nullptr;
-                            }
                             const bool scaled = !(ALPHA == T(1));
                             if (m_entries >= max_entries || (scaled && m_scaled >= max_scaled))
                             {
-                                if (m_hits < hits_per_kernel * m_entries)
-                                {
-                                    return nullptr;
-                                }
                                 clear();
                                 return find(key, ALPHA, BETA, opa, opb, M, N, K, LDA, LDB, LDC);
                             }
@@ -261,10 +242,8 @@ namespace linalg
                 }
 
                 std::vector<entry> m_table;
-                std::vector<std::uint8_t> m_sightings;
                 entry *m_last = nullptr;
                 std::size_t m_entries = 0, m_scaled = 0;
-                std::uint64_t m_hits = 0; // since the table was last emptied
             };
         } // namespace detail
 

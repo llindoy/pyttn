@@ -802,6 +802,19 @@ namespace linalg
         using transform_type = typename cuda_backend::transform_type;
         using int_type = typename traits<cuda_backend>::int_type;
 
+        // the device copy of a plan's table is the table's own, so a copy starts without one
+        ptr_batch_table() = default;
+        ptr_batch_table(const ptr_batch_table &) {}
+        ptr_batch_table &operator=(const ptr_batch_table &) { return *this; }
+        ~ptr_batch_table()
+        {
+            if (cuda_backend::is_live())
+            {
+                if (m_resident != nullptr){cudaFree(m_resident);}
+                if (m_resident_event != nullptr){cudaEventDestroy(m_resident_event);}
+            }
+        }
+
         void **host(std::size_t n)
         {
             m_on_host = computeScope::on_host();
@@ -871,7 +884,35 @@ namespace linalg
             const std::size_t words = plan.table_words();
             if (words > m_size || m_host == nullptr){RAISE_EXCEPTION("A grouped gemm pointer table has no room for the plan's kernel records.");}
             std::memcpy(static_cast<void *>(m_host + plan.record_offset()), static_cast<const void *>(plan.records()), plan.record_bytes());
-            CALL_AND_RETHROW(stage(words));
+            // A table the same as the last call's is kept on the device in a buffer of the table's own: copied there on its second
+            // call in a row, and not copied again while it stays the same.  A table that changes from call to call is staged as any.
+            const bool same = m_last.size() == words && std::memcmp(m_last.data(), m_host, words * sizeof(void *)) == 0;
+            if (!same)
+            {
+                m_last.assign(m_host, m_host + words);
+                m_resident_holds_last = false;
+                CALL_AND_RETHROW(stage(words));
+                return;
+            }
+            if (!m_resident_holds_last)
+            {
+                if (words > m_resident_capacity)
+                {
+                    if (m_resident != nullptr){CALL_AND_HANDLE(cuda_safe_call(cudaFree(m_resident)), "Failed to free a grouped gemm device table.");}
+                    void *raw = nullptr;
+                    CALL_AND_HANDLE(cuda_safe_call(cudaMalloc(&raw, words * sizeof(void *))), "Failed to allocate a grouped gemm device table.");
+                    m_resident = static_cast<void **>(raw);
+                    m_resident_capacity = words;
+                }
+                // the launches that read the buffer's old table (from any stream) go first
+                else if (m_resident_event != nullptr){CALL_AND_HANDLE(cuda_safe_call(cudaStreamWaitEvent(hCuda(), m_resident_event, 0)), "Failed to order a grouped gemm device table update.");}
+                CALL_AND_HANDLE(cuda_safe_call(cudaMemcpyAsync(m_resident, m_host, words * sizeof(void *), cudaMemcpyHostToDevice, hCuda())), "Failed to stage a grouped gemm table onto the device.");
+                m_scratch->released();
+                m_resident_holds_last = true;
+            }
+            else{m_ring = nullptr;}
+            m_scratch = nullptr;
+            m_device = m_resident;
         }
 
         // Group g of plan.  On the host side every item is a loop of host gemms.  On the device, the outputs too large for the
@@ -943,6 +984,11 @@ namespace linalg
         // launches that read its device copy and not only for the copy.  Called after the last group or call of a table.
         void finish()
         {
+            if (m_device != nullptr && m_device == m_resident)
+            {
+                if (m_resident_event == nullptr){CALL_AND_HANDLE(cuda_safe_call(cudaEventCreateWithFlags(&m_resident_event, cudaEventDisableTiming)), "Failed to create a grouped gemm table event.");}
+                CALL_AND_HANDLE(cuda_safe_call(cudaEventRecord(m_resident_event, hCuda())), "Failed to record a grouped gemm table event.");
+            }
             if (m_ring == nullptr){return;}
             CALL_AND_RETHROW(m_ring->released(m_slot));
             m_ring = nullptr;
@@ -957,6 +1003,12 @@ namespace linalg
         void **m_device = nullptr;
         std::size_t m_size = 0;
         bool m_on_host = false;
+        // the last table staged with a plan, and whether the table's own device buffer holds it
+        std::vector<void *> m_last;
+        bool m_resident_holds_last = false;
+        void **m_resident = nullptr;
+        std::size_t m_resident_capacity = 0;
+        cudaEvent_t m_resident_event = nullptr; // recorded behind the last launches that read the buffer
     };
 
 } // namespace linalg

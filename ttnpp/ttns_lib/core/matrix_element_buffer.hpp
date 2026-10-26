@@ -33,7 +33,7 @@
 #include <linalg/backends/dispatch.hpp>
 
 #include "block_pair_driver.hpp"
-#include "node_terms.hpp"
+#include "sop_terms.hpp"
 
 namespace ttns
 {
@@ -124,7 +124,7 @@ namespace ttns
     template <typename T, typename backend>
     struct node_plans
     {
-        std::array<linalg::indexed::plan<T, backend>, 4 * nplan_kinds> statements;
+        std::array<typename sop_terms<T, backend>::plan_type, 4 * nplan_kinds> terms;
     };
 
     // The plans of every node of an environment, kept by its owner (a sweep's environment) for as long as it keeps the
@@ -183,8 +183,6 @@ namespace ttns
 
         // The evaluation context of the statements
         mutable linalg::indexed::context<T, backend> action_ctx;
-        // The copies of the sets the mean field updates read
-        mutable set_copies<T, backend> copies;
 
         // The plans of the nodes, owned by whoever owns the environment (never by the buffer, so not copied with it); null gives
         // transient plans
@@ -192,31 +190,23 @@ namespace ttns
 
         node_plans<T, backend> *plans_for(std::size_t id) const {return (plans != nullptr && id < plans->size()) ? &(*plans)[id] : nullptr;}
 
-        // The plan of the statement of this kind at node n, bound to its terms t: the program recorded for their structure (see
-        // linalg::indexed::plan::bind).  Without a plan store, a transient plan recorded afresh.
-        template <typename node_type, typename terms_type>
-        linalg::indexed::plan<T, backend> &plan(const node_type &n, plan_kind kind, const terms_type &t) const
+        // The plan of the statement of this kind and options variant at node n (see sop_terms): the node's, or without a plan store a
+        // transient one, planned afresh.
+        template <typename node_type>
+        typename sop_terms<T, backend>::plan_type &plan_of(const node_type &n, plan_kind kind, std::size_t variant) const
         {
-            const bool block = kind == plan_kind::mel || kind == plan_kind::trace;
-            plan_store<T, backend> *store = block ? core_plans : plans;
-            node_plans<T, backend> *p = (store != nullptr && n.id() < store->size()) ? &(*store)[n.id()] : nullptr;
-            if (p == nullptr){transient_plan.clear(); return transient_plan.bind(t);}
-            return p->statements[4 * std::size_t(kind) + t.variant()].bind(t);
+            plan_store<T, backend> *store = (kind == plan_kind::mel || kind == plan_kind::trace) ? core_plans : plans;
+            if (store == nullptr || n.id() >= store->size()){transient_terms.forget(); return transient_terms;}
+            return (*store)[n.id()].terms[4 * std::size_t(kind) + variant];
         }
-        mutable linalg::indexed::plan<T, backend> transient_plan;
+        mutable typename sop_terms<T, backend>::plan_type transient_terms;
+        // the terms of the statement being evaluated (scratch of their inputs)
+        using terms_type = sop_terms<T, backend>;
+        mutable terms_type terms;
 
         // The plans of the matrix element blocks of the tree of blocks the owner evaluates into (never the buffer's own); null gives
         // transient plans
         plan_store<T, backend> *core_plans = nullptr;
-
-        // the terms of a block with no operator (see node_term_table), made once for each number of legs, row and identity legs
-        const node_term_table<T, backend> &block_table(std::size_t n, std::size_t r, std::uint64_t identity) const
-        {
-            auto &t = block_tables[{{n, r, identity}}];
-            if (t == nullptr){CALL_AND_HANDLE((t = std::make_unique<const node_term_table<T, backend>>(n, r, identity)), "Failed to make the terms of a block.");}
-            return *t;
-        }
-        mutable std::map<std::array<std::uint64_t, 3>, std::unique_ptr<const node_term_table<T, backend>>> block_tables;
 
         mutable size_t cap = 0;
         mutable size_t buf = 0;
@@ -282,8 +272,6 @@ namespace ttns
             CALL_AND_HANDLE(conj.clear(), "Failed to clear a temporary working array tree.");
             flat = block_pair_scratch();
             action_ctx = linalg::indexed::context<T, backend>();
-            copies = set_copies<T, backend>();
-            block_tables.clear();
             cap = 0;
             buf = 0;
         }
@@ -449,18 +437,6 @@ namespace ttns
             return size;
         }
     };
-
-    // res[row] += sum_i c_i (O_i,0 x ... x O_i,n-1) A M_i^T over the terms t of an action at node h (see node_term_view), and its
-    // dense section d (see dense_term_view)
-    template <typename buffer_type, typename hnode, typename terms_type, typename... dense_type>
-    void apply_action(buffer_type &buffer, const hnode &h, plan_kind kind, const terms_type &t, const dense_type &...d)
-    {
-        using namespace linalg::indexed;
-        const index_set &r = t.index();
-        CALL_AND_HANDLE(evaluate(buffer.action_ctx, buffer.plan(h, kind, t), (into(d.outputs()) += dense_contract(d))...,
-                                 into(t.outputs())[t.segments()] += sum(r, t.coeff()[r] * mode_chain(t.ket()[r], t.chains()) * t.mean_fields()[r])),
-                        "Failed to apply the terms of an action.");
-    }
 
 } // namespace ttns
 

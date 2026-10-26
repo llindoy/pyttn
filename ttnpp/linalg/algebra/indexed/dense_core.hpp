@@ -255,7 +255,7 @@ namespace linalg
             }
 
             // Instance r of the dense contraction d (see dense_contract) written to its outputs o: with no leg open o[0] (+)= X, otherwise
-            // *o.at(w) (+)= Z_w^T, or X_w with the open leg in place where d keeps it open (D::keeps_open), for every index w of the open
+            // *o.at(w) (+)= Z_w^T, or X_w with the open leg in place where d keeps it open (d.keeps_open(r)), for every index w of the open
             // leg with an output (o.at(w) not null).
             template <typename D, typename Out>
             static void evaluate(const D &d, std::size_t r, workspace &ws, Out &&o, bool accumulate)
@@ -269,8 +269,17 @@ namespace linalg
                     ws.b[i] = gather(ws.stacks[i], ws.r[i], [&](size_type j) -> const mat & { const mat *s = d.stack(r, i, j); return s != nullptr ? *s : identity(ws, ws.k[i]); });
                 }
                 CALL_AND_HANDLE(zip(d.ket(r).storage(), d.core(r), all_but(open, nlegs), ws), "Failed to contract the dense core with the ket tensor.");
-                if constexpr (D::keeps_open){write_open(o, open, ws);}
-                else if (open >= nlegs)
+                if (d.keeps_open(r)){write_open(o, open, ws);}
+                else{write_closed(d, r, o, open, ws, accumulate);}
+            }
+
+        private:
+            // the result of zip closed with the bra on leg open (or, with none, X) written to o
+            template <typename D, typename Out>
+            static void write_closed(const D &d, std::size_t r, Out &&o, size_type open, workspace &ws, bool accumulate)
+            {
+                const size_type nlegs = ws.k.size();
+                if (open >= nlegs)
                 {
                     auto &&out = o[0];
                     ASSERT(ws.x.size() == out.size(), "Failed to apply the dense section.  The result does not have the shape of its output.");
@@ -293,7 +302,6 @@ namespace linalg
                 }
             }
 
-        private:
             // the result of zip with leg open in place: *o.at(w) = X_w read as (pre, k_o, post), pre and post the bra dimensions of the
             // legs before and after it
             template <typename Out>
