@@ -40,11 +40,17 @@ _TCI_OPTION_FIELDS = (
     "nbond",
     "max_sweeps",
     "n_random_pivots",
+    "clean_sweeps",
     "nesting_sweeps",
     "search",
     "max_superblock_size",
     "cache",
     "seed",
+    "normalize_error",
+    "n_global_starts",
+    "global_search_rounds",
+    "max_global_pivots",
+    "pool_size",
 )
 
 
@@ -69,24 +75,26 @@ def _tci_blas(prototype, f, **kwargs):
 class TCI(metaclass=ABCMeta):
     """The base class for tree cross interpolation implementations: maps f(i_1,...,i_d) -> value to TTN"""
 
-    def __new__( cls, prototype: ttn, f: Callable[[List[int]], Union[float, complex]], tol: float = 1e-10, nbond: int = 0, max_sweeps: int = 20, n_random_pivots: int = 4, nesting_sweeps: int = 2, search: "pivot_strategy" = pivot_strategy.rook, max_superblock_size: int = 0, cache: bool = True, seed: int = 0,) -> "TCI":
+    def __new__( cls, prototype: ttn, f: Callable[[List[int]], Union[float, complex]], tol: float = 1e-10, nbond: int = 0, max_sweeps: int = 20, n_random_pivots: int = 0, clean_sweeps: int = 2, nesting_sweeps: int = 2, search: "pivot_strategy" = pivot_strategy.full, max_superblock_size: int = 0, cache: bool = True, seed: int = 0, normalize_error: bool = True, n_global_starts: int = 4, global_search_rounds: int = 2, max_global_pivots: int = 4, pool_size: int = 0,) -> "TCI":
         """A factory method for constructing a tree_cross_interpolation object.
 
         :param prototype: A Tree Tensor Network with the desired topology and leaf dimensions. Its bond dimensions are irrelevant - they are resized freely as the sweep discovers ranks (a topology built with ntreeBuilder.mps_tree/mlmctdh_tree at chi=1 is a natural choice).
         :type prototype: ttn
         :param f: A callable f(multi_index: List[int]) -> value, taking one integer index per leaf (in the ttn's own leaf ordering) and returning the tensor entry at that multi-index.
         :type f: Callable[[List[int]], Union[float, complex]]
-        :param tol: Relative pivot-magnitude tolerance used by prrLU at every edge. (Default: 1e-10)
+        :param tol: Pivot-magnitude tolerance used by prrLU at every edge, relative to the largest |f| seen (see normalize_error). (Default: 1e-10)
         :type tol: float, optional
         :param nbond: Hard cap on the bond dimension of any edge; 0 = unlimited. (Default: 0)
         :type nbond: int, optional
-        :param max_sweeps: Number of sweeps performed by run(). (Default: 20)
+        :param max_sweeps: Most sweeps (each followed by a global error search) performed by run() before the nesting sweeps. (Default: 20)
         :type max_sweeps: int, optional
-        :param n_random_pivots: Number of random pivot proposals added to each side of every edge's superblock on each sweep of run(). (Default: 4)
+        :param n_random_pivots: Number of random pivot proposals added to each side of every edge's superblock on each sweep of run(). (Default: 0)
         :type n_random_pivots: int, optional
+        :param clean_sweeps: Number of consecutive clean sweeps (every edge error below tol and the global search grows no edge) run() requires to converge. (Default: 2)
+        :type clean_sweeps: int, optional
         :param nesting_sweeps: Number of pure-nested cleanup sweeps performed by run() after convergence. (Default: 2)
         :type nesting_sweeps: int, optional
-        :param search: Pivot search strategy used by prrLU - pivot_strategy.full or pivot_strategy.rook. (Default: pivot_strategy.rook)
+        :param search: Pivot search strategy used by prrLU - pivot_strategy.full or pivot_strategy.rook. (Default: pivot_strategy.full)
         :type search: pivot_strategy, optional
         :param max_superblock_size: Guard against evaluating a superblock larger than this many entries; 0 = unlimited. (Default: 0)
         :type max_superblock_size: int, optional
@@ -94,6 +102,16 @@ class TCI(metaclass=ABCMeta):
         :type cache: bool, optional
         :param seed: Seed for the random pivot proposals. (Default: 0)
         :type seed: int, optional
+        :param normalize_error: Measure pivot errors against the largest |f| evaluated so far instead of each edge's first pivot. (Default: True)
+        :type normalize_error: bool, optional
+        :param n_global_starts: Number of starting points of the global error search run after each sweep; 0 disables it. (Default: 4)
+        :type n_global_starts: int, optional
+        :param global_search_rounds: Rounds of one-leaf-at-a-time climbing of the interpolation error from each starting point. (Default: 2)
+        :type global_search_rounds: int, optional
+        :param max_global_pivots: Most points the global search inserts as global pivots per sweep. (Default: 4)
+        :type max_global_pivots: int, optional
+        :param pool_size: Spare pivots kept per edge past its accepted rank during the sweeps of run(), promoted into its pivots when a neighbouring edge selects one. (Default: 0)
+        :type pool_size: int, optional
         :returns: The tree cross interpolation object
         :rtype: TCI
         """
@@ -105,11 +123,17 @@ class TCI(metaclass=ABCMeta):
             nbond=nbond,
             max_sweeps=max_sweeps,
             n_random_pivots=n_random_pivots,
+            clean_sweeps=clean_sweeps,
             nesting_sweeps=nesting_sweeps,
             search=search,
             max_superblock_size=max_superblock_size,
             cache=cache,
             seed=seed,
+            normalize_error=normalize_error,
+            n_global_starts=n_global_starts,
+            global_search_rounds=global_search_rounds,
+            max_global_pivots=max_global_pivots,
+            pool_size=pool_size,
         )
 
         if prototype.backend() == "blas":
@@ -137,6 +161,22 @@ class TCI(metaclass=ABCMeta):
         """Reset every edge's pivot set to the single global pivot given."""
 
     @abstractmethod
+    def insert_global_pivot(self, multi_index: List[int]) -> int:
+        """Insert a full multi-index as a global pivot at every edge whose interpolation error there exceeds tol.
+
+        :returns: The number of edges whose rank grew.
+        :rtype: int
+        """
+
+    @abstractmethod
+    def global_search(self) -> int:
+        """Search for multi-indices where the interpolant is worst and insert those above tol as global pivots.
+
+        :returns: The number of edges whose rank grew.
+        :rtype: int
+        """
+
+    @abstractmethod
     def step(self, n_random_pivots: int) -> float:
         """Perform one full sweep with the given number of random enrichment proposals per edge.
 
@@ -146,9 +186,9 @@ class TCI(metaclass=ABCMeta):
 
     @abstractmethod
     def run(self) -> bool:
-        """Sweep to convergence, then perform the configured number of pure-nested cleanup sweeps.
+        """Sweep to convergence, each sweep followed by a global error search, then perform the configured number of pure-nested cleanup sweeps.
 
-        :returns: True if tol was reached before max_sweeps was exhausted.
+        :returns: True if every edge's error fell below tol and the global search grew no edge before max_sweeps was exhausted.
         :rtype: bool
         """
 
@@ -248,12 +288,18 @@ class MSTCI(metaclass=ABCMeta):
         tol: float = 1e-10,
         nbond: int = 0,
         max_sweeps: int = 20,
-        n_random_pivots: int = 4,
+        n_random_pivots: int = 0,
+        clean_sweeps: int = 2,
         nesting_sweeps: int = 2,
-        search: "pivot_strategy" = pivot_strategy.rook,
+        search: "pivot_strategy" = pivot_strategy.full,
         max_superblock_size: int = 0,
         cache: bool = True,
         seed: int = 0,
+        normalize_error: bool = True,
+        n_global_starts: int = 4,
+        global_search_rounds: int = 2,
+        max_global_pivots: int = 4,
+        pool_size: int = 0,
     ) -> "MSTCI":
         """A factory method for constructing an ms_tree_cross_interpolation object.
 
@@ -267,17 +313,19 @@ class MSTCI(metaclass=ABCMeta):
         :type dtype: {float, complex}, optional
         :param mode: Force 'vector' or 'matrix' mode instead of auto-detecting from f's signature.  (Default: None, auto-detect)
         :type mode: {'vector', 'matrix'}, optional
-        :param tol: Relative pivot-magnitude tolerance used by prrLU at every edge, for every underlying sweep. (Default: 1e-10)
+        :param tol: Pivot-magnitude tolerance used by prrLU at every edge of every underlying sweep, relative to the largest |f| seen (see normalize_error). (Default: 1e-10)
         :type tol: float, optional
         :param nbond: Hard cap on the bond dimension of any edge; 0 = unlimited. (Default: 0)
         :type nbond: int, optional
-        :param max_sweeps: Number of enrichment+nesting sweeps performed by run(). (Default: 20)
+        :param max_sweeps: Most sweeps (each followed by a global error search) performed by run() before the nesting sweeps. (Default: 20)
         :type max_sweeps: int, optional
-        :param n_random_pivots: Number of random pivot proposals added to each side of every edge's superblock on each sweep of run(). (Default: 4)
+        :param n_random_pivots: Number of random pivot proposals added to each side of every edge's superblock on each sweep of run(). (Default: 0)
         :type n_random_pivots: int, optional
+        :param clean_sweeps: Number of consecutive clean sweeps (every edge error below tol and the global search grows no edge) run() requires to converge. (Default: 2)
+        :type clean_sweeps: int, optional
         :param nesting_sweeps: Number of pure-nested cleanup sweeps performed by run() after convergence. (Default: 2)
         :type nesting_sweeps: int, optional
-        :param search: Pivot search strategy used by prrLU. (Default: pivot_strategy.rook)
+        :param search: Pivot search strategy used by prrLU. (Default: pivot_strategy.full)
         :type search: pivot_strategy, optional
         :param max_superblock_size: Guard against evaluating a superblock larger than this many entries; 0 = unlimited. (Default: 0)
         :type max_superblock_size: int, optional
@@ -285,6 +333,16 @@ class MSTCI(metaclass=ABCMeta):
         :type cache: bool, optional
         :param seed: Seed for the random pivot proposals. (Default: 0)
         :type seed: int, optional
+        :param normalize_error: Measure pivot errors against the largest |f| evaluated so far instead of each edge's first pivot. (Default: True)
+        :type normalize_error: bool, optional
+        :param n_global_starts: Number of starting points of the global error search run after each sweep; 0 disables it. (Default: 4)
+        :type n_global_starts: int, optional
+        :param global_search_rounds: Rounds of one-leaf-at-a-time climbing of the interpolation error from each starting point. (Default: 2)
+        :type global_search_rounds: int, optional
+        :param max_global_pivots: Most points the global search inserts as global pivots per sweep. (Default: 4)
+        :type max_global_pivots: int, optional
+        :param pool_size: Spare pivots kept per edge past its accepted rank during the sweeps of run(), promoted into its pivots when a neighbouring edge selects one. (Default: 0)
+        :type pool_size: int, optional
         :returns: The multiset tree cross interpolation object, already initialised (call .run() next).
         :rtype: MSTCI
         """
@@ -294,8 +352,10 @@ class MSTCI(metaclass=ABCMeta):
 
         opts = _make_options(tci_options_complex if (dtype is complex or not _real_import) else tci_options_real,
                               tol=tol, nbond=nbond, max_sweeps=max_sweeps, n_random_pivots=n_random_pivots,
-                              nesting_sweeps=nesting_sweeps, search=search, max_superblock_size=max_superblock_size,
-                              cache=cache, seed=seed)
+                              clean_sweeps=clean_sweeps, nesting_sweeps=nesting_sweeps, search=search, max_superblock_size=max_superblock_size,
+                              cache=cache, seed=seed, normalize_error=normalize_error,
+                              n_global_starts=n_global_starts, global_search_rounds=global_search_rounds,
+                              max_global_pivots=max_global_pivots, pool_size=pool_size)
 
         obj = ms_tci_complex() if (dtype is complex or not _real_import) else ms_tci_real()
         if resolved_mode == "vector":

@@ -32,10 +32,8 @@ from .ttnToSopExt import (
     to_dense_msttno,
     to_sparse_msttno,
     ms_ttn_to_sop,
-    ms_ttn_to_sop_report,
     ttn_to_sop,
     ttn_to_sop_options,
-    ttn_to_sop_report,
 )
 
 __all__: list[str] = [
@@ -60,7 +58,6 @@ __all__: list[str] = [
     "build_operator",
     "ttn_to_sop",
     "ttn_to_sop_options",
-    "ttn_to_sop_report",
     "combine",
     "to_dense_ttno",
     "to_sparse_ttno",
@@ -68,7 +65,6 @@ __all__: list[str] = [
     "to_dense_msttno",
     "to_sparse_msttno",
     "ms_ttn_to_sop",
-    "ms_ttn_to_sop_report",
 ]
 
 

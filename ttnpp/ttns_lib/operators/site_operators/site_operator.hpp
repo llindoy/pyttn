@@ -106,10 +106,7 @@ namespace ttns
             else
             {
                 std::vector<size_t> mode_dims(sys[mode].nmodes());
-                for (size_t lmi = 0; lmi < sys[mode].nmodes(); ++lmi)
-                {
-                    mode_dims[lmi] = sys[mode][lmi].lhd();
-                }
+                for (size_t lmi = 0; lmi < sys[mode].nmodes(); ++lmi){mode_dims[lmi] = sys[mode][lmi].lhd();}
                 std::vector<std::vector<std::shared_ptr<ops::primitive<T, backend>>>> ops(sys[mode].nmodes());
                 ops[lmode].push_back(op);
                 m_op = std::make_shared<ops::site_product_operator<T, backend>>(mode_dims, ops);
@@ -168,10 +165,7 @@ namespace ttns
                 // first start to access element from opdict
                 CALL_AND_HANDLE(op = opdict.query(nu, label), "Failed to query operator from user defined dictionary.");
 
-                if (op != nullptr)
-                {
-                    ASSERT(op->size() == hilbert_space_dimension, "Invalid operator size in default operator dictionary.");
-                }
+                if (op != nullptr){ASSERT(op->size() == hilbert_space_dimension, "Invalid operator size in default operator dictionary.");}
             }
 
             if (op == nullptr)
@@ -254,8 +248,6 @@ namespace ttns
             CALL_AND_RETHROW(m_op->apply(A, HA, t, dt));
         }
 
-        // with a caller-owned scratch vector: the copies of a site operator share one primitive operator, so loop bodies that
-        // may apply it concurrently pass their own scratch
         template <typename Atype, typename HAtype>
         void apply(const Atype &A, HAtype &HA, vector_type &scratch) const
         {
@@ -312,24 +304,15 @@ namespace ttns
             std::vector<linalg::matrix<T>> mats(mode_dims.size());
             for(size_type i=0; i<mode_dims.size(); ++i)
             {
-                if (i != m_mode)
-                {
-                    mats[i] = linalg::matrix<T>(mode_dims[i], mode_dims[i], [](size_t x, size_t y){return x==y ? T(1.0) : T(0.0);});
-                }
-                else
-                {
-                    mats[m_mode] = m_op->todense();
-                }
+                if (i != m_mode){mats[i] = linalg::matrix<T>(mode_dims[i], mode_dims[i], [](size_t x, size_t y){return x==y ? T(1.0) : T(0.0);});}
+                else{mats[m_mode] = m_op->todense();}
             }
             T coeff(1.0);
             //now construct the dense matrix from these operators
             CALL_AND_HANDLE(kron::eval(coeff, mats, ret), "Failed to evaluate kron prod");
         }
 
-        void todense(linalg::matrix<T>& ret) const
-        {
-            ret = m_op->todense();
-        }
+        void todense(linalg::matrix<T>& ret) const{ret = m_op->todense();}
 
         linalg::matrix<T> todense(const std::vector<size_type>& mode_dims) const
         {
@@ -338,14 +321,8 @@ namespace ttns
             std::vector<linalg::matrix<T>> mats(mode_dims.size());
             for(size_type i=0; i<mode_dims.size(); ++i)
             {
-                if (i != m_mode)
-                {
-                    mats[i] = linalg::matrix<T>(mode_dims[i], mode_dims[i], [](size_t x, size_t y){return x==y ? T(1.0) : T(0.0);});
-                }
-                else
-                {
-                    mats[m_mode] = m_op->todense();
-                }
+                if (i != m_mode){mats[i] = linalg::matrix<T>(mode_dims[i], mode_dims[i], [](size_t x, size_t y){return x==y ? T(1.0) : T(0.0);});}
+                else{mats[m_mode] = m_op->todense();}
             }
             linalg::matrix<T> ret;
 

@@ -771,6 +771,7 @@ namespace ttns
         void generate_random_orthogonal(size_type mode, matrix_type &temp, linalg::random_engine<backend> &rng, RType &&r)
         {
             auto atens = this->as_rank_3(mode);
+            capacity_policy::reserve(temp, this->shape(0) * this->shape(1));
             temp.resize(this->shape(0), this->shape(1));
             auto ttens = temp.reinterpret_shape(atens.shape(1), atens.shape(0), atens.shape(2));
 
@@ -1056,7 +1057,7 @@ namespace ttns
     protected:
         template <typename Itype, typename Atype>
         typename std::enable_if<std::is_integral<Itype>::value, void>::type
-        setup_data_from_topology_node(const ntree_node<ntree<Itype, Atype>> &tree_iter, const ntree_node<ntree<Itype, Atype>> &capacity_iter, size_type ndims, bool purification = false, bool allocate_full = true)
+        setup_data_from_topology_node(const ntree_node<ntree<Itype, Atype>> &tree_iter, const ntree_node<ntree<Itype, Atype>> &capacity_iter, size_type ndims, bool purification = false, bool allocate_full = false)
         {
             this->m_policy.allocate_full = allocate_full;
             this->m_mode_dims.resize(ndims);
@@ -1112,7 +1113,7 @@ namespace ttns
 
         template <typename Itype, typename Atype>
         typename std::enable_if<std::is_integral<Itype>::value, void>::type
-        setup_data_from_topology_node(const ntree_node<ntree<std::vector<Itype>, Atype>> &tree_iter, const ntree_node<ntree<std::vector<Itype>, Atype>> &capacity_iter, size_type ndims, size_type ind, bool purification = false, bool allocate_full = true)
+        setup_data_from_topology_node(const ntree_node<ntree<std::vector<Itype>, Atype>> &tree_iter, const ntree_node<ntree<std::vector<Itype>, Atype>> &capacity_iter, size_type ndims, size_type ind, bool purification = false, bool allocate_full = false)
         {
             this->m_policy.allocate_full = allocate_full;
             this->m_mode_dims.resize(ndims);
@@ -1499,27 +1500,30 @@ namespace ttns
             m_initialised = false;
         }
 
-        orthogonality::truncation_mode &truncation_mode() { return m_truncation_mode; }
-        const orthogonality::truncation_mode &truncation_mode() const { return m_truncation_mode; }
-        // how the sweep's site decompositions are factorised
-        orthogonality::decomposition_mode &decomposition_mode() { return m_decomposition_mode; }
-        const orthogonality::decomposition_mode &decomposition_mode() const { return m_decomposition_mode; }
-
-        // Accept/decline/retry/skip counts of the randomised decomposition summed over the operator applications made on this state, kept here because init() rebuilds the engines
-        const typename engine_type::randomised_statistics &randomised_stats() const { return m_rsvd_stats; }
-        typename engine_type::randomised_statistics &randomised_stats() { return m_rsvd_stats; }
-        void reset_randomised_stats() { m_rsvd_stats = typename engine_type::randomised_statistics(); }
-        void accumulate_randomised_stats(const std::array<size_type, 4> &o)
+        // The settings of the site decompositions, kept here because init() rebuilds the engines
+        const orthogonality::decomposition_settings<real_type> &settings() const { return m_settings; }
+        // a randomised max_fraction left at its default keeps the current one
+        void set_settings(orthogonality::decomposition_settings<real_type> s)
         {
-            m_rsvd_stats.accepted += o[0]; m_rsvd_stats.declined += o[1]; m_rsvd_stats.retries += o[2]; m_rsvd_stats.skipped += o[3];
+            s.min_bond = (s.min_bond < 1 ? 1 : s.min_bond);
+            if (s.rsvd.max_fraction < real_type(0)){s.rsvd.max_fraction = m_settings.rsvd.max_fraction;}
+            m_settings = s;
+            for (auto &e : m_ortho_engine){e.set_settings(m_settings);}
         }
 
-        // The narrowest bond a truncation may leave, kept here because init() rebuilds the engines
-        size_type minimum_truncated_bond() const { return m_min_bond; }
+        orthogonality::truncation_mode &truncation_mode() { return m_settings.trunc_mode; }
+        const orthogonality::truncation_mode &truncation_mode() const { return m_settings.trunc_mode; }
+        // how the sweep's site decompositions are factorised
+        orthogonality::decomposition_mode &decomposition_mode() { return m_settings.dmode; }
+        const orthogonality::decomposition_mode &decomposition_mode() const { return m_settings.dmode; }
+
+        // The narrowest bond a truncation may leave
+        size_type minimum_truncated_bond() const { return m_settings.min_bond; }
         void set_minimum_truncated_bond(size_type n)
         {
-            m_min_bond = (n < 1 ? 1 : n);
-            for (auto &e : m_ortho_engine){e.minimum_truncated_bond() = m_min_bond;}
+            orthogonality::decomposition_settings<real_type> s = m_settings;
+            s.min_bond = n;
+            set_settings(s);
         }
 
         // the threads the bond blocks of a node are decomposed over
@@ -1570,11 +1574,10 @@ namespace ttns
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to resize the decomposition engine object.");
             }
-            e.minimum_truncated_bond() = m_min_bond;
+            e.set_settings(m_settings);
         }
 
         store<engine_type> m_ortho_engine;
-        typename engine_type::randomised_statistics m_rsvd_stats;
         store<matrix_type> m_U;
         store<matrix_type> m_R;
         store<dmat_type> m_S;
@@ -1585,9 +1588,7 @@ namespace ttns
         size_type m_nthreads = 1;
         bool m_initialised = false;
 
-        orthogonality::truncation_mode m_truncation_mode = orthogonality::truncation_mode::singular_values_truncation;
-        orthogonality::decomposition_mode m_decomposition_mode = orthogonality::decomposition_mode::qr_first;
-        size_type m_min_bond = 2;
+        orthogonality::decomposition_settings<real_type> m_settings = engine_type::default_settings();
     };
 
     template <template <typename, typename> class node_data_type, typename T, typename backend>
@@ -2125,7 +2126,7 @@ namespace ttns
     public:
         template <typename Itype, typename Atype>
         typename std::enable_if<std::is_integral<Itype>::value, void>::type
-        setup_data_from_topology_node(const ntree_node<ntree<Itype, Atype>> &tree_iter, const ntree_node<ntree<Itype, Atype>> &capacity_iter, size_type ndims, size_type /* nset */ = 1, bool purification = false, bool allocate_full = true)
+        setup_data_from_topology_node(const ntree_node<ntree<Itype, Atype>> &tree_iter, const ntree_node<ntree<Itype, Atype>> &capacity_iter, size_type ndims, size_type /* nset */ = 1, bool purification = false, bool allocate_full = false)
         {
             CALL_AND_RETHROW(m_data.setup_data_from_topology_node(tree_iter, capacity_iter, ndims, purification, allocate_full));
         }

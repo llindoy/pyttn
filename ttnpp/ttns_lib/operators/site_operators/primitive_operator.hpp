@@ -127,12 +127,8 @@ namespace ttns
             template <typename archive>
             void serialize(archive &ar) 
             {
-                CALL_AND_HANDLE(
-                    ar(cereal::make_nvp("size", m_size)),
-                    "Failed to primitive operator.  Failed to serialise its size.");
-                CALL_AND_HANDLE(
-                    ar(cereal::make_nvp("is_identity", m_is_identity)),
-                    "Failed to primitive operator.  Failed to serialise whether or not it is the identity operator.");
+                CALL_AND_HANDLE(ar(cereal::make_nvp("size", m_size)),"Failed to primitive operator.  Failed to serialise its size.");
+                CALL_AND_HANDLE(ar(cereal::make_nvp("is_identity", m_is_identity)),"Failed to primitive operator.  Failed to serialise whether or not it is the identity operator.");
             }
 #endif
         };
@@ -171,8 +167,7 @@ namespace ttns
 
             linalg::matrix<T> todense() const
             {
-                linalg::matrix<T> ret(base_type::m_size, base_type::m_size, [](size_type i, size_type j)
-                                      { return i == j ? T(1) : T(0); });
+                linalg::matrix<T> ret(base_type::m_size, base_type::m_size, [](size_type i, size_type j){ return i == j ? T(1) : T(0); });
                 return ret;
             }
 
@@ -204,9 +199,7 @@ namespace ttns
             template <typename archive>
             void serialize(archive &ar) 
             {
-                CALL_AND_HANDLE(
-                    ar(cereal::virtual_base_class<primitive<T, backend>>(this)),
-                    "Failed to serialise identity operator object.  Error when serialising the base object.");
+                CALL_AND_HANDLE(ar(cereal::virtual_base_class<primitive<T, backend>>(this)),"Failed to serialise identity operator object.  Error when serialising the base object.");
             }
 #endif
         };

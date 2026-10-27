@@ -28,15 +28,7 @@
 
 namespace linalg
 {
-    //A non-owning view of a contiguous range [offset, offset+size) of a buffer.  The view refers to the parent buffer
-    //object rather than its memory, so the parent may be reallocated while the view exists provided the range stays
-    //within the parent's size, which is checked on every access.  Moving or destroying the parent invalidates the view.
-    //
-    //Coherence is tracked by the parent.  A write through a view that does not cover the whole parent is performed as
-    //a read_write on the parent so that the elements outside the view are kept valid.
-    //
-    //A view with a const element type refers to a const parent and only provides read access.  A mutable view converts
-    //to a const view.
+    //A non-owning view of a contiguous range of a buffer
     template <typename T, typename backend>
     class buffer_view
     {
@@ -92,14 +84,12 @@ namespace linalg
         bool valid_on(compute_side side) const noexcept { return m_parent != nullptr && m_parent->valid_on(side); }
         bool initialised() const noexcept { return m_parent == nullptr || m_parent->initialised(); }
 
-        //make the parent's contents valid on side ahead of concurrent reads there (see buffer::prepare_read)
         void prepare_read(compute_side side) const
         {
             if constexpr (!host_only){if (m_parent != nullptr){CALL_AND_RETHROW(m_parent->prepare_read(side));}}
             else{(void)side;}
         }
 
-        //whether this view and another view of the same buffer share any elements
         template <typename U, typename B>
         bool overlaps(const buffer_view<U, B> &other) const noexcept
         {
@@ -123,7 +113,6 @@ namespace linalg
             std::swap(m_size, other.m_size);
         }
 
-        //a host only backend has a single side, so its accesses skip the computeScope lookup
         PYTTN_FORCE_INLINE const T *read() const
         {
             if constexpr (host_only){CALL_AND_RETHROW(check_bounds()); return offset_pointer(m_parent->read());}
@@ -177,7 +166,6 @@ namespace linalg
     template <typename T, typename backend>
     void swap(buffer_view<T, backend> &lhs, buffer_view<T, backend> &rhs) noexcept { lhs.swap(rhs); }
 
-    //a view of the elements of a view from offset onwards
     template <typename T, typename backend>
     buffer_view<T, backend> subview_from(const buffer_view<T, backend> &view, std::size_t offset)
     {
@@ -185,7 +173,6 @@ namespace linalg
         return buffer_view<T, backend>(view, offset, view.size() - offset);
     }
 
-    //a view of n elements starting at offset within a view
     template <typename T, typename backend>
     buffer_view<T, backend> subview(const buffer_view<T, backend> &view, std::size_t offset, std::size_t n) { return buffer_view<T, backend>(view, offset, n); }
 }

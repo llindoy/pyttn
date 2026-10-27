@@ -15,6 +15,7 @@
 #ifndef PYTTN_TTNS_LIB_TTN_MULTISET_EXECUTION_CONTEXT_HPP_
 #define PYTTN_TTNS_LIB_TTN_MULTISET_EXECUTION_CONTEXT_HPP_
 
+#include <limits>
 #include <memory>
 #include "multiset_action_selection.hpp"
 
@@ -23,16 +24,16 @@ namespace ttns
     struct multiset_execution_context
     {
         using size_type = block_layout::size_type;
+        static constexpr size_type invalid_index = std::numeric_limits<size_type>::max();
         multiset_action_selection selection;
         size_type generation = 0;
-        size_type centre = multiset_step_selection::invalid_index;
+        size_type centre = invalid_index;
         size_type current_generation = 0;
-        size_type current_centre = multiset_step_selection::invalid_index;
-        size_type step_id = 0;
+        size_type current_centre = invalid_index;
         bool active = false;
 
         void begin(const block_layout &layout, const multiset_action_selection &s,
-                   size_type state_generation, size_type state_centre, size_type id)
+                   size_type state_generation, size_type state_centre)
         {
             s.validate(layout);
             selection = s;
@@ -40,7 +41,6 @@ namespace ttns
             centre = state_centre;
             current_generation = state_generation;
             current_centre = state_centre;
-            step_id = id;
             active = true;
         }
 
@@ -48,10 +48,9 @@ namespace ttns
         {
             selection.clear();
             generation = 0;
-            centre = multiset_step_selection::invalid_index;
+            centre = invalid_index;
             current_generation = 0;
-            current_centre = multiset_step_selection::invalid_index;
-            step_id = 0;
+            current_centre = invalid_index;
             active = false;
         }
 

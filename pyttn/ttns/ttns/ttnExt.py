@@ -677,7 +677,7 @@ class ttn(metaclass=ABCMeta):
         :type backend: {"blas", "cuda"}, optional
         :param `**kwargs`: Additional keyword arguments that are based to the ttn object constructor, including:
 
-            - **allocate_full** (bool, optional): Whether every node is allocated at its logical maximum capacity up front (True, the default - preserves the historical behaviour exactly) or at its current physical size with headroom, growing geometrically as bonds expand (False).  Read back afterwards via the ``allocate_full`` property.  A numpy array obtained from a node's ``as_matrix()`` accessor is a zero-copy view over that node's buffer, so it is invalidated by any bond growth - re-fetch the view after such an operation. (Default: True)
+            - **allocate_full** (bool, optional): Whether every node is allocated at its logical maximum capacity up front (True) or at its current physical size with headroom, growing geometrically as bonds expand (False, the default).  Read back afterwards via the ``allocate_full`` property.  A numpy array obtained from a node's ``as_matrix()`` accessor is a zero-copy view over that node's buffer, so it is invalidated by any bond growth - re-fetch the view after such an operation. (Default: False)
 
         :return: The Tree Tensor Network State object
         :rtype: ttn
@@ -1311,19 +1311,6 @@ class ttn(metaclass=ABCMeta):
         :param randomised_cap_factor: "Factor determining whether to use randomised SVD when the nbond value determines truncation. (Default: 0)
         :type randomised_cap_factor: float, optional
         """
-        pass
-
-    @abstractmethod
-    def randomised_statistics(self) -> dict:
-        """Return randomised svd statistics.
-
-        :returns: The counts keyed by ``accepted``, ``declined``, ``retries`` and ``skipped``.
-        :rtype: dict
-        """
-        pass
-
-    def reset_randomised_statistics(self) -> None:
-        """Zero the randomised svd statistics"""
         pass
 
     def apply_operators(self, ops, **kwargs) -> None:

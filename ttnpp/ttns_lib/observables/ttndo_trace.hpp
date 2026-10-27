@@ -31,23 +31,18 @@ namespace ttns
     {
     protected:
         using matrix_type = linalg::matrix<T, backend>;
-        using triad_type = std::vector<matrix_type>;
         using observable_node = typename tree<observable_node_data<T, backend>>::node_type;
 
         using real_type = typename linalg::get_real_type<T>::type;
         using size_type = typename linalg::traits<backend>::size_type;
 
         using op_base = ops::primitive<T, backend>;
+        using engine = matrix_element_engine<T, backend>;
         using state_type = ttn<T, backend>;
 
         // The side of a node's work.  The state owns the policy, this engine only opens the
         // scope it asks for.  With the policy off no node has a side and the work runs on the device.
         using side_scope = linalg::side_scope<backend>;
-
-        static inline size_type thread_slot(const triad_type &buffers)
-        {
-            return std::min(static_cast<size_type>(omp_get_thread_num()), static_cast<size_type>(buffers.size() - 1));
-        }
 
         // A contraction that touches a node of the standard branch and its tilde partner runs on
         // the side of the larger of the two, ties going to the standard branch node.
@@ -61,8 +56,9 @@ namespace ttns
         tree<observable_node_data<T, backend>> m_matel;
         matrix_element_buffer<T, backend> m_buf;
         // the plans of the blocks of m_matel, invalidated whenever its blocks move
-        plan_store<T, backend> m_core_store;
+        plan_storage<T, backend> m_core_store;
         linalg::matrix<T> m_hmat;
+        matrix_type m_opT;     // the transpose of the operator of a trace
         size_type m_subtree_size = 0; // number of nodes in one branch, not counting the shared root
 
     public:
@@ -79,7 +75,7 @@ namespace ttns
         void clear()
         {
             CALL_AND_HANDLE(m_matel.clear(), "Failed to clear ttndo_trace object.");
-            m_core_store = plan_store<T, backend>();
+            m_core_store = plan_storage<T, backend>();
             m_buf.clear();
             m_hmat.clear();
             m_subtree_size = 0;
@@ -140,7 +136,6 @@ namespace ttns
                     m_buf.resize(1, maxcapacity);
                 }
                 m_core_store.resize(A.size());
-                m_buf.core_plans = &m_core_store;
             }
             catch (const std::exception &ex)
             {
@@ -160,21 +155,30 @@ namespace ttns
 
         T operator()(site_operator<T, backend> &op, const state_type &A)
         {
-            CALL_AND_RETHROW(return trace_internal(A, op.mode(), op.op()));
+            CALL_AND_RETHROW(return trace_internal(A, op.mode(), &op));
         }
 
         T operator()(site_operator<T, backend> &op, size_type mode, const state_type &A)
         {
-            CALL_AND_RETHROW(return trace_internal(A, mode, op.op()));
+            CALL_AND_RETHROW(return trace_internal(A, mode, &op));
         }
 
     protected:
         T gather_result(const matrix_type &o) { return o(0, 0); }
 
-        T trace_internal(const state_type &A, size_type mode, std::shared_ptr<op_base> op)
+        // Each node of the standard branch S against its tilde partner t as a transposed block statement, s^T (x_j E_j) t, the leaf
+        // of the operator's mode with O^T (O s)^T t = s^T O^T t, which a site operator cannot apply, so O^T is formed densely.
+        T trace_internal(const state_type &A, size_type mode, const site_operator<T, backend> *op)
         {
             logging::debug("ttndo_trace: computing trace.");
             CALL_AND_RETHROW(resize(A));
+            if (op != nullptr && op->is_identity()){op = nullptr;}
+            if (op != nullptr)
+            {
+                ASSERT(mode < A.nmodes(), "The mode that the input operator acts on is out of bounds.");
+                linalg::matrix<T> o = op->shared_op()->todense(), ot = linalg::trans(o);
+                CALL_AND_HANDLE(m_opT = ot, "Failed to form the transposed operator.");
+            }
 
             try
             {
@@ -189,9 +193,8 @@ namespace ttns
 
                     CALL_AND_RETHROW(m_buf.resize(s(0).shape(0), s(0).shape(1)));
 
-                    if (!s.is_leaf()){CALL_AND_HANDLE(compute_branch_ttndo(s(0), t(0), m_buf, m_matel[ind], r), "Failed to compute branch contraction.");}
-                    else if (op != nullptr && s.leaf_index() == mode){CALL_AND_HANDLE(compute_leaf_ttndo(op, s(0), t(0), m_buf.temp, m_matel[ind], r), "Failed to compute leaf contraction.");}
-                    else{CALL_AND_HANDLE(compute_leaf_ttndo(s(0), t(0), m_matel[ind], r), "Failed to compute leaf contraction.");}
+                    const matrix_type *o = op != nullptr && s.is_leaf() && s.leaf_index() == mode ? &m_opT : nullptr;
+                    CALL_AND_HANDLE(engine::contract(m_buf, &m_core_store, false, s(0), t(0), m_matel[ind], r, nullptr, nullptr, o), "Failed to compute node contraction.");
                 }
 
                 T retval;
@@ -220,37 +223,6 @@ namespace ttns
             }
         }
 
-    protected:
-        using hdata = ttn_node_data<T, backend>;
-
-        static inline void compute_leaf_ttndo(const hdata &s, const hdata &t, observable_node &res, size_type r)
-        {
-            CALL_AND_HANDLE(res()[r].resize(s.hrank(), t.hrank()), "Failed to resize matel object.");
-            CALL_AND_HANDLE(res()[r] = linalg::trans(s.as_matrix()) * t.as_matrix(), "Failed to apply the leaf node contraction.");
-        }
-
-        static inline void compute_leaf_ttndo(std::shared_ptr<op_base> op, const hdata &s, const hdata &t, triad_type &temp, observable_node &res, size_type r)
-        {
-            if (op->is_identity())
-            {
-                CALL_AND_HANDLE(compute_leaf_ttndo(s, t, res, r), "Failed to treat the case where the operator is the identity operator.");
-                return;
-            }
-            ASSERT(op->size() == s.dimen(), "The dimension of the operator must be the same as the dimension of the primitive dimensions of the ttn node.");
-            CALL_AND_HANDLE(res()[r].resize(s.hrank(), t.hrank()), "Failed to resize matel object.");
-            size_type ti = thread_slot(temp);
-            auto &HA = temp[ti];
-            CALL_AND_HANDLE(op->apply(s.as_matrix(), HA), "Failed to evaluate the action of the operator on the standard-branch leaf.");
-            CALL_AND_HANDLE(res()[r] = linalg::trans(HA) * t.as_matrix(), "Failed to apply the leaf node contraction.");
-        }
-
-        static inline void compute_branch_ttndo(const hdata &s, const hdata &t, matrix_element_buffer<T, backend> &buf, observable_node &res, size_type r)
-        {
-            ASSERT(!res.is_leaf(), "Cannot apply branch contraction to a leaf node.");
-            CALL_AND_HANDLE(res()[r].resize(s.hrank(), t.hrank()), "Failed to resize matel object.");
-            using engine = matrix_element_engine<T, backend>;
-            CALL_AND_RETHROW(engine::contract_branch(buf, false, s, t, res, r, nullptr));
-        }
     };
 
 } // namespace ttns

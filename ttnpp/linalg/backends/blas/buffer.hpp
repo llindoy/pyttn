@@ -26,17 +26,7 @@
 
 namespace linalg
 {
-    //An owning host buffer.  It exposes the same interface as the heterogeneous cuda buffer, with every access
-    //returning the host pointer regardless of the active computeScope.  Coherence modes and host memory policies
-    //are accepted and ignored.
-    //
-    //The size and capacity semantics match std::vector and the cuda buffer:
-    //  reserve(n)         - grows the capacity, preserving the contents.  The size is unchanged.
-    //  resize(n)          - sets the size, preserving the first min(size, n) elements.  New elements are uninitialised.
-    //  resize_discard(n)  - sets the size without preserving any contents.  Never copies.
-    //  clear()            - sets the size to zero, keeping the allocation.
-    //  shrink_to_fit()    - reduces the capacity to the size, preserving the contents.
-    //  deallocate()       - releases all memory.
+    //An owning host buffer
     template <typename T>
     class buffer<T, blas_backend>
     {

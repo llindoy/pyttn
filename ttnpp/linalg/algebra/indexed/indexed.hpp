@@ -16,10 +16,6 @@
 #define PYTTN_LINALG_ALGEBRA_INDEXED_INDEXED_HPP_
 
 // Indexed algebra: sums over instances of tensor expressions, written as the maths and evaluated by the backend.
-//
-//     index_set r{nterms};
-//     auto O1 = family(r, op1);  auto c = coefficients(r, hcoeff);
-//     evaluate(ctx, into(t1) = sum(r, c[r] * O1[r] * as_vector(tensordot(O2[r], V, axes(0, 2), axes(0, 2)))));
 
 #include "nodes.hpp"
 #include "context.hpp"

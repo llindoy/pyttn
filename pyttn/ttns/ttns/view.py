@@ -300,8 +300,8 @@ class TTNView(metaclass=abc.ABCMeta):
         :param backend: The computational backend to use.  (Default: "blas")
         :param `**kwargs`: Additional keyword arguments forwarded to the :class:`ttn` constructor,
             including ``allocate_full`` (bool, optional) - whether every node is allocated at its
-            logical maximum capacity up front (True, the default) or at its current physical size,
-            growing geometrically as bonds expand (False).  See :class:`~pyttn.ttn` for the full
+            logical maximum capacity up front (True) or at its current physical size,
+            growing geometrically as bonds expand (False, the default).  See :class:`~pyttn.ttn` for the full
             semantics; the same zero-copy-array caveat on ``as_matrix()`` applies here.
         """
         return _dispatch(TTNViewComplex, TTNViewReal if _real_ttn_import else None, TTNViewComplexCuda if _cuda_import else None, TTNViewRealCuda if (_cuda_import and _real_ttn_import) else None, args, dtype, backend, dict(kwargs, topology=topology))

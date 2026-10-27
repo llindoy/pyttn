@@ -232,7 +232,7 @@ namespace linalg
                         CALL_AND_HANDLE(m_mat.resize(m, n), "Failed to resize singular value decomposition engine object.  Failed when resizing internal matrix.");
                     }
                     size_type minmn = m < n ? m : n;
-                    CALL_AND_HANDLE(m_rwork.resize(minmn - 1), "Failed to resize rwork array.");
+                    CALL_AND_HANDLE(m_rwork.resize(minmn > 0 ? minmn - 1 : 0), "Failed to resize rwork array.");
                     m_rwork.fill_zeros();
                     CALL_AND_HANDLE(resize_qr_buffers(m, n), "Failed to resize the QR-first buffers.");
                 }

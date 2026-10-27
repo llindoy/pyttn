@@ -47,10 +47,7 @@ namespace ttns
         sparse_section &operator=(sparse_section &&o) = default;
         ~sparse_section() {}
 
-        void clear()
-        {
-            m_terms.clear();
-        }
+        void clear(){m_terms.clear();}
 
         void set_terms(const container_type &o)
         {
@@ -84,10 +81,7 @@ namespace ttns
         /// True if any term carries a time dependent coefficient expression.
         bool is_time_dependent() const
         {
-            for (const auto &t : m_terms)
-            {
-                if (t.is_time_dependent()){return true;}
-            }
+            for (const auto &t : m_terms){if (t.is_time_dependent()){return true;}}
             return false;
         }
 
@@ -116,16 +110,10 @@ namespace ttns
 #ifdef CEREAL_LIBRARY_FOUND
     public:
         template <typename archive>
-        void serialize_fields(archive &ar)
-        {
-            CALL_AND_HANDLE(ar(cereal::make_nvp("terms", m_terms)), "Failed to serialise operator node payload.  Error when serialising the terms.");
-        }
+        void serialize_fields(archive &ar){CALL_AND_HANDLE(ar(cereal::make_nvp("terms", m_terms)), "Failed to serialise operator node payload.  Error when serialising the terms.");}
 
         template <typename archive>
-        void serialize(archive &ar)
-        {
-            CALL_AND_RETHROW(serialize_fields(ar));
-        }
+        void serialize(archive &ar){CALL_AND_RETHROW(serialize_fields(ar));}
 #endif
 
     protected:

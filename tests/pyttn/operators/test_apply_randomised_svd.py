@@ -227,8 +227,9 @@ def test_apply_operators_randomised_agrees_with_the_exact_decomposition():
     assert _sz_expectation(A_exact) == pytest.approx(_sz_expectation(A_rsvd), abs=TOL)
 
 
-def test_op_application_reports_the_randomised_statistics():
-    # a weak gate leaves each bond at about the state's rank, well inside the matricisation, so the sketches are accepted
+def test_op_application_takes_the_randomised_route():
+    # a weak gate leaves each bond at about the state's rank, well inside the matricisation, so the sketches are accepted, which
+    # changes the result (not bitwise the exact one) without costing accuracy
     rng = np.random.default_rng(21)
     ops = [_weak_gate([2, 3], rng), _weak_gate([3, 4], rng)]
 
@@ -239,13 +240,7 @@ def test_op_application_reports_the_randomised_statistics():
     B_exact = exact.evaluate()
     B_rsvd = rsvd.evaluate()
 
-    assert rsvd.randomised_statistics()["accepted"] > 0, rsvd.randomised_statistics()
-    assert exact.randomised_statistics() == {
-        "accepted": 0,
-        "declined": 0,
-        "retries": 0,
-        "skipped": 0,
-    }
+    assert not np.array_equal(_dense(B_exact), _dense(B_rsvd))
     assert _overlap(B_exact, B_rsvd) == pytest.approx(1.0, abs=TOL)
 
 
@@ -295,16 +290,11 @@ def test_a_single_two_body_gate_accepts_the_randomised_decomposition():
         randomised_cap_factor=1.5,
         **RSVD_KW,
     )
-    exact.evaluate()
-    rsvd.evaluate()
+    B_exact = exact.evaluate()
+    B_rsvd = rsvd.evaluate()
 
-    assert rsvd.randomised_statistics()["accepted"] > 0, rsvd.randomised_statistics()
-    assert exact.randomised_statistics() == {
-        "accepted": 0,
-        "declined": 0,
-        "retries": 0,
-        "skipped": 0,
-    }
+    # an accepted sketch changes the result (not bitwise the exact one)
+    assert not np.array_equal(_dense(B_exact), _dense(B_rsvd))
 
 
 def test_a_one_body_gate_truncates_nothing_so_the_randomised_mode_changes_nothing():
@@ -500,32 +490,12 @@ def _layer_on_every_mode(rng):
     return [_gate([i, i + 1], rng) for i in range(0, N - 1, 2)]
 
 
-def test_the_zipup_truncates_each_bond_once():
-    """Every bond of the chain is truncated once, each in a single pass along it, the leaves hanging off the chain
-    factorising onto their bonds exactly."""
-    A = _low_rank_state()
-    leaves = [i for i in range(A.ntensors()) if A.node(i).is_leaf()]
-    expected = A.ntensors() - len(leaves) - 1
-    A.reset_randomised_statistics()
-    A.apply_operators(
-        _layer_on_every_mode(np.random.default_rng(3)),
-        mode=tp.eval_mode.zipup,
-        tol=TOL,
-        decomposition_mode=tp.decomposition_mode.randomised,
-        randomised_min_dimension=10**6,
-        force_ttno=True,
-    )
-    stats = A.randomised_statistics()
-    assert stats["accepted"] + stats["declined"] + stats["skipped"] == expected, stats
-
-
 def test_the_zipup_truncation_can_be_randomised():
-    """The zipup's truncation of each bond takes the randomised path, and stays as accurate as the exact one."""
+    """The zipup's truncation of each bond asked for the randomised path stays as accurate as the exact one."""
     ops = _layer_on_every_mode(np.random.default_rng(5))
     A = _low_rank_state()
     B = _low_rank_state()
     A.apply_operators(ops, mode=tp.eval_mode.zipup, tol=TOL, force_ttno=True)
-    B.reset_randomised_statistics()
     B.apply_operators(
         ops,
         mode=tp.eval_mode.zipup,
@@ -534,8 +504,7 @@ def test_the_zipup_truncation_can_be_randomised():
         force_ttno=True,
         **RSVD_KW,
     )
-    stats = B.randomised_statistics()
-    assert stats["accepted"] + stats["declined"] > 0, stats
+    # sketches that are declined fall back to the exact svd, so the result need not differ; it must stay as accurate
     assert float(np.linalg.norm(_dense(A) - _dense(B))) < 20 * TOL
 
 
@@ -548,15 +517,15 @@ def test_a_cap_bound_sketch_is_accepted_only_with_a_cap_factor():
     runs = {}
     for factor in (0.0, 1.5):
         A = _low_rank_state()
-        A.reset_randomised_statistics()
         A.apply_operators(ops, decomposition_mode=tp.decomposition_mode.randomised, randomised_cap_factor=factor, **kw, **RSVD_KW)
-        runs[factor] = (A, A.randomised_statistics())
-    # the default rule accepts only sketches the tolerance certifies, which the cap rules out wherever it binds
-    assert runs[1.5][1]["accepted"] > runs[0.0][1]["accepted"], (runs[0.0][1], runs[1.5][1])
-    assert runs[1.5][0].maximum_bond_dimension() <= 6
+        runs[factor] = A
+    # the default rule accepts only sketches the tolerance certifies, which the cap rules out wherever it binds: only the cap
+    # factor lets sketches through, so only it changes the result
+    assert not np.array_equal(_dense(runs[0.0]), _dense(runs[1.5]))
+    assert runs[1.5].maximum_bond_dimension() <= 6
     reference = _low_rank_state()
     reference.apply_operators(ops, mode=tp.eval_mode.zipup, tol=0.0, nbond=0, force_ttno=True)
     ref = _dense(reference)
     f_exact = abs(np.vdot(ref, _dense(exact))) / np.linalg.norm(ref) ** 2
-    f_rsvd = abs(np.vdot(ref, _dense(runs[1.5][0]))) / np.linalg.norm(ref) ** 2
+    f_rsvd = abs(np.vdot(ref, _dense(runs[1.5]))) / np.linalg.norm(ref) ** 2
     assert f_rsvd >= f_exact - 0.05, (f_rsvd, f_exact)

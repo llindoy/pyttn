@@ -23,10 +23,6 @@
 
 #include "cublas_wrapper.cuh"
 
-// detect if the cuda runtime version is less than or equal to 10.0 in which case we still have the older version of
-// cusparse and it is necessary to define some of the helper functions included in later version.  We will additionally
-// define the LINALG_CUSPARSE_USE_OLD macro which will be checked when performing operations to use the old implementation
-// if required.
 #if CUDART_VERSION <= 10000
 #define LINALG_CUSPARSE_OLD
 static const char *cusparseGetErrorName(cusparseStatus_t error)
@@ -132,13 +128,7 @@ namespace linalg
             // construct the sparse matrix descriptor
             cusparse_safe_call(cusparseCreateConstCsr(&matA, m, n, nnz, static_cast<const void *>(rowptr), static_cast<const void *>(colind), static_cast<const void *>(A), offset_type, offset_type, CUSPARSE_INDEX_BASE_ZERO, value_type));
 
-            // construct the dense vector descriptors.  A is m x n, so op(A) is
-            // m x n for the untransposed operation and n x m for the two
-            // transposed ones: which of X and Y is the length m vector depends
-            // on opA.  These used to be sized (n, m) unconditionally, so
-            // cusparseSpMV rejected every transposed csr product outright
-            // ("matA.cols != vecY.size with operation TRANSPOSE") - the cuda
-            // backend's transposed csrmv has never actually run.
+            // construct the dense vector descriptors.
             const bool trans = (opA == CUSPARSE_OPERATION_TRANSPOSE || opA == CUSPARSE_OPERATION_CONJUGATE_TRANSPOSE);
             const size_type xlen = (trans ? m : n);
             const size_type ylen = (trans ? n : m);

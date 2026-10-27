@@ -146,19 +146,11 @@ void init_tdvp_adaptive_generic(py::module &m, const std::string &label)
         BIND_RW_PROPERTY(cls, atdvp, size_type, freeze_estimator_max_actions, "Largest order of the adaptive lookahead (default 0: the order is fixed at freeze_estimator_actions).  When it is above freeze_estimator_actions the estimator keeps adding Taylor terms, one effective-Hamiltonian action at the orthogonality centre each, until the newest term puts no more than the predicted-weight tolerance into any set whose weight would let it be frozen, or this many terms have been used.  A fixed order k cannot see a set more than k couplings away from the populated sets and freezes it at any tolerance.  Two caveats remain: the estimate is blind beyond this cap, and the tolerances are weights, so they bound errors in the populations only at the level of their square root.");
         BIND_RW_PROPERTY(cls, atdvp, size_type, freeze_buffer_distance, "Buffer veto depth for set freezing (default 1): a set within this many hops - over the Hamiltonian's set-coupling graph - of any weight-active set is never frozen, independent of the flux estimator, so a live ring of sets is maintained around the populated region and a transport front never runs into a frozen wall.  Depth m gives H^m connectivity without forming H^m; 0 disables the veto (the pre-buffer behaviour).");
         cls.def_property_readonly("frozen_set_mask", &atdvp::frozen_set_mask);
-        cls.def_property_readonly("current_set_weights", &atdvp::current_set_weights);
-        cls.def_property_readonly("predicted_set_weights", &atdvp::predicted_set_weights);
-        cls.def_property_readonly("accumulated_neglected_weights", &atdvp::accumulated_neglected_weights, "Per-set error budget spent so far: the accumulated |predicted - current| weight change forgone over each set's current contiguous frozen episode.  A set is revived once safety_factor times this accumulation (plus the current step's neglected flux) would exceed the predicted tolerance, making freezing a controlled approximation with a per-set error bound.");
         cls.def_property_readonly("revived_set_mask", [](const atdvp &o) { return o.revived_set_mask(); }, "Mask of sets that transitioned frozen -> active on the most recent step.");
         cls.def_property("revival_neigenvalues",
                          [](const atdvp &o) { return o.revival_neigenvalues(); },
                          [](atdvp &o, size_type k) { o.set_revival_neigenvalues(k); },
                          "Eigenpair budget for the revival warm-start: on the first sweep after a set revives, the subspace-expansion eigensolver request for that set is boosted to this value (0, the default, disables the boost) so the revived set catches up in one targeted expansion instead of crawling at the ordinary per-step allowance.  The spawning threshold still gates every candidate vector.");
-        cls.def_property_readonly("estimator_actions_requested", &atdvp::requested_estimator_actions);
-        cls.def_property_readonly("estimator_actions_executed", &atdvp::executed_estimator_actions);
-        cls.def_property_readonly("freeze_fast_path_used", &atdvp::freeze_fast_path_used);
-        cls.def_property_readonly("number_frozen_sets", &atdvp::number_frozen_sets);
-        cls.def_property_readonly("freeze_selection_id", &atdvp::freeze_selection_id);
     }
 
     bind_dtype<T>(cls);

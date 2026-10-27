@@ -54,8 +54,7 @@ def _run(nsteps=1, **freeze):
         sweep.step(A, h)
         out.append(dict(weights=np.asarray(A.set_weights(), dtype=float),
                         frozen=np.asarray(sweep.frozen_set_mask, dtype=bool) if freeze else np.zeros(N, dtype=bool),
-                        executed=int(sweep.estimator_actions_executed) if freeze else 0,
-                        requested=int(sweep.estimator_actions_requested) if freeze else 0))
+                        max_actions=int(sweep.freeze_estimator_max_actions) if freeze else 0))
     return out
 
 
@@ -64,20 +63,18 @@ def test_a_fixed_order_freezes_the_sets_it_cannot_reach():
     free = _run()[0]
     assert free["weights"][C + 2] == pytest.approx(exact, rel=1e-2)
     fixed = _run(freeze_estimator_actions=1)[0]
-    assert fixed["executed"] == 1 and fixed["requested"] == 1
     assert fixed["frozen"][C + 2] and fixed["frozen"][C - 2]
     assert fixed["weights"][C + 2] == 0.0
     # two terms reach them
     two = _run(freeze_estimator_actions=2)[0]
-    assert two["executed"] == 2 and not two["frozen"][C + 2]
+    assert not two["frozen"][C + 2]
     assert two["weights"][C + 2] == pytest.approx(exact, rel=1e-2)
 
 
 def test_the_adaptive_order_reaches_every_set_above_the_tolerance():
     free = _run()[0]
     adaptive = _run(freeze_estimator_actions="adaptive")[0]
-    assert adaptive["requested"] == 8
-    assert 2 <= adaptive["executed"] <= 8
+    assert adaptive["max_actions"] == 8
     assert not adaptive["frozen"][C + 2] and not adaptive["frozen"][C - 2]
     # whatever is still frozen holds less than the tolerance in the run without freezing
     assert np.all(free["weights"][adaptive["frozen"]] <= TOL)
@@ -90,11 +87,9 @@ def test_adaptive_is_the_integer_setting_with_a_larger_cap():
     for x, y in zip(a, b):
         np.testing.assert_allclose(x["weights"], y["weights"], rtol=0, atol=1e-10)
         np.testing.assert_array_equal(x["frozen"], y["frozen"])
-        assert x["executed"] == y["executed"]
     # a cap that is not above the fixed order leaves the order fixed
     capped = _run(freeze_estimator_actions=2, freeze_estimator_max_actions=2)[0]
     fixed = _run(freeze_estimator_actions=2)[0]
-    assert capped["executed"] == 2
     np.testing.assert_allclose(capped["weights"], fixed["weights"], rtol=0, atol=1e-10)
     with pytest.raises(ValueError):
         _run(freeze_estimator_actions="automatic")

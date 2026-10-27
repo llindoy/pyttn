@@ -119,9 +119,7 @@ namespace linalg
 
         namespace internal
         {
-            // A ring of pinned host slots (for each thread) that small host to device copies are staged through.  The data is copied
-            // into a slot and sent from there asynchronously, so the source can be reused as soon as upload returns and the stream is
-            // not synchronised.  A slot is only waited on when the ring comes back round to it, until the copy that last read it is done.
+            // A ring of pinned host slots (for each thread) that small host to device copies go through
             class h2d_staging
             {
             public:
@@ -134,7 +132,6 @@ namespace linalg
 
                 ~h2d_staging()
                 {
-                    // a worker thread's ring can be destroyed at exit after the environment: is_live never re-initialises it
                     if (cuda_backend::is_live())
                     {
                         for (std::size_t i = 0; i < nslots; ++i)
@@ -149,8 +146,7 @@ namespace linalg
                     }
                 }
 
-                // Copy nbytes from the host pointer src to the device pointer dest on stream.  Returns false without doing anything when
-                // the copy does not fit in a slot.
+                // Copy nbytes from the host pointer src to the device pointer dest on stream
                 bool upload(void *dest, const void *src, std::size_t nbytes, cudaStream_t stream)
                 {
                     if (nbytes > slot_bytes){return false;}
@@ -180,7 +176,6 @@ namespace linalg
                 cudaEvent_t m_event[nslots] = {};
             };
 
-            // inline, not static: one ring for each thread for the whole library, rather than one for each translation unit
             inline h2d_staging &h2d_staging_ring()
             {
                 static thread_local h2d_staging s;
@@ -192,10 +187,7 @@ namespace linalg
             public:
                 using size_type = typename traits<cuda_backend>::size_type;
 
-                // A copy that is complete from the host's point of view on return: the source may be reused and a device to host
-                // result is on the host.  A small host to device copy is staged through a pinned slot and is not waited for; any later
-                // work on the stream is ordered after it.  With non blocking streams there is no implicit ordering against the other
-                // streams, so there it still synchronises.
+                // A copy that is complete from the host's point of view on return
                 template <typename T, typename size_type>
                 static inline void copy(const T *const src, size_type n, T *const dest, cudaMemcpyKind type)
                 {

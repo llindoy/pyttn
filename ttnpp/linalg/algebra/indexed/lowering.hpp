@@ -15,10 +15,7 @@
 #ifndef PYTTN_LINALG_ALGEBRA_INDEXED_LOWERING_HPP_
 #define PYTTN_LINALG_ALGEBRA_INDEXED_LOWERING_HPP_
 
-// Lowering of indexed programs to one grouped gemm: the products of every instance of every statement are recorded into
-// one pointer table and issued group by group, a group holding the nodes of one depth of one statement.  A program of many
-// small products then takes a handful of launches.  A program that cannot be lowered is left to the instance by instance
-// evaluation.
+// Lowering of indexed programs to one grouped gemm, with programs that cannot be lowered left to instance by instance evaluation.
 
 #include <algorithm>
 #include <array>
@@ -63,12 +60,7 @@ namespace linalg
             gemm_program(const gemm_program &) {}
             gemm_program &operator=(const gemm_program &) { m_plan.clear(); m_last_outputs.clear(); m_last_products.clear(); m_last_diagonals.clear(); return *this; }
 
-            // Evaluate the statements as one grouped gemm, statement after statement.  The instances it cannot express are left to
-            // ctx, which evaluates them one by one at the end of their statement.  Returns false, having computed nothing, when
-            // a statement is of a kind it does not know or no instance at all can be lowered.
-            //
-            // A nonzero key promises that the statements have the structure they had when last run with that key (the same
-            // instances and shapes): the recorded program is then replayed, its pointers and coefficients taken afresh.
+            // Evaluate the statements as one grouped gemm, leaving the instances it cannot express to ctx, and replaying the recorded program for a nonzero key.
             template <typename Context, typename... Statements>
             bool run(Context &ctx, std::size_t key, Statements &...statements)
             {
@@ -115,8 +107,7 @@ namespace linalg
         private:
             static constexpr std::size_t npos = std::size_t(-1);
 
-            // Walk the statements again, taking only the pointers of the outputs and products, in the order they were recorded;
-            // false (nothing to replay) if the walk does not meet the recorded program.
+            // Walk the statements again, taking only the pointers of the outputs and products of the recorded program.
             template <typename... Statements>
             bool replayed(Statements &...statements)
             {
@@ -135,9 +126,7 @@ namespace linalg
             // a view's buffer, or (p null) the arena, at an element offset
             struct ref { void *p; std::size_t offset; };
 
-            // A tensor of one instance: row major of the given shape at p, read transposed (rank 2) and/or conjugated, times
-            // alpha.  Outputs [first, last), the last of depth groups of computed nodes below it, compute it; a view has none.
-            // An identity operand stands for an absent optional matrix.
+            // A tensor of one instance, read transposed and/or conjugated and scaled by alpha, computed by the outputs [first, last) if it is not a view.
             struct operand
             {
                 ref p{nullptr, 0};
@@ -161,8 +150,7 @@ namespace linalg
                 std::size_t ld() const { return (op == backend::op_n || op == backend::op_c) ? rows : cols; }
             };
 
-            // Where a computed node writes: an arena buffer of its own, or a statement's output (placed), which at the root of a
-            // sum every instance adds into slice by slice (shared), and which a subtracting statement accumulates into.
+            // Where a computed node writes: an arena buffer of its own, or a statement's output.
             struct target
             {
                 bool shared, placed, accumulate;
@@ -191,8 +179,7 @@ namespace linalg
                 bool operator==(const diagonal_record &o) const { return group == o.group && npre == o.npre && d == o.d && npost == o.npost && rotate == o.rotate && alpha == o.alpha; }
             };
 
-            // a scatter (see grouped_gemm_plan::add_scatter): its group and the m x n column major block (leading dimension ld) it
-            // writes, and its sources [sbegin, send), each a contiguous m x n block times its alpha
+            // a scatter: its group, the column major block it writes and its sources
             struct scatter_record
             {
                 std::size_t group, m, n, ld;
@@ -265,8 +252,7 @@ namespace linalg
                 }
             }
 
-            // Each segment a unit adding into its strided block: the value of each of its instances (its coefficient taken apart) is a
-            // source of one scatter per piece of the block, in the group after the deepest of them.
+            // Each segment a unit adding into its strided block through one scatter per piece of the block.
             template <typename Out, typename A, typename F, typename Seg>
             bool lower_strided(assignment_segmented<Out, A, F, Seg> &st, std::size_t k)
             {
@@ -341,9 +327,7 @@ namespace linalg
             template <typename S>
             bool lower(S &, std::size_t) { return false; }
 
-            // Record each of the n units (an instance, or a segment of them) of statement k, of instances instances in all; those
-            // that cannot be lowered are left out (their records undone) for the fallback.  The statement's outputs then go in the
-            // group after its deepest computed node.
+            // Record each of the n units of statement k, leaving those that cannot be lowered for the fallback.
             template <typename F>
             void lower_units(std::size_t k, std::size_t n, std::size_t instances, F &&unit)
             {
@@ -458,16 +442,11 @@ namespace linalg
                 return a;
             }
 
-            // each step a group of outputs, one per leading slice: slice e of the result is op x_e (a general operator step is left
-            // to the instance by instance evaluation, an identity skipped)
+            // each step a group of outputs, one per leading slice of the result
             template <typename X, typename K>
             operand value(const chained<X, K> &n, std::size_t r) { return chain(n, r, nullptr, T(1.0)); }
 
-            // The steps of chain r applied to its input, each a group after the last.  With root, the last step (a matrix one) writes
-            // the target root times alpha directly, and m_rooted says so.  A chain of shared leading steps takes those it shares with
-            // the one before it, which this program recorded last for the same chains, from that one (and is never rotated, so that
-            // the steps of every chain are kept in the same layout); one shared whole is the earlier one's result, which may not be
-            // rescaled.
+            // The steps of chain r applied to its input, each a group after the last, reusing the leading steps shared with the previous chain.
             template <typename X, typename K>
             operand chain(const chained<X, K> &n, std::size_t r, target *root, const T &alpha)
             {
@@ -483,8 +462,7 @@ namespace linalg
                 operand cur = p == 0 ? value(n.x, r) : m_chain_after[p - 1];
                 if (cur.trans || cur.conj || cur.rank != 2){m_ok = false;}
                 const std::size_t cols = cur.shape[1];
-                // a statement of one instance keeps the sliced form: its slices are one launch, where rotating adds a product over
-                // the whole tensor for each identity step
+                // a statement of one instance keeps the sliced form, as one launch
                 if constexpr (!shared){if (m_ok && root == nullptr && m_instances > 1 && rotates(steps, cur.shape[0] * cols, cols)){return rotated(steps, cur);}}
                 j = 0;
                 bool own = false;
@@ -511,8 +489,7 @@ namespace linalg
                 return cur;
             }
 
-            // A step (not the identity) of a chain on cur, whose rows are cols wide, into the arena or (a matrix step) root: one output
-            // per leading slice, or one product when the step acts on the last index.
+            // A step (not the identity) of a chain on cur, as one output per leading slice or one product when it acts on the last index.
             template <typename Step>
             operand step(const Step &st, const operand &cur, std::size_t cols, target *root, const T &alpha)
             {
@@ -555,9 +532,7 @@ namespace linalg
                 return any && sliced && prev.npost == cols;
             }
 
-            // A chain applied leg by leg: each step contracts the leading leg of [a_s .. a_{n-1}, K, b_0 .. b_{s-1}] and appends its
-            // result, one product (by the identity for an identity step), so that the last leaves [K, b_0 .. b_{n-1}], the transpose of
-            // the result.
+            // A chain applied leg by leg, each step contracting the leading leg and appending its result, leaving the transpose of the result.
             template <typename Steps>
             operand rotated(const Steps &steps, operand cur)
             {
@@ -581,8 +556,7 @@ namespace linalg
                 return cur;
             }
 
-            // A diagonal step of x (contiguous, read as (npre, d, npost)) in a fresh arena buffer of the given shape, in the group
-            // after x's: the (npost, d) transpose when rotating.
+            // A diagonal step of x in a fresh arena buffer, in the group after x's, transposed when rotating.
             template <typename Step>
             operand diagonal(const Step &st, const operand &x, const std::array<std::size_t, 3> &shape, bool rotate)
             {
@@ -689,8 +663,7 @@ namespace linalg
                 return close(res);
             }
 
-            // contract_mode(x, m, 0) with x of rank 3, or contract_mode(m, x, 1) with m a matrix: slice i of the result is m^T x_i,
-            // or m x_i
+            // contract_mode(x, m, 0) with x of rank 3, or contract_mode(m, x, 1) with m a matrix, one product per slice
             template <typename A, typename M>
             operand contribute(const mode_contraction<A, M> &n, std::size_t r, target &t, const T &alpha)
             {
@@ -729,8 +702,7 @@ namespace linalg
                 return m_limits.small(m, n, k) && m * n * k <= m_limits.max_work / nslices;
             }
 
-            // The result of a node in its target (a fresh arena buffer, or the statement's output, which must have its size), in the
-            // group after its operands' deepest.
+            // The result of a node in its target, in the group after its operands' deepest.
             operand bind(target &t, std::size_t rank, const std::array<std::size_t, 3> &shape, std::size_t level)
             {
                 const std::size_t size = shape[0] * shape[1] * shape[2];
@@ -752,13 +724,10 @@ namespace linalg
                 return res;
             }
 
-            // the index of the next output: the size of the program recorded so far, or in a replay the cursor into it (so that the
-            // operands of a replay are computed by the same outputs as when recorded)
+            // the index of the next output: the size of the program recorded so far, or the cursor into it in a replay
             std::size_t next_output() const { return m_replay ? m_out_cursor : m_outputs.size(); }
 
-            // The scale of a node's new outputs.  The outputs of a sum are shared by every instance, so an instance's scale is
-            // moved onto the outputs of one of its computed operands instead, or of a scaled copy of a when neither is computed (so
-            // a unit scale there is structure: a replay that meets another one no longer matches and records afresh).
+            // The scale of a node's new outputs, moved onto the outputs of one computed operand when the outputs are shared by every instance.
             T settle(const target &t, T alpha, operand &a, operand &b)
             {
                 alpha *= a.alpha * b.alpha;
@@ -800,8 +769,7 @@ namespace linalg
                 for (std::size_t o = a.first; o < a.last; ++o){m_outputs[o].alpha *= c;}
             }
 
-            // The output computing slice k (a rows x cols matrix at element offset) of the target.  A single column is held as
-            // it is, anything else as its transpose (the column major view of a row major matrix).
+            // The output computing slice k of the target, a single column held as it is and anything else as its transpose.
             std::size_t output(const target &t, std::size_t k, std::size_t rows, std::size_t cols, std::size_t offset, const T &alpha)
             {
                 // a later instance of a shared output can have deeper operands, and so need a later group, than the one that made it
@@ -834,8 +802,7 @@ namespace linalg
                 return m_outputs.size() - 1;
             }
 
-            // output o += x y.  A single row or column output with no products yet is held the other way round when that avoids a
-            // conjugate without transpose.
+            // output o += x y, holding a single row or column the other way round when that avoids a conjugate without transpose
             void multiply(std::size_t o, const matrix_operand &x, const matrix_operand &y)
             {
                 output_record &out = m_outputs[o];
@@ -912,9 +879,7 @@ namespace linalg
 
             // ---------------------------------------------------------------- issue
 
-            // Record the plan (unless it is the one of the last call) in emission order: group by group, each output in the order
-            // it was made followed by its products; then fill and stage the pointer table.  A replay keeps the order, and the plan
-            // too unless its coefficients changed.
+            // Record the plan in emission order, then fill and stage the pointer table, a replay keeping the order.
             void stage(bool replay, linalg::matrix<T, backend> &arena_buffer)
             {
                 if (!replay){order_records();}
@@ -964,9 +929,7 @@ namespace linalg
                 }
                 else{m_plan.ensure(m_limits);}
 
-                // the arena holds the nodes' buffers and then the plan's scratch.  It grows by half again at least: grown to each
-                // slightly larger size as the bonds grow, its reallocations each reserved fresh address space with the driver until
-                // the process ran out of it
+                // the arena holds the nodes' buffers and then the plan's scratch, growing by at least half again
                 const std::size_t arena_size = m_arena_size + m_plan.scratch_elements();
                 if (arena_buffer.size() < arena_size){arena_buffer.resize(1, std::max(arena_size, arena_buffer.size() + arena_buffer.size() / 2));}
                 arena_buffer.set_scratch();

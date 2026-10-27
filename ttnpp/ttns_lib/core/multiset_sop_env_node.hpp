@@ -56,13 +56,10 @@ namespace ttns
                     size_t col = h[row][ci].col();
                     CALL_AND_RETHROW(m_data[row][ci].resize(h[row][ci].nterms()));
 
-                    CALL_AND_RETHROW(m_data[row][ci].set_reserve_ceiling(a(row).hrank(true) * a(col).hrank(true)));
+                    CALL_AND_RETHROW(m_data[row][ci].set_reserve_max(a(row).hrank(true) * a(col).hrank(true)));
                     CALL_AND_RETHROW(m_data[row][ci].reallocate_matrices(a(row).hrank_reserve() * a(col).hrank_reserve()));
                     CALL_AND_RETHROW(m_data[row][ci].resize_matrices(a(row).hrank(), a(col).hrank()));
-                    if (row != col)
-                    {
-                        m_data[row][ci].store_identity();
-                    }
+                    if (row != col){m_data[row][ci].store_identity();}
                 }
             }
         }
@@ -116,20 +113,14 @@ namespace ttns
         {
             for (size_t row = 0; row < m_data.size(); ++row)
             {
-                for (size_t ci = 0; ci < m_data[row].size(); ++ci)
-                {
-                    m_data[row][ci].initialise_root();
-                }
+                for (size_t ci = 0; ci < m_data[row].size(); ++ci){m_data[row][ci].initialise_root();}
             }
         }
 
     public:
         void clear()
         {
-            try
-            {
-                m_data.clear();
-            }
+            try{m_data.clear();}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -164,10 +155,7 @@ namespace ttns
         };
 
         template <typename T, typename be>
-        struct clear_traits<ms_sop_env_node_data<T, be>>
-        {
-            void operator()(ms_sop_env_node_data<T, be> &t) { CALL_AND_RETHROW(t.clear()); }
-        };
+        struct clear_traits<ms_sop_env_node_data<T, be>>{void operator()(ms_sop_env_node_data<T, be> &t) { CALL_AND_RETHROW(t.clear()); }};
 
     } // namespace node_data_traits
 
@@ -203,10 +191,7 @@ namespace ttns
     };
 
     template <typename T, typename B>
-    ms_sop_env_slice<T, B> ms_slice(typename tree_base<ms_sop_env_node_data<T, B>>::node_type &obj, size_t i, size_t j)
-    {
-        return ms_sop_env_slice(obj, i, j);
-    }
+    ms_sop_env_slice<T, B> ms_slice(typename tree_base<ms_sop_env_node_data<T, B>>::node_type &obj, size_t i, size_t j){return ms_sop_env_slice(obj, i, j);}
 
 } // namespace ttns
 

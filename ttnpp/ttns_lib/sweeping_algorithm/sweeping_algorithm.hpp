@@ -16,6 +16,7 @@
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_SWEEPING_ALGORITHM_HPP_
 
 #include <common/timing_macro.hpp>
+#include "../ttn/ttn_nodes/capacity_policy.hpp"
 #include <common/zip.hpp>
 #include <chrono>
 #include <common/logging.hpp>
@@ -23,7 +24,6 @@
 #include <array>
 #include <cstdint>
 #include <cmath>
-#include <limits>
 #include <numeric>
 #include <type_traits>
 
@@ -101,68 +101,25 @@ namespace ttns
 
         bool m_validate_inputs = true;
 
-        // whether or not nodes where chi saturates the local hilbert space dimension should be frozen
+        // whether nodes that saturate the local hilbert space dimension should be frozen
         bool m_freeze_saturated_nodes = true;
-        // The backward loop of a step expands a bond on the move down, after the parent was evolved and decomposed towards the child and
-        // before the child is evolved (parent-side functions, populated by the child's update that follows).  The set-bonds (lower node
-        // id * nset + set) whose upper tensor already holds a complete basis on its side (a square matricisation: nothing can be appended
-        // to it, e.g. the two bonds of a root with two children) are flagged here and expanded on the move up instead.
+
         std::vector<char> m_expand_on_move_up;
         std::vector<char> m_up_set_mask;
 
         env_container_type m_ham;
 
-        // the last generation of the ttn state this is compatible with this object
+        // the last generation of the ttn state compatible with this object
         size_type m_last_synced_generation = 0;
 
-        //memory diagnostics
+        // the capacities the buffers are sized for (grow_to_fit grows them from here)
         size_type m_synced_maxcapacity = 0;
         size_type m_synced_buffer_maxcapacity = 0;
-        size_type m_ngrowth_events = 0;
 
-        //parameters for determining if we can trust the orthogonality centre.
-        size_type m_trusted_canonical_generation = std::numeric_limits<size_type>::max();
-        size_type m_trusted_canonical_centre = 0;
-        bool m_trusted_canonical = false;
-        bool m_frozen_gauge_stale = false;
-
-        template <typename U>
-        static auto forward_revived_sets(U *u, const std::vector<std::uint8_t> &mask, int) -> decltype(u->set_revived_sets(mask), void())
-        { 
-            u->set_revived_sets(mask); 
-        }
-        template <typename U>
-        static void forward_revived_sets(U *, const std::vector<std::uint8_t> &, long) {}
-
-        template <typename U, typename Op>
-        static auto capture_set_adjacency(U *u, const Op &op, int) -> decltype(op.set_coupling_adjacency(), void())
+        // the set weights the update engine predicts after a step, for the set freezing
+        auto population_estimator(ttn_type &A, env_type &op)
         {
-            if (u->set_freezing_adjacency().size() != op.nset())
-            {
-                u->set_freezing_adjacency(op.set_coupling_adjacency());
-            }
-        }
-        template <typename U, typename Op>
-        static void capture_set_adjacency(U *, const Op &, long) {}
-
-        bool trusted_canonical_at(const ttn_type &A) const
-        {
-            return m_trusted_canonical && A.has_orthogonality_centre() && A.orthogonality_centre() == m_trusted_canonical_centre && A.generation() == m_trusted_canonical_generation;
-        }
-
-        void record_trusted_canonical(const ttn_type &A)
-        {
-            m_trusted_canonical = A.has_orthogonality_centre();
-            if (m_trusted_canonical)
-            {
-                m_trusted_canonical_centre = A.orthogonality_centre();
-                m_trusted_canonical_generation = A.generation();
-            }
-        }
-
-        void prepare_set_freezing(ttn_type &A, env_type &op)
-        {
-            auto estimate = [this, &A, &op](size_type k, std::vector<real_type> &predicted, std::size_t max_actions, const multiset_action_selection::mask_type &candidates, real_type tolerance) -> size_type
+            return [this, &A, &op](size_type k, std::vector<real_type> &predicted, std::size_t max_actions, const multiset_action_selection::mask_type &candidates, real_type tolerance) -> size_type
             {
                 if constexpr (has_population_estimate<update_type>::value)
                 {
@@ -175,34 +132,13 @@ namespace ttns
                     return 0;
                 }
             };
-            if (this->freeze_sets_enabled())
-            {
-                capture_set_adjacency(static_cast<set_freezing_base *>(this), op, 0);
-            }
-            set_freezing_base::prepare_set_freezing(A, trusted_canonical_at(A), estimate);
-
-            forward_revived_sets(static_cast<subspace_type *>(this), this->revived_set_mask(), 0);
         }
-
-        void canonicalise_set_freezing_centre(ttn_type &A)
-        {
-            auto trusted_at = [this](const ttn_type &a) { return !m_frozen_gauge_stale && trusted_canonical_at(a); };
-            auto record_trusted = [this](const ttn_type &a) { record_trusted_canonical(a); };
-            set_freezing_base::canonicalise_set_freezing_centre(A, trusted_at, record_trusted);
-        }
-
-        void clear_set_freezing(ttn_type &A){set_freezing_base::clear_set_freezing(A);}
 
         bool is_node_frozen(const hnode &n) const { return m_freeze_saturated_nodes && n.is_frozen(); }
 
         using side_scope = linalg::side_scope<backend>;
-        // The singular values a decomposition of the sweep leaves behind are read by the subspace expansion only (their norm also
-        // later, as the amplitude of a set that has since been deselected).  Without an expansion policy nothing reads them, and a
-        // decomposition that is a QR anyway (a bond at capacity) need not produce their placeholder.
+   
         static constexpr orthogonality::spectrum sweep_spectrum = std::is_same<subspace_type, single_site<T, backend, ttn_class, Environment>>::value ? orthogonality::spectrum::unused : orthogonality::spectrum::values;
-        // The decompositions no expansion follows (the forward loop's leaf to root one, and of the backward loop the leaf to root or the
-        // root to leaf one, whichever is left without an expansion) only shift the orthogonality centre: of
-        // their spectrum only the norm is ever read (the amplitude of a deselected set) and a QR does.
         static constexpr orthogonality::spectrum shift_spectrum = sweep_spectrum == orthogonality::spectrum::values ? orthogonality::spectrum::norm_only : sweep_spectrum;
 
         // whether the tensor of a node spans, in set i, its whole side of the bond to child mode: nothing can be appended to it there
@@ -319,8 +255,14 @@ namespace ttns
         {
             try
             {
-                const auto s = buffer_type::summarise(A);
+                auto s = buffer_type::get_capacity_info(A);
                 if (s.maxcapacity <= m_synced_maxcapacity && s.buffer_maxcapacity <= m_synced_buffer_maxcapacity){return;}
+                // the buffers grow geometrically, up to the capacity of a fully allocated state, so that bonds that grow step by step
+                // regrow them a logarithmic number of times
+                size_type full = 0;
+                for (const auto &a : A){full = std::max<size_type>(full, a.total_max_capacity());}
+                s.maxcapacity = capacity_policy::grow_target(m_synced_maxcapacity, s.maxcapacity, full, 2.0);
+                s.buffer_maxcapacity = capacity_policy::grow_target(m_synced_buffer_maxcapacity, s.buffer_maxcapacity, full, 2.0);
 
                 CALL_AND_HANDLE(m_env.grow_to_fit(A, s), "Failed to grow the environment buffers to fit the state.");
                 CALL_AND_HANDLE(subspace_type::grow_to_fit(s), "Failed to grow the subspace expansion buffers to fit the state.");
@@ -328,7 +270,6 @@ namespace ttns
 
                 if (s.maxcapacity > m_synced_maxcapacity){m_synced_maxcapacity = s.maxcapacity;}
                 if (s.buffer_maxcapacity > m_synced_buffer_maxcapacity){m_synced_buffer_maxcapacity = s.buffer_maxcapacity;}
-                ++m_ngrowth_events;
             }
             catch (const std::exception &ex)
             {
@@ -337,18 +278,13 @@ namespace ttns
             }
         }
 
-        // How many times grow_to_fit has grown - diagnostic
-        size_type capacity_growth_events() const { return m_ngrowth_events; }
-
-        // The (maxcapacity, buffer_maxcapacity) the buffers are sized against
-        std::array<size_type, 2> synced_capacity() const{return std::array<size_type, 2>{{m_synced_maxcapacity, m_synced_buffer_maxcapacity}};}
         bool sizing_full() const { return m_env.sizing_full(); }
 
     protected:
         //record the capacity every buffer was sized with - used by grow to fit
         void sync_capacity_baseline(const ttn_type &A)
         {
-            const auto s = buffer_type::summarise(A);
+            const auto s = buffer_type::get_capacity_info(A);
             m_synced_maxcapacity = s.maxcapacity;
             m_synced_buffer_maxcapacity = s.buffer_maxcapacity;
         }
@@ -455,20 +391,18 @@ namespace ttns
                 CALL_AND_HANDLE(A.apply_residency_policy(), "Failed to apply the residency policy to the state.");
 
                 A.setup_orthogonality();
-                canonicalise_set_freezing_centre(A);
+                this->begin_step(A);
 
                 // If the generation has changed we will need to trigger an environment update
                 bool generation_changed = (A.generation() != m_last_synced_generation);
 
                 // if needed update the environment. 
-                if ((!A.is_orthogonalised() || update_environment || !m_env_set || generation_changed || m_frozen_gauge_stale || (this->m_previous_step_had_frozen_sets && op.is_time_dependent())))
+                if (!A.is_orthogonalised() || update_environment || !m_env_set || generation_changed || this->needs_environment(op))
                 {
                     CALL_AND_HANDLE(prepare_environment(A, op), "Failed to setup environment for evolution");
                 }
-                m_frozen_gauge_stale = false;
 
-                record_trusted_canonical(A);
-                prepare_set_freezing(A, op);
+                this->select_sets(A, op, static_cast<subspace_type &>(*this), population_estimator(A, op));
                 bool result;
                 {
                     generation_pause_guard guard(A);
@@ -495,26 +429,20 @@ namespace ttns
                     auto env_up = [this](env_type &_op, hnode &_a1, env_node_type &_h){CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h));};
                     CALL_AND_HANDLE(result = update(A, op, node_update, bond_update, subspace_down, subspace_up, env_down, env_up), "Failed to perform sweep step.");
                 }
-                const bool completed_with_frozen_sets = this->m_set_freezing_active;
-                clear_set_freezing(A);
-
-                this->m_previous_step_had_frozen_sets = completed_with_frozen_sets;
                 A.force_mark_modified();
                 m_last_synced_generation = A.generation();
-                record_trusted_canonical(A);
+                this->end_step(A);
                 return result;
             }
             catch (const common::invalid_value &ex)
             {
-                clear_set_freezing(A);
-                m_trusted_canonical = false;
+                this->abort_step(A);
                 logging::error(ex.what());
                 RAISE_NUMERIC("Failed to apply sweeping algorithm.");
             }
             catch (const std::exception &ex)
             {
-                clear_set_freezing(A);
-                m_trusted_canonical = false;
+                this->abort_step(A);
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to apply sweeping algorithm.");
             }
@@ -728,11 +656,7 @@ namespace ttns
             CALL_AND_HANDLE(static_cast<update_type *>(this)->advance_half_step(), "Failed to advance the implementation specific objects.");
 
             const size_type final_centre = frozen_boundary_target(A);
-            if (this->m_set_step_selection.bound())
-            {
-                this->m_set_step_selection.validate_after_step(A.orthogonality_centre(), final_centre);
-                if (this->set_freezing_was_active() && final_centre != this->m_set_step_selection.initial_centre()){m_frozen_gauge_stale = true;}
-            }
+            this->end_sweep(A.orthogonality_centre(), final_centre);
             A.force_set_orthogonality_centre(final_centre);
             return subspace_expanded_f || subspace_expanded_b;
         }

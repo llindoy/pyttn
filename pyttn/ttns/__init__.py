@@ -30,7 +30,6 @@ from .operators import (
     to_dense_msttno,
     to_sparse_msttno,
     ms_ttn_to_sop,
-    ms_ttn_to_sop_report,
     multiset_sop_operator,
     MultisetSOPOperator,
     ops,
@@ -49,7 +48,6 @@ from .operators import (
     SOPOperator,
     ttn_to_sop,
     ttn_to_sop_options,
-    ttn_to_sop_report,
 )
 from .sop import (
     SOP,
@@ -170,7 +168,6 @@ __all__: list[str] = [
     "ALS",
     "ttn_to_sop",
     "ttn_to_sop_options",
-    "ttn_to_sop_report",
     "combine",
     "to_dense_ttno",
     "to_sparse_ttno",
@@ -178,7 +175,6 @@ __all__: list[str] = [
     "to_dense_msttno",
     "to_sparse_msttno",
     "ms_ttn_to_sop",
-    "ms_ttn_to_sop_report",
     "matrix_element",
     "rdm",
     "ttndo_trace",

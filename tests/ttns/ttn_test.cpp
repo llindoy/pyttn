@@ -163,14 +163,4 @@ TEST_CASE("multiset action selections retain stable masked rows", "[multiset][se
     output[2] = 0;
     REQUIRE(owned_selection.input_active(0));
     REQUIRE(owned_selection.output_active(2));
-
-    ttns::multiset_step_selection step_selection;
-    step_selection.bind(layout, selection, 7, 7, 42);
-    step_selection.validate_before_step(7);
-    step_selection.validate_after_step(7);
-    REQUIRE(step_selection.selection_id() == 42);
-    step_selection.set_estimator_diagnostics(3, 2, true, false);
-    REQUIRE(step_selection.should_run_estimator_actions());
-    REQUIRE(step_selection.estimator_actions_executed() == 2);
-    REQUIRE(!step_selection.conservative_no_freeze_for_zero_actions());
 }

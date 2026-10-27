@@ -63,7 +63,6 @@ namespace linalg
 #ifdef USE_MKL
             if (count < ptr_batch_min_count || small_gemm::serves(static_cast<std::size_t>(M) * static_cast<std::size_t>(N) * static_cast<std::size_t>(K)))
             {
-                //small batches, and shapes the JIT small gemm path serves (faster per term than MKL's batch call), are done serially
                 for (std::size_t i = 0; i < count; ++i){backend_algebra<blas_backend>::gemm(TRANSA, TRANSB, M, N, K, ALPHA, A[i], LDA, B[i], LDB, BETA, C[i], LDC);}
                 return;
             }
@@ -100,14 +99,6 @@ namespace linalg
         CALL_AND_RETHROW(ptr_batch_algebra<backend>::gemm_ptr_batch(opA, opB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc, count, extents));
     }
 
-    // The pointer arrays of several pointer-array gemms, staged in one copy.  host(n) gives room for n pointers, filled with the
-    // A, B and C arrays of each call one after the other; stage(n) makes them visible to the device, after which gemm() runs
-    // the call whose arrays start at offset.  host() must not be called again before the calls are issued.
-    //
-    // A grouped gemm (grouped_gemm_plan) runs over the same table: host(plan.table_words()) gives room for the pointers and the
-    // plan's kernel records, and its first plan.nptr() entries are filled with the pointers (the last, plan.scratch_slot(), with
-    // device scratch of plan.scratch_elements() elements, or null when there are none); stage(plan.nptr(), plan) copies the
-    // records in behind them and stages both in one copy; grouped(plan, g) runs group g, in order; finish() follows the last group.
     template <typename backend>
     class ptr_batch_table;
 
@@ -133,11 +124,9 @@ namespace linalg
                                                                              reinterpret_cast<const T *const *>(p + count), ldb, beta, reinterpret_cast<T *const *>(p + 2 * count), ldc, count)));
         }
 
-        // nothing to stage on the host: the plan's records are only read by the device kernel
         template <typename T>
         void stage(std::size_t, const grouped_gemm_plan<T, blas_backend> &) {}
 
-        // group g of plan: each output as a loop of gemms that sums its products, each diagonal and scatter as a loop
         template <typename T>
         void grouped(const grouped_gemm_plan<T, blas_backend> &plan, std::size_t g)
         {

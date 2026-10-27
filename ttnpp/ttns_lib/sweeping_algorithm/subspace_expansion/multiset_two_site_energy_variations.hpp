@@ -128,8 +128,8 @@ namespace ttns
         {
             try
             {
-                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A(), rset, hprim.mode_operators()));
-                CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h));
+                // the statements prepare their own operands; the projection reads A on every worker
+                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
                 // A F of every source set
                 std::vector<char> done;
                 for (size_type r = 0; r < hinds.size(); ++r)
@@ -141,6 +141,7 @@ namespace ttns
                     done[col] = 1;
                     const auto a = A(col).as_matrix();
                     const bool rvalid = src_r_valid.empty() || src_r_valid[col];
+                    CALL_AND_HANDLE(capacity_policy::reserve(AF[col], a.shape(0) * (rvalid ? rset[col].shape(1) : a.shape(1))), "Failed to grow the product of a set and its bond matrix.");
                     CALL_AND_HANDLE(AF[col].resize(a.shape(0), rvalid ? rset[col].shape(1) : a.shape(1)), "Failed to resize the product of a set and its bond matrix.");
                     if (rvalid){CALL_AND_HANDLE(AF[col] = a * rset[col], "Failed to apply the source-set bond matrix.");}
                     else{CALL_AND_HANDLE(AF[col] = T(src_amp[col]) * a, "Failed to apply the source-set scalar amplitude.");}
@@ -166,7 +167,6 @@ namespace ttns
                 const size_type mode = h.child_id();
                 auto &h_p = h.parent();
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
-                CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h_p));
                 context_type local;
                 context_type &c = ctx != nullptr ? *ctx : local;
                 c.set_nthreads(nworkers);

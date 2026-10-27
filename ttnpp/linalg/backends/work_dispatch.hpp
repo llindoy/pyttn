@@ -54,12 +54,6 @@ namespace linalg
         for (std::size_t s = 1; s < nslots; ++s){out += slot(s);}
     }
 
-    // f(item, s, acc) for the items [0, nitems) split into contiguous blocks over nslots slots (sizes differing by at most one, the
-    // larger first), adding each item's contribution to acc = slot(s), the accumulator of its slot as prepared by the caller; then
-    // out = slot(0) + slot(1) + ... in ascending slot order.  The slots run concurrently and each runs its items in ascending order,
-    // so the order of the sums depends on nslots alone, never on which thread ran which slot.  With one slot the items run on the
-    // calling thread.  A blas library whose small gemms are history dependent (MKL's JIT path) can still vary at rounding level
-    // from run to run with several threads.
     template <typename backend, typename Slot, typename Out, typename Function>
     inline void dispatch_reduce(std::size_t nitems, std::size_t nslots, Slot &&slot, Out &out, Function &&f)
     {

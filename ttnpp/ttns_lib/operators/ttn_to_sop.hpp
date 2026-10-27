@@ -47,14 +47,7 @@ namespace ttns
         std::vector<bool> active;
     };
 
-    struct ttn_to_sop_report
-    {
-        std::size_t total_terms = 0;
-        std::size_t total_terms_dropped = 0;
-    };
-
     // Fills in every node's mean-field indexing from its parent's spf indexing.
-
     template <typename T, typename tree_type>
     void rebuild_mf_indexing(tree_type &cinf)
     {
@@ -129,7 +122,7 @@ namespace ttns
     }
 
     template <typename T, typename backend, typename obackend = backend>
-    sop_operator<T, obackend> ttn_to_sop(const ttn<T, backend> &A, const ttn_to_sop_options<T> &opt = ttn_to_sop_options<T>(), ttn_to_sop_report *report = nullptr)
+    sop_operator<T, obackend> ttn_to_sop(const ttn<T, backend> &A, const ttn_to_sop_options<T> &opt = ttn_to_sop_options<T>())
     {
         using op_type = sop_operator<T, obackend>;
         using tree_type = typename op_type::tree_type;
@@ -158,7 +151,7 @@ namespace ttns
         };
         dfs(0);
 
-        size_type total_terms = 0, total_dropped = 0;
+        size_type total_terms = 0;
         ASSERT(opt.active.empty() || opt.active.size() == A.size(), "Failed to promote ttn to sop_operator.  ttn_to_sop_options::active must hold one flag per node.");
 
         // Pass A: bottom-up spf construction.
@@ -329,11 +322,7 @@ namespace ttns
                             rem /= child_ranks[ci];
                         }
                         T val = ndm(flat, k);
-                        if (opt.tol > real_type(0.0) && std::abs(val) <= opt.tol * colnorm)
-                        {
-                            ++total_dropped;
-                            continue;
-                        }
+                        if (opt.tol > real_type(0.0) && std::abs(val) <= opt.tol * colnorm){continue;}
                         std::vector<std::array<size_type, 2>> term(nmodes);
                         for (size_type ci = 0; ci < nmodes; ++ci)
                         {
@@ -376,12 +365,6 @@ namespace ttns
         if (!opt.dense)
         {
             CALL_AND_HANDLE(rebuild_mf_indexing<T>(cinf), "Failed to build the mean field indexing.");
-        }
-
-        if (report != nullptr)
-        {
-            report->total_terms = total_terms;
-            report->total_terms_dropped = total_dropped;
         }
 
         T Eshift(0.0);

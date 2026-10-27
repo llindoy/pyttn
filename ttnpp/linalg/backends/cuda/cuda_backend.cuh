@@ -73,8 +73,7 @@ namespace linalg
         static inline __host__ __device__ cuda::std::complex<T> eval(const cuda::std::complex<T>& t){return cuda::std::conj(t);}
     };
 
-    // acc += a b, for a complex T in real arithmetic (fused multiply-adds, without the checks of the complex product for infinite
-    // and NaN parts)
+    // acc += a b, for a complex T in real arithmetic
     template <typename T>
     struct cuda_fma
     {

@@ -200,7 +200,7 @@ namespace ttns
             }
         }
 
-        void grow_to_fit(const capacity_summary &s)
+        void grow_to_fit(const capacity_info &s)
         {
             if (s.maxcapacity <= m_maxcapacity)
             {

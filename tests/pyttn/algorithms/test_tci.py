@@ -113,7 +113,7 @@ def test_tci_mixed_arity_exact_recovery():
         return complex(np.einsum("i,k,l,ikl->", coreA[a_i], b, coreC[c_i], coreRoot))
 
     prototype = ttn("(1(1(4))(1(1(3))(1(3)))(1(5)))", dtype=complex)
-    tci = TCI(prototype, f, tol=1e-10, n_random_pivots=6, max_sweeps=15, nesting_sweeps=3, seed=1)
+    tci = TCI(prototype, f, tol=1e-10, n_random_pivots=0, max_sweeps=15, nesting_sweeps=3, seed=1)
     converged = tci.run()
     assert converged
 
@@ -357,3 +357,89 @@ def test_tci_pivot_strategy_rook_vs_full_agree():
     assert max(tci_rook.bond_dimensions().values()) == rank
     assert tci_full.sample_error(30) < 1e-8
     assert tci_rook.sample_error(30) < 1e-8
+
+
+def test_tci_zero_function():
+    prototype = ttn("(1(1(3))(1(1(4))(1(2))))", dtype=complex)
+    tci = TCI(prototype, lambda idx: 0.0, n_random_pivots=2, max_sweeps=3)
+    tci.run()
+    A = tci.construct()
+    assert np.max(np.abs(np.asarray(A.todense()))) == 0.0
+
+
+# ---------------------------------------------------------------------------
+# global pivot insertion on a branch-only interior: inserting enough points of
+# a random ttn gives every edge its exact rank without random enrichment
+# ---------------------------------------------------------------------------
+def test_tci_insert_global_pivots_branch_tree():
+    topo = "(1(1(1(1(4))(1(4)))(1(1(4))(1(4))))(1(1(1(4))(1(4)))(1(1(4))(1(4)))))"
+    truth = ttn(topo[:2] + topo[2:].replace("(1", "(3"), dtype=complex, collapse_bond_matrices=False)
+    truth.random()
+
+    def f(idx):
+        return _contract_ttn_at(truth, idx)
+
+    prototype = ttn(topo, dtype=complex, collapse_bond_matrices=False)
+    tci = TCI(prototype, f, tol=1e-12, n_random_pivots=0, max_sweeps=4, seed=4)
+    rng = np.random.default_rng(4)
+    for _ in range(6):
+        tci.insert_global_pivot([int(i) for i in rng.integers(0, 4, size=8)])
+    tci.run()
+
+    assert sorted(tci.bond_dimensions().values()) == [3] * 14
+    assert tci.sample_error(100) < 1e-8
+
+
+# ---------------------------------------------------------------------------
+# the global error search alone (no random enrichment) finds the exact ranks of
+# a random ttn on a branch-only interior, and the narrow features of a sum of
+# localised gaussians that uniform sampling never hits
+# ---------------------------------------------------------------------------
+def test_tci_global_search_branch_tree():
+    topo = "(1(1(1(1(5))(1(5)))(1(1(5))(1(5))))(1(1(1(5))(1(5)))(1(1(5))(1(5)))))"
+    truth = ttn(topo[:2] + topo[2:].replace("(1", "(4"), dtype=complex, collapse_bond_matrices=False)
+    truth.random()
+
+    def f(idx):
+        return _contract_ttn_at(truth, idx)
+
+    prototype = ttn(topo, dtype=complex, collapse_bond_matrices=False)
+    tci = TCI(prototype, f, tol=1e-12, seed=5)
+    assert tci.run()
+    assert sorted(tci.bond_dimensions().values()) == [4] * 14
+    assert tci.sample_error(100) < 1e-8
+
+
+def test_tci_global_search_localised_gaussians():
+    rng = np.random.default_rng(6)
+    nleaf, d = 8, 8
+    centres = [rng.integers(0, d, size=nleaf) for _ in range(2)]
+
+    def f(idx):
+        x = np.asarray(idx)
+        return sum(np.exp(-np.sum((x - c) ** 2) / 2.0) for c in centres)
+
+    topo = "(1(1(1(1(8))(1(8)))(1(1(8))(1(8))))(1(1(1(8))(1(8)))(1(1(8))(1(8)))))"
+    prototype = ttn(topo, dtype=complex, collapse_bond_matrices=False)
+    tci = TCI(prototype, f, tol=1e-10, seed=6)
+    tci.run()
+    A = tci.construct()
+    for c in centres:
+        for _ in range(10):
+            x = [int(v) for v in np.clip(c + rng.integers(-1, 2, size=nleaf), 0, d - 1)]
+            assert abs(_contract_ttn_at(A, x) - f(x)) < 1e-8
+
+
+def test_tci_spare_pivots_branch_tree():
+    topo = "(1(1(1(1(5))(1(5)))(1(1(5))(1(5))))(1(1(1(5))(1(5)))(1(1(5))(1(5)))))"
+    truth = ttn(topo[:2] + topo[2:].replace("(1", "(4"), dtype=complex, collapse_bond_matrices=False)
+    truth.random()
+
+    def f(idx):
+        return _contract_ttn_at(truth, idx)
+
+    prototype = ttn(topo, dtype=complex, collapse_bond_matrices=False)
+    tci = TCI(prototype, f, tol=1e-12, seed=7, pool_size=2)
+    assert tci.run()
+    assert sorted(tci.bond_dimensions().values()) == [4] * 14
+    assert tci.sample_error(100) < 1e-8

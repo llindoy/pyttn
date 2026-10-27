@@ -23,14 +23,7 @@
 
 namespace linalg
 {
-    //Selects the implementation of the linear algebra operations used for a backend.  This is the only place the side
-    //an operation runs on is decided.  Callers write the operations once against the ops object they are given:
-    //
-    //    dispatch<backend>([&](auto ops){ ops.gemm(..., A.read(), ..., C.write(), ...); });
-    //
-    //Pointers taken with read()/write()/read_write() inside the function are on the side the active computeScope
-    //selects, which is the side the ops object runs on.  Consecutive operations are grouped in one function so the side
-    //is selected once.
+    //Selects the implementation of the linear algebra operations used for a backend
     template <typename backend>
     struct dispatcher
     {

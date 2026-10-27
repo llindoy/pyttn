@@ -65,8 +65,7 @@ namespace linalg
          */
         static cuda_environment &environment();
         static bool is_initialised();
-        // Whether the environment exists and is initialised, without creating or initialising it: safe from thread local destructors
-        // that may run at process exit after the environment has been destroyed.
+        // Whether the environment exists and is initialised, without creating or initialising it:
         static bool is_live() noexcept;
 
         // the initialisation routines for the cuda_backend are not thread safe.
@@ -164,32 +163,20 @@ namespace linalg
 #pragma omp for schedule(dynamic)
                 for (size_type i = 0; i < nitems; ++i)
                 {
-                    if (failed.load(std::memory_order_acquire))
-                    {
-                        continue;
-                    }
-                    try
-                    {
-                        std::invoke(f, i, worker);
-                    }
+                    if (failed.load(std::memory_order_acquire)){continue;}
+                    try{std::invoke(f, i, worker);}
                     catch (...)
                     {
 #pragma omp critical(pyttn_cuda_backend_parallel_for_exception)
                         {
-                            if (!first_exception)
-                            {
-                                first_exception = std::current_exception();
-                            }
+                            if (!first_exception){first_exception = std::current_exception();}
                             failed.store(true, std::memory_order_release);
                         }
                     }
                 }
             }
             synchronise();
-            if (first_exception)
-            {
-                std::rethrow_exception(first_exception);
-            }
+            if (first_exception){std::rethrow_exception(first_exception);}
             return;
 #else
             for (size_type i = 0; i < nitems; ++i)
@@ -203,8 +190,6 @@ namespace linalg
 #endif
         }
 
-        // f(slot) for every slot in [0, nslots), the slots scheduled dynamically onto at most nthreads threads.  On the device slot s
-        // runs on stream s % nstreams() with at most one thread per stream, and the streams are synchronised at the end.
         template <typename Function>
         static void parallel_slots(size_type nslots, size_type nthreads, Function &&f)
         {

@@ -34,9 +34,7 @@ namespace linalg
 {
     namespace indexed
     {
-        // The temporaries one evaluating slot uses for a single instance: computed operands, and the workspaces that
-        // contractions and conjugated products are bound to.  Buffers are kept between calls and only ever grow.
-        // Each slot's counters are written for every instance, so slots are kept on separate cache lines.
+        // The temporaries one evaluating slot uses for a single instance, kept between calls.
         template <typename T, typename backend>
         class alignas(64) slot_scratch
         {
@@ -111,8 +109,7 @@ namespace linalg
             // the storage a general operator of a mode chain uses between its own steps
             vector_type &operator_scratch() { return m_operator_scratch; }
 
-            // The steps of the last chain of shared leading steps (shared_mode_chains) the slot evaluated: instance last of the chains
-            // at owner, its result after step j at after[j] (null: its input), held in buffers[j].
+            // The last chain of shared leading steps the slot evaluated, with its intermediate results.
             struct chain_cache_type
             {
                 const void *owner = nullptr;
@@ -149,8 +146,7 @@ namespace linalg
         template <typename T, typename backend>
         using program_t = std::conditional_t<lowers_to_grouped_gemm<backend>::value, gemm_program<T, backend>, no_program>;
 
-        // o += e, with a scalar times a tensor (the expression a scaled instance hands on) added by one axpy rather than an
-        // element by element loop of complex products
+        // o += e, adding a scalar times a tensor by one axpy.
         template <typename E> struct is_scaled_tensor : std::false_type {};
         template <typename V, typename R, typename B, std::size_t D>
         struct is_scaled_tensor<expression_templates::expression_tree<expression_templates::binary_expression<expression_templates::literal_type<V, B>, R, expression_templates::multiplication_op, B>, D, B>>
@@ -173,8 +169,7 @@ namespace linalg
             else{o += e;}
         }
 
-        // Owns the per-slot scratch and accumulators of indexed evaluations and decides how they are run: as one grouped gemm
-        // where the backend lowers programs (gemm_program), otherwise statement by statement.  Copies start empty.
+        // Owns the per-slot scratch and accumulators of indexed evaluations and runs them as one grouped gemm or statement by statement.
         template <typename T, typename backend>
         class context
         {
@@ -186,12 +181,10 @@ namespace linalg
             void set_nthreads(std::size_t n) { m_nthreads = std::max<std::size_t>(n, 1); }
             std::size_t nthreads() const { return m_nthreads; }
 
-            // Buffers created from now on are allocated with room for capacity elements, so that steady-state evaluations
-            // do not allocate.
+            // Allocate buffers created from now on with room for capacity elements.
             void reserve(std::size_t capacity) { m_capacity = std::max(m_capacity, capacity); }
 
-            // The statements as one lowered program where the backend lowers them: program (a plan's, replayed while key, its
-            // structure, is unchanged), or a transient one of the context (null, never replayed); otherwise statement by statement.
+            // Evaluate the statements as one lowered program where the backend lowers them, otherwise statement by statement.
             template <typename Program, typename... Statements>
             void run_all(Program *program, std::size_t key, Statements &&...statements)
             {
@@ -210,8 +203,7 @@ namespace linalg
             // the copies of operands an evaluation reads in another layout (see opexpr::plan), shared since one runs at a time
             std::vector<linalg::matrix<T, backend>> &copies() { return m_copies; }
 
-            // out = sum over r of a (conjugated if requested): serially with one slot, otherwise over contiguous blocks of
-            // instances per slot, the slots' partial sums added in slot order (dispatch_reduce).
+            // out = sum over r of a (conjugated if requested), split over the slots.
             template <typename Out, typename A>
             void run(assignment<Out, sum_over<A>> &&st)
             {
@@ -250,9 +242,7 @@ namespace linalg
                 else{dispatch_work_items<backend>(st.I.n, nslots, 0, [&](std::size_t r, std::size_t w){ write_instance(st, r, m_slots[w]); });}
             }
 
-            // out[key[g]] (+)= sum over the instances of segment g (times f).  The slots share the work of the instances: a segment
-            // runs on one slot, or a busy one is split over several, which sum their instances (in turns) into their accumulators, then
-            // reduced into the segment's output in slot order.  So the order of the sums does not depend on which thread ran which slot.
+            // out[key[g]] (+)= sum over the instances of segment g (times f), with the work shared over the slots.
             template <typename Out, typename A, typename F, typename Seg>
             void run(assignment_segmented<Out, A, F, Seg> &&st)
             {
@@ -311,8 +301,7 @@ namespace linalg
                 else{dispatch_work_items<backend>(nruns, nslots, 0, run_of);}
             }
 
-            // The instances rs of a statement the grouped gemm left out, evaluated one by one after the instances it computed:
-            // added into the sum (which they alone make up when zero_first), or written to their outputs.
+            // Evaluate one by one the instances of a statement that the grouped gemm left out.
             template <typename Out, typename A>
             void run_instances(assignment<Out, sum_over<A>> &st, const std::vector<std::size_t> &rs, bool zero_first)
             {
@@ -446,9 +435,7 @@ namespace linalg
                                 "Failed to add to a strided block.");
             }
 
-            // The slots of the segments of seg: segment g runs on slots [base[g], base[g] + split[g]).  With at least as many threads
-            // as segments each segment has its own slots, the spare ones given one at a time to the segment with the most instances
-            // per slot; otherwise the segments go round robin over one slot per thread.
+            // Assign slots to the segments of seg, giving busy segments several.
             template <typename Seg>
             void plan_segments(const Seg &seg)
             {
@@ -524,11 +511,7 @@ namespace linalg
             std::vector<linalg::matrix<T, backend>> m_copies;
         };
 
-        // The recorded evaluations of statements of a few structures (their instances and shapes, as the owner describes them):
-        // select(structure) before each evaluation picks the program recorded for that structure, or records one afresh in the least
-        // recently used slot, and evaluate(ctx, plan, ...) replays it, its pointers and coefficients taken afresh.  So statements that
-        // change only in the data and coefficients they point at, or alternate between a few structures, are not recorded again.
-        // The owner decides its lifetime, so nothing is cached that it did not ask for; a copy starts empty.
+        // The recorded programs of statements of a few structures, replayed when a statement's structure recurs.
         template <typename T, typename backend>
         class plan
         {
@@ -540,9 +523,7 @@ namespace linalg
             plan(const plan &o) : m_nslots(o.m_nslots) {}
             plan &operator=(const plan &o) { m_nslots = o.m_nslots; m_slots.clear(); m_current = 0; m_bound = false; return *this; }
 
-            // Select the program of the statements that b describes: b.binding(key) appends what their terms are made of (the
-            // operators' identities, the shapes, the options), and b.structure(s) what a recorded program depends on (never the
-            // values of the coefficients), only made afresh when the binding changed.
+            // Select the program of the statements that b describes, recording one afresh if none matches.
             template <typename Binding>
             plan &bind(const Binding &b)
             {

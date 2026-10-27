@@ -209,9 +209,6 @@
 
             std::size_t plan_capacity = cuda_environment::default_plan_cache_capacity;
             std::size_t plan_ws_limit = 0;
-            std::size_t plan_hits = 0;
-            std::size_t plan_misses = 0;
-            std::size_t plan_evictions = 0;
 
             //remove entry from plan cache
             void retire_plan_entry(plan_entry &entry)
@@ -705,7 +702,6 @@
         auto it = m_impl->plans.find(key);
         if (it != m_impl->plans.end())
         {
-            ++m_impl->plan_hits;
             m_impl->plan_lru.splice(m_impl->plan_lru.begin(), m_impl->plan_lru, it->second.lru);
             it->second.lru = m_impl->plan_lru.begin();
             if (workspace_size_out != nullptr)
@@ -714,8 +710,6 @@
             }
             return static_cast<void *>(it->second.plan);
         }
-
-        ++m_impl->plan_misses;
 
         ASSERT(op_kind == 0 || op_kind == 1, "Failed to build a cutensor plan.  Unrecognised operation kind (expected 0 for a permutation or 1 for a contraction).");
 
@@ -794,7 +788,6 @@
                 m_impl->plans.erase(vit);
             }
             m_impl->plan_lru.pop_back();
-            ++m_impl->plan_evictions;
         }
 
         if (workspace_size_out != nullptr){*workspace_size_out = entry.workspace_size;}
@@ -834,26 +827,6 @@
         ASSERT(m_impl != nullptr, "Failed to clear the cutensor plan cache.  The cuda_environment has not been initialised.");
         std::lock_guard<std::mutex> lock(m_impl->plan_mutex);
         m_impl->clear_plan_cache();
-    }
-
-    cuda_environment::plan_cache_stats cuda_environment::plan_cache_statistics() const
-    {
-        std::lock_guard<std::mutex> lock(m_impl->plan_mutex);
-        plan_cache_stats s;
-        s.hits = m_impl->plan_hits;
-        s.misses = m_impl->plan_misses;
-        s.evictions = m_impl->plan_evictions;
-        s.size = m_impl->plans.size();
-        s.bytes_workspace_limit = m_impl->plan_ws_limit;
-        return s;
-    }
-
-    void cuda_environment::reset_plan_cache_statistics() const
-    {
-        std::lock_guard<std::mutex> lock(m_impl->plan_mutex);
-        m_impl->plan_hits = 0;
-        m_impl->plan_misses = 0;
-        m_impl->plan_evictions = 0;
     }
 
     void cuda_environment::set_device() const

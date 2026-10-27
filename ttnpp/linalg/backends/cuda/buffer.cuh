@@ -28,17 +28,7 @@
 
 namespace linalg
 {
-    //An owning heterogeneous buffer with a host and a device side.  Each side is allocated the first time it is
-    //accessed.  Accessors return the pointer on the side selected by the active computeScope, transferring data
-    //across sides as required by the coherence mode.
-    //
-    //The size and capacity semantics match std::vector and the blas buffer:
-    //  reserve(n)         - grows the capacity, preserving the contents.  The size is unchanged.
-    //  resize(n)          - sets the size, preserving the first min(size, n) elements.  New elements are uninitialised.
-    //  resize_discard(n)  - sets the size without preserving any contents.  Never copies.
-    //  clear()            - sets the size to zero, keeping the allocation.
-    //  shrink_to_fit()    - reduces the capacity to the size, preserving the contents.
-    //  deallocate()       - releases all memory.
+    //An owning heterogeneous buffer with a host and a device side. 
     template <typename T>
     class buffer<T, cuda_backend>
     {
@@ -147,10 +137,10 @@ namespace linalg
             return (side == compute_side::host && m_validity == validity::host) || (side == compute_side::device && m_validity == validity::device);
         }
 
-        //whether the contents have been written since the buffer was (re)sized without preserving them
+        //whether the contents have been written since the buffer was (re)sized 
         bool initialised() const noexcept { return m_size == 0 || m_validity != validity::none; }
 
-        //mark the contents as uninitialised without touching memory
+        //mark the contents as uninitialised
         void discard() noexcept { m_validity = validity::none; }
 
         //whether memory has been allocated on the requested side
@@ -212,7 +202,6 @@ namespace linalg
         void set_scratch() noexcept { set_coherence_mode(coherence_mode::scratch); }
         void set_mirrored() noexcept { set_coherence_mode(coherence_mode::mirrored); }
 
-        //switching to scratch mode keeps only the copy on the active side valid
         void set_coherence_mode(coherence_mode mode) noexcept
         {
             if (mode == m_coherence){return;}
@@ -244,8 +233,7 @@ namespace linalg
             return pointer_on(side);
         }
 
-        //make the contents valid on side, so that the reads made there by the concurrent bodies of a parallel loop do
-        //not allocate or copy this buffer.  Uninitialised contents and the other side of scratch contents are left alone.
+        //make the contents valid on side
         void prepare_read(compute_side side) const
         {
             if (m_size == 0 || m_validity == validity::none || valid_on(side) || m_coherence != coherence_mode::mirrored){return;}
@@ -263,8 +251,7 @@ namespace linalg
             else{CALL_AND_HANDLE(m_device.allocate(m_capacity), "Failed to allocate device buffer.");}
         }
 
-        //reallocate to nelems elements, keeping a single valid copy of the first min(size, nelems) elements.  The side
-        //that does not hold the copy is released and will be reallocated when it is next accessed.
+        //reallocate to nelems elements
         void replace_keeping(std::size_t nelems)
         {
             const std::size_t nkeep = std::min(m_size, nelems);
@@ -298,9 +285,6 @@ namespace linalg
             else{CALL_AND_HANDLE(m_device.copy_from(m_host, m_size), "Failed to copy host data to the device.");}
         }
 
-        //Reading uninitialised contents is an error.  read_write on uninitialised contents is allowed (the contents
-        //are simply undefined) so that partial writes through a buffer_view work on a freshly allocated buffer.  The contents
-        //of a scratch buffer are uninitialised on the side they were not written on.
         void prepare(compute_side side, access_mode mode) const
         {
             if (m_size == 0){return;}
@@ -323,7 +307,6 @@ namespace linalg
                 return;
 
             case access_mode::read_write:
-                //scratch contents never cross sides, so on the other side they are uninitialised, which read_write allows
                 if (m_validity != validity::none && !valid_on(side) && m_coherence == coherence_mode::mirrored){CALL_AND_RETHROW(mirror_to(side));}
                 set_only_valid(side);
                 return;

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from pyttn import SOP, boson_mode, dmrg, matrix_element, sOP, sop_operator, system_modes, ttn
-from pyttn.ttnpp import combine, to_dense_ttno, to_sparse_ttno, ttn_to_sop, ttn_to_sop_report
+from pyttn.ttnpp import combine, to_dense_ttno, to_sparse_ttno, ttn_to_sop
 from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 
 # Python port of src/ttn_to_sop_test.cpp - the TTN->SOP promotion facility
@@ -94,10 +94,7 @@ def test_ttn_to_sop_diagonal_matrix_element():
     dims = _leaf_dims(V)
     total = int(np.prod(dims))
 
-    rep = ttn_to_sop_report()
-    op = ttn_to_sop(V, ttn_to_sop_options(), rep)
-    assert rep.total_terms > 0
-    assert rep.total_terms_dropped == 0
+    op = ttn_to_sop(V, ttn_to_sop_options())
 
     dense_V = np.asarray(V.todense()).flatten()
     rng = np.random.default_rng(3)
@@ -154,16 +151,9 @@ def test_ttn_to_sop_sparsification():
 
     _set_all_matrices(Vs, scale)
 
-    rep_exact = ttn_to_sop_report()
-    ttn_to_sop(Vs, ttn_to_sop_options(), rep_exact)
-
     opt = ttn_to_sop_options()
     opt.tol = 1e-2
-    rep_sparse = ttn_to_sop_report()
-    op_sparse = ttn_to_sop(Vs, opt, rep_sparse)
-
-    assert rep_sparse.total_terms_dropped > 0
-    assert rep_sparse.total_terms < rep_exact.total_terms
+    op_sparse = ttn_to_sop(Vs, opt)
 
     dims = _leaf_dims(Vs)
     dense_V = np.asarray(Vs.todense()).flatten()
@@ -172,6 +162,8 @@ def test_ttn_to_sop_sparsification():
     dense_sparse = _densify(op_sparse, basis)
 
     maxerr = float(np.max(np.abs(dense_sparse - expected)))
+    # tol pruned some entries (the reconstruction is no longer exact) but only small ones
+    assert maxerr > 1e-12, "tol pruned nothing"
     assert maxerr < 0.05, f"sparsified reconstruction error too large ({maxerr})"
 
 
@@ -249,15 +241,11 @@ def test_ttn_to_sop_dense_materialise_matches_sparse():
     reproduce plain (dense=False) ttn_to_sop() exactly, term-for-term."""
     V = _make_real_ttn()
 
-    rep_sparse = ttn_to_sop_report()
-    op_sparse = ttn_to_sop(V, ttn_to_sop_options(), rep_sparse)
+    op_sparse = ttn_to_sop(V, ttn_to_sop_options())
 
     opt_dense = ttn_to_sop_options()
     opt_dense.dense = True
-    rep_dense = ttn_to_sop_report()
-    op_dense = ttn_to_sop(V, opt_dense, rep_dense)
-
-    assert rep_dense.total_terms == rep_sparse.total_terms
+    op_dense = ttn_to_sop(V, opt_dense)
 
     op_round = to_sparse_ttno(op_dense)
 

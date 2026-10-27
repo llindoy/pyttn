@@ -23,8 +23,6 @@
 
 namespace linalg
 {
-    //a thread local scope that sets the side on which heterogeneous buffer operations are performed.  Scopes nest, and
-    //code that is not inside any scope runs on the device.  Backends without a device ignore the scope.
     class computeScope
     {
     private:
@@ -57,7 +55,7 @@ namespace linalg
         static bool on_device() noexcept { return active_compute_side() == compute_side::device; }
     };
 
-    //open a computeScope on a side for a backend.  A missing side runs on the device.
+    //open a computeScope on a side for a backend.  
     template <typename backend>
     class side_scope
     {
@@ -70,7 +68,6 @@ namespace linalg
         computeScope m_scope;
     };
 
-    //a host only backend has a single side, so it opens no scope (and touches no thread local state)
     template <>
     class side_scope<blas_backend>
     {

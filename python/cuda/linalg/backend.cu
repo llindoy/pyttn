@@ -245,33 +245,15 @@ void initialise_cuda_backend(py::module &m)
             )mydelim");
 }
 
-// controls and counters of the cuTENSOR plan cache
+// controls of the cuTENSOR plan cache
 void initialise_plan_cache_cuda(py::module &m)
 {
     m.def(
-        "plan_cache_stats", []()
-        {
-            auto s = linalg::cuda_backend::environment().plan_cache_statistics();
-            std::map<std::string, std::uint64_t> r;
-            r["hits"] = s.hits;
-            r["misses"] = s.misses;
-            r["evictions"] = s.evictions;
-            r["size"] = s.size;
-            r["bytes_workspace_limit"] = s.bytes_workspace_limit;
-            return r; },
+        "plan_workspace_limit", []()
+        { return linalg::cuda_backend::environment().plan_workspace_limit(); },
         R"mydelim(
-        :returns: The cumulative counters of the cuTENSOR plan cache, as a dict with the
-            keys "hits", "misses", "evictions", "size" (live cached plans) and
-            "bytes_workspace_limit" (the workspaceSizeLimit new plans are currently built
-            under).
-        :rtype: dict
-        )mydelim");
-
-    m.def(
-        "reset_plan_cache_stats", []()
-        { linalg::cuda_backend::environment().reset_plan_cache_statistics(); }, R"mydelim(
-        Zero the plan cache's hit/miss/eviction counters, leaving the cached plans
-        themselves alone.
+        :returns: The workspaceSizeLimit new cuTENSOR plans are built under, in bytes.
+        :rtype: int
         )mydelim");
 
     m.def(
@@ -304,9 +286,7 @@ void initialise_plan_cache_cuda(py::module &m)
     m.def(
         "clear_plan_cache", []()
         { linalg::cuda_backend::environment().clear_plans(); }, R"mydelim(
-        Destroy every cached cuTENSOR plan, and the descriptors each one owns.  Does not
-        touch the hit/miss/eviction counters - see :func:`reset_plan_cache_stats` for
-        those.
+        Destroy every cached cuTENSOR plan, and the descriptors each one owns.
         )mydelim");
 }
 

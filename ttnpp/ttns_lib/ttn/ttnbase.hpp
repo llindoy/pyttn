@@ -177,24 +177,24 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        ttn_base(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
+        ttn_base(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = false) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
         {
             CALL_AND_HANDLE(construct_topology(topology, nset, collapse_bond_matrices, allocate_full), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
         template <typename INTEGER, typename Alloc>
-        ttn_base(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
+        ttn_base(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = false) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
         {
             CALL_AND_HANDLE(construct_topology(topology, capacity, nset, collapse_bond_matrices, allocate_full), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
-        ttn_base(const std::string &_topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
+        ttn_base(const std::string &_topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = false) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
         {
             ntree<size_type> topology(_topology);
             CALL_AND_HANDLE(construct_topology(topology, nset, collapse_bond_matrices, allocate_full), "Failed to construct the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
-        ttn_base(const std::string &_topology, const std::string &_capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
+        ttn_base(const std::string &_topology, const std::string &_capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = false) : m_nset(nset), m_purification(purification), m_ttndo(ttndo)
         {
             ntree<size_type> topology(_topology);
             ntree<size_type> capacity(_capacity);
@@ -532,7 +532,7 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        void resize(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true)
+        void resize(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = false)
         {
             CALL_AND_HANDLE(clear(), "Failed to resize ttn object.  Failed to clear currently allocated data.");
             m_purification = purification;
@@ -541,7 +541,7 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        void resize(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true)
+        void resize(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = false)
         {
             CALL_AND_HANDLE(clear(), "Failed to resize ttn object.  Failed to clear currently allocated data.");
             m_purification = purification;
@@ -549,13 +549,13 @@ namespace ttns
             CALL_AND_HANDLE(construct_topology(topology, capacity, nset, collapse_bond_matrices, allocate_full), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
-        void resize(const std::string &_topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true)
+        void resize(const std::string &_topology, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = false)
         {
             ntree<size_type> topology(_topology);
             CALL_AND_HANDLE(resize(topology, nset, collapse_bond_matrices, purification, ttndo, allocate_full), "Failed to resize the ttn object.  Failed to allocate tree structure from topology ntree.");
         }
 
-        void resize(const std::string &_topology, const std::string &_capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = true)
+        void resize(const std::string &_topology, const std::string &_capacity, size_type nset = 1, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = false)
         {
             ntree<size_type> topology(_topology);
             ntree<size_type> capacity(_capacity);
@@ -1547,19 +1547,19 @@ namespace ttns
 
     protected:
         template <typename INTEGER, typename Alloc>
-        void construct_topology(const ntree<INTEGER, Alloc> &_tree, bool collapse_bond_matrices = true, bool allocate_full = true)
+        void construct_topology(const ntree<INTEGER, Alloc> &_tree, bool collapse_bond_matrices = true, bool allocate_full = false)
         {
             CALL_AND_RETHROW(construct_topology(_tree, _tree, size_type(1), collapse_bond_matrices, allocate_full));
         }
 
         template <typename INTEGER, typename Alloc>
-        void construct_topology(const ntree<INTEGER, Alloc> &_tree, size_type nset = 1, bool collapse_bond_matrices = true, bool allocate_full = true)
+        void construct_topology(const ntree<INTEGER, Alloc> &_tree, size_type nset = 1, bool collapse_bond_matrices = true, bool allocate_full = false)
         {
             CALL_AND_RETHROW(construct_topology(_tree, _tree, nset, collapse_bond_matrices, allocate_full));
         }
 
         template <typename INTEGER, typename Alloc>
-        void construct_topology(const ntree<INTEGER, Alloc> &__tree, const ntree<INTEGER, Alloc> &_capacity, size_type nset = 1, bool collapse_bond_matrices = true, bool allocate_full = true)
+        void construct_topology(const ntree<INTEGER, Alloc> &__tree, const ntree<INTEGER, Alloc> &_capacity, size_type nset = 1, bool collapse_bond_matrices = true, bool allocate_full = false)
         {
             logging::trace("constructing ttn from topology tree.");
 

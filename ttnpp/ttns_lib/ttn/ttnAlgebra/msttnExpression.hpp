@@ -183,179 +183,33 @@ namespace ttns
         std::vector<ket_slice_type> m_scratch_ket_slices;
     };
 
+    namespace ttn_algebra_detail
+    {
+        // the size of a msttnExpression's term: its number of sets
+        struct set_count{template <typename term> static auto get(const term &t){return t.nset();}};
+    }
+
     template <typename T, typename backend>
-    class msttnExpression
+    class msttnExpression : public lazy_expression<T, backend, msttnExpressionTermBase<T, backend>, msttnExpression<T, backend>, ttn_algebra_detail::set_count>
     {
     public:
-        using term_type = std::unique_ptr<msttnExpressionTermBase<T, backend>>;
-        using size_type = typename linalg::traits<backend>::size_type;
-        using real_type = typename linalg::get_real_type<T>::type;
+        using base_type = lazy_expression<T, backend, msttnExpressionTermBase<T, backend>, msttnExpression<T, backend>, ttn_algebra_detail::set_count>;
+        using size_type = typename base_type::size_type;
+        using base_type::operator+=;
+        using base_type::operator-=;
 
-        msttnExpression() : m_size(0)
-        {
-            // this expression's backend resolves the "use the backend default" sentinel once, here, exactly as ttnExpression's own default constructor does
-            if (m_opts.rsvd_max_fraction < real_type(0))
-            {
-                m_opts.rsvd_max_fraction = orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>::default_randomised_max_fraction();
-            }
-        }
+        msttnExpression &operator+=(const ms_ttn<T, backend> &A){return *this += ms_ttn_scal_op<T, backend>(A);}
+        msttnExpression &operator-=(const ms_ttn<T, backend> &A){return *this -= ms_ttn_scal_op<T, backend>(A);}
 
-        msttnExpression(const msttnExpression &other) : m_size(other.m_size), m_opts(other.m_opts)
-        {
-            for (auto &&term : other.m_terms)
-            {
-                m_terms.push_back(term->clone());
-            }
-        }
-        msttnExpression(msttnExpression &&other) = default;
-
-        msttnExpression &operator=(const msttnExpression &other)
-        {
-            if (this != &other)
-            {
-                m_terms.clear();
-                m_size = other.m_size;
-                m_opts = other.m_opts;
-                for (auto &&term : other.m_terms)
-                {
-                    m_terms.push_back(term->clone());
-                }
-            }
-            return *this;
-        }
-        msttnExpression &operator=(msttnExpression &&other) = default;
-
-        template <typename TermType>
-        typename std::enable_if<std::is_base_of<msttnExpressionTermBase<T, backend>, TermType>::value, msttnExpression &>::type operator+=(const TermType &term)
-        {
-            if (m_size == 0)
-            {
-                m_size = term.nset();
-            }
-            else
-            {
-                ASSERT(term.nset() == m_size, "Cannot add term to msttnExpression.  The expression and term do not have the same nset.");
-            }
-            m_terms.push_back(std::make_unique<TermType>(term));
-            return *this;
-        }
-
-        template <typename TermType>
-        typename std::enable_if<std::is_base_of<msttnExpressionTermBase<T, backend>, TermType>::value, msttnExpression &>::type operator-=(const TermType &term)
-        {
-            if (m_size == 0)
-            {
-                m_size = term.nset();
-            }
-            else
-            {
-                ASSERT(term.nset() == m_size, "Cannot add term to msttnExpression.  The expression and term do not have the same nset.");
-            }
-            term_type _term = std::make_unique<TermType>(term);
-            _term->operator*=(T(-1.0));
-            m_terms.push_back(std::move(_term));
-            return *this;
-        }
-
-        msttnExpression &operator+=(const msttnExpression &other)
-        {
-            if (m_size == 0)
-            {
-                m_size = other.m_size;
-            }
-            else
-            {
-                ASSERT(other.m_size == 0 || other.m_size == m_size, "Cannot add msttnExpression to msttnExpression.  The two expressions do not have the same nset.");
-            }
-            for (auto &&term : other.m_terms)
-            {
-                m_terms.push_back(term->clone());
-            }
-            return *this;
-        }
-
-        msttnExpression &operator-=(const msttnExpression &other)
-        {
-            if (m_size == 0)
-            {
-                m_size = other.m_size;
-            }
-            else
-            {
-                ASSERT(other.m_size == 0 || other.m_size == m_size, "Cannot subtract msttnExpression from msttnExpression.  The two expressions do not have the same nset.");
-            }
-            for (auto &&term : other.m_terms)
-            {
-                term_type _term = term->clone();
-                _term->operator*=(T(-1.0));
-                m_terms.push_back(std::move(_term));
-            }
-            return *this;
-        }
-
-        msttnExpression &operator*=(T coeff)
-        {
-            for (auto &&term : m_terms)
-            {
-                term->operator*=(coeff);
-            }
-            return *this;
-        }
-
-        msttnExpression &operator/=(T coeff)
-        {
-            for (auto &&term : m_terms)
-            {
-                term->operator/=(coeff);
-            }
-            return *this;
-        }
         void evaluate(ms_ttn<T, backend> &r) const
         {
             ASSERT(m_terms.size() > 0, "Cannot evaluate an empty msttnExpression.");
-
-            bool preserve_caller_value = (m_opts.eval == eval_mode::als && m_opts.als_guess == eval_mode::none);
-            if (preserve_caller_value)
-            {
-                for (auto &&term : m_terms)
-                {
-                    ASSERT(term->valid_topology_and_dimensions(r), "Cannot fit msttnExpression to the provided ms_ttn trial for eval_mode::als (als_guess is eval_mode::none, so the trial's own topology, nset and physical dimensions must already match every term).");
-                }
-            }
-            else
-            {
-                size_type index = 0;
-                for (auto &&term : m_terms)
-                {
-                    if (index == 0)
-                    {
-                        term->setup_output_network_topology(r);
-                    }
-                    else
-                    {
-                        ASSERT(term->valid_topology(r), "The terms do not all generate a ms_ttn with the same topology/nset.");
-                    }
-                    ++index;
-                }
-            }
-
+            CALL_AND_HANDLE((helper::prepare_output_structure<ms_ttn<T, backend>>::setup(r, m_terms, m_opts.eval == eval_mode::als && m_opts.als.guess == eval_mode::none)), "Failed to evaluate msttnExpression.");
             ASSERT(r.nset() == m_size, "Failed to evaluate msttnExpression.  Output ms_ttn does not have a compatible number of sets.");
-            if (!r.explicit_gpu_threshold())
-            {
-                std::optional<size_type> threshold;
-                size_type return_threshold = 0;
-                for (auto &&term : m_terms)
-                {
-                    if (term->residency_policy(threshold, return_threshold))
-                    {
-                        r.residency_policy(threshold, return_threshold);
-                        break;
-                    }
-                }
-            }
+            helper::copy_residency_policy(r, m_terms, true);
             r.apply_residency_policy();
 
-            // the zipup of every row keeps the centre its operands share, which the result records as its orthogonality centre
+            // the zipup of every row keeps the centre its operands share
             bool centred = (m_opts.eval == eval_mode::zipup);
             size_type centre = 0;
             for (size_type row = 0; row < m_size; ++row)
@@ -366,14 +220,13 @@ namespace ttns
                     term->contribute_row(row, expr);
                 }
 
-                // every expression setting (mode, tol/nbond, truncation/decomposition settings, ...)
-                // carries into each row's own ttnExpression unchanged
+                // every expression setting carries into each row's own ttnExpression unchanged
                 expr.options() = m_opts;
 
                 if (m_opts.eval == eval_mode::als)
                 {
                     ttn<T, backend> trial;
-                    if (m_opts.als_guess == eval_mode::none)
+                    if (m_opts.als.guess == eval_mode::none)
                     {
                         trial = r.slice(row);
                     }
@@ -394,65 +247,14 @@ namespace ttns
             if (centred){r.force_set_orthogonality_centre(centre);}
             else if (m_opts.eval == eval_mode::zipup){r.reset_orthogonality_centre();}
 
-            // the ALS branch writes each row by assigning into a slice, which bypasses ttnExpression::evaluate's own refresh, so recompute the result's true dimensions and clear its frozen flags once here.
+            // the ALS branch writes each row by assigning into a slice.
             CALL_AND_HANDLE(r.refresh_true_dims_and_unfreeze(), "Failed to refresh the true dimensions and unfreeze the nodes of the result ms_ttn after evaluating a msttnExpression into it.");
         }
 
-        const eval_mode &mode() const { return m_opts.eval; }
-        eval_mode &mode() { return m_opts.eval; }
-
-        const size_type &nsweeps() const { return m_opts.nsweeps; }
-        size_type &nsweeps() { return m_opts.nsweeps; }
-
-        const real_type &tol() const { return m_opts.tol; }
-        real_type &tol() { return m_opts.tol; }
-
-        const size_type &nbond() const { return m_opts.nbond; }
-        size_type &nbond() { return m_opts.nbond; }
-
-        const eval_mode &als_guess() const { return m_opts.als_guess; }
-        eval_mode &als_guess() { return m_opts.als_guess; }
-
-        bool &full_contraction() { return m_opts.full_contraction; }
-        const bool &full_contraction() const { return m_opts.full_contraction; }
-
-        size_type &nthreads() { return m_opts.nthreads; }
-        const size_type &nthreads() const { return m_opts.nthreads; }
-
-        const orthogonality::truncation_mode &truncation_mode() const { return m_opts.trunc_mode; }
-        orthogonality::truncation_mode &truncation_mode() { return m_opts.trunc_mode; }
-        const size_type &minimum_truncated_bond() const { return m_opts.min_bond; }
-        size_type &minimum_truncated_bond() { return m_opts.min_bond; }
-        const bool &relative_truncation() const { return m_opts.rel_truncate; }
-        bool &relative_truncation() { return m_opts.rel_truncate; }
-        const bool &truncation_sweep() const { return m_opts.truncation_sweep; }
-        bool &truncation_sweep() { return m_opts.truncation_sweep; }
-        const bool &operator_weights() const { return m_opts.operator_weights; }
-        bool &operator_weights() { return m_opts.operator_weights; }
-        const bool &tree_zipup() const { return m_opts.use_tree_zipup; }
-        bool &tree_zipup() { return m_opts.use_tree_zipup; }
-        const real_type &intermediate_bond_factor() const { return m_opts.inter_bond_factor; }
-        real_type &intermediate_bond_factor() { return m_opts.inter_bond_factor; }
-        const orthogonality::decomposition_mode &decomposition_mode() const { return m_opts.dmode; }
-        orthogonality::decomposition_mode &decomposition_mode() { return m_opts.dmode; }
-        const size_type &randomised_min_dimension() const { return m_opts.rsvd_min_dim; }
-        size_type &randomised_min_dimension() { return m_opts.rsvd_min_dim; }
-        const real_type &randomised_max_fraction() const { return m_opts.rsvd_max_fraction; }
-        real_type &randomised_max_fraction() { return m_opts.rsvd_max_fraction; }
-        const size_type &randomised_oversampling() const { return m_opts.rsvd_p; }
-        size_type &randomised_oversampling() { return m_opts.rsvd_p; }
-        const size_type &randomised_power_iterations() const { return m_opts.rsvd_q; }
-        size_type &randomised_power_iterations() { return m_opts.rsvd_q; }
-        const real_type &randomised_cap_factor() const { return m_opts.rsvd_cap_factor; }
-        real_type &randomised_cap_factor() { return m_opts.rsvd_cap_factor; }
-
-        expression_options<T> &options() { return m_opts; }
-        const expression_options<T> &options() const { return m_opts; }
-
     protected:
-        std::list<term_type> m_terms;
-        size_type m_size;
-        expression_options<T> m_opts;
+        using base_type::m_terms;
+        using base_type::m_size;
+        using base_type::m_opts;
     };
 
     template <typename T, typename backend>
@@ -467,23 +269,10 @@ namespace ttns
 
 namespace ttns
 {
-    // msttnExpression's own += takes an ms_ttn_scal_op, not an ms_ttn directly (unlike ttnExpression's +=, which has an
-    // ms_ttn-style overload of its own), so the macro's STATE=ms_ttn expansions need a ttn_scal_op-like wrapper first;
-    // these thin operator+=/-= give it that shape without duplicating the macro's own overload set.
-    template <typename T, typename backend>
-    inline msttnExpression<T, backend> &operator+=(msttnExpression<T, backend> &lhs, const ms_ttn<T, backend> &rhs)
-    {
-        return lhs += ms_ttn_scal_op<T, backend>(rhs);
-    }
-    template <typename T, typename backend>
-    inline msttnExpression<T, backend> &operator-=(msttnExpression<T, backend> &lhs, const ms_ttn<T, backend> &rhs)
-    {
-        return lhs -= ms_ttn_scal_op<T, backend>(rhs);
-    }
-
     PYTTN_LAZY_EXPR_ARITH_OPS(msttnExpression, ms_ttn)
 } // namespace ttns
 
 #undef PYTTN_LAZY_EXPR_ARITH_OPS
+#undef PYTTN_LAZY_EXPR_BINARY_OP
 
 #endif // PYTTN_TTNS_LIB_TTN_TTNALGEBRA_MS_TTN_EXPRESSION_HPP_

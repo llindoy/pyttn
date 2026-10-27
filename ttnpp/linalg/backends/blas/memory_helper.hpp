@@ -63,9 +63,6 @@ namespace linalg
         };
 
 
-        // Host allocations are aligned to a cache line (64 bytes), which the vectorised kernels of the blas library and
-        // the AVX-512 paths of our own kernels prefer, and which keeps the library's choice of kernel independent of where
-        // the allocation lands.  The elements are trivially destructible, so the storage is released without destructors.
         template <typename T>
         class allocator<T, blas_backend>
         {
@@ -84,10 +81,7 @@ namespace linalg
             }
             static inline void deallocate(T *&v)
             {
-                if (v != nullptr)
-                {
-                    ::operator delete[](static_cast<void *>(v), std::align_val_t{alignment});
-                }
+                if (v != nullptr){::operator delete[](static_cast<void *>(v), std::align_val_t{alignment});}
                 v = nullptr;
             }
         };
@@ -98,42 +92,21 @@ namespace linalg
             template <typename T>
             static inline void copy_buffers(const T *const src, typename traits<blas_backend>::size_type n, T *dest)
             {
-                if (dest == src)
-                {
-                    return;
-                }
+                if (dest == src){return;}
 
                 std::ptrdiff_t overlap = std::abs(src - dest) < static_cast<std::ptrdiff_t>(n) ? src - dest : 0;
 
 #ifdef LINALG_ALLOW_BUFFER_OVERLAP
                 using size_type = typename traits<blas_backend>::size_type;
                 // if the two buffers don't overlap then we can just use copy_n
-                if (overlap == 0)
-                {
-                    CALL_AND_HANDLE(std::copy_n(src, n, dest), "Failed to copy blas buffers.   Error when calling copy_n.");
-                }
+                if (overlap == 0){CALL_AND_HANDLE(std::copy_n(src, n, dest), "Failed to copy blas buffers.   Error when calling copy_n.");}
                 // if src < dest then copying we need to copy src to dest backwards so that we don't overwrite the elements of src that overlap with the elements of dest
-                else if (overlap < 0)
-                {
-                    for (size_type i = 0; i < n; ++i)
-                    {
-                        dest[n - (i + 1)] = src[n - (i + 1)];
-                    }
-                }
+                else if (overlap < 0){for (size_type i = 0; i < n; ++i){dest[n - (i + 1)] = src[n - (i + 1)];}}
                 // if src > dest then copying we need to copy src to dest forwards so that we don't overwrite the elements of src that overlap with the elements of dest
-                else
-                {
-                    for (size_type i = 0; i < n; ++i)
-                    {
-                        dest[i] = src[i];
-                    }
-                }
+                else{for (size_type i = 0; i < n; ++i){dest[i] = src[i];}}
 #else
                 ASSERT(overlap == 0, "Failed to copy buffers. The underlying buffers overlap which has not been allowed.");
-                if (overlap == 0)
-                {
-                    CALL_AND_HANDLE(std::copy_n(src, n, dest), "Failed to copy blas buffers.   Error when calling copy_n.");
-                }
+                if (overlap == 0){CALL_AND_HANDLE(std::copy_n(src, n, dest), "Failed to copy blas buffers.   Error when calling copy_n.");}
 #endif
             }
         } // namespace internal
@@ -156,10 +129,7 @@ namespace linalg
             static inline void copy_noncontiguous(const T *const src, const std::array<size_type, D> &size, const std::array<size_type, D> &s_strides, T *dest, const std::array<size_type, D> &d_strides)
             {
                 size_type dim = 1;
-                for (size_type d = 0; d < D; ++d)
-                {
-                    dim *= size[d];
-                }
+                for (size_type d = 0; d < D; ++d){dim *= size[d];}
                 for (size_type i = 0; i < dim; ++i)
                 {
                     size_type d2 = 0;

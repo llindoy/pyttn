@@ -25,7 +25,7 @@ namespace linalg
 {
     namespace internal
     {
-        //an owning, uninitialised device allocation.  Used as one side of the heterogeneous buffer.
+        //an owning, uninitialised device allocation. 
         template <typename T>
         class device_buffer
         {
@@ -55,7 +55,6 @@ namespace linalg
             device_buffer &operator=(const device_buffer &) = delete;
             ~device_buffer() { deallocate(); }
 
-            //allocate at least nelems elements, discarding the current contents if a reallocation is needed
             void allocate(std::size_t nelems)
             {
                 if (nelems <= m_capacity){return;}

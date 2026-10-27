@@ -18,7 +18,6 @@
 #include <common/exception_handling.hpp>
 #include <cstdint>
 #include <algorithm>
-#include <limits>
 #include <vector>
 
 #include "../ttn_nodes/block_layout.hpp"
@@ -168,96 +167,6 @@ namespace ttns
         }
         return layout;
     }
-
-    struct multiset_step_selection
-    {
-        using size_type = block_layout::size_type;
-        static constexpr size_type invalid_index = std::numeric_limits<size_type>::max();
-
-    private:
-        multiset_action_selection m_selection;
-        size_type m_initial_centre = invalid_index;
-        size_type m_expected_final_centre = invalid_index;
-        size_type m_selection_id = 0;
-        size_type m_estimator_actions_requested = 0;
-        size_type m_estimator_actions_executed = 0;
-        bool m_current_weight_candidates = false;
-        bool m_previous_step_had_frozen_sets = false;
-        bool m_bound = false;
-
-    public:
-        void bind(const block_layout &layout,
-                  const multiset_action_selection &selection,
-                  size_type initial_centre,
-                  size_type expected_final_centre = invalid_index,
-                  size_type selection_id = 0)
-        {
-            selection.validate(layout);
-            m_selection = selection;
-            m_initial_centre = initial_centre;
-            m_expected_final_centre = expected_final_centre == invalid_index ? initial_centre : expected_final_centre;
-            m_selection_id = selection_id;
-            // Diagnostics are step-local.  Never carry action counts or
-            // candidate flags across a new fixed-mask binding.
-            m_estimator_actions_requested = 0;
-            m_estimator_actions_executed = 0;
-            m_current_weight_candidates = false;
-            m_previous_step_had_frozen_sets = false;
-            m_bound = true;
-        }
-
-        void clear()
-        {
-            m_selection.clear();
-            m_initial_centre = invalid_index;
-            m_expected_final_centre = invalid_index;
-            m_selection_id = 0;
-            m_estimator_actions_requested = 0;
-            m_estimator_actions_executed = 0;
-            m_current_weight_candidates = false;
-            m_previous_step_had_frozen_sets = false;
-            m_bound = false;
-        }
-
-        void validate_before_step(size_type centre) const
-        {
-            ASSERT(m_bound, "A multiset step selection must be bound before a sweep step.");
-            ASSERT(centre == m_initial_centre, "The multiset sweep started at a different orthogonality centre than selection binding.");
-        }
-
-        void validate_after_step(size_type centre) const
-        {
-            CALL_AND_RETHROW(validate_after_step(centre, m_expected_final_centre));
-        }
-
-        void validate_after_step(size_type centre, size_type expected_final_centre) const
-        {
-            ASSERT(m_bound, "A multiset step selection must be bound before final validation.");
-            ASSERT(centre == expected_final_centre, "The multiset sweep did not preserve the required final orthogonality centre.");
-        }
-
-        bool bound() const { return m_bound; }
-        size_type initial_centre() const { return m_initial_centre; }
-        size_type expected_final_centre() const { return m_expected_final_centre; }
-        size_type selection_id() const { return m_selection_id; }
-        void set_estimator_diagnostics(size_type requested_actions,
-                                       size_type executed_actions,
-                                       bool current_weight_candidates,
-                                       bool previous_step_had_frozen_sets)
-        {
-            ASSERT(executed_actions <= requested_actions, "Executed estimator actions cannot exceed the requested action count.");
-            m_estimator_actions_requested = requested_actions;
-            m_estimator_actions_executed = executed_actions;
-            m_current_weight_candidates = current_weight_candidates;
-            m_previous_step_had_frozen_sets = previous_step_had_frozen_sets;
-        }
-        size_type estimator_actions_requested() const { return m_estimator_actions_requested; }
-        size_type estimator_actions_executed() const { return m_estimator_actions_executed; }
-        bool current_weight_candidates() const { return m_current_weight_candidates; }
-        bool previous_step_had_frozen_sets() const { return m_previous_step_had_frozen_sets; }
-        bool should_run_estimator_actions() const { return m_current_weight_candidates || m_previous_step_had_frozen_sets; }
-        const multiset_action_selection &selection() const { return m_selection; }
-    };
 }
 
 #endif // PYTTN_TTNS_LIB_TTN_MULTISET_ACTION_SELECTION_HPP_

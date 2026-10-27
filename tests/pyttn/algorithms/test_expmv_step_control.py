@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 os.environ["OMP_NUM_THREADS"] = "1"
 
@@ -9,7 +10,8 @@ import numpy as np
 
 from pyttn import tdvp, ntreeBuilder, multiset_sop_operator, ttn
 
-import reference_models as rm
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import reference_models as rm  # noqa: E402
 
 # Step size control of the adaptive Krylov integrator (utils/iterative_linear_algebra/expmv.hpp) on the multiset
 # Holstein ring: a sub-step whose error estimate is unreliable must not shrink the next one, and no sub-step may fall

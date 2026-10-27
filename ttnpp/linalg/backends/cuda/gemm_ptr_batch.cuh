@@ -30,9 +30,7 @@
 #include "cuda_algebra.cuh"
 #include "cuda_dispatch.cuh"
 
-//cuda specialisation of gemm_ptr_batch
-//other cublas call requires three pointer arrays in device memory so this call costs a
-//host to device copy
+//cuda specialisation of gemm_ptr_batch, whose pointer arrays are copied to the device
 
 namespace linalg
 {
@@ -86,7 +84,7 @@ namespace linalg
         class ptr_batch_scratch
         {
         public:
-            // enough slots that the host can run well ahead of the device before a slot comes round again and has to be waited on
+            // enough slots that the host rarely waits for one to be free
             static constexpr std::size_t nslots = 64;
 
             ptr_batch_scratch() = default;
@@ -115,7 +113,7 @@ namespace linalg
                 m_slot = (m_slot + 1) % nslots;
                 if (n > m_capacity)
                 {
-                    // an even capacity keeps every slot of the device buffer 16 byte aligned, as the grouped gemm records need
+                    // an even capacity keeps every slot 16 byte aligned
                     const std::size_t target = (std::max(n, 2 * m_capacity) + 1) & ~std::size_t(1);
                     for (std::size_t i = 0; i < nslots; ++i)
                     {
@@ -171,14 +169,14 @@ namespace linalg
             cudaEvent_t m_event[nslots] = {};
         };
 
-        // inline, not static: one staging scratch per thread for the whole library, rather than one per translation unit
+        // one staging scratch per thread for the whole library
         inline ptr_batch_scratch &scratch()
         {
             static thread_local ptr_batch_scratch s;
             return s;
         }
 
-        // the output of a grouped gemm launch that block b belongs to: a binary search of the outputs' first blocks
+        // the output block b of a grouped gemm launch belongs to
         __device__ inline int grouped_output(const grouped_gemm_detail::output_record *__restrict__ outs, int nout, int b)
         {
             int lo = 0, hi = nout - 1;
@@ -191,17 +189,9 @@ namespace linalg
             return lo;
         }
 
-        // The small-problem kernels of a grouped gemm run one block of 256 threads per TS x TS tile of an output and chunk of its k
-        // (all of it unless the group has few tiles: grouped_gemm_detail::tile_layout), found by a binary search of the outputs'
-        // first blocks.  The block walks the products of its output's chunk in turn, a KS wide slice of k at a time
-        // through shared memory with the next slices read while one is multiplied, its threads (or warps) each summing a
-        // micro-tile of C over every KG-th part of each slice; the KG partial sums are then added in a fixed order
-        // (grouped_tile_finish).  Every element is so summed in a fixed order, deterministic and without atomics.  Double and
-        // complex double run on fp64 tensor cores (grouped_dmma_kernel); other types are never routed to them (grouped_kernel_type).
+        // The small-problem tile kernels of a grouped gemm: one block per tile and chunk of k, summed deterministically without atomics.
 
-        // The output of block b of a launch of tile side TS, the first row and column of its tile, and the terms [lo, hi) of its
-        // chunk of k (counted over the output's products in turn): an output's blocks are its tiles, column of tiles after column
-        // of tiles, for each of its chunks of chunk terms in turn (all its terms when it has one).
+        // The output, tile corner and range of k terms of block b of a tile launch.
         template <int TS>
         __device__ inline grouped_gemm_detail::output_record grouped_tile(const grouped_gemm_detail::output_record *__restrict__ outs, int nout, int b, int chunk,
                                                                           int &i0, int &j0, int &c, int &lo, int &hi)
@@ -216,8 +206,7 @@ namespace linalg
             return o;
         }
 
-        // The slices of a chunk of an output, its terms [lo, hi) counted over its products in turn, KS of k at a time: product p (of
-        // record q) from l0, below end (its k, or the chunk's end); p is pend past the last.
+        // Walks the KS-wide slices of k of an output's chunk across its products.
         template <int KS>
         struct grouped_slices
         {
@@ -252,9 +241,7 @@ namespace linalg
             }
         };
 
-        // Add the partial sums v[e] (of tile element (er[e], ec[e])) of the KG groups into group 0's in group order, through red (at
-        // least TS TS elements of shared memory, free on entry), and write them: C = alpha v + beta C, C not read when beta is zero;
-        // or, for an output of several chunks, the sums of chunk c to its partial sums in scratch (grouped_chunk_reduce).
+        // Reduce the KG partial sums of a tile in a fixed order and write them to C, or to the chunk's partial sums.
         template <typename T, int TS, int KG, int E>
         __device__ inline void grouped_tile_finish(void *const *__restrict__ table, const grouped_gemm_detail::output_record &o, const T *__restrict__ coefs, int i0, int j0,
                                                    int c, T *__restrict__ scratch, T *red, int g, T (&v)[E], const int (&er)[E], const int (&ec)[E])
@@ -295,7 +282,7 @@ namespace linalg
                 if (i < o.m && j < o.n)
                 {
                     T *Cij = C + i + static_cast<std::size_t>(j) * o.ldc;
-                    // C is not read when beta is zero, as in blas, so that an output that was never set is never read
+                    // C is not read when beta is zero, as in blas
                     *Cij = beta == T(0) ? alpha * v[e] : alpha * v[e] + beta * (*Cij);
                 }
             }
@@ -316,8 +303,7 @@ namespace linalg
             static __device__ cuda::std::complex<double> make(double re, double im){return cuda::std::complex<double>(re, im);}
         };
 
-        // d += a b for one 8 x 8 x 4 fp64 tensor core product of a warp: lane holds a = A[lane / 4, lane % 4], b = B[lane % 4, lane / 4]
-        // and d = D[lane / 4, 2 (lane % 4) + {0, 1}]
+        // d += a b for one 8 x 8 x 4 fp64 tensor core product of a warp
         __device__ inline void dmma_884(double (&d)[2], double a, double b)
         {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
@@ -353,12 +339,7 @@ namespace linalg
 #endif
         }
 
-        // The small-problem kernel for double and complex double on fp64 tensor cores (sm_80 on).  The slices of k are copied
-        // straight to shared memory (cp.async) NS - 1 slices ahead of the one multiplied, through NS stages with one barrier a
-        // slice, as sA[l LD + r] = A[i0 + r, l0 + l] and sB[l LD + c] = B[l0 + l, j0 + c] before the transform's conjugate, which
-        // is applied as the fragments are read; LD is 2 mod 8 (in units of 16 bytes) or 4 mod 16 (8 bytes) so that a warp's
-        // fragment reads are conflict free.  The 8 warps form KG groups that each own an (8 FM) x (8 FN) part of the tile, each
-        // group summing every KG-th 4 of k of a slice, and a complex product is four real ones.
+        // The small-problem kernel for double and complex double on fp64 tensor cores, with slices of k pipelined through shared memory.
         template <typename T, int TS>
         __global__ void __launch_bounds__(256) grouped_dmma_kernel(void *const *__restrict__ table, const grouped_gemm_detail::output_record *__restrict__ outs,
                                                                    const T *__restrict__ coefs, const grouped_gemm_detail::product_record *__restrict__ prods, int nout,
@@ -369,7 +350,7 @@ namespace linalg
             constexpr int FM = TS == 64 ? 4 : TS / 16, FN = TS == 16 ? 1 : 2;
             constexpr int WR = TS / (8 * FM), WG = WR * (TS / (8 * FN)), KG = NT / 32 / WG;
             static_assert(WG * KG * 32 == NT && KS % (4 * KG) == 0 && (KG == 1 || TS * TS <= NS * 2 * KS * LD), "Bad grouped gemm tensor core tile shape.");
-            // stage s holds sA at 2 s KS LD and sB KS LD after it; raw storage, as cuda::std::complex has a constructor
+            // stage s holds sA then sB; raw storage, as cuda::std::complex has a constructor
             __shared__ __align__(16) unsigned char smem[NS * 2 * KS * LD * sizeof(T)];
             T *const sbuf = reinterpret_cast<T *>(smem);
 
@@ -382,11 +363,7 @@ namespace linalg
             // the slices of the chunk in order (grouped_slices): the next to copy (c) and the next to multiply (m)
             grouped_slices<KS> c, m;
 
-            // A slice is copied one element of each operand a thread, read so that consecutive threads read consecutive elements
-            // whatever the transform: op(A)[r, l] is A[r + l lda] for N (tid walks r) and A[l + r lda] for T and H (tid walks l);
-            // op(B)[l, c] is B[l + c ldb] for N (tid walks l) and B[c + l ldb] for T and H (tid walks c).  As a product starts,
-            // each operand's element is set up: its address in this slice (from l0) and step to the next, its l, whether its row
-            // (column) is in the output, and its place in a stage.
+            // Each thread copies one element of each operand a slice, coalesced whatever the transform.
             struct operand { const T *base, *at; std::size_t step; int l, put; bool in; };
             operand oa{}, ob{};
             auto setup = [&](const grouped_slices<KS> &s)
@@ -484,8 +461,7 @@ namespace linalg
                 else{for (int l = 4 * g; l < kk; l += 4 * KG){step(l);}}
             };
 
-            // NS - 1 slices in flight: a group of copies (perhaps empty) is committed for every slice, so that waiting for all but
-            // the last NS - 2 groups waits for the slice to multiply; the barrier then also frees the stage multiplied before
+            // keep NS - 1 slices in flight
             c.start(prods, o, lo, hi);
             setup(c);
             m = c;
@@ -526,8 +502,7 @@ namespace linalg
         }
 
 
-        // Add the S slots of each of the 256 / S rows of part (row i at part[i S, (i + 1) S)) into its first, by halves: a fixed
-        // order.  Called by all 256 threads, thread t taking slot t.
+        // Sum the S slots of each row of part into its first, in a fixed order.
         template <typename T>
         __device__ inline void grouped_slot_sum(T *part, int S)
         {
@@ -539,14 +514,7 @@ namespace linalg
             }
         }
 
-        // The kernel of a vector group of a grouped gemm, whose outputs are all single columns: one block of 256 threads per R
-        // rows of an output and chunk of its k (R = grouped_gemm_detail::vector_rows(m), the chunks per grouped_gemm_detail::
-        // vector_layout, of per_thread S terms, S = 256 / R), the terms of a chunk counted over the products in turn.  Each thread
-        // sums every S-th term of each product for one row, as one of S slots of the row: by row (consecutive threads take
-        // consecutive rows) where op(A) is A, by k (consecutive threads take consecutive terms) where it is a transpose, so that
-        // the reads are coalesced either way.  The slots are added in a fixed tree, and the sum is written to C, or, for an output
-        // of several chunks, to its chunk's partial sums in scratch, which grouped_chunk_reduce adds in a fixed order.  So the
-        // result is deterministic and needs no atomics.
+        // The kernel of a vector group of a grouped gemm (single-column outputs): one block per R rows and chunk of k, summed deterministically.
         template <typename T>
         __global__ void __launch_bounds__(256) grouped_gemv_kernel(void *const *__restrict__ table, const grouped_gemm_detail::output_record *__restrict__ outs,
                                                                    const T *__restrict__ coefs, const grouped_gemm_detail::product_record *__restrict__ prods, int nout,
@@ -604,15 +572,11 @@ namespace linalg
             if (o.chunks > 1){scratch[o.scratch + static_cast<std::size_t>(c) * o.m + i] = part[t]; return;}
             T *C = static_cast<T *>(table[o.c]) + i;
             const T alpha = coefs[2 * o.coef], beta = coefs[2 * o.coef + 1];
-            // C is not read when beta is zero, as in blas, so that an output that was never set is never read
+            // C is not read when beta is zero, as in blas
             *C = beta == T(0) ? alpha * part[t] : alpha * part[t] + beta * (*C);
         }
 
-        // The second launch of a group with outputs of several chunks, over the blocks of the first: the blocks of an output's
-        // first chunk add its partial sums in a fixed order, each block those of its own part of the output, and write C (alpha
-        // times the sum, plus beta C when beta is not zero); the others return.  In a vector group (ts 0) a block takes R =
-        // vector_rows(m) rows, S = 256 / R threads a row each summing every S-th chunk in turn, then the threads of a row added in
-        // a fixed tree; in a tile group a block takes a ts x ts tile, each thread summing all the chunks of its elements in turn.
+        // Add the partial sums of outputs split into several chunks in a fixed order and write C.
         template <typename T>
         __global__ void __launch_bounds__(256) grouped_chunk_reduce(void *const *__restrict__ table, const grouped_gemm_detail::output_record *__restrict__ outs,
                                                                     const T *__restrict__ coefs, int nout, int ts, const T *__restrict__ scratch)
@@ -660,8 +624,7 @@ namespace linalg
             }
         }
 
-        // launch a vector group of per_thread terms a thread a chunk on blocks blocks, then its reduction if it has outputs of
-        // several chunks (whose partial sums take scratch)
+        // launch a vector group, then its chunk reduction if needed
         template <typename T>
         inline void launch_grouped_gemv(std::size_t blocks, std::size_t per_thread, bool chunked, void *const *table, const grouped_gemm_detail::output_record *outs,
                                         const T *coefs, const grouped_gemm_detail::product_record *prods, int nout, T *scratch, cudaStream_t stream)
@@ -674,8 +637,7 @@ namespace linalg
             }
         }
 
-        // launch the small-problem kernel of tile side ts on blocks blocks (with chunk terms of k a chunk): on tensor cores for double
-        // and complex double; then the reduction of its partial sums, in scratch, if it has outputs of several chunks
+        // launch the tile kernel (on tensor cores for double and complex double), then its chunk reduction if needed
         template <typename T>
         inline void launch_grouped_gemm(std::size_t ts, std::size_t blocks, std::size_t chunk, bool chunked, void *const *table, const grouped_gemm_detail::output_record *outs,
                                         const T *coefs, const grouped_gemm_detail::product_record *prods, int nout, T *scratch, cudaStream_t stream)
@@ -694,7 +656,7 @@ namespace linalg
             if (chunked){grouped_chunk_reduce<T><<<nb, 256, 0, stream>>>(table, outs, coefs, nout, static_cast<int>(ts), scratch);}
         }
 
-        // the diagonals of a group, one thread an element: record of element e by a binary search of the records' first elements
+        // the diagonals of a group, one thread an element
         template <typename T>
         __global__ void __launch_bounds__(256) grouped_diagonal_kernel(void *const *__restrict__ table, const grouped_gemm_detail::diagonal_record *__restrict__ recs,
                                                                        const T *__restrict__ coefs, int nrec, std::int64_t nelem)
@@ -711,7 +673,7 @@ namespace linalg
             }
         }
 
-        // the scatters of a group, one thread an element: record of element e by a binary search of the records' first elements
+        // the scatters of a group, one thread an element
         template <typename T>
         __global__ void __launch_bounds__(256) grouped_scatter_kernel(void *const *__restrict__ table, const grouped_gemm_detail::scatter_record *__restrict__ recs,
                                                                       const grouped_gemm_detail::source_record *__restrict__ srcs, const T *__restrict__ coefs, int nrec, std::int64_t nelem)
@@ -748,7 +710,7 @@ namespace linalg
             if (count == 0){return;}
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend gemm_ptr_batch call failed.  The cuda environment has not yet been initialised.");
 
-            //the pointers are on the side the active computeScope selects, so on the host each element is a host gemm
+            //on the host each element is a host gemm
             if (computeScope::on_host())
             {
                 for (std::size_t i = 0; i < count; ++i)
@@ -788,8 +750,7 @@ namespace linalg
             T *const *dC = reinterpret_cast<T *const *>(device + 2 * count);
 
             CALL_AND_HANDLE(cublas_ptr::gemm_batched(hCublas(), map_op(opA), map_op(opB), m, n, k, &alpha, dA, lda, dB, ldb, &beta, dC, ldc, static_cast<int>(count)), "Failed to compute a cublas pointer array batched gemm.");
-            // record again behind the gemm, so that reusing the slot also waits for the gemm that reads its device copy (which matters
-            // when the slot is next used from another stream)
+            // record again behind the gemm so that reusing the slot waits for it
             sc.released();
         }
     };
@@ -884,8 +845,7 @@ namespace linalg
             const std::size_t words = plan.table_words();
             if (words > m_size || m_host == nullptr){RAISE_EXCEPTION("A grouped gemm pointer table has no room for the plan's kernel records.");}
             std::memcpy(static_cast<void *>(m_host + plan.record_offset()), static_cast<const void *>(plan.records()), plan.record_bytes());
-            // A table the same as the last call's is kept on the device in a buffer of the table's own: copied there on its second
-            // call in a row, and not copied again while it stays the same.  A table that changes from call to call is staged as any.
+            // A table unchanged from the last call stays on the device and is not copied again.
             const bool same = m_last.size() == words && std::memcmp(m_last.data(), m_host, words * sizeof(void *)) == 0;
             if (!same)
             {
@@ -915,9 +875,7 @@ namespace linalg
             m_device = m_resident;
         }
 
-        // Group g of plan.  On the host side every item is a loop of host gemms.  On the device, the outputs too large for the
-        // kernel go to cuBLAS (a gemm per product) and every small output of the
-        // group is computed by one launch of the small-problem kernel, or of the vector kernel when they are all single columns.
+        // Run group g of plan: host gemms on the host, or cuBLAS plus the small-problem kernels on the device.
         template <typename T>
         void grouped(const grouped_gemm_plan<T, cuda_backend> &plan, std::size_t g)
         {
@@ -980,8 +938,7 @@ namespace linalg
             CALL_AND_HANDLE(cuda_safe_call(cudaPeekAtLastError()), "Failed to launch the grouped gemm kernel.");
         }
 
-        // Record the staged slot's event again behind the work issued from it, so that its reuse (from any stream) waits for the
-        // launches that read its device copy and not only for the copy.  Called after the last group or call of a table.
+        // Record the staged slot's event behind the work issued from it so that its reuse waits for that work.
         void finish()
         {
             if (m_device != nullptr && m_device == m_resident)

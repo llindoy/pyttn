@@ -339,7 +339,7 @@ namespace ttns
     public:
         template <typename Itype, typename Atype>
         typename std::enable_if<std::is_integral<Itype>::value, void>::type
-        setup_data_from_topology_node(const ntree_node<ntree<Itype, Atype>> &tree_iter, const ntree_node<ntree<Itype, Atype>> &capacity_iter, size_type ndims, size_type nset = 1, bool purification = false, bool allocate_full = true)
+        setup_data_from_topology_node(const ntree_node<ntree<Itype, Atype>> &tree_iter, const ntree_node<ntree<Itype, Atype>> &capacity_iter, size_type ndims, size_type nset = 1, bool purification = false, bool allocate_full = false)
         {
             // each set is sized on its own and the node then makes one allocation for all of them
             std::vector<ttn_node_data<T, backend>> sets(nset);
@@ -349,7 +349,7 @@ namespace ttns
 
         template <typename Itype, typename Atype>
         typename std::enable_if<std::is_integral<Itype>::value, void>::type
-        setup_data_from_topology_node(const ntree_node<ntree<std::vector<Itype>, Atype>> &tree_iter, const ntree_node<ntree<std::vector<Itype>, Atype>> &capacity_iter, size_type ndims, size_type nset = 1, bool purification = false, bool allocate_full = true)
+        setup_data_from_topology_node(const ntree_node<ntree<std::vector<Itype>, Atype>> &tree_iter, const ntree_node<ntree<std::vector<Itype>, Atype>> &capacity_iter, size_type ndims, size_type nset = 1, bool purification = false, bool allocate_full = false)
         {
             ASSERT(tree_iter.value().size() == nset, "Cannot setup data from topology node the nset variable has not been set correctly.");
             std::vector<ttn_node_data<T, backend>> sets(nset);

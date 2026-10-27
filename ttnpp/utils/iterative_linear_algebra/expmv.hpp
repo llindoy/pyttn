@@ -20,6 +20,7 @@
 #include <algorithm>
 
 #include <common/exception_handling.hpp>
+#include <ttns_lib/ttn/ttn_nodes/capacity_policy.hpp>
 #include <common/tmp_funcs.hpp>
 #include <linalg/linalg.hpp>
 #include <linalg/decompositions/sparse/arnoldi_iteration.hpp>
@@ -633,6 +634,7 @@ namespace utils
         template <typename vec_type>
         void save_state(const vec_type &x)
         {
+            CALL_AND_HANDLE(ttns::capacity_policy::reserve(m_xsave, x.size()), "Failed to grow the state-preservation buffer.");
             CALL_AND_HANDLE(m_xsave.resize(x.size()), "Failed to resize the state-preservation buffer.");
             CALL_AND_HANDLE(linalg::copy_storage(m_xsave.storage(), x.storage(), x.size()), "Failed to preserve the pre-step state.");
         }

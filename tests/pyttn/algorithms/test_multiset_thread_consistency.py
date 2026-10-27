@@ -73,9 +73,8 @@ def _run(nthreads, nsteps=8, dt=0.05):
     sweep.coefficient = -1.0j
     for _ in range(nsteps):
         sweep.step(state, operator)
-    # state.set_weights() works regardless of freeze_sets (unlike
-    # sweep.current_set_weights, a freezing-diagnostics field only
-    # populated when freeze_sets=True, which this test does not use).
+    # state.set_weights() works regardless of freeze_sets, which this test
+    # does not use.
     bonds = np.asarray(state.maximum_bond_dimension_per_set())
     weights = np.asarray(state.set_weights())
     return bonds, weights

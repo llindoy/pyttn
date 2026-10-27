@@ -28,10 +28,7 @@
 namespace ttns
 {
 
-    //class representing the dense section of a nodes ttno representation.
-    //The coefficients are stored as a purely numeric core W[r_1..r_k, w] flattened
-    //row-major into a (prod child_ranks) x width matrix, where r_1..r_k index the
-    //child operator grid and w indexes the output (mean field) width.
+    //dense section of a ttno (coefficients stored as a dense tensor - W[r_1..r_k, w])
     template <typename T, typename backend = linalg::blas_backend>
     class dense_section
     {

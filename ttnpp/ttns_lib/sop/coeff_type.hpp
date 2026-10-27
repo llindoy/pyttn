@@ -71,8 +71,7 @@ namespace ttns
                 {
                     const auto &ai = o.funcs()[i];
                     const auto &aif = std::get<1>(ai);
-                    m_funcs.push_back(std::make_pair(T(std::get<0>(ai)), function_type([aif](real_type t)
-                                                                                       { return T(aif(t)); })));
+                    m_funcs.push_back(std::make_pair(T(std::get<0>(ai)), function_type([aif](real_type t){ return T(aif(t)); })));
                 }
             }
 
@@ -93,8 +92,7 @@ namespace ttns
                 {
                     const auto &ai = o.funcs()[i];
                     const auto &aif = std::get<1>(ai);
-                    m_funcs.push_back(std::make_pair(T(std::get<0>(ai)), function_type([aif](real_type t)
-                                                                                       { return T(aif(t)); })));
+                    m_funcs.push_back(std::make_pair(T(std::get<0>(ai)), function_type([aif](real_type t){ return T(aif(t)); })));
                 }
                 return *this;
             }

@@ -181,7 +181,6 @@ def test_a_zipup_on_a_chain_is_a_single_sweep():
     start = A.zipup_start()
     assert start in spine
     A.set_orthogonality_centre(start)
-    A.reset_randomised_statistics()
     gates = _layer("haar", 0, 7000)
     ref = _exact(_dense(A), gates)
     A.apply_operators(
@@ -193,9 +192,6 @@ def test_a_zipup_on_a_chain_is_a_single_sweep():
         decomposition_mode=tp.decomposition_mode.randomised,
         randomised_min_dimension=10**6,
     )
-    # every truncating decomposition is counted, here always as skipped; the exact factorisations of the leaves are not
-    stats = A.randomised_statistics()
-    assert stats["accepted"] + stats["declined"] + stats["skipped"] == len(spine) - 1, stats
     assert A.orthogonality_centre() == start
     assert _centre_is_consistent(A)
     assert np.linalg.norm(_dense(A) - ref) < 4 * (A.ntensors() - 1) * TOL

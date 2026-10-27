@@ -26,24 +26,17 @@
 
 namespace ttns
 {
-    // The block pair list of the multiset updates, kept so that repeated calls reuse its capacity.  Calls sharing one must not overlap.
-    struct block_pair_scratch
-    {
-        std::vector<std::array<size_t, 2>> pairs;
-    };
+    // The block pair list of the multiset updates.
+    struct block_pair_scratch{std::vector<std::array<size_t, 2>> pairs;};
 
-    // The block pairs (row, ci) of a blocked contraction for which keep(row, col) holds, in row-major order.  col is the input block
-    // the ci-th contraction of output block row reads.
+    //Construct the row column pairs information of a set of block contractions
     template <typename cinf_type, typename Keep>
     inline void build_block_pairs(const cinf_type &cinf, size_t nrows, Keep &&keep, std::vector<std::array<size_t, 2>> &pairs)
     {
         pairs.clear();
         for (size_t row = 0; row < nrows; ++row)
         {
-            for (size_t ci = 0; ci < cinf[row].size(); ++ci)
-            {
-                if (keep(row, cinf[row][ci].col())){pairs.push_back({{row, ci}});}
-            }
+            for (size_t ci = 0; ci < cinf[row].size(); ++ci){if (keep(row, cinf[row][ci].col())){pairs.push_back({{row, ci}});}}
         }
     }
 } // namespace ttns

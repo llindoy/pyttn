@@ -24,42 +24,21 @@
 namespace ttns
 {
 
-    struct ms_ttn_to_sop_report
-    {
-        std::vector<ttn_to_sop_report> blocks;
-        std::size_t total_terms = 0;
-        std::size_t total_terms_dropped = 0;
-    };
-
     // Multiset generalisation of ttn_to_sop
     template <typename T, typename backend>
-    multiset_sop_operator<T, backend> ms_ttn_to_sop(const ms_ttn_matrix<T, backend> &V, const ttn_to_sop_options<T> &opt = ttn_to_sop_options<T>(), ms_ttn_to_sop_report *report = nullptr)
+    multiset_sop_operator<T, backend> ms_ttn_to_sop(const ms_ttn_matrix<T, backend> &V, const ttn_to_sop_options<T> &opt = ttn_to_sop_options<T>())
     {
         using size_type = std::size_t;
         size_type nset = V.nset();
         ASSERT(nset > 0, "Failed to promote ms_ttn_matrix to multiset_sop_operator.  The matrix is empty.");
 
         std::vector<std::vector<sop_operator<T, backend>>> blocks(nset, std::vector<sop_operator<T, backend>>(nset));
-        std::vector<ttn_to_sop_report> block_reports(report != nullptr ? nset * nset : 0);
 
         for (size_type i = 0; i < nset; ++i)
         {
             for (size_type j = 0; j < nset; ++j)
             {
-                if (report != nullptr){blocks[i][j] = ttn_to_sop(V(i, j), opt, &block_reports[i * nset + j]);}
-                else{blocks[i][j] = ttn_to_sop(V(i, j), opt);}
-            }
-        }
-
-        if (report != nullptr)
-        {
-            report->blocks = std::move(block_reports);
-            report->total_terms = 0;
-            report->total_terms_dropped = 0;
-            for (const auto &r : report->blocks)
-            {
-                report->total_terms += r.total_terms;
-                report->total_terms_dropped += r.total_terms_dropped;
+                blocks[i][j] = ttn_to_sop(V(i, j), opt);
             }
         }
 

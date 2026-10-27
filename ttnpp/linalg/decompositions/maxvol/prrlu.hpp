@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -34,7 +35,9 @@ namespace linalg
         rook
     };
 
-    // Rank-revealing partial-pivoting LU ("prrLU") with a tolerance- and/or max-rank-driven stopping rule.
+    // Rank-revealing partial-pivoting LU ("prrLU") with a tolerance- and/or max-rank-driven stopping rule.  Pivots are accepted while
+    // they exceed tol times scale, or tol times the first pivot when scale is zero.  The elimination then continues for up to nspare
+    // spare pivots above a working-precision threshold, returned after the rank accepted ones.
     template <typename T>
     class prrlu
     {
@@ -58,7 +61,7 @@ namespace linalg
         void seed(unsigned int s) { m_rng.seed(s); }
 
         template <typename matrix_type>
-        void operator()(const matrix_type &A, result &res, real_type tol, size_type maxrank = 0, pivot_strategy strat = pivot_strategy::rook)
+        void operator()(const matrix_type &A, result &res, real_type tol, size_type maxrank = 0, pivot_strategy strat = pivot_strategy::full, real_type scale = real_type(0.0), size_type nspare = 0)
         {
             const size_type n = A.shape(0);
             const size_type m = A.shape(1);
@@ -93,8 +96,10 @@ namespace linalg
             res.first_rejected = real_type(0.0);
 
             real_type first_pivot(0.0);
+            const real_type spare_tol = std::numeric_limits<real_type>::epsilon() * real_type(100.0);
+            bool spare = false;
 
-            for (size_type k = 0; k < rmax; ++k)
+            for (size_type k = 0; k < maxr && (spare || k < rmax); ++k)
             {
                 size_type pi, pj;
                 real_type pval;
@@ -113,10 +118,15 @@ namespace linalg
                     res.first_pivot = pval;
                 }
 
-                real_type threshold = (first_pivot > real_type(0.0)) ? tol * first_pivot : tol;
-                if (pval <= threshold || pval <= real_type(0.0))
+                real_type ref = (scale > real_type(0.0)) ? scale : first_pivot;
+                real_type threshold = (ref > real_type(0.0)) ? tol * ref : tol;
+                if (!spare && (pval <= threshold || pval <= real_type(0.0)))
                 {
                     res.first_rejected = pval;
+                    spare = true;
+                }
+                if (spare && (k >= res.rank + nspare || pval <= spare_tol * ref || pval <= real_type(0.0)))
+                {
                     break;
                 }
 
@@ -146,8 +156,11 @@ namespace linalg
 
                 res.rows.push_back(rowmap[k]);
                 res.cols.push_back(colmap[k]);
-                res.rank = k + 1;
-                res.last_accepted = pval;
+                if (!spare)
+                {
+                    res.rank = k + 1;
+                    res.last_accepted = pval;
+                }
             }
         }
 

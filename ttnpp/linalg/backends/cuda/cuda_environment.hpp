@@ -80,22 +80,11 @@ namespace linalg
         const void* cusparse_handle() const;
         const void* cutensor_handle() const;
 
-        //memory pool valid with stream access
         void* memory_pool() const noexcept;
         bool memory_pool_supported() const noexcept;
 
         // Deallocate some memory from the pool ensuring keep_bytes is remained
         void trim_memory_pool(size_type keep_bytes = 0) const;
-
-        //helper for caching cuTENSOR plans to allow reuse between cutensor calls
-        struct plan_cache_stats
-        {
-            std::size_t hits = 0;
-            std::size_t misses = 0;
-            std::size_t evictions = 0;
-            std::size_t size = 0;
-            std::size_t bytes_workspace_limit = 0;
-        };
 
         //default capacity of the plan cache
         static constexpr std::size_t default_plan_cache_capacity = 4096;
@@ -119,13 +108,8 @@ namespace linalg
         // Destroy every cached plan
         void clear_plans() const;
 
-        plan_cache_stats plan_cache_statistics() const;
-        void reset_plan_cache_statistics() const;
-
         void set_device() const;
 
-        // Bind an environment-owned worker thread to this environment's device.
-        // Repeated calls are cheap until the environment is reinitialised.
         void ensure_worker_device() const;
 
         static int number_of_devices();

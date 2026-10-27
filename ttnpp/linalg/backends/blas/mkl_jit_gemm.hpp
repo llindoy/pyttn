@@ -19,6 +19,7 @@
 #ifdef USE_MKL
 #include <algorithm>
 #include <common/force_inline.hpp>
+#include <common/hash.hpp>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -86,17 +87,7 @@ namespace linalg
                 }
             }
 
-            // The JIT kernels of one thread for one value type: an open addressing table keyed by
-            // the shape, the two ops, beta in {0, 1}, the three leading dimensions and the bits of
-            // alpha, all of which MKL bakes into a kernel.  Whether a product runs through a JIT
-            // kernel or the standard call depends only on its key, never on the calls before it,
-            // because the two round differently and results must not depend on history:
-            //  - a key gets its kernel on its first sighting;
-            //  - a key MKL declines stays in the table with a null kernel, so it is asked for once;
-            //  - keys with alpha != 1 are confined to half of the table, so that a stream of
-            //    distinct coefficients cannot crowd out the unit alpha kernels;
-            //  - a full table is emptied and refilled with the keys then in use (the shapes of an
-            //    adaptive calculation drift).
+            //A kernel cache for storing MKL JIT kernels for small matrix multiplication
             template <typename T>
             class kernel_cache
             {
@@ -105,6 +96,8 @@ namespace linalg
                 static constexpr std::size_t nslots = 8192;     // power of two
                 static constexpr std::size_t max_entries = 4096;
                 static constexpr std::size_t max_scaled = 2048; // entries with alpha != 1
+                static constexpr MKL_INT max_extent = MKL_INT(1) << 16;  // the largest m, n and k this cache takes (exclusive)
+                static constexpr MKL_INT max_leading = MKL_INT(1) << 21; // the largest leading dimension it takes (exclusive)
 
                 static PYTTN_FORCE_INLINE kernel_cache &local()
                 {
@@ -128,50 +121,49 @@ namespace linalg
                         opb = (opb == 2 ? 1 : opb);
                     }
                     const bool beta_one = (BETA == T(1));
-                    if (!(beta_one || BETA == T(0)))
-                    {
-                        return false;
-                    }
+                    if (!(beta_one || BETA == T(0))){return false;}
+
                     // anything MKL would reject is left to the standard call, which reports it as before
-                    if (opa == 3 || opb == 3 || ((M | N | K) >> 16) != 0 || ((LDA | LDB | LDC) >> 21) != 0 ||
-                        LDA < (opa == 0 ? M : K) || LDB < (opb == 0 ? K : N) || LDC < M)
-                    {
-                        return false;
-                    }
-                    key_type key;
-                    key.a = static_cast<std::uint64_t>(M) | (static_cast<std::uint64_t>(N) << 16) | (static_cast<std::uint64_t>(K) << 32) |
-                            (static_cast<std::uint64_t>(opa) << 48) | (static_cast<std::uint64_t>(opb) << 50) | (static_cast<std::uint64_t>(beta_one) << 52);
-                    key.b = static_cast<std::uint64_t>(LDA) | (static_cast<std::uint64_t>(LDB) << 21) | (static_cast<std::uint64_t>(LDC) << 42);
+                    if (opa == 3 || opb == 3 || (M | N | K) < 0 || (LDA | LDB | LDC) < 0 || (M | N | K) >= max_extent || (LDA | LDB | LDC) >= max_leading || LDA < (opa == 0 ? M : K) || LDB < (opb == 0 ? K : N) || LDC < M){return false;}
+
+                    key_type key{M, N, K, LDA, LDB, LDC, opa, opb, beta_one, {0, 0}};
                     std::memcpy(key.alpha, &ALPHA, sizeof(T));
 
                     entry *e = m_last;
                     if (e == nullptr || !(e->key == key))
                     {
                         e = find(key, ALPHA, BETA, opa, opb, M, N, K, LDA, LDB, LDC);
-                        if (e == nullptr)
-                        {
-                            return false;
-                        }
+                        if (e == nullptr){return false;}
                         m_last = e;
                     }
-                    if (e->kernel == nullptr)
-                    {
-                        return false;
-                    }
+                    if (e->kernel == nullptr){return false;}
                     e->kernel(e->jitter, const_cast<T *>(A), const_cast<T *>(B), C);
                     return true;
                 }
 
             private:
+                // a product's shape, transforms and coefficients, alpha by its bits
                 struct key_type
                 {
-                    std::uint64_t a = 0, b = 0;
+                    MKL_INT M = 0, N = 0, K = 0, LDA = 0, LDB = 0, LDC = 0;
+                    unsigned opa = 0, opb = 0;
+                    bool beta_one = false;
                     std::uint64_t alpha[2] = {0, 0};
-                    bool operator==(const key_type &o) const { return a == o.a && b == o.b && alpha[0] == o.alpha[0] && alpha[1] == o.alpha[1]; }
+                    bool operator==(const key_type &o) const
+                    {
+                        return M == o.M && N == o.N && K == o.K && LDA == o.LDA && LDB == o.LDB && LDC == o.LDC && opa == o.opa && opb == o.opb && beta_one == o.beta_one && alpha[0] == o.alpha[0] && alpha[1] == o.alpha[1];
+                    }
+                    std::uint64_t hash() const
+                    {
+                        std::uint64_t h = 0;
+                        for (std::uint64_t v : {std::uint64_t(M), std::uint64_t(N), std::uint64_t(K), std::uint64_t(LDA), std::uint64_t(LDB), std::uint64_t(LDC), std::uint64_t(opa), std::uint64_t(opb), std::uint64_t(beta_one), alpha[0], alpha[1]}){h = common::hash_combine(h, v);}
+                        return h;
+                    }
                 };
                 struct entry
                 {
-                    key_type key; // key.a == 0 marks an empty slot
+                    key_type key;
+                    bool used = false;
                     void *jitter = nullptr;
                     kernel_type kernel = nullptr;
                 };
@@ -180,10 +172,7 @@ namespace linalg
                 {
                     for (auto &e : m_table)
                     {
-                        if (e.jitter != nullptr)
-                        {
-                            mkl_jit_destroy(e.jitter);
-                        }
+                        if (e.jitter != nullptr){mkl_jit_destroy(e.jitter);}
                         e = entry();
                     }
                     m_last = nullptr;
@@ -193,23 +182,13 @@ namespace linalg
                 // The entry of a key, created on its first sighting.
                 entry *find(const key_type &key, const T &ALPHA, const T &BETA, unsigned opa, unsigned opb, MKL_INT M, MKL_INT N, MKL_INT K, MKL_INT LDA, MKL_INT LDB, MKL_INT LDC)
                 {
-                    if (m_table.empty())
-                    {
-                        m_table.resize(nslots);
-                    }
-                    std::uint64_t h = key.a * 0x9E3779B97F4A7C15ull;
-                    h = (h ^ key.b) * 0xC2B2AE3D27D4EB4Full;
-                    h = (h ^ key.alpha[0]) * 0x9E3779B97F4A7C15ull;
-                    h = (h ^ key.alpha[1]) * 0xC2B2AE3D27D4EB4Full;
-                    std::size_t i = static_cast<std::size_t>(h >> 40) & (nslots - 1);
+                    if (m_table.empty()){m_table.resize(nslots);}
+                    std::size_t i = static_cast<std::size_t>(key.hash()) & (nslots - 1);
                     for (;; i = (i + 1) & (nslots - 1))
                     {
                         entry &e = m_table[i];
-                        if (e.key == key)
-                        {
-                            return &e;
-                        }
-                        if (e.key.a == 0)
+                        if (e.used && e.key == key){return &e;}
+                        if (!e.used)
                         {
                             const bool scaled = !(ALPHA == T(1));
                             if (m_entries >= max_entries || (scaled && m_scaled >= max_scaled))
@@ -221,6 +200,7 @@ namespace linalg
                             void *jitter = nullptr;
                             const mkl_jit_status_t status = jit_traits<T>::create(&jitter, ops[opa], ops[opb], M, N, K, ALPHA, LDA, LDB, BETA, LDC);
                             e.key = key;
+                            e.used = true;
                             ++m_entries;
                             m_scaled += (scaled ? 1 : 0);
                             if (status == MKL_JIT_SUCCESS && jitter != nullptr)
@@ -231,10 +211,7 @@ namespace linalg
                             else
                             {
                                 // MKL_NO_JIT hands back a jitter wrapping the standard gemm, which is released
-                                if (status == MKL_NO_JIT && jitter != nullptr)
-                                {
-                                    mkl_jit_destroy(jitter);
-                                }
+                                if (status == MKL_NO_JIT && jitter != nullptr){mkl_jit_destroy(jitter);}
                             }
                             return &e;
                         }
@@ -247,8 +224,7 @@ namespace linalg
             };
         } // namespace detail
 
-        // Evaluate C = ALPHA op(A) op(B) + BETA C with a JIT kernel when the product is small enough.
-        // Returns false, with C untouched, when the caller must make the standard call.
+        // Evaluate C = ALPHA op(A) op(B) + BETA C with a JIT kernel 
         template <typename T>
         PYTTN_FORCE_INLINE bool try_gemm(char TRANSA, char TRANSB, MKL_INT M, MKL_INT N, MKL_INT K, const T &ALPHA, const T *A, MKL_INT LDA, const T *B, MKL_INT LDB, const T &BETA, T *C, MKL_INT LDC)
         {
@@ -260,9 +236,7 @@ namespace linalg
             return detail::kernel_cache<T>::local().run(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
         }
 
-        // A strided batch of products of the same shape.  The size is checked and the per thread cache is looked up once
-        // for the batch; each product is then offered to the cache exactly as try_gemm would, and fallback(i) evaluates the
-        // products it declines.  Returns false, touching nothing, when the products are too large.
+        // A strided batch of products of the same shape.  
         template <typename T, typename F>
         PYTTN_FORCE_INLINE bool try_gemm_batched(char TRANSA, char TRANSB, MKL_INT M, MKL_INT N, MKL_INT K, const T &ALPHA, const T *A, MKL_INT LDA, std::size_t strideA,
                                                  const T *B, MKL_INT LDB, std::size_t strideB, const T &BETA, T *C, MKL_INT LDC, std::size_t strideC, std::size_t count, F &&fallback)

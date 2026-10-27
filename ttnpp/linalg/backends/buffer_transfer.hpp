@@ -41,10 +41,7 @@ namespace linalg
         else{return storage_side<backend>(computeScope::active_compute_side());}
     }
 
-    //Copy the first n elements of src into dst.  Each buffer is accessed on the side the active computeScope selects
-    //for its backend, and the transfer is chosen to match.  The element types must have the same layout, which is the
-    //case for a value type and its device type.  If n covers the whole of dst it is written, otherwise the remaining
-    //elements of dst are preserved.
+    //Copy the first n elements of src into dst. 
     template <typename DT, typename DB, typename ST, typename SB>
     void copy_storage(buffer_view<DT, DB> dst, buffer_view<ST, SB> src, std::size_t n)
     {
@@ -95,8 +92,6 @@ namespace linalg
         }
     }
 
-    //Move n elements within a buffer from offset src to offset dst on the side the active computeScope selects.  The
-    //ranges may overlap.  The view must cover both ranges.
     template <typename T, typename B>
     void move_within_storage(buffer_view<T, B> view, std::size_t src, std::size_t dst, std::size_t n)
     {
@@ -130,8 +125,7 @@ namespace linalg
         else if constexpr (!std::is_same_v<DB, blas_backend>){CALL_AND_HANDLE((memory::transfer<blas_backend, DB>::copy(s, n, d)), "Failed to copy host buffer to the device.");}
     }
 
-    //Copy a strided host array into dst, which is written with strides d_strides, on the side the active computeScope
-    //selects.
+    //Copy a strided host array into dst
     template <typename DT, typename DB, typename U, std::size_t D>
     void copy_from_host_pointer_noncontiguous(buffer_view<DT, DB> dst, const U *src, const std::array<std::size_t, D> &shape, const std::array<std::size_t, D> &s_strides, const std::array<std::size_t, D> &d_strides)
     {

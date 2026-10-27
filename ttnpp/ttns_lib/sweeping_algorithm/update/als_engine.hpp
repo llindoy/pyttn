@@ -78,7 +78,7 @@ namespace ttns
         void initialise(const ttn_type &A, parameter_list &&p) { CALL_AND_RETHROW(initialise(A, p.damping)); }
 
         void clear() {}
-        void grow_to_fit(const capacity_summary &) {}
+        void grow_to_fit(const capacity_info &) {}
         void set_sizing_full(bool) {}
         void advance_half_step() {}
 
@@ -101,7 +101,7 @@ namespace ttns
             op.als_for_each_term([&](const ttnExpressionTermBase<T, backend> &term)
                                   {
                 als_env_slice<T, backend> slice(h, ti);
-                CALL_AND_HANDLE(term.als_env_tensor(node_index, A, slice, env.buffer(ti), result), "Failed to evaluate ALS environment tensor contribution.");
+                CALL_AND_HANDLE(term.als_env_tensor(node_index, A, slice, env.buffer(), env.plans(ti), result), "Failed to evaluate ALS environment tensor contribution.");
                 ++ti; });
 
             if (m_damping >= real_type(1.0))

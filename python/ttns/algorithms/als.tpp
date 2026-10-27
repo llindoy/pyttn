@@ -78,7 +78,7 @@ void init_als(py::module &m, const std::string &label)
     BIND_RW_PROPERTY(cls, alg, real_type, damping, "Damping factor for the local tensor update - 1.0 (default) performs a plain assignment; values below 1 blend the new local tensor with the previous one.");
     BIND_RW_PROPERTY(cls, alg, bool, freeze_saturated_nodes, "Whether nodes whose bond dimension fully saturates the true Hilbert-space dimension of the subtree they root are treated as fixed, gauge-only basis transforms and skipped during sweeps - unlike dmrg/tdvp, a fit optimises a caller-supplied trial whose saturated nodes are arbitrary rather than gauge, so enabling this stalls the fit. (Default: False)");
 
-    python_bindings::bind_lazy_allocation_diagnostics(cls);
+    python_bindings::bind_sizing_full(cls);
 
     cls.doc() ="A class implementing the ALS (alternating least squares) algorithm for fitting a fixed bond-dimension ttn to a ttnExpression, using the same one-site sweep skeleton as dmrg/tdvp.";
 

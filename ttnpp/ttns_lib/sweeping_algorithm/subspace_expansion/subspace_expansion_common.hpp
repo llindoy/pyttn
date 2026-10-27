@@ -39,7 +39,7 @@ namespace ttns
     protected:
         two_site_variations<T, backend> m_twosite;
         // the evaluation context of the construction and projections of the two site variance terms
-        linalg::indexed::context<T, backend> m_projection_ctx;
+        linalg::indexed::context<T, backend> m_projection_context;
 
         vec_type m_rvec;
         mat_type m_trvec;
@@ -107,7 +107,7 @@ namespace ttns
             CALL_AND_HANDLE(m_rvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
             CALL_AND_HANDLE(m_trvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
             CALL_AND_HANDLE(m_trvec2.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
-            CALL_AND_HANDLE(m_twosite.reserve_scratch(maxcapacity, matrix_element_buffer<T, backend>::workspace_size(maxcapacity)), "Failed to reserve the two site variance object's per-worker scratch.");
+            CALL_AND_HANDLE(m_twosite.reserve_scratch(maxcapacity), "Failed to reserve the two site variance object's per-worker scratch.");
             m_maxcapacity = maxcapacity;
         }
 

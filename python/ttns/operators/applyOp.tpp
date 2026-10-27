@@ -17,6 +17,7 @@
 
 #include "applyOp.hpp"
 #include "../../common_bindings.hpp"
+#include "apply_options_bindings.hpp"
 
 namespace py = pybind11;
 
@@ -66,32 +67,16 @@ void init_apply_op(py::module &m, const std::string &label)
 
     // bound here rather than with the ttn so that the ttno type is already registered
     auto ttn_cls = py::reinterpret_borrow<py::class_<_ttn>>(m.attr((std::string("ttn_") + label).c_str()));
-    ttn_cls.def("apply_ttno", [](_ttn &A, const sop_operator<T, backend> &W, py::object active, ttns::eval_mode mode, size_t nbond,
-                                 real_type tol, size_t nsweeps, ttns::eval_mode als_guess, bool full_contraction, size_t nthreads,
-                                 bool restrict_active, real_type intermediate_bond_factor, orthogonality::decomposition_mode decomposition_mode,
-                                 size_t randomised_min_dimension, real_type randomised_max_fraction, size_t randomised_oversampling,
-                                 size_t randomised_power_iterations, real_type randomised_cap_factor) -> _ttn &
+    ttn_cls.def("apply_ttno", [](_ttn &A, const sop_operator<T, backend> &W, py::object active, py::kwargs kw) -> _ttn &
                 {
-                    apply_options<T> a;
-                    a.expr.eval = mode; a.expr.nbond = nbond; a.expr.tol = tol; a.expr.nsweeps = nsweeps; a.expr.als_guess = als_guess;
-                    a.expr.full_contraction = full_contraction; a.expr.nthreads = nthreads; a.restrict_active = restrict_active;
-                    a.expr.inter_bond_factor = intermediate_bond_factor; a.expr.dmode = decomposition_mode;
-                    a.expr.rsvd_min_dim = randomised_min_dimension; a.expr.rsvd_max_fraction = randomised_max_fraction;
-                    a.expr.rsvd_p = randomised_oversampling; a.expr.rsvd_q = randomised_power_iterations;
-                    a.expr.rsvd_cap_factor = randomised_cap_factor;
+                    const apply_options<T> a = python_bindings::apply_options_from<T>(kw);
                     std::vector<bool> act;
                     if (!active.is_none()){act = active.cast<std::vector<bool>>();}
                     ASSERT(act.empty() || act.size() == A.size(), "Failed to apply a ttno.  The active mask must hold one flag per node.");
                     CALL_AND_HANDLE(apply_detail::apply_ttno(A, W, a, act.empty() ? nullptr : &act), "Failed to apply a prebuilt ttno to the state.");
                     return A; },
                 py::return_value_policy::reference_internal, py::arg("W"), py::arg("active") = py::none(),
-                py::arg("mode") = ttns::eval_mode::zipup, py::arg("nbond") = 0, py::arg("tol") = 0.0, py::arg("nsweeps") = 1,
-                py::arg("als_guess") = ttns::eval_mode::none, py::arg("full_contraction") = false, py::arg("nthreads") = 1,
-                py::arg("restrict_active") = true, py::arg("intermediate_bond_factor") = real_type(0),
-                py::arg("decomposition_mode") = orthogonality::decomposition_mode::qr_first,
-                py::arg("randomised_min_dimension") = 64, py::arg("randomised_max_fraction") = real_type(-1),
-                py::arg("randomised_oversampling") = 8, py::arg("randomised_power_iterations") = 1, py::arg("randomised_cap_factor") = real_type(0),
-                "Apply a prebuilt ttno in place with the settings of apply_operators, active being the layer's active_nodes mask.");
+                "Apply a prebuilt ttno in place with the settings of apply_operators (as keywords), active being the layer's active_nodes mask.");
     ttn_cls.def("zipup_start", [](const _ttn &A, py::object active)
                 {
                     std::vector<bool> act;
@@ -120,27 +105,25 @@ void init_apply_op(py::module &m, const std::string &label)
              "Build the layer's ttno without applying it.")
         ;
 
-    BIND_RW_PROPERTY(app, app_type, eval_mode, mode, "The evaluation mode used when applying operators.");
-    BIND_RW_PROPERTY(app, app_type, size_t, nbond, "Maximum bond dimension of the resulting state.  0 is unbounded.");
-    BIND_RW_PROPERTY(app, app_type, real_type, tol, "Singular value tolerance applied to the resulting state.  0 disables it.");
-    BIND_RW_PROPERTY(app, app_type, real_type, intermediate_bond_factor, "Bond dimension cap on the leaf-to-root pass of eval_mode.cbc as a factor of nbond: 0 (the default) leaves the intermediate uncapped and a factor f caps them at ceil(f*nbond).");
-    BIND_RW_PROPERTY(app, app_type, size_t, nsweeps, "Number of sweeps used by eval_mode.als.");
-    BIND_RW_PROPERTY(app, app_type, eval_mode, als_guess, "How the eval_mode.als trial is initialised.");
-    BIND_RW_PROPERTY(app, app_type, bool, full_contraction, "Whether to merge every term in one pass rather than pairwise.");
-    BIND_RW_PROPERTY(app, app_type, size_t, nthreads, "threads used by the evaluation.");
-    BIND_RW_PROPERTY(app, app_type, bool, restrict_active, "Whether the zipup/cbc/exact passes are restricted to nodes the operators act on.");
-    BIND_RW_PROPERTY(app, app_type, orthogonality::decomposition_mode, decomposition_mode, "How the truncations are computed.  (Default: decomposition_mode.qr_first)");
-    BIND_RW_PROPERTY(app, app_type, size_t, randomised_min_dimension, "Minimum bond dimension for deciding whether to use randomised SVD. (Default: 64)");
-    BIND_RW_PROPERTY(app, app_type, real_type, randomised_max_fraction, "Fraction of matrix dimension used to determine whether it is worth using randomised SVD. (Default: 0.35 on the blas backend, 0.65 on cuda)");
-    BIND_RW_PROPERTY(app, app_type, size_t, randomised_oversampling, "The oversampling of the randomised sketch. (Default: 8)");
-    BIND_RW_PROPERTY(app, app_type, size_t, randomised_power_iterations, "The number of power iterations of the randomised sketch. (Default: 1)");
-    BIND_RW_PROPERTY(app, app_type, real_type, randomised_cap_factor, "Factor determining whether to use randomised SVD when the nbond value determines truncation. (Default: 0)");
-
-    app.def("randomised_statistics", [](const app_type &a)
-            { auto r = a.randomised_statistics(); py::dict d; d["accepted"] = r[0]; d["declined"] = r[1]; d["retries"] = r[2]; d["skipped"] = r[3]; return d; },
-            "Statistics for decomposition_mode.randomised on the most recent evaluate().");
-    app.def("reset_randomised_statistics", &app_type::reset_randomised_statistics,
-            "Zeros randomised_statistics().");
+    for (const auto &opt : std::vector<std::pair<const char *, const char *>>{
+             {"mode", "The evaluation mode used when applying operators."},
+             {"nbond", "Maximum bond dimension of the resulting state.  0 is unbounded."},
+             {"tol", "Singular value tolerance applied to the resulting state.  0 disables it."},
+             {"intermediate_bond_factor", "Bond dimension cap on the leaf-to-root pass of eval_mode.cbc as a factor of nbond: 0 (the default) leaves the intermediate uncapped and a factor f caps them at ceil(f*nbond)."},
+             {"nsweeps", "Number of sweeps used by eval_mode.als."},
+             {"als_guess", "How the eval_mode.als trial is initialised."},
+             {"full_contraction", "Whether to merge every term in one pass rather than pairwise."},
+             {"nthreads", "threads used by the evaluation."},
+             {"restrict_active", "Whether the zipup/cbc/exact passes are restricted to nodes the operators act on."},
+             {"decomposition_mode", "How the truncations are computed.  (Default: decomposition_mode.qr_first)"},
+             {"randomised_min_dimension", "Minimum bond dimension for deciding whether to use randomised SVD. (Default: 64)"},
+             {"randomised_max_fraction", "Fraction of matrix dimension used to determine whether it is worth using randomised SVD. (Default: 0.35 on the blas backend, 0.65 on cuda)"},
+             {"randomised_oversampling", "The oversampling of the randomised sketch. (Default: 8)"},
+             {"randomised_power_iterations", "The number of power iterations of the randomised sketch. (Default: 1)"},
+             {"randomised_cap_factor", "Factor determining whether to use randomised SVD when the nbond value determines truncation. (Default: 0)"}})
+    {
+        python_bindings::bind_apply_option<T>(app, opt.first, opt.second);
+    }
 }
 
 template <typename real_type, typename backend>

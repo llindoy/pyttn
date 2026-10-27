@@ -33,8 +33,8 @@ namespace ttns
     {
         using real_type = typename linalg::get_real_type<T>::type;
 
-        // the fields shared with ttnExpression/msttnExpression: mode, nbond, tol, intermediate_bond_factor, nsweeps,
-        // als_guess, full_contraction, nthreads, decomposition_mode and the randomised settings.  zipup is the default
+        // the settings shared with ttnExpression/msttnExpression: mode, the truncation targets, intermediate_bond_factor, the als
+        // settings, full_contraction, nthreads, decomposition_mode and the randomised settings.  zipup is the default
         // mode here (expression_options's own default is exact): it honours tol/nbond, which eval_mode::exact ignores entirely.
         expression_options<T> expr = []{ expression_options<T> e; e.eval = eval_mode::zipup; return e; }();
 
@@ -66,54 +66,59 @@ namespace ttns
             return id;
         }
 
-        // Contract a ttno onto A, reporting the internal expression's randomised_statistics() through rsvd_stats when that is
-        // non-null.  The zipup starts from the state's orthogonality centre, first moved to the node zipup_start chooses among those
+        // The nodes flagged in active that lie in the subtree rooted at top
+        template <typename T, typename backend>
+        std::vector<bool> subtree_mask(const ttn<T, backend> &A, const std::vector<bool> &active, std::size_t top)
+        {
+            std::vector<bool> region = active;
+            for (std::size_t id = 0; id < A.size(); ++id)
+            {
+                std::size_t up = id;
+                while (up != top && !A[up].is_root()){up = A[up].parent().id();}
+                region[id] = region[id] && up == top;
+            }
+            return region;
+        }
+
+        // Move A's orthogonality centre to node c, unless it is there already
+        template <typename T, typename backend>
+        void place_centre(ttn<T, backend> &A, std::size_t c)
+        {
+            if (!(A.has_orthogonality_centre() && A.orthogonality_centre() == c)){CALL_AND_HANDLE(A.set_orthogonality_centre(c), "Failed to move the state's orthogonality centre to where the application starts.");}
+        }
+
+        // A's own decomposition settings with an application's decomposition mode and randomised settings
+        template <typename T, typename backend>
+        orthogonality::decomposition_settings<typename apply_options<T>::real_type> application_decomposition(const ttn<T, backend> &A, const apply_options<T> &o)
+        {
+            auto s = A.orthogonality_engine().settings();
+            s.dmode = o.expr.decomp.dmode;
+            s.rsvd = o.expr.decomp.rsvd;
+            return s;
+        }
+
+        // Contract a ttno onto A.  The zipup starts from the state's orthogonality centre, first moved to the node zipup_start chooses among those
         // the operator acts on, and records the centre where it leaves it.  With subtree set, the zipup or cbc acts only on the smallest
         // subtree holding the active nodes, the cbc leaving the orthogonality centre at its root.
         template <typename T, typename backend>
-        void apply_ttno(ttn<T, backend> &A, const sop_operator<T, backend> &W, const apply_options<T> &o, const std::vector<bool> *active = nullptr, std::array<std::size_t, 4> *rsvd_stats = nullptr, bool subtree = false)
+        void apply_ttno(ttn<T, backend> &A, const sop_operator<T, backend> &W, const apply_options<T> &o, const std::vector<bool> *active = nullptr, bool subtree = false)
         {
             const bool has_mask = active != nullptr && !active->empty();
             if (subtree && !has_mask){RAISE_EXCEPTION("Failed to apply a ttno to a subtree.  The nodes it acts on were not given.");}
             if (subtree && o.expr.eval != eval_mode::zipup && o.expr.eval != eval_mode::cbc){RAISE_EXCEPTION("Failed to apply a ttno to a subtree.  Only the zipup and cbc act on a subtree.");}
             const std::size_t top = subtree ? subtree_root(A, *active) : 0;
             const bool zipup = (o.expr.eval == eval_mode::zipup);
+            // the zipup and cbc update the nodes they act on in place, leaving every other node where it is
+            const bool in_place = zipup || o.expr.eval == eval_mode::cbc;
             // the nodes the operator leaves alone are isometric towards those it acts on once the zipup's centre lies among them,
             // while the cbc restricts itself to them only on a state canonical about its root
             const bool masked = subtree || (o.restrict_active && has_mask && (zipup || A.is_orthogonalised_at_root()));
-            // the zipup starts from the state's orthogonality centre, which is first moved among the nodes it acts on (to the end of
-            // their chain when they form one, see zipup_start), and the cbc of a subtree needs every node outside it isometric towards
-            // its root
-            if (zipup)
-            {
-                std::vector<bool> region;
-                if (masked)
-                {
-                    region = *active;
-                    if (subtree)
-                    {
-                        for (std::size_t id = 0; id < A.size(); ++id)
-                        {
-                            std::size_t up = id;
-                            // read through a const view: a mutable node access drops the state's recorded orthogonality centre
-                            const ttn<T, backend> &cA = A;
-                            while (up != top && !cA[up].is_root()){up = cA[up].parent().id();}
-                            region[id] = region[id] && up == top;
-                        }
-                    }
-                }
-                const std::size_t start = zipup_start(A, region);
-                if (!(A.has_orthogonality_centre() && A.orthogonality_centre() == start))
-                {
-                    CALL_AND_HANDLE(A.set_orthogonality_centre(start), "Failed to move the state's orthogonality centre to the node the zipup starts from.");
-                }
-            }
-            else if (subtree && !(A.has_orthogonality_centre() && A.orthogonality_centre() == top))
-            {
-                CALL_AND_HANDLE(A.set_orthogonality_centre(top), "Failed to move the state's orthogonality centre to the root of the subtree the operator acts on.");
-            }
-            // the zipup and cbc update the nodes they act on in place, leaving every other node where it is
-            const bool in_place = (o.expr.eval == eval_mode::zipup || o.expr.eval == eval_mode::cbc);
+            // the zipup starts from the state's orthogonality centre, first moved among the nodes it acts on (to the end of their chain
+            // when they form one, see zipup_start); the cbc of a subtree needs every node outside it isometric towards its root.  The
+            // region is read through a const view, as a mutable node access drops the state's recorded orthogonality centre.
+            const ttn<T, backend> &cA = A;
+            if (zipup){place_centre(A, zipup_start(A, !masked ? std::vector<bool>() : subtree ? subtree_mask(cA, *active, top) : *active));}
+            else if (subtree){place_centre(A, top);}
 
             ttnExpression<T, backend> expr;
             sop_ttn_contraction<ttn<T, backend>> term(W, A);
@@ -124,14 +129,11 @@ namespace ttns
             expr += term;
             expr.subtree_root() = top;
 
-            // o.expr has no backend of its own, so a randomised_max_fraction the caller left at the "use the backend
-            // default" sentinel must not overwrite the default this fresh expression already resolved against its own backend
-            typename apply_options<T>::real_type resolved_max_fraction = expr.randomised_max_fraction();
+            // the caller's settings, the state's own truncation settings carrying into the evaluation, and a randomised max_fraction
+            // left at its default resolved against this backend
             expr.options() = o.expr;
-            if (o.expr.rsvd_max_fraction < typename apply_options<T>::real_type(0)){expr.randomised_max_fraction() = resolved_max_fraction;}
-            // the state's own truncation settings carry into the evaluation
-            expr.truncation_mode() = A.orthogonality_engine().truncation_mode();
-            expr.minimum_truncated_bond() = A.minimum_truncated_bond();
+            expr.options().decomp = application_decomposition(A, o);
+            expr.options().decomp.rsvd = orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>::resolved(o.expr.decomp.rsvd);
 
             if (in_place)
             {
@@ -148,25 +150,18 @@ namespace ttns
                 CALL_AND_HANDLE(B.orthogonalise(), "Failed to orthogonalise after the operator application.");
                 A = std::move(B);
             }
-            if (rsvd_stats != nullptr)
-            {
-                auto stats = expr.randomised_statistics();
-                std::copy(stats.begin(), stats.end(), rsvd_stats->begin());
-            }
-            // the assignment keeps A's own orthogonality engine, which holds the running total of the randomised decomposition counts
-            A.orthogonality_engine().accumulate_randomised_stats(expr.randomised_statistics());
         }
 
         // If the op layer is a product of one body terms
         template <typename T, typename backend>
-        bool is_disjoint_one_body_layer(const std::vector<Op<T, backend>> &ops)
+        bool is_disjoint_one_body_layer(const Op<T, backend> *ops, std::size_t n)
         {
             std::vector<std::size_t> modes;
-            modes.reserve(ops.size());
-            for (const auto &op : ops)
+            modes.reserve(n);
+            for (std::size_t i = 0; i < n; ++i)
             {
-                if (op.ndim() != 1){return false;}
-                modes.push_back(op.indices()[0]);
+                if (ops[i].ndim() != 1){return false;}
+                modes.push_back(ops[i].indices()[0]);
             }
             std::sort(modes.begin(), modes.end());
             return std::adjacent_find(modes.begin(), modes.end()) == modes.end();
@@ -188,12 +183,13 @@ namespace ttns
 
         //! Apply a layer of  one body operators
         template <typename T, typename backend>
-        void apply_product_operator_layer(ttn<T, backend> &A, const std::vector<Op<T, backend>> &ops)
+        void apply_product_operator_layer(ttn<T, backend> &A, const Op<T, backend> *ops, std::size_t n)
         {
             product_operator<T, backend> prod;
             bool all_unitary = true;
-            for (const auto &op : ops)
+            for (std::size_t i = 0; i < n; ++i)
             {
+                const auto &op = ops[i];
                 CALL_AND_HANDLE(prod.mode_operators().push_back(site_operator<T, backend>(ops::dense_matrix_operator<T, backend>(op.matrix()), op.indices()[0])), "Failed to add a one body factor to the product operator.");
                 if (all_unitary){all_unitary = is_unitary(op.matrix());}
             }
@@ -211,49 +207,19 @@ namespace ttns
         public:
             using real_type = typename apply_options<T>::real_type;
             using orth_type = typename std::remove_reference<decltype(std::declval<ttn<T, backend> &>().orthogonality_engine())>::type;
-            using engine_type = typename std::remove_reference<decltype(std::declval<orth_type &>().eng())>::type;
-            using size_type = typename engine_type::size_type;
 
-            decomposition_scope(ttn<T, backend> &A, const apply_options<T> &o) : m_orth(A.orthogonality_engine())
+            decomposition_scope(ttn<T, backend> &A, const apply_options<T> &o) : m_orth(A.orthogonality_engine()), m_prev(m_orth.settings())
             {
-                engine_type &e = m_orth.eng();
-                m_dmode = m_orth.decomposition_mode();
-                m_min_dim = e.randomised_min_dimension();
-                m_max_fraction = e.randomised_max_fraction();
-                m_oversampling = e.randomised_oversampling();
-                m_power_iterations = e.randomised_power_iterations();
-                m_cap_factor = e.randomised_cap_factor();
-
-                m_orth.decomposition_mode() = o.expr.dmode;
-                e.randomised_min_dimension() = static_cast<size_type>(o.expr.rsvd_min_dim);
-                if (o.expr.rsvd_max_fraction >= real_type(0)){e.randomised_max_fraction() = o.expr.rsvd_max_fraction;}
-                e.randomised_oversampling() = static_cast<size_type>(o.expr.rsvd_p);
-                e.randomised_power_iterations() = static_cast<size_type>(o.expr.rsvd_q);
-                e.randomised_cap_factor() = o.expr.rsvd_cap_factor;
+                m_orth.set_settings(application_decomposition(A, o));
             }
-
-            ~decomposition_scope()
-            {
-                engine_type &e = m_orth.eng();
-                m_orth.decomposition_mode() = m_dmode;
-                e.randomised_min_dimension() = m_min_dim;
-                e.randomised_max_fraction() = m_max_fraction;
-                e.randomised_oversampling() = m_oversampling;
-                e.randomised_power_iterations() = m_power_iterations;
-                e.randomised_cap_factor() = m_cap_factor;
-            }
+            ~decomposition_scope(){m_orth.set_settings(m_prev);}
 
             decomposition_scope(const decomposition_scope &) = delete;
             decomposition_scope &operator=(const decomposition_scope &) = delete;
 
         protected:
             orth_type &m_orth;
-            orthogonality::decomposition_mode m_dmode;
-            size_type m_min_dim;
-            real_type m_max_fraction;
-            size_type m_oversampling;
-            size_type m_power_iterations;
-            real_type m_cap_factor;
+            orthogonality::decomposition_settings<real_type> m_prev;
         };
 
         template <typename T>
@@ -266,54 +232,55 @@ namespace ttns
 
     } // namespace apply_detail
 
-    // Apply a dense operator acting on any number of modes to a state.  rsvd_stats, when non-null,
-    // receives the randomised_statistics() of the ttnExpression the application builds, and is left
-    // untouched by the in-place one-body and exact two-body routes, which build no expression.  A lone
-    // two-body operator is zipped up or compressed on the subtree between the two nodes it acts on.
-    template <typename T, typename backend>
-    ttn<T, backend> &apply_operator(ttn<T, backend> &A, const Op<T, backend> &op,
-                                    const apply_options<T> &o = apply_options<T>(),
-                                    std::array<std::size_t, 4> *rsvd_stats = nullptr)
+    namespace apply_detail
     {
-        if (!o.force_ttno && (op.ndim() == 1 || (op.ndim() == 2 && o.expr.eval == eval_mode::exact)))
+        // Apply the n operators ops, in order, as one application.  In place where no ttno is needed: a lone one-body operator, a
+        // lone two-body operator applied exactly, or one-body operators on distinct modes.  Otherwise as one ttno, a lone two-body
+        // operator being zipped up or compressed on the subtree between the two nodes it acts on.
+        template <typename T, typename backend>
+        void apply_ops(ttn<T, backend> &A, const Op<T, backend> *ops, std::size_t n, const apply_options<T> &o)
         {
-            apply_detail::decomposition_scope<T, backend> _dscope(A, o);
-            CALL_AND_RETHROW(A.apply_operator(op));
-            return A;
-        }
+            if (n == 0){return;}
+            const bool lone = n == 1;
+            if (!o.force_ttno)
+            {
+                const bool lone_in_place = lone && (ops[0].ndim() == 1 || (ops[0].ndim() == 2 && o.expr.eval == eval_mode::exact));
+                if (lone_in_place || (!lone && is_disjoint_one_body_layer(ops, n)))
+                {
+                    decomposition_scope<T, backend> _dscope(A, o);
+                    if (lone_in_place){CALL_AND_RETHROW(A.apply_operator(ops[0]));}
+                    else{CALL_AND_RETHROW(apply_product_operator_layer(A, ops, n));}
+                    return;
+                }
+            }
 
-        sop_operator<T, backend> W;
-        std::vector<bool> active;
-        CALL_AND_HANDLE((W = op_to_ttno<T, backend>(op, A, apply_detail::op_opts_for_mode(o), &active)), "Failed to build a ttno from the operator.");
-        const bool subtree = !o.force_ttno && op.ndim() == 2 && (o.expr.eval == eval_mode::zipup || o.expr.eval == eval_mode::cbc);
-        CALL_AND_HANDLE(apply_detail::apply_ttno(A, W, o, &active, rsvd_stats, subtree), "Failed to apply the operator to the state.");
+            sop_operator<T, backend> W;
+            std::vector<bool> active;
+            if (lone){CALL_AND_HANDLE((W = op_to_ttno<T, backend>(ops[0], A, op_opts_for_mode(o), &active)), "Failed to build a ttno from the operator.");}
+            else
+            {
+                op_layer<T, backend> layer;
+                for (std::size_t i = 0; i < n; ++i){CALL_AND_HANDLE(layer.append(ops[i]), "Failed to add an operator to the layer.");}
+                CALL_AND_HANDLE((W = layer.build(A, op_opts_for_mode(o), &active)), "Failed to build a ttno from the layer of operators.");
+            }
+            const bool subtree = !o.force_ttno && lone && ops[0].ndim() == 2 && (o.expr.eval == eval_mode::zipup || o.expr.eval == eval_mode::cbc);
+            CALL_AND_HANDLE(apply_ttno(A, W, o, &active, subtree), "Failed to apply the operators to the state.");
+        }
+    } // namespace apply_detail
+
+    // Apply a dense operator acting on any number of modes to a state
+    template <typename T, typename backend>
+    ttn<T, backend> &apply_operator(ttn<T, backend> &A, const Op<T, backend> &op, const apply_options<T> &o = apply_options<T>())
+    {
+        CALL_AND_RETHROW(apply_detail::apply_ops(A, &op, 1, o));
         return A;
     }
 
-    // Apply an ordered product of operators as a single ttno, in one sweep.  See apply_operator for
-    // what rsvd_stats receives, and for the routes that leave it untouched.
+    // Apply an ordered product of operators as a single ttno, in one sweep
     template <typename T, typename backend>
-    ttn<T, backend> &apply_operators(ttn<T, backend> &A, const std::vector<Op<T, backend>> &ops,
-                                     const apply_options<T> &o = apply_options<T>(),
-                                     std::array<std::size_t, 4> *rsvd_stats = nullptr)
+    ttn<T, backend> &apply_operators(ttn<T, backend> &A, const std::vector<Op<T, backend>> &ops, const apply_options<T> &o = apply_options<T>())
     {
-        if (ops.empty()){return A;}
-        if (ops.size() == 1){CALL_AND_RETHROW(return apply_operator(A, ops[0], o, rsvd_stats));}
-
-        if (!o.force_ttno && apply_detail::is_disjoint_one_body_layer(ops))
-        {
-            apply_detail::decomposition_scope<T, backend> _dscope(A, o);
-            CALL_AND_RETHROW(apply_detail::apply_product_operator_layer(A, ops));
-            return A;
-        }
-
-        op_layer<T, backend> layer;
-        for (const auto &op : ops){CALL_AND_HANDLE(layer.append(op), "Failed to add an operator to the layer.");}
-
-        sop_operator<T, backend> W;
-        std::vector<bool> active;
-        CALL_AND_HANDLE((W = layer.build(A, apply_detail::op_opts_for_mode(o), &active)), "Failed to build a ttno from the layer of operators.");
-        CALL_AND_HANDLE(apply_detail::apply_ttno(A, W, o, &active, rsvd_stats), "Failed to apply the layer of operators to the state.");
+        CALL_AND_RETHROW(apply_detail::apply_ops(A, ops.data(), ops.size(), o));
         return A;
     }
 
@@ -345,8 +312,7 @@ namespace ttns
         {
             ASSERT(m_state != nullptr, "Failed to evaluate a deferred operator application.  No state is bound.");
             r = *m_state;
-            m_rsvd_stats = {{0, 0, 0, 0}};
-            CALL_AND_HANDLE(apply_operators(r, m_layer.operators(), m_opts, &m_rsvd_stats), "Failed to evaluate a deferred operator application.");
+            CALL_AND_HANDLE(apply_operators(r, m_layer.operators(), m_opts), "Failed to evaluate a deferred operator application.");
         }
 
         ttn<T, backend> evaluate() const
@@ -369,46 +335,10 @@ namespace ttns
         apply_options<T> &options() { return m_opts; }
         const apply_options<T> &options() const { return m_opts; }
 
-        eval_mode &mode() { return m_opts.expr.eval; }
-        const eval_mode &mode() const { return m_opts.expr.eval; }
-        size_type &nbond() { return m_opts.expr.nbond; }
-        const size_type &nbond() const { return m_opts.expr.nbond; }
-        typename apply_options<T>::real_type &tol() { return m_opts.expr.tol; }
-        const typename apply_options<T>::real_type &tol() const { return m_opts.expr.tol; }
-        typename apply_options<T>::real_type &intermediate_bond_factor() { return m_opts.expr.inter_bond_factor; }
-        const typename apply_options<T>::real_type &intermediate_bond_factor() const { return m_opts.expr.inter_bond_factor; }
-        size_type &nsweeps() { return m_opts.expr.nsweeps; }
-        const size_type &nsweeps() const { return m_opts.expr.nsweeps; }
-        eval_mode &als_guess() { return m_opts.expr.als_guess; }
-        const eval_mode &als_guess() const { return m_opts.expr.als_guess; }
-        bool &full_contraction() { return m_opts.expr.full_contraction; }
-        const bool &full_contraction() const { return m_opts.expr.full_contraction; }
-        size_type &nthreads() { return m_opts.expr.nthreads; }
-        const size_type &nthreads() const { return m_opts.expr.nthreads; }
-        bool &restrict_active() { return m_opts.restrict_active; }
-        const bool &restrict_active() const { return m_opts.restrict_active; }
-        orthogonality::decomposition_mode &decomposition_mode() { return m_opts.expr.dmode; }
-        const orthogonality::decomposition_mode &decomposition_mode() const { return m_opts.expr.dmode; }
-        size_type &randomised_min_dimension() { return m_opts.expr.rsvd_min_dim; }
-        const size_type &randomised_min_dimension() const { return m_opts.expr.rsvd_min_dim; }
-        typename apply_options<T>::real_type &randomised_max_fraction() { return m_opts.expr.rsvd_max_fraction; }
-        const typename apply_options<T>::real_type &randomised_max_fraction() const { return m_opts.expr.rsvd_max_fraction; }
-        size_type &randomised_oversampling() { return m_opts.expr.rsvd_p; }
-        const size_type &randomised_oversampling() const { return m_opts.expr.rsvd_p; }
-        size_type &randomised_power_iterations() { return m_opts.expr.rsvd_q; }
-        const size_type &randomised_power_iterations() const { return m_opts.expr.rsvd_q; }
-        typename apply_options<T>::real_type &randomised_cap_factor() { return m_opts.expr.rsvd_cap_factor; }
-        const typename apply_options<T>::real_type &randomised_cap_factor() const { return m_opts.expr.rsvd_cap_factor; }
-
-        // Accept/decline/retry/skip counts of decomposition_mode::randomised on the most recent evaluate().
-        const std::array<size_type, 4> &randomised_statistics() const { return m_rsvd_stats; }
-        void reset_randomised_statistics() { m_rsvd_stats = {{0, 0, 0, 0}}; }
-
     protected:
         std::shared_ptr<const ttn<T, backend>> m_state;
         op_layer<T, backend> m_layer;
         apply_options<T> m_opts;
-        mutable std::array<size_type, 4> m_rsvd_stats{{0, 0, 0, 0}};
     };
 
 } // namespace ttns

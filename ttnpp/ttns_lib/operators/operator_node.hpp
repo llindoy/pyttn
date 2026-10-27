@@ -32,10 +32,7 @@ namespace ttns
     {
         const size_t on = mat.shape(0);
         const size_t om = mat.shape(1);
-        if (on == n && om == m)
-        {
-            return;
-        }
+        if (on == n && om == m){return;}
         if (n >= on && m >= om && on != 0 && om != 0)
         {
             linalg::matrix<T, B> temp(mat);
@@ -115,28 +112,16 @@ namespace ttns
 
         void reallocate_matrices(size_type capacity)
         {
-            if (!m_exploit_identity_opt || !m_oci.is_identity_spf())
-            {
-                CALL_AND_HANDLE(m_spf.reallocate(capacity), "Failed to resize spf matrix.");
-            }
-            if (!m_exploit_identity_opt || !m_oci.is_identity_mf())
-            {
-                CALL_AND_HANDLE(m_mf.reallocate(capacity), "Failed to resize spf matrix.");
-            }
+            if (!m_exploit_identity_opt || !m_oci.is_identity_spf()){CALL_AND_HANDLE(m_spf.reallocate(capacity), "Failed to resize spf matrix.");}
+            if (!m_exploit_identity_opt || !m_oci.is_identity_mf()){CALL_AND_HANDLE(m_mf.reallocate(capacity), "Failed to resize spf matrix.");}
         }
 
         size_t get_memory_requirements(size_type capacity)
         {
             size_t ret = 0;
 
-            if (!m_exploit_identity_opt || !m_oci.is_identity_spf())
-            {
-                ret += capacity;
-            }
-            if (!m_exploit_identity_opt || !m_oci.is_identity_mf())
-            {
-                ret += capacity;
-            }
+            if (!m_exploit_identity_opt || !m_oci.is_identity_spf()){ret += capacity;}
+            if (!m_exploit_identity_opt || !m_oci.is_identity_mf()){ret += capacity;}
             return ret;
         }
 
@@ -144,14 +129,8 @@ namespace ttns
         {
             m_matsize[0] = n;
             m_matsize[1] = m;
-            if (!m_exploit_identity_opt || !m_oci.is_identity_spf())
-            {
-                CALL_AND_HANDLE(resize_environment_matrix(m_spf, n, m), "Failed to resize spf matrix.");
-            }
-            if (!m_exploit_identity_opt || !m_oci.is_identity_mf())
-            {
-                CALL_AND_HANDLE(resize_environment_matrix(m_mf, n, m), "Failed to resize spf matrix.");
-            }
+            if (!m_exploit_identity_opt || !m_oci.is_identity_spf()){CALL_AND_HANDLE(resize_environment_matrix(m_spf, n, m), "Failed to resize spf matrix.");}
+            if (!m_exploit_identity_opt || !m_oci.is_identity_mf()){CALL_AND_HANDLE(resize_environment_matrix(m_mf, n, m), "Failed to resize spf matrix.");}
         }
 
         const size_type &matrix_size(size_type i) const
@@ -197,18 +176,9 @@ namespace ttns
 
         T energy() const
         {
-            if (m_oci.is_identity_spf() && m_oci.is_identity_mf())
-            {
-                return coeff();
-            }
-            else if (m_oci.is_identity_spf())
-            {
-                return linalg::trace(m_mf) * coeff();
-            }
-            else if (m_oci.is_identity_mf())
-            {
-                return linalg::trace(m_spf) * coeff();
-            }
+            if (m_oci.is_identity_spf() && m_oci.is_identity_mf()){return coeff();}
+            else if (m_oci.is_identity_spf()){return linalg::trace(m_mf) * coeff();}
+            else if (m_oci.is_identity_mf()){return linalg::trace(m_spf) * coeff();}
             else
             {
                 auto spf = m_spf.reinterpret_shape(m_spf.shape(0) * m_spf.shape(1));
@@ -261,10 +231,7 @@ namespace ttns
         {
             m_term.clear();
             m_term.resize(o.size());
-            for (size_t i = 0; i < o.size(); ++i)
-            {
-                m_term[i] = o[i];
-            }
+            for (size_t i = 0; i < o.size(); ++i){m_term[i] = o[i];}
         }
 
         template <typename be>
@@ -276,10 +243,7 @@ namespace ttns
                 m_idmatspf = o.m_idmatspf;
                 m_idmatmf = o.m_idmatmf;
 
-                for (size_type i = 0; i < o.nterms(); ++i)
-                {
-                    m_term[i] = o.terms(i);
-                }
+                for (size_type i = 0; i < o.nterms(); ++i){m_term[i] = o.terms(i);}
                 return *this;
             }
             catch (const std::exception &ex)
@@ -293,10 +257,7 @@ namespace ttns
 
         void resize_matrices(size_type n, size_type m)
         {
-            for (size_type i = 0; i < m_term.size(); ++i)
-            {
-                CALL_AND_HANDLE(m_term[i].resize_matrices(n, m), "Failed to setup matrices for operator node.");
-            }
+            for (size_type i = 0; i < m_term.size(); ++i){CALL_AND_HANDLE(m_term[i].resize_matrices(n, m), "Failed to setup matrices for operator node.");}
 
             if (m_has_idmat)
             {
@@ -314,10 +275,7 @@ namespace ttns
         size_t get_memory_requirements(size_type capacity)
         {
             size_t ret = 0;
-            for (size_type i = 0; i < m_term.size(); ++i)
-            {
-                CALL_AND_HANDLE(ret += m_term[i].get_memory_requirements(capacity), "Failed to get memory requirements for  operator node.");
-            }
+            for (size_type i = 0; i < m_term.size(); ++i){CALL_AND_HANDLE(ret += m_term[i].get_memory_requirements(capacity), "Failed to get memory requirements for  operator node.");}
             return ret;
         }
 
@@ -337,10 +295,7 @@ namespace ttns
         T energy() const
         {
             T e(0);
-            for (size_t i = 0; i < m_term.size(); ++i)
-            {
-                e += m_term[i].energy();
-            }
+            for (size_t i = 0; i < m_term.size(); ++i){e += m_term[i].energy();}
             return e;
         }
 
@@ -348,10 +303,7 @@ namespace ttns
         {
             try
             {
-                for (size_type i = 0; i < m_term.size(); ++i)
-                {
-                    m_term[i].clear();
-                }
+                for (size_type i = 0; i < m_term.size(); ++i){m_term[i].clear();}
                 m_term.clear();
 
                 m_idmatspf.clear();
@@ -391,10 +343,7 @@ namespace ttns
         void set_exploit_identity_optimisations(bool use_id = true)
         {
             m_exploit_identity_opt = use_id;
-            for (auto &t : m_term)
-            {
-                t.exploit_identity_opt() = use_id;
-            }
+            for (auto &t : m_term){t.exploit_identity_opt() = use_id;}
         }
 
         const linalg::matrix<T, B> &id_spf() const
@@ -446,10 +395,7 @@ namespace ttns
     template <typename T, typename backend>
     std::ostream &operator<<(std::ostream &os, const operator_node_data<T, backend> &t)
     {
-        for (size_t i = 0; i < t.nterms(); ++i)
-        {
-            os << t[i] << std::endl;
-        }
+        for (size_t i = 0; i < t.nterms(); ++i){os << t[i] << std::endl;}
         return os;
     }
 
@@ -473,10 +419,7 @@ namespace ttns
             {
                 for (auto &a : t)
                 {
-                    for (auto &b : a)
-                    {
-                        CALL_AND_RETHROW(b.clear());
-                    }
+                    for (auto &b : a){CALL_AND_RETHROW(b.clear());}
                     a.clear();
                 }
                 CALL_AND_RETHROW(t.clear());

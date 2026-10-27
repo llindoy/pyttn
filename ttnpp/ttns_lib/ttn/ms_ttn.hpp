@@ -134,7 +134,7 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        ms_ttn(size_type nset, const ntree<INTEGER, Alloc> &topology, bool collapse_bond_matrices=true, bool purification = false, bool allocate_full = true)
+        ms_ttn(size_type nset, const ntree<INTEGER, Alloc> &topology, bool collapse_bond_matrices=true, bool purification = false, bool allocate_full = false)
         try : base_type(topology, nset, collapse_bond_matrices, purification, false, allocate_full), m_execution_context(std::make_shared<multiset_execution_context>()) { rebind_execution_context(); }
         catch (const std::exception &ex)
         {
@@ -143,7 +143,7 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        ms_ttn(size_type nset, const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, bool collapse_bond_matrices=true, bool purification = false, bool allocate_full = true)
+        ms_ttn(size_type nset, const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, bool collapse_bond_matrices=true, bool purification = false, bool allocate_full = false)
         try : base_type(topology, capacity, nset, collapse_bond_matrices, purification, false, allocate_full), m_execution_context(std::make_shared<multiset_execution_context>()) { rebind_execution_context(); }
         catch (const std::exception &ex)
         {
@@ -151,7 +151,7 @@ namespace ttns
             RAISE_EXCEPTION("Failed to construct Multiset_TTN object.");
         }
 
-        ms_ttn(size_type nset, const std::string &_topology, bool collapse_bond_matrices=true, bool purification = false, bool allocate_full = true)
+        ms_ttn(size_type nset, const std::string &_topology, bool collapse_bond_matrices=true, bool purification = false, bool allocate_full = false)
         try : base_type(_topology, nset, collapse_bond_matrices, purification, false, allocate_full), m_execution_context(std::make_shared<multiset_execution_context>()) { rebind_execution_context(); }
         catch (const std::exception &ex)
         {
@@ -159,7 +159,7 @@ namespace ttns
             RAISE_EXCEPTION("Failed to construct Multiset_TTN object.");
         }
 
-        ms_ttn(size_type nset, const std::string &_topology, const std::string &_capacity, bool collapse_bond_matrices=true, bool purification = false, bool allocate_full = true)
+        ms_ttn(size_type nset, const std::string &_topology, const std::string &_capacity, bool collapse_bond_matrices=true, bool purification = false, bool allocate_full = false)
         try : base_type(_topology, _capacity, nset, collapse_bond_matrices, purification, false, allocate_full), m_execution_context(std::make_shared<multiset_execution_context>()) { rebind_execution_context(); }
         catch (const std::exception &ex)
         {
@@ -202,22 +202,22 @@ namespace ttns
         std::shared_ptr<multiset_execution_context> execution_context() const { return m_execution_context; }
         void clear_execution_context() const noexcept { if (m_execution_context) m_execution_context->clear(); }
         void invalidate_execution_context() const noexcept { if (m_execution_context) m_execution_context->invalidate(); }
-        void begin_execution_selection(const block_layout &layout, const multiset_action_selection &selection, size_type id = 0)
+        void begin_execution_selection(const block_layout &layout, const multiset_action_selection &selection)
         {
             ASSERT(this->has_orthogonality_centre(), "Cannot bind a multiset selection without an orthogonality centre.");
             rebind_execution_context();
-            m_execution_context->begin(layout, selection, this->generation(), this->orthogonality_centre(), id);
+            m_execution_context->begin(layout, selection, this->generation(), this->orthogonality_centre());
         }
-        multiset_execution_context::scope scoped_execution_selection(const block_layout &layout, const multiset_action_selection &selection, size_type id = 0)
+        multiset_execution_context::scope scoped_execution_selection(const block_layout &layout, const multiset_action_selection &selection)
         {
-            begin_execution_selection(layout, selection, id);
+            begin_execution_selection(layout, selection);
             return multiset_execution_context::scope(m_execution_context);
         }
         const multiset_action_selection *active_selection() const
         {
             if (m_execution_context && this->has_orthogonality_centre())
                 m_execution_context->set_current_position(this->generation(), this->orthogonality_centre());
-            return m_execution_context && m_execution_context->valid(this->generation(), this->has_orthogonality_centre() ? this->orthogonality_centre() : multiset_step_selection::invalid_index) ? &m_execution_context->selection : nullptr;
+            return m_execution_context && m_execution_context->valid(this->generation(), this->has_orthogonality_centre() ? this->orthogonality_centre() : multiset_execution_context::invalid_index) ? &m_execution_context->selection : nullptr;
         }
 
         void force_set_orthogonality_centre(size_t index)
@@ -233,7 +233,7 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        void resize(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices = true, bool purification = false, bool ttndo = false, bool allocate_full = true)
+        void resize(const ntree<INTEGER, Alloc> &topology, size_type nset = 1, bool collapse_bond_matrices = true, bool purification = false, bool ttndo = false, bool allocate_full = false)
         {
             base_type::resize(topology, nset, collapse_bond_matrices, purification, ttndo, allocate_full);
             m_execution_context = std::make_shared<multiset_execution_context>();
@@ -241,21 +241,21 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        void resize(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices = true, bool purification = false, bool ttndo = false, bool allocate_full = true)
+        void resize(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, size_type nset = 1, bool collapse_bond_matrices = true, bool purification = false, bool ttndo = false, bool allocate_full = false)
         {
             base_type::resize(topology, capacity, nset, collapse_bond_matrices, purification, ttndo, allocate_full);
             m_execution_context = std::make_shared<multiset_execution_context>();
             rebind_execution_context();
         }
 
-        void resize(const std::string &topology, size_type nset = 1, bool collapse_bond_matrices = true, bool purification = false, bool ttndo = false, bool allocate_full = true)
+        void resize(const std::string &topology, size_type nset = 1, bool collapse_bond_matrices = true, bool purification = false, bool ttndo = false, bool allocate_full = false)
         {
             base_type::resize(topology, nset, collapse_bond_matrices, purification, ttndo, allocate_full);
             m_execution_context = std::make_shared<multiset_execution_context>();
             rebind_execution_context();
         }
 
-        void resize(const std::string &topology, const std::string &capacity, size_type nset = 1, bool collapse_bond_matrices = true, bool purification = false, bool ttndo = false, bool allocate_full = true)
+        void resize(const std::string &topology, const std::string &capacity, size_type nset = 1, bool collapse_bond_matrices = true, bool purification = false, bool ttndo = false, bool allocate_full = false)
         {
             base_type::resize(topology, capacity, nset, collapse_bond_matrices, purification, ttndo, allocate_full);
             m_execution_context = std::make_shared<multiset_execution_context>();

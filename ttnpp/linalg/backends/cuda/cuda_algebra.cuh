@@ -79,6 +79,7 @@ public:
     template <typename T1, typename T2, typename T3, typename T4, typename T5>
     static inline void dgmv_kernel_selector(bool conjA, bool conjB, size_type m, size_type n, T1 alpha, const T2 *A, int_type inca, const T3 *X, int_type incx, T4 beta, T5 *Y, int_type incy)
     {
+        if (m == 0){return;}
         size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
         dim3 dg((m + nthreads - 1) / nthreads);
         dim3 db(nthreads);
@@ -157,6 +158,7 @@ public:
     template <size_t TILE_DIM, size_t BLOCK_ROWS, typename T1, typename T2, typename T3, typename T4, typename T5>
     static inline void dgmm_kernel_launcher(bool sparse_left, transform_type opA, transform_type opB, size_type m, size_type n, size_type k, T1 alpha, const T2 *A, size_type inca, const T3 *B, size_type ldb, T4 beta, T5 *C, size_type ldc)
     {
+        if (m == 0 || n == 0){return;}
         bool conjA = false;
         bool conjB = false;
         bool transDense = false;
@@ -301,6 +303,7 @@ public:
         static inline bool is_equal(const T *a, const T *b, size_type N)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend is_equal call failed.  The cuda environment has not yet been initialised.");
+            if (N == 0){return true;}
 
 
             cudaStream_t stream = hCuda();
@@ -334,6 +337,7 @@ public:
         static inline void vector_scalar_product(int_type N, T A, const T *X, int_type INCX, T *Y, int_type INCY)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend vector_scalar_product call failed.  The cuda environment has not yet been initialised.");
+            if (N <= 0){return;}
 
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((N + nthreads - 1) / nthreads);
@@ -345,6 +349,7 @@ public:
         static inline T trace(int_type N, const T *X, int_type INCX)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend vector_scalar_product call failed.  The cuda environment has not yet been initialised.");
+            if (N <= 0){return T(0);}
             // X: read, span (N-1)*INCX+1.  The result is a host scalar, so
             // there is no output allocation and X decides the side.
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
@@ -629,6 +634,7 @@ public:
         static inline void complex_conjugate(size_type size, const cuda::std::complex<T> *const X, cuda::std::complex<T> *const Y)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend complex_conjugate call failed.  The cuda environment has not yet been initialised.");
+            if (size == 0){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((size + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -644,6 +650,7 @@ public:
         static inline void evaluate_expression_tree(T *res, size_type n, const expr &e)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
+            if (n == 0){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -654,6 +661,7 @@ public:
         static inline void evaluate_add_expression_tree(T *res, size_type n, const expr &e)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
+            if (n == 0){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -664,6 +672,7 @@ public:
         static inline void evaluate_sub_expression_tree(T *res, size_type n, const expr &e)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
+            if (n == 0){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -674,6 +683,7 @@ public:
         static inline void evaluate_expression_tree_strided(T *res, size_type n, size_type stride, const expr &e)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
+            if (n == 0){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -684,6 +694,7 @@ public:
         static inline void evaluate_add_expression_tree_strided(T *res, size_type n, size_type stride, const expr &e)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
+            if (n == 0){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -694,6 +705,7 @@ public:
         static inline void evaluate_sub_expression_tree_strided(T *res, size_type n, size_type stride, const expr &e)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
+            if (n == 0){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -749,6 +761,7 @@ public:
         static inline void rank_3_strided_copy(const T *src, size_type n1, size_type n2, size_type n3, T *dest, size_type n4)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
+            if (n1 == 0 || n2 == 0 || n3 == 0){return;}
             size_t Bx = 32;
             size_t By = 4;
             size_t Bz = 1;
@@ -761,6 +774,7 @@ public:
         static inline void rank_3_strided_append(const T *src, size_type n1, size_type n2, size_type n3, size_type iadd, T *dest, size_type n4)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
+            if (n1 == 0 || iadd == 0 || n3 == 0){return;}
             size_t Bx = 32;
             size_t By = 4;
             size_t Bz = 1;
@@ -773,6 +787,7 @@ public:
         static inline void assign(const T *src, size_type n, T *dest, T beta = T(0))
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend assign operation failed.  The cuda environment has not yet been initialised.");
+            if (n == 0){return;}
             if (beta == T(0)){CALL_AND_RETHROW(copy(src, n, dest));}
             else
             {
@@ -788,6 +803,7 @@ public:
         static inline void addition_assign(const T *src, size_type n, T *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
+            if (n == 0){return;}
 
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
@@ -800,6 +816,7 @@ public:
         static inline void subtraction_assign(const T *src, size_type n, T *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
+            if (n == 0){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -810,6 +827,7 @@ public:
         static inline void copy_real_to_complex(const T *src, size_type n, cuda::std::complex<T> *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend copy_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
+            if (n == 0){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -820,6 +838,7 @@ public:
         static inline void addition_assign_real_to_complex(const T *src, size_type n, cuda::std::complex<T> *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
+            if (n == 0){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -830,6 +849,7 @@ public:
         static inline void subtraction_assign_real_to_complex(const T *src, size_type n, cuda::std::complex<T> *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
+            if (n == 0){return;}
             // src: read, n reals.  dest: read+write (dest -= src), n complex.
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
@@ -851,6 +871,8 @@ public:
         static inline void fill_n(T *dest, size_type n, const T &val)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend fill_n operation failed.  The cuda environment has not yet been initialised.");
+            // an empty grid is an invalid launch, whose error is left for the next launch check to report
+            if (n == 0){return;}
 
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
@@ -862,6 +884,7 @@ public:
         static inline void func_fill_1(T *res, size_type m, Func &&f, Args &&...args)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend func_fill_1 operation failed.  The cuda environment has not yet been initialised.");
+            if (m == 0){return;}
 
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((m + nthreads - 1) / nthreads);
@@ -873,6 +896,7 @@ public:
         static inline void func_fill_2(T *res, size_type m, size_type n, Func &&f, Args &&...args)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend func_fill_2 operation failed.  The cuda environment has not yet been initialised.");
+            if (m == 0 || n == 0){return;}
             dim3 dg, db;
             size_type mnt = cuda_backend::environment().maximum_threads_per_block();
             size_type mnx = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
@@ -906,6 +930,7 @@ public:
         static inline void func_fill_3(T *res, size_type m, size_type n, size_type o, Func &&f, Args &&...args)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend func_fill_3 operation failed.  The cuda environment has not yet been initialised.");
+            if (m == 0 || n == 0 || o == 0){return;}
             dim3 dg, db;
             size_type mnt = cuda_backend::environment().maximum_threads_per_block();
             size_type mnx = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
@@ -971,6 +996,7 @@ public:
         {
             ASSERT(n <= n2 && m <= m2, "fill_block call failed.  The subblock is larger than the full matrix.");
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend func_fill_2 operation failed.  The cuda environment has not yet been initialised.");
+            if (m == 0 || n == 0){return;}
 
             dim3 dg, db;
             size_type mnt = cuda_backend::environment().maximum_threads_per_block();
@@ -1032,6 +1058,7 @@ public:
             }
             size_t n = src_stride[0]*src_dims[0];
 
+            if (n == 0){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1077,6 +1104,7 @@ public:
             }
             size_t n = src_stride[0]*src_dims[0];
 
+            if (n == 0){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((n + nthreads - 1) / nthreads);
             dim3 db(nthreads);
@@ -1110,6 +1138,7 @@ public:
                 last += (Ai_cols > 0 ? Ai_cols - 1 : 0) * dest_stride[N];
             }
 
+            if (nelem == 0){return;}
             size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
             dim3 dg((nelem + nthreads - 1) / nthreads);
             dim3 db(nthreads);

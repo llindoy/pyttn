@@ -56,10 +56,7 @@ namespace ttns
             {
                 for (auto &i : t)
                 {
-                    for (auto &j : i)
-                    {
-                        j.clear();
-                    }
+                    for (auto &j : i){j.clear();}
                     i.clear();
                 }
                 CALL_AND_RETHROW(t.clear());
@@ -162,16 +159,12 @@ namespace ttns
                     {
                         auto &cinf = std::get<0>(z);
                         auto &bcinf = std::get<1>(z);
-                        ASSERT(cinf.id() == bcinf.id() && cinf.is_leaf() == bcinf.is_leaf() && cinf.size() == bcinf.size(),
-                               "Failed to construct multiset sop operator from blocks.  The block operator tree topologies do not match.");
+                        ASSERT(cinf.id() == bcinf.id() && cinf.is_leaf() == bcinf.is_leaf() && cinf.size() == bcinf.size(), "Failed to construct multiset sop operator from blocks.  The block operator tree topologies do not match.");
 
                         sttn_node_data<T, backend> temp;
 
                         size_type bdw = bcinf().dense_width();
-                        if (bdw > 0)
-                        {
-                            temp.set_dense(bcinf().dense_tensor(), bcinf().dense_child_dims());
-                        }
+                        if (bdw > 0){temp.set_dense(bcinf().dense_tensor(), bcinf().dense_child_dims());}
                         temp.set_dense_mf_width(bcinf().dense_mf_width());
 
                         std::vector<operator_contraction_info<T>> terms;
@@ -605,7 +598,7 @@ namespace ttns
                 if (opdict == nullptr){CALL_AND_HANDLE(sop_op_type::set_primitive_operators(common_ops, sys, common_site_ops, use_sparse), "Failed to bind primitive operators for the common-diagonal SOP.");}
                 else{CALL_AND_HANDLE(sop_op_type::set_primitive_operators(common_ops, sys, *opdict, common_site_ops, use_sparse), "Failed to bind primitive operators for the common-diagonal SOP.");}
 
-                for (const auto &nd : common_cinf){ASSERT(!nd.payload_time_dependent(), "Failed to construct multiset sop operator.  The common-diagonal SOP must not contain time-dependent coefficients.");}
+                for (const auto &nd : common_cinf){ASSERT(!nd.data_time_dependent(), "Failed to construct multiset sop operator.  The common-diagonal SOP must not contain time-dependent coefficients.");}
 
                 for (size_t alpha = 0; alpha < m_nset; ++alpha)
                 {
@@ -614,7 +607,7 @@ namespace ttns
                     for (auto &cinf : m_contraction_info)
                     {
                         sttn_node_data<T, backend> entry;
-                        entry.share_payload_from(common_cinf[node_index]);
+                        entry.share_data_from(common_cinf[node_index]);
                         entry.row() = alpha;
                         entry.col() = alpha;
                         cinf()[alpha].push_back(std::move(entry));

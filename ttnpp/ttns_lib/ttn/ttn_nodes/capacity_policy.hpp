@@ -41,6 +41,14 @@ namespace ttns
             //finally if ceiling is nonzero and it is smaller than need we return the smallest of target or ceiling.  Otherwise we return the target.
             return (ceiling != 0 && ceiling >= need) ? std::min(target, ceiling) : target;
         }
+
+        // Room in the tensor t for need elements, grown by the factor f past its capacity (its contents are not kept when it grows), so
+        // that a scratch buffer resized to sizes that keep growing is reallocated a logarithmic number of times.
+        template <typename Tensor>
+        static void reserve(Tensor &t, std::size_t need, double f = 2.0)
+        {
+            if (need > t.capacity()){t.reallocate(grow_target(t.capacity(), need, 0, f));}
+        }
     };
 } // namespace ttns
 

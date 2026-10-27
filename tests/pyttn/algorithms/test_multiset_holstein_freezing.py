@@ -64,10 +64,9 @@ def _run(freeze_sets, freeze_saturated_nodes, nsteps=6, dt=0.05, **freeze_kwargs
     sweep.freeze_saturated_nodes = freeze_saturated_nodes
     sweep.dt = dt
     sweep.coefficient = -1.0j
-    # state.set_weights() (unlike sweep.current_set_weights, which is a
-    # freezing-diagnostics field only populated when freeze_sets=True) works
-    # identically regardless of the freezing configuration, so it is the
-    # right observable for comparing across freeze_sets on/off.
+    # state.set_weights() works identically regardless of the freezing
+    # configuration, so it is the right observable for comparing across
+    # freeze_sets on/off.
     weights_history = []
     for _ in range(nsteps):
         sweep.step(state, operator)

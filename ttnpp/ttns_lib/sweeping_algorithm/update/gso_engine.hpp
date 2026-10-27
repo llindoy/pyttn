@@ -27,8 +27,7 @@
 namespace ttns
 {
 
-    // A multiset node is optimised as one vector of all of its sets, or, under a selection that leaves sets out, as one vector of the
-    // updated sets alone (see updated_sets_only), which is rescaled to the joint weight they held before the solve and written back.
+    // A multiset node is optimised as one vector of all of its sets.
     template <typename T, typename backend, template <typename, typename> class ttn_class>
     class gso_engine<T, backend, ttn_class, sop_environment>
     {
@@ -63,7 +62,6 @@ namespace ttns
         utils::node_order_estimate m_order_est;
 
         T m_curr_E;
-        std::conditional_t<policy::has_selection, multiset_update_buffer<T, backend>, std::nullptr_t> mbuf{};
 
         // See tdvp_engine for both of these.
         bool m_sizing_full = true;
@@ -105,7 +103,6 @@ namespace ttns
                 m_order_est.resize(maxid);
 
                 m_eigensolver.mode() = utils::eigenvalue_target::smallest_real;
-                if constexpr (policy::has_selection){CALL_AND_RETHROW(mbuf.initialise(A, m_sizing_full));}
             }
             catch (const std::exception &ex)
             {
@@ -118,14 +115,13 @@ namespace ttns
         void initialise(const ttn_type &A, parameter_list &&o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
 
         // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
-        void grow_to_fit(const capacity_summary &s)
+        void grow_to_fit(const capacity_info &s)
         {
             if (s.buffer_maxcapacity > m_reserved_capacity)
             {
                 m_reserved_capacity = s.buffer_maxcapacity;
                 CALL_AND_HANDLE(m_eigensolver.resize(m_eigensolver.krylov_dim(), m_reserved_capacity), "Failed to grow the krylov subspace engine object.");
             }
-            if constexpr (policy::has_selection){CALL_AND_HANDLE(mbuf.grow_to_fit(s), "Failed to grow the multiset update buffer to fit the state.");}
         }
 
         void clear()
@@ -135,7 +131,6 @@ namespace ttns
 #endif
             try
             {
-                if constexpr (policy::has_selection){mbuf.clear();}
                 CALL_AND_HANDLE(m_eigensolver.clear(), "Failed to clear the krylov subspace engine.");
                 m_reserved_capacity = 0;
             }
@@ -176,25 +171,10 @@ namespace ttns
             // update the node tensor, in place.  To do this we solve the effective eigenproblem
             const auto solve = [&](const auto &action)
             {
-                const auto eigensolve = [&](auto &x){CALL_AND_HANDLE(ret = m_eigensolver(x, m_curr_E, guess, order_used, niters_used, action, h, op, env.buffer()), "Failed to evolve the coefficient matrix.");};
                 action.set_pointer(&(A()));
+                if constexpr (policy::has_selection){ASSERT(A().active_selection() == nullptr || A().active_selection()->all_active(), "The ground state optimisation updates every set.");}
                 decltype(auto) x = policy::solver_view(A());
-                if constexpr (!policy::has_selection){eigensolve(x);}
-                else
-                {
-                    const auto *selection = A().active_selection();
-                    if (selection == nullptr || selection->all_active()){eigensolve(x);}
-                    else
-                    {
-                        action.bind_selection(updated_sets_only(A().layout(), *selection), x, h, op, env.buffer());
-                        // the solved sets keep the joint weight they held, so that the total norm is unchanged
-                        auto &y = mbuf.gather(A(), selection, true);
-                        const real_type weight = mbuf.gathered_weight();
-                        eigensolve(y);
-                        mbuf.rescale_gathered(weight);
-                        mbuf.scatter(A(), selection, true);
-                    }
-                }
+                CALL_AND_HANDLE(ret = m_eigensolver(x, m_curr_E, guess, order_used, niters_used, action, h, op, env.buffer()), "Failed to evolve the coefficient matrix.");
                 action.unset_pointer();
             };
             solve(env.site);
@@ -216,7 +196,12 @@ namespace ttns
 #endif
             CALL_AND_HANDLE(ar(cereal::make_nvp("eigensolver", m_eigensolver)), "Failed to serialise ground state optimisation engine.  Failed to serialise eigensolver.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("E", m_curr_E)), "Failed to serialise ground state optimisation engine.  Failed to serialise current energy.");
-            if constexpr (policy::has_selection){CALL_AND_HANDLE(ar(cereal::make_nvp("buf", mbuf)), "Failed to serialise ground state optimisation engine.  Failed to serialise buffer.");}
+            if constexpr (policy::has_selection)
+            {
+                // the archive keeps the multiset update buffer these engines used to hold
+                multiset_update_buffer<T, backend> buf;
+                CALL_AND_HANDLE(ar(cereal::make_nvp("buf", buf)), "Failed to serialise ground state optimisation engine.  Failed to serialise buffer.");
+            }
         }
         template <typename archive>
         void load(archive& ar)
@@ -226,7 +211,12 @@ namespace ttns
 #endif
             CALL_AND_HANDLE(ar(cereal::make_nvp("eigensolver", m_eigensolver)), "Failed to serialise ground state optimisation engine.  Failed to serialise eigensolver.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("E", m_curr_E)), "Failed to serialise ground state optimisation engine.  Failed to serialise current energy.");
-            if constexpr (policy::has_selection){CALL_AND_HANDLE(ar(cereal::make_nvp("buf", mbuf)), "Failed to serialise ground state optimisation engine.  Failed to serialise buffer.");}
+            if constexpr (policy::has_selection)
+            {
+                // the archive keeps the multiset update buffer these engines used to hold
+                multiset_update_buffer<T, backend> buf;
+                CALL_AND_HANDLE(ar(cereal::make_nvp("buf", buf)), "Failed to serialise ground state optimisation engine.  Failed to serialise buffer.");
+            }
         }
 #endif
 

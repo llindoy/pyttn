@@ -122,10 +122,8 @@ namespace ttns
             else
             {
                 std::vector<size_t> mode_dims(sys[mode].nmodes());
-                for (size_t lmi = 0; lmi < sys[mode].nmodes(); ++lmi)
-                {
-                    mode_dims[lmi] = sys[mode][lmi].lhd();
-                }
+                for (size_t lmi = 0; lmi < sys[mode].nmodes(); ++lmi){mode_dims[lmi] = sys[mode][lmi].lhd();}
+                
                 std::vector<std::vector<std::shared_ptr<op_type>>> ops(sys[mode].nmodes());
                 ops[lmode].push_back(op);
                 CALL_AND_HANDLE(m_mode_operators[mode_index] = element_type(ops::site_product_operator<T, backend>{mode_dims, ops}, smode), "Failed to insert new element in mode operator");
@@ -361,25 +359,11 @@ namespace ttns
             update_coefficients(0);
         }
 
-        void clear()
-        {
-            m_mode_operators.clear();
-        }
+        void clear(){m_mode_operators.clear();}
 
-        const element_type &operators(size_type nu) const
-        {
-            return m_mode_operators[nu];
-        }
-
-        const element_type &operator[](size_type nu) const
-        {
-            return m_mode_operators[nu];
-        }
-
-        const element_type &operator()(size_type nu) const
-        {
-            return m_mode_operators[nu];
-        }
+        const element_type &operators(size_type nu) const{return m_mode_operators[nu];}
+        const element_type &operator[](size_type nu) const{return m_mode_operators[nu];}
+        const element_type &operator()(size_type nu) const{return m_mode_operators[nu];}
 
         std::ostream &print(std::ostream &os) const
         {
@@ -391,11 +375,7 @@ namespace ttns
             return os;
         }
 
-        void update_coefficients(real_type t)
-        {
-            m_coeff = _m_coeff(t);
-        }
-
+        void update_coefficients(real_type t){m_coeff = _m_coeff(t);}
         const T &coeff() const { return m_coeff; }
         T &coeff() { return m_coeff; }
 

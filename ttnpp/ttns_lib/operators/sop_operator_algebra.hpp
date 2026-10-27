@@ -25,13 +25,7 @@ namespace ttns
     template <typename T, typename backend>
     bool has_dense_section(const sop_operator<T, backend> &op)
     {
-        for (const auto &n : op.contraction_info())
-        {
-            if (n().dense_width() > 0)
-            {
-                return true;
-            }
-        }
+        for (const auto &n : op.contraction_info()){if (n().dense_width() > 0){return true;}}
         return false;
     }
 
@@ -82,10 +76,7 @@ namespace ttns
             }
 
             size_type p_dense_width = p().dense_width();
-            if (p_dense_width > 0)
-            {
-                c().set_dense(p().dense_tensor(), p().dense_child_dims());
-            }
+            if (p_dense_width > 0){c().set_dense(p().dense_tensor(), p().dense_child_dims());}
 
             c().set_dense_mf_width(p().dense_mf_width());
 

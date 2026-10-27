@@ -77,7 +77,7 @@ namespace ttns
     public:
         buffer_type m_buf;
         // the plans of the statements of every node of the environment, kept for as long as it is
-        plan_store<T, backend> m_plans;
+        plan_storage<T, backend> m_plans;
         action_type bond{plan_kind::bond}, site{plan_kind::action};
         size_type m_nthreads = 1;
         size_type m_maxcapacity = 0;
@@ -108,9 +108,8 @@ namespace ttns
             using common::rzip;
             using common::zip;
             // a new environment (and perhaps a new operator or state): no plan of the old one carries over
-            m_plans = plan_store<T, backend>();
+            m_plans = plan_storage<T, backend>();
             m_plans.resize(A.size());
-            m_buf.plans = &m_plans;
             try
             {
                 ASSERT(has_same_structure(A, sop.contraction_info()), "The input state and sop operator do not have the same topology.");
@@ -124,10 +123,7 @@ namespace ttns
                 for (const auto &a : A)
                 {
                     size_type capacity = capacity_basis::node_capacity(a, m_sizing_full);
-                    if (capacity > maxcapacity)
-                    {
-                        maxcapacity = capacity;
-                    }
+                    if (capacity > maxcapacity){maxcapacity = capacity;}
                 }
 
                 m_maxcapacity = maxcapacity;
@@ -137,8 +133,8 @@ namespace ttns
                 {
                     m_buf.reallocate(maxcapacity, nt);
                     m_buf.resize(1, maxsize);
-                    bond = action_type(plan_kind::bond, nt);
-                    site = action_type(plan_kind::action, nt);
+                    bond = action_type(plan_kind::bond, nt, A.size());
+                    site = action_type(plan_kind::action, nt, A.size());
                 }
                 catch (const std::exception &ex)
                 {
@@ -178,7 +174,9 @@ namespace ttns
             logging::trace("clearing sum of product operator environment.");
 #endif
             CALL_AND_HANDLE(m_buf.clear(), "Failed to clear sop object.");
-            m_plans = plan_store<T, backend>();
+            m_plans = plan_storage<T, backend>();
+            bond = action_type(plan_kind::bond, m_nthreads);
+            site = action_type(plan_kind::action, m_nthreads);
             m_maxsize = 0;
             m_maxcapacity = 0;
         }
@@ -188,10 +186,9 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("updating all mean field operators in the sum of product operator environment.");
 #endif
-            m_buf.plans = &m_plans;
             if (_h.is_root()){return;}
             const auto &hinf = op.contraction_info()[_h.id()];
-            CALL_AND_HANDLE(core_type::mf(hinf(), hinf.parent()(), _a1, _a1, _h, m_buf, {false, true, m_nthreads, traits_type::active_selection(op, _a1)}), "Failed to evaluate the mean field operator.");
+            CALL_AND_HANDLE(core_type::mf(hinf(), hinf.parent()(), _a1, _a1, _h, m_buf, &m_plans, {false, true, m_nthreads, traits_type::active_selection(op, _a1)}), "Failed to evaluate the mean field operator.");
         }
 
         inline void update_env_up(const environment_type &op, const hnode &_a1, node_type &_h, bool force_update = true)
@@ -199,12 +196,11 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("updating all single particle operators in the sum of product operator environment.");
 #endif
-            m_buf.plans = &m_plans;
-            CALL_AND_HANDLE(core_type::spf(op, op.contraction_info()[_h.id()](), _a1, _a1, _h, m_buf, {false, force_update, m_nthreads, traits_type::active_selection(op, _a1)}), "Failed to evaluate the single particle operator.");
+            CALL_AND_HANDLE(core_type::spf(op, op.contraction_info()[_h.id()](), _a1, _a1, _h, m_buf, &m_plans, {false, force_update, m_nthreads, traits_type::active_selection(op, _a1)}), "Failed to evaluate the single particle operator.");
         }
 
-        //resize working buffers for A tensor that has grown in size - currently does not deal with tensor A at all
-        void grow_to_fit(const ttn_type & /*A*/, const typename buffer_type::capacity_summary &s)
+        //resize working buffers for A tensor that has grown in size
+        void grow_to_fit(const ttn_type & /*A*/, const typename buffer_type::capacity_info &s)
         {
             bool grown = false;
             if (s.maxcapacity > m_maxcapacity)
@@ -224,7 +220,7 @@ namespace ttns
         bool sizing_full() const { return m_sizing_full; }
 
         const buffer_type &buffer() const { return m_buf; }
-        buffer_type &buffer() { m_buf.plans = &m_plans; return m_buf; }
+        buffer_type &buffer() { return m_buf; }
 
     public:
 #ifdef CEREAL_LIBRARY_FOUND

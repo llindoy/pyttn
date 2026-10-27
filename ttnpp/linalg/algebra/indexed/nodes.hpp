@@ -16,8 +16,6 @@
 #define PYTTN_LINALG_ALGEBRA_INDEXED_NODES_HPP_
 
 // Indexed expressions: a tensor expression written once for an instance r, then evaluated for every instance of an index.
-// Each node knows its rank and evaluates itself for one instance by passing the equivalent linalg expression to a
-// continuation, so that every temporary it builds lives until the expression has been used.
 
 #include <algorithm>
 #include <array>
@@ -42,8 +40,7 @@ namespace linalg
         template <typename X>
         inline constexpr bool is_node = std::is_base_of_v<node, std::decay_t<X>>;
 
-        // A node's operands are either cheap views (leaves, and transposes, conjugates and scalings of them) that are used in
-        // place, or computed results that are written to a temporary of the evaluating slot first.
+        // A node's operands are either cheap views used in place, or computed results written to a temporary of the evaluating slot first.
         template <typename X>
         inline constexpr bool is_view = std::decay_t<X>::is_view;
 
@@ -205,8 +202,7 @@ namespace linalg
         template <typename A, typename = std::enable_if_t<is_node<A>>>
         vectorised<std::decay_t<A>> as_vector(A &&a) { return {{}, std::forward<A>(a)}; }
 
-        // A matrix per instance that may be absent, standing for the identity, optionally transposed: items[r] is a pointer to it or
-        // null (items a list, or a view that makes them on access).
+        // A matrix per instance that may be absent, standing for the identity, optionally transposed.
         struct identity_matrix {};
 
         template <typename M, typename C>
@@ -227,13 +223,10 @@ namespace linalg
             }
         };
 
-        // The type of the general operators of a mode chain that has none.  A general operator is one the chain can only apply
-        // through its apply(in, out), on a whole matrix (a site operator, say), in place of a matrix step.
+        // The type of the general operators of a mode chain that has none.
         struct no_operator {};
 
-        // One step of a mode chain: an operator applied to the middle index of the tensor read as (npre, d_in, npost), giving
-        // (npre, d_out, npost).  The operator is the d_out x d_in matrix op, the diagonal matrix diag (d_in = d_out), the general
-        // operator g (with npre = 1), or else (none of them) the identity.
+        // One step of a mode chain: an operator applied to the middle index of the tensor read as (npre, d_in, npost).
         template <typename M, typename G = no_operator, typename D = no_operator>
         struct mode_step
         {
@@ -248,8 +241,7 @@ namespace linalg
             std::size_t kind() const { return op != nullptr ? 0 : diag != nullptr ? 1 : g != nullptr ? 2 : 3; }
         };
 
-        // The chains of steps of the instances: chain r is the steps [begin[r], begin[r + 1]).  A chain source is anything with a
-        // chain(r), the range of the steps of instance r: this list, or a view that makes the steps on access.
+        // The chains of steps of the instances, chain r being the steps [begin[r], begin[r + 1]).
         template <typename M, typename G = no_operator, typename D = no_operator>
         struct mode_chains
         {
@@ -281,9 +273,7 @@ namespace linalg
             }
         };
 
-        // Chains whose instances share their leading steps: chain r has the first shared[r] steps (identities included) of chain
-        // r - 1 and the same input, so that, listed in the depth first order of the trie of their steps, every step of the trie is
-        // computed once (by the instance that first takes it), as long as each instance follows the one before it on its slot.
+        // Chains whose instances share their leading steps with the previous chain, so that each shared step is computed once.
         template <typename M, typename G = no_operator, typename D = no_operator>
         struct shared_mode_chains : mode_chains<M, G, D>
         {
@@ -305,9 +295,7 @@ namespace linalg
         template <typename K>
         struct has_prefix<K, std::void_t<decltype(std::declval<const K &>().prefix(std::size_t(0)))>> : std::true_type {};
 
-        // mode_chain(x, K): instance r applies the steps of chain r of K to the matrix x in turn, each a linalg::contract_mode
-        // (x itself when the chain has none, its identities skipped).  The steps act on the modes before its last, whose dimension
-        // the result keeps.  The result is handed out from the slot's temporaries, so the node is used in place like a view.
+        // mode_chain(x, K): instance r applies the steps of chain r of K to the matrix x in turn.
         template <typename X, typename K>
         struct chained : node
         {
@@ -341,8 +329,7 @@ namespace linalg
                 });
             }
 
-            // a chain sharing its leading steps with the one before it: the steps are kept in the slot's chain cache, those it shares
-            // with the last chain the slot evaluated (the one before it) read from there
+            // a chain sharing its leading steps with the one before it, read from the slot's chain cache
             template <typename S, typename Kont>
             void eval_shared(std::size_t r, S &s, Kont &k) const
             {
@@ -400,8 +387,7 @@ namespace linalg
                 else{apply_general(st, in, out, s);}
             }
 
-            // a general operator may need storage between its own steps (a site product operator does), and the copies of one
-            // are applied concurrently by the slots, so it is given the slot's scratch rather than using its own
+            // a general operator is given the slot's scratch, as its copies are applied concurrently by the slots
             template <typename In, typename Out, typename S>
             static void apply_general(const step_type &st, const In &in, Out &out, S &s)
             {
@@ -421,8 +407,7 @@ namespace linalg
             return chained<Xn, K>{{}, as_node(std::forward<X>(x)), chains};
         }
 
-        // reshape(a, shapes): instance r of the matrix view a (a mode chain, say) read as the rank 3 tensor of shape shapes[r] (a list
-        // of shapes, or a view that makes them on access).
+        // reshape(a, shapes): instance r of the matrix view a read as the rank 3 tensor of shape shapes[r].
         template <typename A, typename Shapes>
         struct reshaped : node
         {
@@ -442,9 +427,7 @@ namespace linalg
         template <typename A, typename Shapes, typename = std::enable_if_t<is_node<A>>>
         reshaped<std::decay_t<A>, Shapes> reshape(A &&a, const Shapes &shapes) { return {{}, std::forward<A>(a), shapes}; }
 
-        // A block of the row major tensor *dest written by a segmented statement: extents[i] indices along axis i, at element offset,
-        // strides[i] apart along axis i.  The statement adds (+=) the sum of the instances of each segment, each laid out row major
-        // with these extents, into the block of its segment; the blocks of distinct segments must not overlap.
+        // A block of the row major tensor *dest written by a segmented statement, given by its extents, offset and strides.
         template <typename X>
         struct strided_block
         {
@@ -454,9 +437,7 @@ namespace linalg
 
             std::size_t size() const { std::size_t n = 1; for (auto e : *extents){n *= e;} return n; }
 
-            // The block as pieces f(src, dst, rows, cols, ld): rows x cols elements at element src of the block's row major layout,
-            // written to dest at element dst, its cols contiguous and its rows ld apart.  The longest contiguous run of trailing
-            // axes makes the columns, the axis before it the rows, and the axes before that one piece per index.
+            // The block as pieces f(src, dst, rows, cols, ld), each a rows x cols run of the block's row major layout.
             template <typename F>
             void pieces(F &&f) const
             {
@@ -670,8 +651,7 @@ namespace linalg
             assignment_each<Out, std::decay_t<A>> operator-=(A &&a) const { return {out, I, std::forward<A>(a), true}; }
         };
 
-        // Instances grouped into contiguous segments: segment g is the instances [offset[g], offset[g + 1]) and writes out[key[g]].
-        // offset and key are lists, or views that make their entries on access.
+        // Instances grouped into contiguous segments, segment g being the instances [offset[g], offset[g + 1]) and writing out[key[g]].
         template <typename Offsets = std::vector<std::size_t>, typename Keys = std::vector<std::size_t>>
         struct segments
         {
@@ -707,8 +687,7 @@ namespace linalg
             return sum_times<A, Fn>{std::move(s), as_node(std::forward<F>(f))};
         }
 
-        // into(out)[seg] = sum(r, a) (* f): out[key[g]] is the sum of a over the instances of segment g (times f), for every g;
-        // with += it is added to out[key[g]].
+        // into(out)[seg] = sum(r, a) (* f): out[key[g]] is the sum of a over the instances of segment g, added with +=.
         template <typename Out, typename A, typename F, typename Seg>
         struct assignment_segmented
         {
@@ -734,17 +713,7 @@ namespace linalg
             assignment_segmented<Out, A, F, Seg> operator+=(sum_times<A, F> s) const { return {out, seg, std::move(s.s), std::move(s.f), true}; }
         };
 
-        // dense_contract(d): for each instance r of d.index(), the ket A = d.ket(r) [k_0..k_n] contracted with the dense core
-        // W = d.core(r) [r_0..r_n] and the operator stacks S_i[j] = d.stack(r, i, j) (b_i x k_i, null for the identity) of every leg
-        // but o = d.open(r), and closed on leg o with the bra B = d.bra(r):
-        //
-        //      X[b_0..b_n]         = sum W[r_0..r_n] S_0[r_0] .. S_n[r_n] A                    (o > n: no leg open)
-        //      Z_j[b_o, k_o]       = sum conj(B)[b_i (i != o)] W[..j..] (x_{i != o} S_i[r_i]) A   (j < r_o)
-        //
-        // d.dims(r, rd, kd, bd) gives the legs' core, ket and bra dimensions.  An instance that keeps the open leg (d.keeps_open(r)) has no bra
-        // and leaves leg o in place, X_j[b_i (i < o), k_o, b_i (i > o)].  into(out) = dense_contract(d) writes out[r][0] = X, or *out[r].at(j) = Z_j (or X_j)
-        // for every j with an output (+= adds).  Adjacent instances of equal d.key(r) share an output and run in order.  The products go through
-        // the backend's tensordot (dense_core), at the statement's place in a program.
+        // dense_contract(d): for each instance r of d.index(), the ket contracted with the dense core and the operator stacks, and closed with the bra on the open leg.
         template <typename D>
         struct dense_contraction
         {

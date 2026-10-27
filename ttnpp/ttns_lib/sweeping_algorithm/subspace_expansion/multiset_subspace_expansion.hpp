@@ -202,7 +202,7 @@ namespace ttns
                 RAISE_EXCEPTION("Failed to initialise the multiset subspace expansion engine.");
             }
         }
-        void grow_to_fit(const capacity_summary &s)
+        void grow_to_fit(const capacity_info &s)
         {
             if (s.buffer_maxcapacity <= m_maxcapacity){return;}
             CALL_AND_HANDLE(reserve_buffers(s.buffer_maxcapacity), "Failed to grow the multiset subspace expansion engine's buffers to fit the state.");
@@ -375,7 +375,9 @@ namespace ttns
 #endif
                 refresh_set_streams(rng, A1.nset());
                 m_expanded_sets.assign(A1.nset(), 0);
-                m_expansion_plans.assign(A1.nset(), set_expansion_plan{});
+                // the plans start afresh, each keeping the storage of its candidate functions
+                m_expansion_plans.resize(A1.nset());
+                for (auto &p : m_expansion_plans){mat_type c = std::move(p.candidate); p = set_expansion_plan{}; p.candidate = std::move(c);}
                 auto set_of = [&](size_type active_index) { return selection ? selection->active_output_rows()[active_index] : active_index; };
                 auto skipped = [&](size_type alpha) { return !down && !up_set_enabled(alpha); };
 
@@ -503,9 +505,9 @@ namespace ttns
 
                     ms_twosite::set_indices(hinf_node(), alpha, m_inds, m_cis, m_coeffs, op, selection, in_transit);
 
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, this->m_kets, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, &this->m_projection_ctx),
+                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, this->m_kets, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, &this->m_projection_context),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, m_inds, m_cis, twosite_workers(buf), true, &this->m_projection_ctx),
+                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, m_inds, m_cis, twosite_workers(buf), true, &this->m_projection_context),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
 
                     auto &grown = down ? a2 : a1;
@@ -532,6 +534,7 @@ namespace ttns
                         {
                             plan.twosite_ready = true;
                             plan.twosite_nadd = nadd;
+                            CALL_AND_HANDLE(capacity_policy::reserve(plan.candidate, vecs.size()), "Failed to grow the candidate functions.");
                             plan.candidate = vecs;
                         }
                     }

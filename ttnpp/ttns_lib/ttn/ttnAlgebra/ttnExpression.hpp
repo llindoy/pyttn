@@ -52,8 +52,7 @@ namespace ttns
 
     namespace ttn_algebra_detail
     {
-        // Dispatch helper for the set_tensor_block<T,D> operation of a backend.  src and dest are storage views (linalg::buffer_view);
-        // the block is written into dest, keeping the rest of its contents.
+        // Dispatch helper for the set_tensor_block<T,D> operation of a backend.
         template <typename backend, std::size_t D, typename src_view, typename dest_view>
         inline void set_tensor_block_d(const src_view &src, const std::vector<typename backend::size_type> &src_dims,
                                         dest_view dest, const std::vector<typename backend::size_type> &dest_dims,
@@ -115,18 +114,14 @@ namespace ttns
         ttnExpressionTermBase(const T &coeff) : m_coeff(coeff) {}
         virtual ~ttnExpressionTermBase() = default;
 
-        // the leaf node node_index of this term, as the transpose of its matrix, into r (HA: scratch of the same size; ctx: the
-        // context of the statements, whose slots hold the scratch of the site operators they apply)
+        // the leaf node node_index of this term, as the transpose of its matrix, into r
         virtual void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &HA, linalg::matrix<T, backend> &r, linalg::indexed::context<T, backend> &ctx) = 0;
-        // Make the buffers this term only reads, and that other terms evaluated concurrently may share, valid on both sides, so
-        // that the reads in the concurrent evaluations never copy them.
+        // Make the buffers this term only reads, and that other terms evaluated concurrently may share, valid on both sides.
         virtual void prepare_shared_reads() const {}
-        // This term's block of the raw merged tensor r at a branch node, every axis whole.  The dense section of its operator is left
-        // out unless dense is set.
+        // This term's block of the raw merged tensor r at a branch node, every axis whole.
         virtual void evaluate_branch_node(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, linalg::reinterpreted_tensor<T, 2, backend> &r, bool dense) = 0;
 
-        // The action of the dense section of this term's operator at a branch node, added to the merged tensor r of dimensions
-        // dest_dims with the factors carried into the node contracted into its axes (see add_dense_section).
+        // The action of the dense section of this term's operator at a branch node.
         using factor_list = std::vector<const linalg::matrix<T, backend> *>;
         virtual void add_dense_branch(size_type /*node_index*/, const std::vector<size_type> & /*offset*/, const std::vector<size_type> & /*dest_dims*/, const factor_list & /*factors*/,
                                       ttn_node_data<T, backend> & /*r*/, dense_core_workspace<T, backend> & /*ws*/) const {}
@@ -134,21 +129,18 @@ namespace ttns
         virtual bool has_dense_branch(size_type /*node_index*/) const { return false; }
         virtual bool has_sparse_branch(size_type /*node_index*/) const { return true; }
 
-        // One product of child operators in the sparse part of this term's operator at a branch node: the operator index o[c] on
-        // each child bond, the index o.back() on the parent bond, and its coefficient.
+        // One product of child operators in the sparse part of this term's operator at a branch node.
         struct branch_block
         {
             std::vector<size_type> o;
             T coeff;
         };
-        // Lists the sparse part of this term at a branch node as blocks of operand_node.  Returns false when the term cannot.
+        // Lists the sparse part of this term at a branch node as blocks of operand_node.
         virtual bool branch_blocks(size_type /*node_index*/, std::vector<branch_block> & /*blocks*/) const { return false; }
         virtual void result_size(size_type node_index, std::vector<size_type> &size) const = 0;
         virtual size_type size() const = 0;
 
         virtual bool valid_topology(const ttn<T, backend> &o) const = 0;
-        virtual bool valid_topology(const multiset_ttn_slice<T, backend, false> &o) const = 0;
-        virtual bool valid_topology(const multiset_ttn_slice<T, backend, true> &o) const = 0;
 
         virtual bool valid_topology_and_dimensions(const ttn<T, backend> &o) const = 0;
         virtual bool valid_topology_and_dimensions(const multiset_ttn_slice<T, backend, false> &o) const = 0;
@@ -165,15 +157,13 @@ namespace ttns
         // Whether this term acts on a ttn, or a multiset ttn slice, whose orthogonality centre is the node node_index.
         virtual bool acts_on_ttn_canonical_at(size_type /*node_index*/) const { return false; }
 
-        // Whether this term acts on a ttn, or a multiset ttn slice, with an orthogonality centre, which is returned through centre.
+        // Whether this term acts on a ttn, or a multiset ttn slice.
         virtual bool operand_centre(size_type & /*centre*/) const { return false; }
 
         // The node tensor of the ttn, or multiset ttn slice, this term acts on, null when the term has none.
         virtual const ttn_node_data<T, backend> *operand_node(size_type /*node_index*/) const { return nullptr; }
 
-        // The core of this term's operator at node node_index as a dense node tensor: its axes the operator bonds to the node's
-        // children (a leaf's the vectorised d x d operator, scaled by 1/sqrt(d) so that the identity has unit norm) and its rank the
-        // bond to its parent.  Returns false when the term has no operator.
+        // The core of this term's operator at node node_index as a dense node tensor.
         virtual bool operator_core(size_type /*node_index*/, ttn_node_data<T, backend> & /*core*/) const { return false; }
 
         virtual void copy_node(size_type /*node_index*/, ttn<T, backend> & /*r*/) const { RAISE_EXCEPTION("This term type does not support the active-node restriction."); }
@@ -182,19 +172,19 @@ namespace ttns
         virtual void evaluate_scalar_operation(ttn<T, backend> &) const { RAISE_EXCEPTION("Term is not a scalar operation."); }
         virtual void evaluate_scalar_operation(multiset_ttn_slice<T, backend, false> &) const { RAISE_EXCEPTION("Term is not a scalar operation."); }
 
-        virtual bool is_leaf_node(size_type ni) const = 0;
         virtual bool is_contraction() const = 0;
 
         virtual void setup_output_network_topology(ttn<T, backend> &o) const = 0;
 
         using als_slice_type = als_env_slice<T, backend>;
         using als_buffer_type = matrix_element_buffer<T, backend>;
+        using als_plans_type = plan_storage<T, backend>;
         using als_hnode = typename ttn<T, backend>::node_type;
 
         virtual size_type als_nterms(size_type /*node_index*/) const { RAISE_EXCEPTION("Term does not support ALS environment construction."); }
-        virtual void als_update_env_up(size_type /*node_index*/, const als_hnode &/*trial_node*/, als_slice_type /*env*/, als_buffer_type &/*buffer*/) { RAISE_EXCEPTION("Term does not support ALS environment construction."); }
-        virtual void als_update_env_down(size_type /*node_index*/, const als_hnode &/*trial_parent_node*/, als_slice_type /*env*/, als_buffer_type &/*buffer*/) { RAISE_EXCEPTION("Term does not support ALS environment construction."); }
-        virtual void als_env_tensor(size_type /*node_index*/, const als_hnode &/*trial_node*/, als_slice_type /*env*/, const als_buffer_type &/*buffer*/, linalg::matrix<T, backend> &/*result*/) const { RAISE_EXCEPTION("Term does not support ALS environment construction."); }
+        virtual void als_update_env_up(size_type /*node_index*/, const als_hnode &/*trial_node*/, als_slice_type /*env*/, als_buffer_type &/*buffer*/, als_plans_type * /*plans*/) { RAISE_EXCEPTION("Term does not support ALS environment construction."); }
+        virtual void als_update_env_down(size_type /*node_index*/, const als_hnode &/*trial_parent_node*/, als_slice_type /*env*/, als_buffer_type &/*buffer*/, als_plans_type * /*plans*/) { RAISE_EXCEPTION("Term does not support ALS environment construction."); }
+        virtual void als_env_tensor(size_type /*node_index*/, const als_hnode &/*trial_node*/, als_slice_type /*env*/, const als_buffer_type &/*buffer*/, als_plans_type * /*plans*/, linalg::matrix<T, backend> &/*result*/) const { RAISE_EXCEPTION("Term does not support ALS environment construction."); }
         virtual size_type als_ket_hrank(size_type /*node_index*/) const { RAISE_EXCEPTION("Term does not support ALS environment construction."); }
         virtual std::unique_ptr<ttnExpressionTermBase<T, backend>> clone() const = 0;
 
@@ -240,14 +230,13 @@ namespace ttns
             const container_type &mode_operators() const { return no_site_operators(); }
         };
 
-        // The ALS environment tensor of the operator (cinf, hprim) at node A of the state it acts on, added to res: the action read
-        // from A into the shape of the trial node, with the environments of the trial (bra) and A (ket).
+        // The ALS environment tensor of the operator at node A of the state it acts on, added to res.
         template <typename T, typename backend, typename cinf_type, typename op_type>
         void als_action(const cinf_type &cinf, const op_type &hprim, const ttn_node_data<T, backend> &A, const typename ttn<T, backend>::node_type &trial, als_env_slice<T, backend> env,
-                        const matrix_element_buffer<T, backend> &buffer, linalg::matrix<T, backend> &res)
+                        const matrix_element_buffer<T, backend> &buffer, plan_storage<T, backend> *plans, linalg::matrix<T, backend> &res)
         {
             const auto &B = trial.dataview(0);
-            CALL_AND_RETHROW((sop_environment_core<T, backend>::action(buffer, plan_kind::action, cinf, hprim, A, env, res, {}, &B)));
+            CALL_AND_RETHROW((sop_environment_core<T, backend>::action(buffer, plans, plan_kind::action, cinf, hprim, A, env, res, {}, &B)));
         }
     }
 
@@ -267,8 +256,6 @@ namespace ttns
         size_type size() const override { return m_ttn_ref.size(); }
 
         bool valid_topology(const ttn<T, backend> &o) const override { return has_same_structure(o, m_ttn_ref); }
-        bool valid_topology(const multiset_ttn_slice<T, backend, false> &o) const override { return has_same_structure(o, m_ttn_ref); }
-        bool valid_topology(const multiset_ttn_slice<T, backend, true> &o) const override { return has_same_structure(o, m_ttn_ref); }
 
         bool valid_topology_and_dimensions(const ttn<T, backend> &o) const override
         {
@@ -278,8 +265,6 @@ namespace ttns
         {
             return has_same_structure(o, m_ttn_ref) && ttn_algebra_detail::mode_dimensions_of(o) == ttn_algebra_detail::mode_dimensions_of(m_ttn_ref);
         }
-
-        bool is_leaf_node(size_type node_index) const override{return m_ttn_ref[node_index].is_leaf();}
 
         void setup_output_network_topology(ttn<T, backend> &o) const override
         {
@@ -328,23 +313,21 @@ namespace ttns
             }
         }
 
-        void copy_node(size_type node_index, ttn<T, backend> &r) const override
-        {
-            const auto &a = m_ttn_ref[node_index].dataview(0);
-            auto &rv = r[node_index].dataview(0);
-            rv.resize(a.hrank(), a.dims());
-            rv.as_matrix() = a.as_matrix();
-        }
-        void copy_node(size_type node_index, multiset_ttn_slice<T, backend, false> &r) const override
-        {
-            const auto &a = m_ttn_ref[node_index].dataview(0);
-            auto &rv = r[node_index].dataview(0);
-            rv.resize(a.hrank(), a.dims());
-            rv.as_matrix() = a.as_matrix();
-        }
+        void copy_node(size_type node_index, ttn<T, backend> &r) const override { copy_node_into(node_index, r); }
+        void copy_node(size_type node_index, multiset_ttn_slice<T, backend, false> &r) const override { copy_node_into(node_index, r); }
 
     protected:
         ttn_ref m_ttn_ref;
+
+    private:
+        template <typename result_type>
+        void copy_node_into(size_type node_index, result_type &r) const
+        {
+            const auto &a = m_ttn_ref[node_index].dataview(0);
+            auto &rv = r[node_index].dataview(0);
+            rv.resize(a.hrank(), a.dims());
+            rv.as_matrix() = a.as_matrix();
+        }
     };
 
     // A class for storing the  action of an sop_operator on a ttn 
@@ -363,6 +346,7 @@ namespace ttns
         using als_hnode = typename ttnExpressionTermBase<T, backend>::als_hnode;
         using als_slice_type = typename ttnExpressionTermBase<T, backend>::als_slice_type;
         using als_buffer_type = typename ttnExpressionTermBase<T, backend>::als_buffer_type;
+        using als_plans_type = typename ttnExpressionTermBase<T, backend>::als_plans_type;
 
     protected:
         using base_type::m_ttn_ref;
@@ -391,8 +375,7 @@ namespace ttns
 
         bool is_node_active(size_type node_index) const override{return m_active.empty() || m_active[node_index];}
 
-        // HA[ind] = sum_i c_i O_i A over the terms of the leaf (A for an identity term and the energy shift), then r = HA with the
-        // legs of each term transposed: the identity terms are copies, and the rest one statement (see sop_terms).
+        // HA[ind] = sum_i c_i O_i A over the terms of the leaf, then r = HA with the legs of each term transposed.
         void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &HA, linalg::matrix<T, backend> &r, linalg::indexed::context<T, backend> &ctx) override
         {
             using namespace linalg::indexed;
@@ -515,7 +498,7 @@ namespace ttns
             }
             // the constant shift: the implicit identity of a node without one of its own, and the shift itself at the root
             opind = idind;
-            if (m_includes_constant && !is_root && !node_has_identity(op)){put(op.nterms(), T(1));}
+            if (m_includes_constant && !is_root && !sop_ttn_contraction_engine<T, backend>::node_has_identity(op)){put(op.nterms(), T(1));}
             if (m_includes_constant && is_root){put(0, this->m_coeff * m_operator.Eshift());}
             return true;
         }
@@ -602,42 +585,32 @@ namespace ttns
 
         size_type als_nterms(size_type node_index) const override{return m_operator.contraction_info()[node_index]().nterms();}
 
-        void als_update_env_up(size_type node_index, const als_hnode &trial_node, als_slice_type env, als_buffer_type &buffer) override
+        void als_update_env_up(size_type node_index, const als_hnode &trial_node, als_slice_type env, als_buffer_type &buffer, als_plans_type *plans) override
         {
             const auto &cinf = m_operator.contraction_info();
-            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(m_operator, cinf[node_index](), trial_node, m_ttn_ref[node_index], env, buffer)), "Failed to evaluate ALS single particle operator environment update (sop_ttn_contraction term).");
+            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(m_operator, cinf[node_index](), trial_node, m_ttn_ref[node_index], env, buffer, plans)), "Failed to evaluate ALS single particle operator environment update (sop_ttn_contraction term).");
         }
 
-        void als_update_env_down(size_type node_index, const als_hnode &trial_parent_node, als_slice_type env, als_buffer_type &buffer) override
+        void als_update_env_down(size_type node_index, const als_hnode &trial_parent_node, als_slice_type env, als_buffer_type &buffer, als_plans_type *plans) override
         {
             const auto &cinf = m_operator.contraction_info();
             const auto &cinf_node = cinf[node_index];
             const auto &cinf_p = cinf_node.parent();
             const auto &B = trial_parent_node.dataview(0);
             const auto &A = m_ttn_ref[node_index].parent().dataview(0);
-            CALL_AND_HANDLE((sop_environment_core<T, backend>::mf(cinf_node(), cinf_p(), B, A, env, buffer)), "Failed to evaluate ALS mean field operator environment update (sop_ttn_contraction term).");
+            CALL_AND_HANDLE((sop_environment_core<T, backend>::mf(cinf_node(), cinf_p(), B, A, env, buffer, plans)), "Failed to evaluate ALS mean field operator environment update (sop_ttn_contraction term).");
         }
 
-        void als_env_tensor(size_type node_index, const als_hnode &trial_node, als_slice_type env, const als_buffer_type &buffer, linalg::matrix<T, backend> &result) const override
+        void als_env_tensor(size_type node_index, const als_hnode &trial_node, als_slice_type env, const als_buffer_type &buffer, als_plans_type *plans, linalg::matrix<T, backend> &result) const override
         {
             linalg::matrix<T, backend> contrib(result.shape(0), result.shape(1));
             contrib.fill_zeros();
-            CALL_AND_HANDLE((ttn_algebra_detail::als_action(m_operator.contraction_info()[node_index](), m_operator, m_ttn_ref[node_index].dataview(0), trial_node, env, buffer, contrib)), "Failed to evaluate the ALS environment tensor (sop_ttn_contraction term).");
+            CALL_AND_HANDLE((ttn_algebra_detail::als_action(m_operator.contraction_info()[node_index](), m_operator, m_ttn_ref[node_index].dataview(0), trial_node, env, buffer, plans, contrib)), "Failed to evaluate the ALS environment tensor (sop_ttn_contraction term).");
             result += this->m_coeff * contrib;
         }
 
     protected:
-        template <typename ntype>
-        static inline bool node_has_identity(const ntype &op)
-        {
-            bool has_identity = false;
-            for (size_t ind = 0; ind < op.nterms(); ++ind){if (op.is_identity_spf_at(ind)){has_identity = true;}}
-            return has_identity;
-        }
-
-        // The width this node's operator core contributes: its own term count, plus one for an implicit identity carrying the
-        // constant shift when this term includes one and the node's operator does not already have an explicit identity term
-        // of its own (identity_added reports which).
+        // The width this node's operator core contributes.
         template <typename ntype>
         size_type op_width(const ntype &op, bool &identity_added) const
         {
@@ -645,7 +618,7 @@ namespace ttns
             size_type w = op.nterms();
             if (m_includes_constant)
             {
-                identity_added = node_has_identity(op);
+                identity_added = sop_ttn_contraction_engine<T, backend>::node_has_identity(op);
                 w += identity_added ? 0 : 1;
             }
             return w;
@@ -655,22 +628,18 @@ namespace ttns
         const op_type &m_operator;
         bool m_includes_constant;
         std::vector<bool> m_active;
-        // the plans of the leaf statements, by node (a copy starts empty)
-        plan_store<T, backend> m_plans;
+        // the plans of the leaf statements, by node (a copy starts unplanned)
+        plan_storage<T, backend> m_plans;
     };
 
-    // The owner of the diagonal operator a ttn_hadamard_op contracts with, a base initialised before the sop_ttn_contraction
-    // that refers to it.  Shared, so that the clones an expression takes of the term keep the operator alive.
+    // The owner of the diagonal operator a ttn_hadamard_op contracts with, a base initialised before the sop_ttn_contraction that refers to it.
     template <typename T, typename backend>
     struct hadamard_operator_owner
     {
         std::shared_ptr<const sop_operator<T, backend>> m_diagonal;
     };
 
-    // The elementwise (Hadamard) product coeff * (u o v) of two ttns on the same topology, C(s) = u(s) v(s).  The operand of
-    // lower bond dimension is applied as the diagonal operator diag(.) to the other: its branch tensors are the operator's
-    // dense cores and its leaves the diagonal site operators, so the term evaluates through the sop contraction's routes
-    // (the dense section's contraction in particular) and takes part in every evaluation mode and in mixed expressions.
+    // The elementwise product of two ttns on the same topology, C(s) = coeff u(s) v(s).
     template <typename ttn_type>
     class ttn_hadamard_op : private hadamard_operator_owner<typename ttn_traits<ttn_type>::value_type, typename ttn_traits<ttn_type>::backend_type>,
                             public sop_ttn_contraction<ttn_type>
@@ -723,6 +692,7 @@ namespace ttns
         using als_hnode = typename ttnExpressionTermBase<T, backend>::als_hnode;
         using als_slice_type = typename ttnExpressionTermBase<T, backend>::als_slice_type;
         using als_buffer_type = typename ttnExpressionTermBase<T, backend>::als_buffer_type;
+        using als_plans_type = typename ttnExpressionTermBase<T, backend>::als_plans_type;
 
     protected:
         using base_type::m_ttn_ref;
@@ -783,53 +753,47 @@ namespace ttns
         size_type als_nterms(size_type /*node_index*/) const override { return 0; }
 
         // the environments of the identity: the overlaps alone
-        void als_update_env_up(size_type node_index, const als_hnode &trial_node, als_slice_type env, als_buffer_type &buffer) override
+        void als_update_env_up(size_type node_index, const als_hnode &trial_node, als_slice_type env, als_buffer_type &buffer, als_plans_type *plans) override
         {
             const auto &id = ttn_algebra_detail::identity_cinf<T, backend>();
             const auto &B = trial_node.dataview(0);
             const auto &A = m_ttn_ref[node_index].dataview(0);
-            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(ttn_algebra_detail::scaled_identity<T, backend>::no_site_operators(), id, B, A, env, buffer, {true})), "Failed to evaluate the ALS overlap (ttn_scal_op term).");
+            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(ttn_algebra_detail::scaled_identity<T, backend>::no_site_operators(), id, B, A, env, buffer, plans, {true})), "Failed to evaluate the ALS overlap (ttn_scal_op term).");
         }
 
-        void als_update_env_down(size_type node_index, const als_hnode &trial_parent_node, als_slice_type env, als_buffer_type &buffer) override
+        void als_update_env_down(size_type node_index, const als_hnode &trial_parent_node, als_slice_type env, als_buffer_type &buffer, als_plans_type *plans) override
         {
             const auto &id = ttn_algebra_detail::identity_cinf<T, backend>();
             const auto &B = trial_parent_node.dataview(0);
             const auto &A = m_ttn_ref[node_index].parent().dataview(0);
-            CALL_AND_HANDLE((sop_environment_core<T, backend>::mf(id, id, B, A, env, buffer)), "Failed to evaluate the ALS overlap mean field (ttn_scal_op term).");
+            CALL_AND_HANDLE((sop_environment_core<T, backend>::mf(id, id, B, A, env, buffer, plans)), "Failed to evaluate the ALS overlap mean field (ttn_scal_op term).");
         }
 
         // the action of coeff times the identity
-        void als_env_tensor(size_type node_index, const als_hnode &trial_node, als_slice_type env, const als_buffer_type &buffer, linalg::matrix<T, backend> &result) const override
+        void als_env_tensor(size_type node_index, const als_hnode &trial_node, als_slice_type env, const als_buffer_type &buffer, als_plans_type *plans, linalg::matrix<T, backend> &result) const override
         {
-            CALL_AND_HANDLE((ttn_algebra_detail::als_action(ttn_algebra_detail::identity_cinf<T, backend>(), ttn_algebra_detail::scaled_identity<T, backend>{this->m_coeff}, m_ttn_ref[node_index].dataview(0), trial_node, env, buffer, result)), "Failed to evaluate the ALS environment tensor (ttn_scal_op term).");
+            CALL_AND_HANDLE((ttn_algebra_detail::als_action(ttn_algebra_detail::identity_cinf<T, backend>(), ttn_algebra_detail::scaled_identity<T, backend>{this->m_coeff}, m_ttn_ref[node_index].dataview(0), trial_node, env, buffer, plans, result)), "Failed to evaluate the ALS environment tensor (ttn_scal_op term).");
         }
     };
 
     namespace helper
     {
+        // The output of a ttn or ms_ttn expression built with the first term's structure, the others checked against it
         template <typename ttn_type>
-        struct prepare_output_structure;
-
-        template <typename T, typename backend>
-        struct prepare_output_structure<ttn<T, backend>>
+        struct prepare_output_structure
         {
-            using term_type = std::unique_ptr<ttnExpressionTermBase<T, backend>>;
-            using size_type = typename ttnExpressionTermBase<T, backend>::size_type;
-
-            static inline void setup(ttn<T, backend> &o, const std::list<term_type> &terms, bool preserve_caller_value = false)
+            template <typename term_list>
+            static inline void setup(ttn_type &o, const term_list &terms, bool preserve_caller_value = false)
             {
                 if (preserve_caller_value)
                 {
-                    for (auto &&term : terms){ASSERT(term->valid_topology_and_dimensions(o), "Cannot fit ttnExpression to the provided ttn trial for eval_mode::als (als_guess is eval_mode::none, so the trial's own topology and physical dimensions must already match every term).");}
+                    for (auto &&term : terms){ASSERT(term->valid_topology_and_dimensions(o), "Cannot fit the expression to the provided trial for eval_mode::als (als_guess is eval_mode::none, so the trial's own topology, set count and physical dimensions must already match every term).");}
                     return;
                 }
-                size_type index = 0;
                 for (auto &&term : terms)
                 {
-                    if (index == 0){term->setup_output_network_topology(o);}
-                    else{ASSERT(term->valid_topology(o), "The terms do not all generate a ttn with the same topology.");}
-                    ++index;
+                    if (&term == &terms.front()){term->setup_output_network_topology(o);}
+                    else{ASSERT(term->valid_topology(o), "The terms do not all generate an output with the same topology.");}
                 }
             }
         };
@@ -837,19 +801,42 @@ namespace ttns
         template <typename T, typename backend>
         struct prepare_output_structure<multiset_ttn_slice<T, backend, false>>
         {
-            using term_type = std::unique_ptr<ttnExpressionTermBase<T, backend>>;
-            using size_type = typename ttnExpressionTermBase<T, backend>::size_type;
-            static inline void setup(multiset_ttn_slice<T, backend, false> &o, const std::list<term_type> &terms, bool /*preserve_caller_value*/ = false)
+            template <typename term_list>
+            static inline void setup(multiset_ttn_slice<T, backend, false> &o, const term_list &terms, bool /*preserve_caller_value*/ = false)
             {
                 for (auto &&term : terms){ASSERT(term->valid_topology_and_dimensions(o), "The terms do not all have the same topology and physical dimensions as the input ttn slice.");}
             }
         };
+
+        // r takes the residency policy of the first term that has one, unless keep_explicit is set and r has an explicit threshold of its own
+        template <typename ttn_type, typename term_list>
+        void copy_residency_policy(ttn_type &r, const term_list &terms, bool keep_explicit = false)
+        {
+            if (keep_explicit && r.explicit_gpu_threshold()){return;}
+            std::optional<typename ttn_type::size_type> threshold;
+            typename ttn_type::size_type return_threshold = 0;
+            for (auto &&term : terms)
+            {
+                if (term->residency_policy(threshold, return_threshold))
+                {
+                    r.residency_policy(threshold, return_threshold);
+                    return;
+                }
+            }
+        }
     }
 
-    // The path a zipup contracts in a single pass, from one end to the other: the nodes region flags (every node when it is empty)
-    // other than its leaves, in order along the path.  It is empty when those nodes branch.  neighbours(id) lists the nodes
-    // adjacent to id and leaf(id) whether id is a leaf.  A leaf hanging off the path is factorised onto its bond exactly, so it
-    // never needs truncating, and the path node it hangs from keeps everything it carried.
+    // The neighbours of node id of a tree: its parent, then its children.
+    template <typename state_type>
+    std::vector<std::size_t> tree_neighbours(const state_type &A, std::size_t id)
+    {
+        std::vector<std::size_t> nb;
+        if (!A[id].is_root()){nb.push_back(A[id].parent().id());}
+        for (std::size_t c = 0; c < A[id].size(); ++c){nb.push_back(A[id][c].id());}
+        return nb;
+    }
+
+    // The path a zipup contracts in a single pass, from one end to the other.
     template <typename Nb, typename Leaf>
     std::vector<std::size_t> zipup_chain(std::size_t n, const std::vector<bool> &region, Nb &&neighbours, Leaf &&leaf)
     {
@@ -887,10 +874,7 @@ namespace ttns
         return path;
     }
 
-    // A breadth-first traversal from `from` over the graph neighbours(id) lists the adjacency of.  For every neighbour nb of each
-    // node id as id is expanded (in visit order, id already visited), visit(nb, id) is called; it must both record whatever
-    // bookkeeping the caller wants for nb (its distance from `from`, the neighbour it was reached through, ...) and report by its
-    // return value whether nb was newly discovered, in which case it is queued for its own expansion.  Returns the visit order.
+    // A breadth-first traversal from `from` over the graph whose adjacency neighbours(id) lists.
     template <typename Nb, typename Visit>
     std::vector<std::size_t> bfs_from(std::size_t from, Nb &&neighbours, Visit &&visit)
     {
@@ -902,21 +886,12 @@ namespace ttns
         return order;
     }
 
-    // The node a zipup of the nodes region flags (every node when it is empty) keeps the state's orthogonality centre at, which the
-    // caller moves the centre to first.  Where those nodes form a chain (see zipup_chain) it is the end of the chain nearer the
-    // state's centre, from which the zipup is a single pass, and otherwise the node of the region nearest that centre (the root when
-    // the state has none).
+    // The node a zipup over the flagged region starts from.
     template <typename state_type>
     std::size_t zipup_start(const state_type &A, const std::vector<bool> &region)
     {
         auto in = [&](std::size_t id){return region.empty() || region[id];};
-        auto neighbours = [&](std::size_t id)
-        {
-            std::vector<std::size_t> nb;
-            if (!A[id].is_root()){nb.push_back(A[id].parent().id());}
-            for (std::size_t c = 0; c < A[id].size(); ++c){nb.push_back(A[id][c].id());}
-            return nb;
-        };
+        auto neighbours = [&](std::size_t id){return tree_neighbours(A, id);};
         const std::size_t from = A.has_orthogonality_centre() ? A.orthogonality_centre() : 0;
         // the nodes in order of their distance from the centre
         std::vector<std::size_t> dist(A.size(), A.size());
@@ -942,63 +917,176 @@ namespace ttns
         none
     };
 
-    // Every setting that controls how a ttnExpression (or msttnExpression, or ms_sop_ttn_contraction) evaluates: the
-    // evaluation mode and its parameters, and the truncation/decomposition settings.  Backend
-    // independent (a ttnExpression's own backend resolves rsvd_max_fraction's -1 sentinel against
-    // decomposition_engine<T,backend>::default_randomised_max_fraction() once, in its default constructor), so this can be
-    // embedded directly in apply_options<T>, which has no backend of its own.
+    // Every setting that controls how a ttnExpression evaluates.
     template <typename T>
     struct expression_options
     {
         using real_type = typename linalg::get_real_type<T>::type;
         using size_type = std::size_t;
 
+        // what the zipup and cbc truncations aim for: the tolerance, the bond cap and whether tol is relative
+        struct truncation_targets
+        {
+            real_type tol = real_type(0);
+            size_type nbond = 0;
+            bool relative = false;
+        };
+        // how the zipup and cbc compress
+        struct compression_settings
+        {
+            // the zipup as a canonical tree zipup from the operands' centre, or as the plain leaf-to-root sweep
+            bool tree_zipup = true;
+            // whether the zipup weights its truncations by the operator's bond weights as well as the operand's
+            bool operator_weights = true;
+            // follow a zipup with a canonical truncation sweep of the result, as ITensor's zipup does
+            bool truncation_sweep = true;
+            // the cap the blind leaf-to-root passes apply, as a factor of nbond, 0 leaving them uncapped
+            real_type inter_bond_factor = real_type(0);
+        };
+        struct als_settings
+        {
+            size_type nsweeps = 1;
+            eval_mode guess = eval_mode::none;
+        };
+
         eval_mode eval = eval_mode::exact;
-        size_type nsweeps = 1;
-        real_type tol = real_type(0);
-        size_type nbond = 0;
-        eval_mode als_guess = eval_mode::none;
         // combining N simultaneous terms via block-diagonal
         bool full_contraction = false;
         size_type nthreads = 1;
-        // the criterion the zipup and cbc truncations apply to their singular values
-        orthogonality::truncation_mode trunc_mode = orthogonality::truncation_mode::singular_values_truncation;
-        size_type min_bond = 2;
-        bool rel_truncate = false;
-        // follow a zipup with a canonical truncation sweep of the result, as ITensor's zipup does
-        bool truncation_sweep = true;
-        // how the zipup's truncating decompositions are computed, and the randomised strategy's settings
-        orthogonality::decomposition_mode dmode = orthogonality::decomposition_mode::qr_first;
-        size_type rsvd_min_dim = 64;
-        // -1: "use the backend-dependent default" (this struct has no backend of its own)
-        real_type rsvd_max_fraction = real_type(-1);
-        size_type rsvd_p = 8;
-        size_type rsvd_q = 1;
-        real_type rsvd_cap_factor = real_type(0);
-        // the cap the blind leaf-to-root passes apply, as a factor of nbond, 0 leaving them uncapped
-        real_type inter_bond_factor = real_type(0);
-        // whether the zipup weights its truncations by the operator's bond weights as well as the operand's
-        bool operator_weights = true;
-        // the zipup as a canonical tree zipup from the operands' centre (true), or as the plain leaf-to-root sweep (false)
-        bool use_tree_zipup = true;
+        // the criterion, narrowest bond and factorisation of the zipup and cbc truncations
+        orthogonality::decomposition_settings<real_type> decomp;
+        truncation_targets trunc;
+        compression_settings compress;
+        als_settings als;
     };
 
-    template <typename T, typename backend>
-    class ttnExpression
+    // The lazy sum ttnExpression and msttnExpression share: the terms, their common size (size_of) and the evaluation settings.
+    template <typename T, typename backend, typename term_base, typename derived, typename size_of>
+    class lazy_expression
     {
     public:
-        using term_type = std::unique_ptr<ttnExpressionTermBase<T, backend>>;
-        using size_type = typename ttnExpressionTermBase<T, backend>::size_type;
+        using term_type = std::unique_ptr<term_base>;
+        using size_type = typename linalg::traits<backend>::size_type;
         using real_type = typename linalg::get_real_type<T>::type;
+
+        lazy_expression() : m_size(0)
+        {
+            // this expression's backend resolves the randomised max_fraction's default once, here
+            m_opts.decomp.rsvd = orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>::resolved(m_opts.decomp.rsvd);
+        }
+        lazy_expression(const lazy_expression &other) : m_size(other.m_size), m_opts(other.m_opts){for (auto &&term : other.m_terms){m_terms.push_back(term->clone());}}
+        lazy_expression(lazy_expression &&other) = default;
+
+        lazy_expression &operator=(const lazy_expression &other)
+        {
+            if (this != &other)
+            {
+                m_terms.clear();
+                m_size = other.m_size;
+                m_opts = other.m_opts;
+                for (auto &&term : other.m_terms){m_terms.push_back(term->clone());}
+            }
+            return *this;
+        }
+        lazy_expression &operator=(lazy_expression &&other) = default;
+
+        template <typename TermType>
+        typename std::enable_if<std::is_base_of<term_base, TermType>::value, derived &>::type operator+=(const TermType &term)
+        {
+            if (m_size == 0){m_size = size_of::get(term);}
+            else{ASSERT(size_of::get(term) == m_size, "Cannot add term to the expression.  The expression and term do not have the same size.");}
+            m_terms.push_back(std::make_unique<TermType>(term));
+            return self();
+        }
+
+        template <typename TermType>
+        typename std::enable_if<std::is_base_of<term_base, TermType>::value, derived &>::type operator-=(const TermType &term)
+        {
+            *this += term;
+            m_terms.back()->operator*=(T(-1.0));
+            return self();
+        }
+
+        // merge another expression's terms into this one
+        derived &operator+=(const derived &other)
+        {
+            const lazy_expression &o = other;
+            if (m_size == 0){m_size = o.m_size;}
+            else{ASSERT(o.m_size == 0 || o.m_size == m_size, "Cannot add an expression to an expression.  The two expressions do not have the same size.");}
+            for (auto &&term : o.m_terms){m_terms.push_back(term->clone());}
+            return self();
+        }
+
+        derived &operator-=(const derived &other)
+        {
+            const size_type n = static_cast<const lazy_expression &>(other).m_terms.size();
+            *this += other;
+            auto it = m_terms.end();
+            for (size_type i = 0; i < n; ++i){(*--it)->operator*=(T(-1.0));}
+            return self();
+        }
+
+        derived &operator*=(T coeff)
+        {
+            for (auto &&term : m_terms){term->operator*=(coeff);}
+            return self();
+        }
+
+        derived &operator/=(T coeff)
+        {
+            for (auto &&term : m_terms){term->operator/=(coeff);}
+            return self();
+        }
+
+        const eval_mode &mode() const { return m_opts.eval; }
+        eval_mode &mode() { return m_opts.eval; }
+        const size_type &nsweeps() const { return m_opts.als.nsweeps; }
+        size_type &nsweeps() { return m_opts.als.nsweeps; }
+        const eval_mode &als_guess() const { return m_opts.als.guess; }
+        eval_mode &als_guess() { return m_opts.als.guess; }
+        const real_type &tol() const { return m_opts.trunc.tol; }
+        real_type &tol() { return m_opts.trunc.tol; }
+        const size_type &nbond() const { return m_opts.trunc.nbond; }
+        size_type &nbond() { return m_opts.trunc.nbond; }
+        const bool &relative_truncation() const { return m_opts.trunc.relative; }
+        bool &relative_truncation() { return m_opts.trunc.relative; }
+        const bool &full_contraction() const { return m_opts.full_contraction; }
+        bool &full_contraction() { return m_opts.full_contraction; }
+        const size_type &nthreads() const { return m_opts.nthreads; }
+        size_type &nthreads() { return m_opts.nthreads; }
+
+        //! Every evaluation setting as one struct
+        expression_options<T> &options() { return m_opts; }
+        const expression_options<T> &options() const { return m_opts; }
+
+    protected:
+        derived &self() { return static_cast<derived &>(*this); }
+
+        std::list<term_type> m_terms;
+        size_type m_size;
+        expression_options<T> m_opts;
+    };
+
+    namespace ttn_algebra_detail
+    {
+        // the size of a ttnExpression's term: its number of nodes
+        struct node_count{template <typename term> static auto get(const term &t){return t.size();}};
+    }
+
+    template <typename T, typename backend>
+    class ttnExpression : public lazy_expression<T, backend, ttnExpressionTermBase<T, backend>, ttnExpression<T, backend>, ttn_algebra_detail::node_count>
+    {
+    public:
+        using base_type = lazy_expression<T, backend, ttnExpressionTermBase<T, backend>, ttnExpression<T, backend>, ttn_algebra_detail::node_count>;
+        using term_type = typename base_type::term_type;
+        using size_type = typename base_type::size_type;
+        using real_type = typename base_type::real_type;
 
     protected:
         // Per-worker scratch for the passes of the zipup / CBC.
         struct worker_scratch
         {
-            // The node scratch below serves every node of the tree in turn.  Allocated to full capacity, a buffer would reserve
-            // the product of the largest mode-dimension product and the largest rank it has ever held, which belong to different
-            // nodes (the root's wide merge and a chain node's tall one): of order chi^6 elements on a fork of two chains, where no
-            // single tensor exceeds chi^4.  They grow to what each resize needs instead.
+            // The node scratch below serves every node of the tree in turn.
             worker_scratch()
             {
                 capacity_policy p;
@@ -1027,17 +1115,14 @@ namespace ttns
             linalg::matrix<T, backend> c_Q;
             linalg::matrix<T, backend> c_V;
 
-            // zipup node-local tensors, kept between nodes and between evaluations so that the sweep
-            // does not allocate once they have grown to the largest node
+            // zipup node-local tensors, kept between nodes and between evaluations
             ttn_node_data<T, backend> z_merged;
             ttn_node_data<T, backend> z_fold_a;
             linalg::matrix<T, backend> z_U;
             linalg::matrix<T, backend> z_V;
             // the zipup's node contracted with its carried factor from the parent side
             ttn_node_data<T, backend> z_par;
-            // the fused branch contraction (see fused_sparse_merge): each term's operand with its parent axis first and its blocks of
-            // each factor, the factor blocks, the chains of the distinct blocks and their results, the instances and segments, the
-            // merged result, and the plans of the statements by node
+            // the fused branch contraction
             struct fused_scratch
             {
                 using op_view = linalg::reinterpreted_tensor<T, 2, backend>;
@@ -1103,8 +1188,9 @@ namespace ttns
             }
         };
 
-        std::list<term_type> m_terms;
-        size_type m_size;
+        using base_type::m_terms;
+        using base_type::m_size;
+        using base_type::m_opts;
 
         // the expression's scratch buffers (a single worker is used today)
         worker_scratch m_ws;
@@ -1113,21 +1199,13 @@ namespace ttns
         std::vector<linalg::matrix<T, backend>> m_carried;
         std::vector<char> m_has_carried;
 
-        // cbc-only working state:
         std::vector<linalg::matrix<T, backend>> m_downward;
         std::vector<linalg::matrix<T, backend>> m_cbc_remainder;
 
-        // every evaluation setting: mode, tolerances, and the truncation/decomposition settings.
-        // ttnExpression's own accessors below (mode(), tol(), minimum_truncated_bond(), ...) are one-line forwarders
-        // into this, so the settings' names and Python-visible defaults are unchanged.
-        expression_options<T> m_opts;
         // the cap those passes apply to this evaluation, set by set_pass_bond_cap
         size_type m_pass_nbond = 0;
-        // randomised-decomposition counts folded in from pairwise-reduce sub-expressions (randomised_statistics() adds these
-        // to the counts of this expression's own m_ws)
-        std::array<size_type, 4> m_extra_rsvd_stats{{0, 0, 0, 0}};
         bool m_canonical_root = false;
-        // set while a merge takes no truncated factor: the sparse parts are then merged raw if that fits (see merge_branch)
+        // set while a merge takes no truncated factor
         bool m_raw_sparse = false;
         struct raw_scope
         {
@@ -1142,8 +1220,7 @@ namespace ttns
         size_type m_tour_end = 0;
         // whether the last zipup was a single pass along a chain, from m_tour_start to m_tour_end
         bool m_chain_zipup = false;
-        // the zipup's bond weights: for each term and each node, the factor R of the term's operand with R^dagger R its reduced
-        // density matrix across the bond from the node towards the centre, on the node's side (empty for none)
+        // the zipup's bond weights: for each term and each node
         std::vector<std::vector<linalg::matrix<T, backend>>> m_weights;
         // the neighbour of each node the zipup visits on its path towards the centre (the centre itself for the centre)
         std::vector<size_type> m_toward;
@@ -1151,9 +1228,7 @@ namespace ttns
         std::vector<char> m_has_down;
         // whether each term's operand is canonical about the zipup's centre
         std::vector<char> m_term_canonical;
-        // the bond weights of each term's operator, as though it were canonicalised: for each node, the factor of the operator's
-        // cores beyond the node's bond towards the centre (the node's side, towards the leaves of the tour), and of those on the
-        // centre's side of that bond
+        // the bond weights of each term's operator, as though it were canonicalised
         std::vector<std::vector<linalg::matrix<T, backend>>> m_op_in;
         std::vector<std::vector<linalg::matrix<T, backend>>> m_op_out;
         // the parent of each node and the node's index among its parent's children
@@ -1167,96 +1242,26 @@ namespace ttns
         std::vector<std::vector<size_type>> m_capacity_dims;
 
     public:
-        ttnExpression() : m_size(0)
-        {
-            // this expression's backend resolves the "use the backend default" sentinel once, here
-            if (m_opts.rsvd_max_fraction < real_type(0))
-            {
-                m_opts.rsvd_max_fraction = orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>::default_randomised_max_fraction();
-            }
-        }
+        using base_type::operator+=;
+        using base_type::operator-=;
 
-        ttnExpression(const ttnExpression &other)
-            : m_size(other.m_size), m_opts(other.m_opts), m_subroot(other.m_subroot)
-        {
-            for (auto &&term : other.m_terms){m_terms.push_back(term->clone());}
-        }
-
+        ttnExpression() = default;
+        ttnExpression(const ttnExpression &other) : base_type(other), m_subroot(other.m_subroot) {}
         ttnExpression(ttnExpression &&other) = default;
 
         ttnExpression &operator=(const ttnExpression &other)
         {
             if (this != &other)
             {
-                m_terms.clear();
-                m_size = other.m_size;
-                m_opts = other.m_opts;
+                base_type::operator=(other);
                 m_subroot = other.m_subroot;
-                for (auto &&term : other.m_terms){m_terms.push_back(term->clone());}
             }
             return *this;
         }
-
         ttnExpression &operator=(ttnExpression &&other) = default;
 
-        template <typename TermType>
-        typename std::enable_if<std::is_base_of<ttnExpressionTermBase<T, backend>, TermType>::value, ttnExpression &>::type operator+=(const TermType &term)
-        {
-            if (m_size == 0){m_size = term.size();}
-            else{ASSERT(term.size() == m_size, "Cannot add term to ttnExpression.  The expression and term do not have the same tn sizes.");}
-
-            m_terms.push_back(std::make_unique<TermType>(term));
-            return *this;
-        }
-
-        template <typename TermType>
-        typename std::enable_if<std::is_base_of<ttnExpressionTermBase<T, backend>, TermType>::value, ttnExpression &>::type operator-=(const TermType &term)
-        {
-            if (m_size == 0){m_size = term.size();}
-            else{ASSERT(term.size() == m_size, "Cannot add term to ttnExpression.  The expression and term do not have the same tn sizes.");}
-
-            term_type _term = std::make_unique<TermType>(term);
-            _term->operator*=(T(-1.0));
-            m_terms.push_back(std::move(_term));
-            return *this;
-        }
-
-        ttnExpression &operator+=(const ttn<T, backend> &A){return this->operator+=(ttn_scal_op<ttn<T, backend>>(A));}
-        ttnExpression &operator-=(const ttn<T, backend> &A){return this->operator-=(ttn_scal_op<ttn<T, backend>>(A));}
-
-        // merge another expression's terms into this one -
-        ttnExpression &operator+=(const ttnExpression &other)
-        {
-            if (m_size == 0){m_size = other.m_size;}
-            else{ASSERT(other.m_size == 0 || other.m_size == m_size, "Cannot add ttnExpression to ttnExpression.  The two expressions do not have the same tn sizes.");}
-            for (auto &&term : other.m_terms){m_terms.push_back(term->clone());}
-            return *this;
-        }
-
-        ttnExpression &operator-=(const ttnExpression &other)
-        {
-            if (m_size == 0){m_size = other.m_size;}
-            else{ASSERT(other.m_size == 0 || other.m_size == m_size, "Cannot subtract ttnExpression from ttnExpression.  The two expressions do not have the same tn sizes.");}
-            for (auto &&term : other.m_terms)
-            {
-                term_type _term = term->clone();
-                _term->operator*=(T(-1.0));
-                m_terms.push_back(std::move(_term));
-            }
-            return *this;
-        }
-
-        ttnExpression &operator*=(T coeff)
-        {
-            for (auto &&term : m_terms){term->operator*=(coeff);}
-            return *this;
-        }
-
-        ttnExpression &operator/=(T coeff)
-        {
-            for (auto &&term : m_terms){term->operator/=(coeff);}
-            return *this;
-        }
+        ttnExpression &operator+=(const ttn<T, backend> &A){return *this += ttn_scal_op<ttn<T, backend>>(A);}
+        ttnExpression &operator-=(const ttn<T, backend> &A){return *this -= ttn_scal_op<ttn<T, backend>>(A);}
 
         template <typename ttn_type>
         void evaluate(ttn_type &r)
@@ -1268,69 +1273,52 @@ namespace ttns
                 CALL_AND_HANDLE(r.refresh_true_dims_and_unfreeze(), "Failed to refresh the true dimensions and unfreeze the nodes of the result ttn after evaluating a ttnExpression into it.");
                 return;
             }
-            CALL_AND_HANDLE(helper::prepare_output_structure<ttn_type>::setup(r, m_terms, m_opts.eval == eval_mode::als && m_opts.als_guess == eval_mode::none), "Failed to evaluate ttn expression.");
+            CALL_AND_HANDLE(helper::prepare_output_structure<ttn_type>::setup(r, m_terms, m_opts.eval == eval_mode::als && m_opts.als.guess == eval_mode::none), "Failed to evaluate ttn expression.");
             // a single term that is not a contraction, evaluated in exact mode, is just a scalar operation, which is trivial
-            if (m_terms.size() == 1)
-            {
-                auto &&term = *(m_terms.begin());
-                if (term->is_contraction() || m_opts.eval != eval_mode::exact){evaluate_expression(r);}
-                else{CALL_AND_HANDLE(term->evaluate_scalar_operation(r), "Failed to evaluate ttnExpression into ttn object.");}
-            }
-            else
-            {
-                evaluate_expression(r);
-            }
+            auto &&front = m_terms.front();
+            if (m_terms.size() == 1 && !front->is_contraction() && m_opts.eval == eval_mode::exact){CALL_AND_HANDLE(front->evaluate_scalar_operation(r), "Failed to evaluate ttnExpression into ttn object.");}
+            else{evaluate_expression(r);}
             CALL_AND_HANDLE(r.refresh_true_dims_and_unfreeze(), "Failed to refresh the true dimensions and unfreeze the nodes of the result ttn after evaluating a ttnExpression into it.");
         }
 
-        const eval_mode &mode() const { return m_opts.eval; }
-        eval_mode &mode() { return m_opts.eval; }
-
-        const size_type &nsweeps() const { return m_opts.nsweeps; }
-        size_type &nsweeps() { return m_opts.nsweeps; }
-
-        const real_type &tol() const { return m_opts.tol; }
-        real_type &tol() { return m_opts.tol; }
-        const orthogonality::truncation_mode &truncation_mode() const { return m_opts.trunc_mode; }
-        orthogonality::truncation_mode &truncation_mode() { return m_opts.trunc_mode; }
+        const orthogonality::truncation_mode &truncation_mode() const { return m_opts.decomp.trunc_mode; }
+        orthogonality::truncation_mode &truncation_mode() { return m_opts.decomp.trunc_mode; }
         //! The narrowest bond this evaluation's truncations may leave
-        const size_type &minimum_truncated_bond() const { return m_opts.min_bond; }
-        size_type &minimum_truncated_bond() { return m_opts.min_bond; }
-        const bool &relative_truncation() const { return m_opts.rel_truncate; }
-        bool &relative_truncation() { return m_opts.rel_truncate; }
-        const bool &truncation_sweep() const { return m_opts.truncation_sweep; }
-        bool &truncation_sweep() { return m_opts.truncation_sweep; }
-        //! Whether the last evaluation was a zipup that left its result canonical about a node, returned through centre
+        const size_type &minimum_truncated_bond() const { return m_opts.decomp.min_bond; }
+        size_type &minimum_truncated_bond() { return m_opts.decomp.min_bond; }
+        const bool &truncation_sweep() const { return m_opts.compress.truncation_sweep; }
+        bool &truncation_sweep() { return m_opts.compress.truncation_sweep; }
+        //! Whether the last evaluation was a zipup that left its result canonical about a node
         bool recorded_centre(size_type &centre) const
         {
             centre = m_tour_end;
             return m_opts.eval == eval_mode::zipup && m_canonical_root;
         }
-        //! The node treated as the root of the subtree the evaluation acts on, the nodes outside that subtree being left as they are
+        //! The node treated as the root of the subtree the evaluation acts on
         const size_type &subtree_root() const { return m_subroot; }
         size_type &subtree_root() { return m_subroot; }
-        //! Whether the zipup weights its truncations by the operator's bond weights, as though the operator were canonical, as well as the operand's
-        const bool &operator_weights() const { return m_opts.operator_weights; }
-        bool &operator_weights() { return m_opts.operator_weights; }
+        //! Whether the zipup weights its truncations by the operator's bond weights
+        const bool &operator_weights() const { return m_opts.compress.operator_weights; }
+        bool &operator_weights() { return m_opts.compress.operator_weights; }
         //! Whether the zipup runs as a canonical tree zipup from the operands' centre, or as the plain leaf-to-root sweep
-        const bool &tree_zipup() const { return m_opts.use_tree_zipup; }
-        bool &tree_zipup() { return m_opts.use_tree_zipup; }
+        const bool &tree_zipup() const { return m_opts.compress.tree_zipup; }
+        bool &tree_zipup() { return m_opts.compress.tree_zipup; }
         //! The cap the blind leaf-to-root passes apply, as a factor of nbond, 0 leaving them uncapped
-        const real_type &intermediate_bond_factor() const { return m_opts.inter_bond_factor; }
-        real_type &intermediate_bond_factor() { return m_opts.inter_bond_factor; }
-        const orthogonality::decomposition_mode &decomposition_mode() const { return m_opts.dmode; }
-        orthogonality::decomposition_mode &decomposition_mode() { return m_opts.dmode; }
-        const size_type &randomised_min_dimension() const { return m_opts.rsvd_min_dim; }
-        size_type &randomised_min_dimension() { return m_opts.rsvd_min_dim; }
-        const real_type &randomised_max_fraction() const { return m_opts.rsvd_max_fraction; }
-        real_type &randomised_max_fraction() { return m_opts.rsvd_max_fraction; }
-        const size_type &randomised_oversampling() const { return m_opts.rsvd_p; }
-        size_type &randomised_oversampling() { return m_opts.rsvd_p; }
-        const size_type &randomised_power_iterations() const { return m_opts.rsvd_q; }
-        size_type &randomised_power_iterations() { return m_opts.rsvd_q; }
-        //! The factor within which a randomised truncation at the bond cap must be of the best truncation there to be accepted, 0 declining every such sketch
-        const real_type &randomised_cap_factor() const { return m_opts.rsvd_cap_factor; }
-        real_type &randomised_cap_factor() { return m_opts.rsvd_cap_factor; }
+        const real_type &intermediate_bond_factor() const { return m_opts.compress.inter_bond_factor; }
+        real_type &intermediate_bond_factor() { return m_opts.compress.inter_bond_factor; }
+        const orthogonality::decomposition_mode &decomposition_mode() const { return m_opts.decomp.dmode; }
+        orthogonality::decomposition_mode &decomposition_mode() { return m_opts.decomp.dmode; }
+        const size_type &randomised_min_dimension() const { return m_opts.decomp.rsvd.min_dimension; }
+        size_type &randomised_min_dimension() { return m_opts.decomp.rsvd.min_dimension; }
+        const real_type &randomised_max_fraction() const { return m_opts.decomp.rsvd.max_fraction; }
+        real_type &randomised_max_fraction() { return m_opts.decomp.rsvd.max_fraction; }
+        const size_type &randomised_oversampling() const { return m_opts.decomp.rsvd.oversampling; }
+        size_type &randomised_oversampling() { return m_opts.decomp.rsvd.oversampling; }
+        const size_type &randomised_power_iterations() const { return m_opts.decomp.rsvd.power_iterations; }
+        size_type &randomised_power_iterations() { return m_opts.decomp.rsvd.power_iterations; }
+        //! The factor within which a randomised truncation at the bond cap must be of the best truncation there to be accepted
+        const real_type &randomised_cap_factor() const { return m_opts.decomp.rsvd.cap_factor; }
+        real_type &randomised_cap_factor() { return m_opts.decomp.rsvd.cap_factor; }
 
         // Remove every term
         void clear_terms()
@@ -1338,32 +1326,6 @@ namespace ttns
             m_terms.clear();
             m_size = 0;
         }
-
-        std::array<size_type, 4> randomised_statistics() const
-        {
-            std::array<size_type, 4> r{{0, 0, 0, 0}};
-            const auto &st = m_ws.decomp.randomised_stats();
-            r[0] += st.accepted; r[1] += st.declined; r[2] += st.retries; r[3] += st.skipped;
-            for (size_type i = 0; i < 4; ++i){r[i] += m_extra_rsvd_stats[i];}
-            return r;
-        }
-        void reset_randomised_statistics(){m_ws.decomp.reset_randomised_stats(); m_extra_rsvd_stats = {{0, 0, 0, 0}};}
-
-        const size_type &nbond() const { return m_opts.nbond; }
-        size_type &nbond() { return m_opts.nbond; }
-
-        eval_mode &als_guess() { return m_opts.als_guess; }
-        const eval_mode &als_guess() const { return m_opts.als_guess; }
-
-        bool &full_contraction() { return m_opts.full_contraction; }
-        const bool &full_contraction() const { return m_opts.full_contraction; }
-
-        size_type &nthreads() { return m_opts.nthreads; }
-        const size_type &nthreads() const { return m_opts.nthreads; }
-
-        //! Every evaluation setting as one struct, so a whole option set (e.g. from another expression, or msttnExpression) can be copied in one assignment
-        expression_options<T> &options() { return m_opts; }
-        const expression_options<T> &options() const { return m_opts; }
 
         bool is_time_dependent() const { return false; }
 
@@ -1375,7 +1337,7 @@ namespace ttns
     protected:
         using side_scope = linalg::side_scope<backend>;
 
-        // the side a node's work runs on.  A state without a placement policy assigns no side, and its work stays on the device.
+        // the side a node's work runs on
         template <typename ttn_type>
         linalg::compute_side node_work_side(const ttn_type &r, size_type ni, size_type count) const
         {
@@ -1391,9 +1353,7 @@ namespace ttns
 
         void apply_residency_policies() const{for (auto &&term : m_terms){term->apply_residency_policy();}}
 
-        // An exact (untruncated: tol=0, nbond=0) factorisation A = U V, via the given decomposition engine
-        // (m_ws.qr_decomp for the zipup's own exact factorisations, kept apart so they never count as truncations in
-        // m_ws.decomp's own statistics; m_ws.decomp where the caller wants this counted, as CBC pass C's isometrisation does).
+        // An exact factorisation A = U V, via the given decomposition engine.
         template <typename Atype>
         size_type exact_factorise(orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value> &engine,
                                    const Atype &A, linalg::matrix<T, backend> &U, linalg::matrix<T, backend> &V,
@@ -1463,7 +1423,6 @@ namespace ttns
         template <typename res_type>
         void evaluate_expression_exact_leaf(size_type ni, res_type &res)
         {
-            worker_scratch &ws = m_ws;
             size_type skip = 0;
             std::vector<size_type> termSize;
 
@@ -1472,33 +1431,25 @@ namespace ttns
                 term->result_size(ni, termSize);
                 size_type nelem = termSize[0] * termSize[1];
 
-                ws.t1.resize(1, nelem);
-                ws.t2.resize(1, nelem);
-                ws.mark_buffers_scratch();
+                m_ws.t1.resize(1, nelem);
+                m_ws.t2.resize(1, nelem);
+                m_ws.mark_buffers_scratch();
 
                 // evaluate the expression into t1
-                CALL_AND_HANDLE(term->evaluate_leaf_node(ni, ws.t2, ws.t1, ws.ctx), "Failed to evaluate tensor network expression at leaf node.");
+                CALL_AND_HANDLE(term->evaluate_leaf_node(ni, m_ws.t2, m_ws.t1, m_ws.ctx), "Failed to evaluate tensor network expression at leaf node.");
 
                 // now copy t1 into the correct location in the temp array
-                linalg::dispatch<backend>([&](auto ops){ ops.copy(ws.t1.read(), ws.t1.size(), ws.temp1.read_write() + skip); });
+                linalg::dispatch<backend>([&](auto ops){ ops.copy(m_ws.t1.read(), m_ws.t1.size(), m_ws.temp1.read_write() + skip); });
                 skip += nelem;
             }
-            res = linalg::trans(ws.temp1);
+            res = linalg::trans(m_ws.temp1);
         }
 
         template <typename ttn_type>
         void evaluate_exact_leaf(ttn_type &r, size_type ni)
         {
-            std::vector<size_type> resdimen;
-            size_type res_hrank = get_leaf_dimens(ni, resdimen);
-            auto &rv = r[ni].dataview(0);
-
-            side_scope _side(node_work_side(r, ni, element_count(res_hrank, resdimen)));
-            rv.resize(res_hrank, resdimen);
-            m_ws.temp1.resize(res_hrank, rv.dimen());
-            m_ws.mark_buffers_scratch();
-
-            evaluate_expression_exact_leaf(ni, rv.as_matrix());
+            side_scope _side(node_work_side(r, ni, merged_element_count(ni, true, false)));
+            build_raw_merge_leaf(ni, r[ni].dataview(0));
             r.stamp_node(ni);
         }
 
@@ -1545,22 +1496,11 @@ namespace ttns
             r.stamp_node(ni);
         }
 
+        // a plain ttn result takes the residency policy of the terms
         template <typename ttn_type>
         void copy_residency_policy(ttn_type &r)
         {
-            if constexpr (std::is_same<ttn_type, ttn<T, backend>>::value)
-            {
-                std::optional<size_type> threshold;
-                size_type return_threshold = 0;
-                for (auto &&term : m_terms)
-                {
-                    if (term->residency_policy(threshold, return_threshold))
-                    {
-                        r.residency_policy(threshold, return_threshold);
-                        return;
-                    }
-                }
-            }
+            if constexpr (std::is_same<ttn_type, ttn<T, backend>>::value){helper::copy_residency_policy(r, m_terms);}
             else{(void)r;}
         }
 
@@ -1570,8 +1510,6 @@ namespace ttns
             copy_residency_policy(r);
             apply_residency_policies();
             ensure_active_closure(r);
-            // start off by resizing the working array so that it can store the maximum sized result
-            resize_working();
 
             for (size_t nii = 0; nii < m_size; ++nii)
             {
@@ -1582,16 +1520,7 @@ namespace ttns
             }
         }
 
-        // The sparse part of branch node ni fused with the factors carried into it (see merge_branch), written to out.  Each block of
-        // each term is the node tensor A at one operator index of every axis, so no axis is ever formed whole: an axis with a factor
-        // is contracted with the factor's rows or columns of that block, the parent axis first and then one child at a time, and an
-        // axis without one keeps the node's own index and is placed at the block's offset.  As two statements:
-        //
-        //      R[q] = chain_q(A_t^T)                         for each distinct chain q (its term t and indices on the factor axes)
-        //      Y[block of g] += sum_{i in g} c_i R[q_i]      for each placement g (the indices on the axes without a factor)
-        //
-        // the chains listed term by term in the order of their indices, so that those sharing their leading indices share those
-        // contractions.  Returns false, with nothing done, when no factor is carried into the node or a term cannot list its blocks.
+        // The sparse part of branch node ni fused with the factors carried into it, written to out.
         bool fused_sparse_merge(size_type ni, bool is_root, const std::vector<const linalg::matrix<T, backend> *> &factors, ttn_node_data<T, backend> &out)
         {
             using namespace linalg::indexed;
@@ -1622,16 +1551,14 @@ namespace ttns
             ASSERT(parent == nullptr || parent->shape(0) == P, "Failed to fuse the branch contraction.  The parent factor does not match the merged tensor's parent axis.");
             const size_type Pout = (parent != nullptr ? parent->shape(1) : P);
 
-            worker_scratch &ws = m_ws;
-            auto &f = ws.f;
+            auto &f = m_ws.f;
             f.x.resize(nterms);
             f.ext.resize(nterms);
             f.strides = stride;
             if (f.g.size() < nterms * fa.size()){f.g.resize(nterms * fa.size());}
             f.ops.clear();
 
-            // per term: the operand with its rank axis first, (AN, A_0, ..., A_{N-1}), and its blocks of each factor gathered as
-            // (width, rk, Ak), op(t, j, o) the block o of factor fa[j], the first ops index of each term's factor
+            // per term: the operand with its rank axis first
             std::vector<size_type> op_first(nterms * fa.size() + 1, 0);
             std::vector<const ttn_node_data<T, backend> *> nodes;
             for (auto &&term : m_terms){nodes.push_back(term->operand_node(ni));}
@@ -1641,7 +1568,7 @@ namespace ttns
                 const auto &off = offsets[ti];
                 const size_type AN = a.hrank();
                 f.x[ti].resize(AN, a.dimen());
-                ws.mark_buffers_scratch();
+                m_ws.mark_buffers_scratch();
                 CALL_AND_HANDLE(f.x[ti] = linalg::trans(a.as_matrix()), "Failed to transpose the node tensor for the fused branch contraction.");
                 auto &e = f.ext[ti];
                 e.resize(N + 1);
@@ -1654,7 +1581,7 @@ namespace ttns
                     ASSERT(off[k] + w * Ak <= F.shape(k == N ? 0 : 1), "Failed to fuse the branch contraction.  A term's blocks lie outside a carried factor.");
                     auto &G = f.g[ti * fa.size() + j];
                     G.resize(w * rk, Ak);
-                    ws.mark_buffers_scratch();
+                    m_ws.mark_buffers_scratch();
                     if (k == N)
                     {
                         // the rows [w, AN] of the parent factor, each block transposed: (w, Pout, AN)
@@ -1664,7 +1591,7 @@ namespace ttns
                     {
                         // the columns [rk, (w Ak)] of a child's factor, as (w, rk, Ak)
                         f.tmp.resize(rk, w * Ak);
-                        ws.mark_buffers_scratch();
+                        m_ws.mark_buffers_scratch();
                         linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(rk, w * Ak, F.read() + off[k], F.shape(1), f.tmp.write(), w * Ak); });
                         CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(f.tmp.storage(), {rk, w, Ak}, {1, 0, 2}, G.storage()), "Failed to gather the blocks of a child's factor.");
                     }
@@ -1717,10 +1644,9 @@ namespace ttns
                 }
             }
 
-            // the chains in runs whose results take no more than the merged result (or the one chain), each run the chains of a pair
-            // of statements, its blocks in segments by placement
+            // the chains in runs whose results take no more than the merged result
             f.Y.resize(Pout, stride[0]);
-            ws.mark_buffers_scratch();
+            m_ws.mark_buffers_scratch();
             CALL_AND_HANDLE(f.Y.fill_zeros(), "Failed to clear the fused branch contraction.");
             std::vector<size_type> run_of(chains.size()), run_first{0};
             for (size_type q = 0, used = 0; q < chains.size(); ++q)
@@ -1739,12 +1665,12 @@ namespace ttns
                 using value_type = linalg::matrix<T, backend>;
                 const worker_scratch &w;
                 linalg::reinterpreted_tensor<const T, 2, backend> operator[](std::size_t q) const { const auto &x = w.f.x[w.f.input[q]]; return x.reinterpret_shape(x.size(), 1); }
-            } X{ws};
+            } X{m_ws};
             struct results
             {
                 worker_scratch &w;
                 linalg::reinterpreted_tensor<T, 2, backend> operator[](std::size_t q) const { return {linalg::subview(w.f.R.storage(), w.f.chain_offset[q], w.f.chain_size[q]), true, w.f.chain_size[q], std::size_t(1)}; }
-            } Rq{ws};
+            } Rq{m_ws};
             struct sources
             {
                 using value_type = linalg::matrix<T, backend>;
@@ -1754,19 +1680,19 @@ namespace ttns
                     const std::size_t q = w.f.source[i];
                     return {linalg::subview(w.f.R.storage(), w.f.chain_offset[q], w.f.chain_size[q]), true, w.f.chain_size[q], std::size_t(1)};
                 }
-            } S{ws};
+            } S{m_ws};
             struct blocks_of
             {
                 worker_scratch &w;
                 strided_block<linalg::matrix<T, backend>> operator[](std::size_t g) const { return {&w.f.Y, w.f.start[g], &w.f.ext[w.f.seg_term[g]], &w.f.strides}; }
-            } Yg{ws};
+            } Yg{m_ws};
             struct binding_of
             {
                 const std::vector<size_type> &s;
                 void binding(std::vector<std::size_t> &key) const { key.insert(key.end(), s.begin(), s.end()); }
                 void structure(std::vector<std::size_t> &out) const { out.insert(out.end(), s.begin(), s.end()); }
             };
-            ws.ctx.set_nthreads(1);
+            m_ws.ctx.set_nthreads(1);
 
             for (size_type run = 0, i0 = 0; run + 1 < run_first.size(); ++run)
             {
@@ -1808,7 +1734,7 @@ namespace ttns
                 }
                 f.seg_offset.push_back(f.c.size());
                 f.R.resize(1, rsize);
-                ws.mark_buffers_scratch();
+                m_ws.mark_buffers_scratch();
 
                 // the plan of the run, selected by everything its statements are made of but the data and coefficients
                 f.structure.clear();
@@ -1819,7 +1745,7 @@ namespace ttns
                 const index_set q{f.input.size()}, i{f.c.size()};
                 const segments seg{i, f.seg_offset, f.key};
                 const auto c = coefficients(i, f.c);
-                CALL_AND_HANDLE(linalg::indexed::evaluate(ws.ctx, f.plans[ni][run].bind(binding_of{f.structure}), into(Rq)[q] = mode_chain(family(q, X)[q], f.K), into(Yg)[seg] += sum(i, c[i] * family(i, S)[i])),
+                CALL_AND_HANDLE(linalg::indexed::evaluate(m_ws.ctx, f.plans[ni][run].bind(binding_of{f.structure}), into(Rq)[q] = mode_chain(family(q, X)[q], f.K), into(Yg)[seg] += sum(i, c[i] * family(i, S)[i])),
                                 "Failed to evaluate the fused branch contraction.");
             }
 
@@ -1828,17 +1754,9 @@ namespace ttns
             return true;
         }
 
-        // Branch node ni contracted with the operator of every term and with the factors carried into it: factors[c] across the bond
-        // to child c and factors.back() across its parent bond, null for none.  The dense sections of the operators are contracted
-        // with the factors directly (add_dense_section).  The sparse parts take the fused contraction whenever a factor is carried
-        // into the node and every term can list its blocks.  Otherwise they are scattered into the raw merged tensor, every axis
-        // whole, and the factors folded into that; so are they where no truncated factor enters the node (m_raw_sparse: CBC pass
-        // A, and pass B at the node without a parent factor), the factors there being no narrower than the raw axes, as long as
-        // the raw tensor fits in dense_core_block_bytes().  have_raw, when given, says the scratch already holds the raw tensor of this node
-        // and is set once it does.  The result lives in the scratch.
+        // Branch node ni contracted with the operator of every term and with the factors carried into it.
         const ttn_node_data<T, backend> &merge_branch(size_type ni, bool is_root, const std::vector<const linalg::matrix<T, backend> *> &factors, bool *have_raw = nullptr)
         {
-            worker_scratch &ws = m_ws;
             const size_type N = factors.size() - 1;
             const linalg::matrix<T, backend> *F = factors[N];
             bool dense = false, sparse = false, fused = false;
@@ -1848,8 +1766,8 @@ namespace ttns
                 sparse = sparse || term->has_sparse_branch(ni);
             }
             const bool raw = m_raw_sparse && merged_element_count(ni, false, is_root) * sizeof(T) <= dense_core_block_bytes();
-            if (sparse && !raw){CALL_AND_HANDLE(fused = fused_sparse_merge(ni, is_root, factors, ws.z_par), "Failed to evaluate the fused branch contraction.");}
-            if (fused && !dense){return ws.z_par;}
+            if (sparse && !raw){CALL_AND_HANDLE(fused = fused_sparse_merge(ni, is_root, factors, m_ws.z_par), "Failed to evaluate the fused branch contraction.");}
+            if (fused && !dense){return m_ws.z_par;}
 
             std::vector<size_type> dims, shape;
             const size_type hrank = get_branch_dimens(ni, is_root, dims, shape);
@@ -1858,11 +1776,11 @@ namespace ttns
             {
                 if (have_raw == nullptr || !*have_raw)
                 {
-                    ws.z_merged.resize(hrank, dims);
-                    CALL_AND_HANDLE(evaluate_expression_exact_branch(ws.z_merged.as_matrix(), shape, ni, is_root, false), "Failed to build the raw merged branch tensor.");
+                    m_ws.z_merged.resize(hrank, dims);
+                    CALL_AND_HANDLE(evaluate_expression_exact_branch(m_ws.z_merged.as_matrix(), shape, ni, is_root, false), "Failed to build the raw merged branch tensor.");
                     if (have_raw != nullptr){*have_raw = true;}
                 }
-                Y = &ttn_algebra_detail::apply_child_factors_into(ws.z_merged, factors, ws.z_fold_a, ws.ctx);
+                Y = &ttn_algebra_detail::apply_child_factors_into(m_ws.z_merged, factors, m_ws.z_fold_a, m_ws.ctx);
                 if (!dense && F == nullptr){return *Y;}
             }
 
@@ -1871,25 +1789,17 @@ namespace ttns
             shape.push_back(F != nullptr ? F->shape(1) : hrank);
             if (!fused)
             {
-                ws.z_par.resize(shape[N], dims);
-                if (Y == nullptr){ws.z_par.as_matrix().fill_zeros();}
-                else if (F != nullptr){CALL_AND_HANDLE(ws.z_par.as_matrix() = Y->as_matrix() * (*F), "Failed to contract the remainder carried from the parent into a node.");}
-                else{CALL_AND_HANDLE(ws.z_par.as_matrix() = Y->as_matrix(), "Failed to copy the merged tensor of a node.");}
+                m_ws.z_par.resize(shape[N], dims);
+                if (Y == nullptr){m_ws.z_par.as_matrix().fill_zeros();}
+                else if (F != nullptr){CALL_AND_HANDLE(m_ws.z_par.as_matrix() = Y->as_matrix() * (*F), "Failed to contract the remainder carried from the parent into a node.");}
+                else{CALL_AND_HANDLE(m_ws.z_par.as_matrix() = Y->as_matrix(), "Failed to copy the merged tensor of a node.");}
             }
             for_each_term_block(ni, is_root, [&](ttnExpressionTermBase<T, backend> &term, const std::vector<size_type> &offset)
             {
-                CALL_AND_HANDLE(term.add_dense_branch(ni, offset, shape, factors, ws.z_par, ws.dense), "Failed to contract the dense section of an operator into a node.");
+                CALL_AND_HANDLE(term.add_dense_branch(ni, offset, shape, factors, m_ws.z_par, m_ws.dense), "Failed to contract the dense section of an operator into a node.");
             });
-            ws.mark_buffers_scratch();
-            return ws.z_par;
-        }
-
-        // Folds another expression's randomised statistics into this one's, so a pairwise reduction's sub-expressions do not
-        // leave their own counts invisible to a caller reading them off the outer expression.
-        void accumulate_statistics(const ttnExpression &other)
-        {
-            auto rs = other.randomised_statistics();
-            for (size_type i = 0; i < 4; ++i){m_extra_rsvd_stats[i] += rs[i];}
+            m_ws.mark_buffers_scratch();
+            return m_ws.z_par;
         }
 
         // Pairwise combination of terms in the expression, reducing the number of terms by a factor of 2 each time.
@@ -1900,6 +1810,14 @@ namespace ttns
             for (auto &&term : m_terms){current.push_back(term->clone());}
 
             std::deque<ttn<T, backend>> temporaries;
+            // a sub-expression with every setting of this one, evaluated in reduce_mode over every term at once
+            auto configure = [&](ttnExpression<T, backend> &e)
+            {
+                e.m_size = m_size;
+                e.m_opts = m_opts;
+                e.m_opts.eval = reduce_mode;
+                e.m_opts.full_contraction = true;
+            };
 
             while (current.size() > 2)
             {
@@ -1912,27 +1830,20 @@ namespace ttns
                 std::vector<ttnExpression<T, backend>> pair_exprs(npairs);
                 for (size_type i = 0; i < npairs; ++i)
                 {
-                    pair_exprs[i].m_size = m_size;
-                    pair_exprs[i].m_opts = m_opts;
-                    pair_exprs[i].m_opts.eval = reduce_mode;
-                    pair_exprs[i].m_opts.full_contraction = true;
+                    configure(pair_exprs[i]);
                     pair_exprs[i].m_terms.push_back(std::move(current[2 * i]));
                     pair_exprs[i].m_terms.push_back(std::move(current[2 * i + 1]));
                 }
 
-                if (may_race<backend>(std::min(npairs, nthreads())))
+                if (may_race<backend>(std::min(npairs, m_opts.nthreads)))
                 {
                     // the placement crossovers are calibrated when first read, which must not happen in the concurrent bodies
                     linalg::placement_costs();
                     for (const auto &e : pair_exprs){for (const auto &term : e.m_terms){CALL_AND_RETHROW(term->prepare_shared_reads());}}
                 }
                 CALL_AND_HANDLE(
-                    dispatch_work_items<backend>(npairs, nthreads(), 0, [&](size_type i, size_type){pair_exprs[i].evaluate(temporaries[base + i]);}),
+                    dispatch_work_items<backend>(npairs, m_opts.nthreads, 0, [&](size_type i, size_type){pair_exprs[i].evaluate(temporaries[base + i]);}),
                     "Failed to evaluate a pairwise sub-expression.");
-
-                // fold each sub-expression's own randomised counts into this expression's, so the counts a
-                // caller reads afterwards are not silently missing everything the pairwise reduction did internally
-                for (size_type i = 0; i < npairs; ++i){accumulate_statistics(pair_exprs[i]);}
 
                 std::vector<term_type> next(npairs + (odd_leftover ? 1 : 0));
                 for (size_type i = 0; i < npairs; ++i){next[i] = std::make_unique<ttn_scal_op<ttn<T, backend>>>(temporaries[base + i], T(1.0));}
@@ -1941,20 +1852,13 @@ namespace ttns
             }
 
             ttnExpression<T, backend> final_expr;
-            final_expr.m_size = m_size;
-            final_expr.m_opts = m_opts;
-            final_expr.m_opts.eval = reduce_mode;
-            final_expr.m_opts.full_contraction = true;
-            for (auto &&term : current)
-            {
-                final_expr.m_terms.push_back(std::move(term));
-            }
+            configure(final_expr);
+            for (auto &&term : current){final_expr.m_terms.push_back(std::move(term));}
             CALL_AND_HANDLE(final_expr.evaluate(r), "Failed to evaluate the fully pairwise-reduced expression.");
-            accumulate_statistics(final_expr);
         }
 
         template <typename ttn_type>
-        void evaluate_expression_zipup(ttn_type &r, bool use_tree_zipup)
+        void evaluate_expression_zipup(ttn_type &r)
         {
             if (!m_opts.full_contraction && m_terms.size() > 2)
             {
@@ -1964,7 +1868,7 @@ namespace ttns
 
             copy_residency_policy(r);
             apply_residency_policies();
-            zipup_sweep(r, use_tree_zipup);
+            zipup_sweep(r, m_opts.compress.tree_zipup);
         }
 
         // The leaf-to-root zipup pass, the first pass of the cbc, storing each node's result only when store is set
@@ -1972,17 +1876,9 @@ namespace ttns
         void zipup_sweep(ttn_type &r, bool use_tree_zipup, bool store = true)
         {
             ensure_active_closure(r);
-            resize_working();
             if (m_carried.size() != m_size){m_carried.resize(m_size);}
             m_has_carried.assign(m_size, 0);
-            {
-                worker_scratch &ws = m_ws;
-                ws.decomp.randomised_min_dimension() = m_opts.rsvd_min_dim;
-                ws.decomp.randomised_max_fraction() = m_opts.rsvd_max_fraction;
-                ws.decomp.randomised_oversampling() = m_opts.rsvd_p;
-                ws.decomp.randomised_power_iterations() = m_opts.rsvd_q;
-                ws.decomp.randomised_cap_factor() = m_opts.rsvd_cap_factor;
-            }
+            m_ws.decomp.set_settings(m_opts.decomp);
 
             if (use_tree_zipup)
             {
@@ -1990,8 +1886,7 @@ namespace ttns
                 CALL_AND_HANDLE(narrow_wide_bonds(r), "Failed to narrow the bonds the zipup left wider than their nodes.");
                 return;
             }
-            // the plain sweep: every active node, leaves first, factorised across its parent bond against its own singular values
-            // and its remainder carried to its parent, up to the root of the subtree, which keeps what it collects
+            // the plain sweep: every active node, leaves first
             m_has_down.assign(m_size, 0);
             m_canonical_root = true;
             for (size_t ii = m_size; ii-- > 0;)
@@ -2082,7 +1977,6 @@ namespace ttns
         template <typename ttn_type>
         void cbc_pass_b_node(ttn_type &r, size_type ni)
         {
-            worker_scratch &ws = m_ws;
             bool is_root = r[ni].is_root();
 
             side_scope _side(node_work_side(r, ni, merged_element_count(ni, false, is_root)));
@@ -2096,7 +1990,7 @@ namespace ttns
                 // An inactive child's whole subtree is untouched
                 if (!node_active(r[ni][k].id())){continue;}
 
-                // every child except k contributes its own factor from the first phase, and the parent its downward factor: axis k stays raw
+                // every child except k contributes its own factor from the first phase, and the parent its downward factor
                 std::vector<const linalg::matrix<T, backend> *> factors(nmodes_ni + 1, nullptr);
                 for (size_type c = 0; c < nmodes_ni; ++c)
                 {
@@ -2116,36 +2010,33 @@ namespace ttns
                 if (!m_has_carried[child_id])
                 {
                     CALL_AND_HANDLE(
-                        (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(ws.decomp, cur, ws.b_U, m_downward[child_id], ws.S, ws.b_tm, k, m_opts.tol, m_opts.nbond, m_opts.rel_truncate, m_opts.trunc_mode, false, true, m_opts.dmode)),
+                        (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(m_ws.decomp, cur, m_ws.b_U, m_downward[child_id], m_ws.S, m_ws.b_tm, k, m_opts.trunc.tol, m_opts.trunc.nbond, m_opts.trunc.relative, m_opts.decomp.trunc_mode, false, true, m_opts.decomp.dmode)),
                         "Failed to decompose the merged tensor toward a child node in CBC pass B.");
                 }
                 else
                 {
-                    // Axis k of cur is still the raw basis of child k's subtree, whose Gram matrix is
-                    // L^H L with L that child's carried factor, so the Schmidt values across the bond are
-                    // those of cur with L folded into axis k and the downward factor is (U^H C)^T with
-                    // C = cur matricised along k.
+                    // Axis k of cur is still the raw basis of child k's subtree.
                     std::vector<const linalg::matrix<T, backend> *> own(nmodes_ni, nullptr);
                     own[k] = &m_carried[child_id];
                     const ttn_node_data<T, backend> *curw = nullptr;
-                    CALL_AND_HANDLE(curw = &ttn_algebra_detail::apply_child_factors_into(cur, own, ws.d_node, ws.ctx), "Failed to fold the child's own factor into the merged tensor in CBC pass B.");
+                    CALL_AND_HANDLE(curw = &ttn_algebra_detail::apply_child_factors_into(cur, own, m_ws.d_node, m_ws.ctx), "Failed to fold the child's own factor into the merged tensor in CBC pass B.");
                     CALL_AND_HANDLE(
-                        (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(ws.decomp, *curw, ws.b_U, ws.b_X, ws.S, ws.b_tm, k, m_opts.tol, m_opts.nbond, m_opts.rel_truncate, m_opts.trunc_mode, false, true, m_opts.dmode)),
+                        (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(m_ws.decomp, *curw, m_ws.b_U, m_ws.b_X, m_ws.S, m_ws.b_tm, k, m_opts.trunc.tol, m_opts.trunc.nbond, m_opts.trunc.relative, m_opts.decomp.trunc_mode, false, true, m_opts.decomp.dmode)),
                         "Failed to decompose the whitened merged tensor toward a child node in CBC pass B.");
 
                     const size_type D = cur.dim(k);
                     const size_type d1 = (cur.hrank() * cur.dimen()) / D;
-                    CALL_AND_HANDLE(matricise_along(cur, k, ws.b_C), "Failed to matricise the merged tensor in CBC pass B.");
-                    ws.mark_buffers_scratch();
-                    auto &Cmat = ws.b_C;
-                    ASSERT(ws.b_tm.shape(0) == d1, "Failed to evaluate CBC pass B.  The kept vectors do not match the matricised tensor.");
-                    ws.b_X.resize(ws.b_tm.shape(1), D);
-                    ws.mark_buffers_scratch();
-                    CALL_AND_HANDLE(ws.b_X = linalg::adjoint(ws.b_tm) * Cmat, "Failed to project the merged tensor onto the kept vectors in CBC pass B.");
-                    m_downward[child_id].resize(D, ws.b_X.shape(0));
-                    CALL_AND_HANDLE(m_downward[child_id] = linalg::trans(ws.b_X), "Failed to store the downward factor in CBC pass B.");
+                    CALL_AND_HANDLE(matricise_along(cur, k, m_ws.b_C), "Failed to matricise the merged tensor in CBC pass B.");
+                    m_ws.mark_buffers_scratch();
+                    auto &Cmat = m_ws.b_C;
+                    ASSERT(m_ws.b_tm.shape(0) == d1, "Failed to evaluate CBC pass B.  The kept vectors do not match the matricised tensor.");
+                    m_ws.b_X.resize(m_ws.b_tm.shape(1), D);
+                    m_ws.mark_buffers_scratch();
+                    CALL_AND_HANDLE(m_ws.b_X = linalg::adjoint(m_ws.b_tm) * Cmat, "Failed to project the merged tensor onto the kept vectors in CBC pass B.");
+                    m_downward[child_id].resize(D, m_ws.b_X.shape(0));
+                    CALL_AND_HANDLE(m_downward[child_id] = linalg::trans(m_ws.b_X), "Failed to store the downward factor in CBC pass B.");
                 }
-                ws.mark_buffers_scratch();
+                m_ws.mark_buffers_scratch();
             }
         }
 
@@ -2172,15 +2063,14 @@ namespace ttns
         template <typename ttn_type>
         void cbc_pass_c_node(ttn_type &r, size_type ni)
         {
-            worker_scratch &ws = m_ws;
             bool is_root = r[ni].is_root();
             bool is_leaf = r[ni].is_leaf();
             auto &rv = r[ni].dataview(0);
 
             side_scope _side(node_work_side(r, ni, merged_element_count(ni, is_leaf, is_root)));
 
-            const ttn_node_data<T, backend> *Wp = &ws.z_merged;
-            if (is_leaf){CALL_AND_HANDLE(build_raw_merge_leaf(ni, ws.z_merged), "Failed to build the raw merged tensor for CBC pass C.");}
+            const ttn_node_data<T, backend> *Wp = &m_ws.z_merged;
+            if (is_leaf){CALL_AND_HANDLE(build_raw_merge_leaf(ni, m_ws.z_merged), "Failed to build the raw merged tensor for CBC pass C.");}
             else
             {
                 // every child's remainder from this pass is contracted in, the parent axis staying raw
@@ -2206,23 +2096,23 @@ namespace ttns
 
             const auto &Lp = m_downward[ni];
             ASSERT(Lp.shape(0) == W.hrank(), "Failed to evaluate CBC pass C.  The downward factor's row count does not match the merged tensor's parent axis size.");
-            ws.c_Smat.resize(W.dimen(), Lp.shape(1));
-            CALL_AND_HANDLE(ws.c_Smat = W.as_matrix() * Lp, "Failed to contract the downward factor into the merged tensor in CBC pass C.");
+            m_ws.c_Smat.resize(W.dimen(), Lp.shape(1));
+            CALL_AND_HANDLE(m_ws.c_Smat = W.as_matrix() * Lp, "Failed to contract the downward factor into the merged tensor in CBC pass C.");
 
-            const size_type minmn = (ws.c_Smat.shape(0) < ws.c_Smat.shape(1) ? ws.c_Smat.shape(0) : ws.c_Smat.shape(1));
-            ws.c_Q.resize(ws.c_Smat.shape(0), minmn);
-            ws.c_V.resize(minmn, ws.c_Smat.shape(1));
-            ws.mark_buffers_scratch();
+            const size_type minmn = (m_ws.c_Smat.shape(0) < m_ws.c_Smat.shape(1) ? m_ws.c_Smat.shape(0) : m_ws.c_Smat.shape(1));
+            m_ws.c_Q.resize(m_ws.c_Smat.shape(0), minmn);
+            m_ws.c_V.resize(minmn, m_ws.c_Smat.shape(1));
+            m_ws.mark_buffers_scratch();
             size_type chi;
 
-            CALL_AND_HANDLE(chi = exact_factorise(ws.decomp, ws.c_Smat, ws.c_Q, ws.c_V, orthogonality::truncation_mode::singular_values_truncation), "Failed to isometrise the node tensor in CBC pass C.");
-            ws.mark_buffers_scratch();
+            CALL_AND_HANDLE(chi = exact_factorise(m_ws.decomp, m_ws.c_Smat, m_ws.c_Q, m_ws.c_V, orthogonality::truncation_mode::singular_values_truncation), "Failed to isometrise the node tensor in CBC pass C.");
+            m_ws.mark_buffers_scratch();
 
             rv.resize(chi, resdimen);
-            CALL_AND_HANDLE(rv.as_matrix() = ws.c_Q, "Failed to store the isometric node tensor in CBC pass C.");
+            CALL_AND_HANDLE(rv.as_matrix() = m_ws.c_Q, "Failed to store the isometric node tensor in CBC pass C.");
 
             m_cbc_remainder[ni].resize(chi, W.hrank());
-            CALL_AND_HANDLE(m_cbc_remainder[ni] = linalg::adjoint(ws.c_Q) * W.as_matrix(), "Failed to evaluate the projected subsystem tensor in CBC pass C.");
+            CALL_AND_HANDLE(m_cbc_remainder[ni] = linalg::adjoint(m_ws.c_Q) * W.as_matrix(), "Failed to evaluate the projected subsystem tensor in CBC pass C.");
             r.stamp_node(ni);
         }
 
@@ -2270,13 +2160,13 @@ namespace ttns
         {
             if constexpr (std::is_same<ttn_type, ttn<T, backend>>::value)
             {
-                if (m_opts.als_guess == eval_mode::zipup || m_opts.als_guess == eval_mode::cbc)
+                if (m_opts.als.guess == eval_mode::zipup || m_opts.als.guess == eval_mode::cbc)
                 {
                     m_canonical_root = false;
-                    if (m_opts.als_guess == eval_mode::zipup)
+                    if (m_opts.als.guess == eval_mode::zipup)
                     {
-                        // the same code the zipup evaluation mode itself uses, so an ALS zipup guess honours tree_zipup and truncation_sweep
-                        evaluate_expression_zipup(r, m_opts.use_tree_zipup);
+                        // the same code the zipup evaluation mode itself uses
+                        evaluate_expression_zipup(r);
                         settle_in_place(r);
                         declare_canonical_root(r);
                         apply_truncation_sweep(r, true);
@@ -2292,7 +2182,7 @@ namespace ttns
                 copy_residency_policy(r);
 
                 als<T, backend> sweep(r, *this);
-                for (size_type i = 0; i < m_opts.nsweeps; ++i){CALL_AND_HANDLE(sweep(r, *this), "Failed to perform ALS sweep.");}
+                for (size_type i = 0; i < m_opts.als.nsweeps; ++i){CALL_AND_HANDLE(sweep(r, *this), "Failed to perform ALS sweep.");}
             }
             else
             {
@@ -2340,8 +2230,7 @@ namespace ttns
             else{(void)r; return false;}
         }
 
-        // The state's orthogonality engine is sized for the capacity of its nodes, so it is rebuilt once an in-place evaluation has
-        // grown any node beyond the capacity it had.
+        // The state's orthogonality engine is sized for the capacity of its nodes.
         template <typename ttn_type>
         void settle_in_place(ttn_type &r)
         {
@@ -2374,7 +2263,7 @@ namespace ttns
                 break;
             case eval_mode::zipup:
                 m_canonical_root = false;
-                evaluate_expression_zipup(r, m_opts.use_tree_zipup);
+                evaluate_expression_zipup(r);
                 settle_in_place(r);
                 declare_canonical_root(r);
                 apply_truncation_sweep(r, true);
@@ -2400,44 +2289,34 @@ namespace ttns
             if constexpr (ttn_algebra_detail::can_declare_centre<ttn_type>::value)
             {
                 // a bond wider than nbond can only have been left by a blind pass, so it is cut here instead
-                bool enforce = (m_opts.nbond != 0 && r.maximum_bond_dimension() > m_opts.nbond);
-                bool sweep = honour_sweep_option && m_opts.truncation_sweep && (m_opts.tol > 0 || m_opts.nbond > 0);
+                bool enforce = (m_opts.trunc.nbond != 0 && r.maximum_bond_dimension() > m_opts.trunc.nbond);
+                bool sweep = honour_sweep_option && m_opts.compress.truncation_sweep && (m_opts.trunc.tol > 0 || m_opts.trunc.nbond > 0);
                 if (!enforce && !sweep){return;}
                 // the evaluation has resized the result, so the engine's buffers are rebuilt against it
                 if (enforce){r.reset_orthogonality();}
                 auto &engine = r.orthogonality_engine();
 
-                // RAII guard: restores the engine's truncation_mode, minimum truncated bond, decomposition mode and
-                // host_svd_costs().enabled whether this sweep succeeds or throws (previously truncation_mode and the
-                // minimum truncated bond were only restored on the success path).
+                // RAII guard: restores the engine's settings and the host svd flag
                 struct engine_settings_guard
                 {
                     std::remove_reference_t<decltype(engine)> &eng;
-                    orthogonality::truncation_mode prev_trunc_mode;
-                    size_type prev_min_bond;
-                    orthogonality::decomposition_mode prev_dmode;
+                    orthogonality::decomposition_settings<real_type> prev;
                     bool prev_host_svd;
                     ~engine_settings_guard()
                     {
                         linalg::host_svd_costs().enabled = prev_host_svd;
-                        eng.decomposition_mode() = prev_dmode;
-                        eng.truncation_mode() = prev_trunc_mode;
-                        eng.set_minimum_truncated_bond(prev_min_bond);
+                        eng.set_settings(prev);
                     }
-                } guard{engine, engine.truncation_mode(), engine.minimum_truncated_bond(), engine.decomposition_mode(), linalg::host_svd_costs().enabled};
+                } guard{engine, engine.settings(), linalg::host_svd_costs().enabled};
 
-                engine.truncation_mode() = m_opts.trunc_mode;
-                // the sweep only cuts, against the true singular values alone: the evaluation's own decompositions have applied the floor
-                // where the bonds had room for it, and padding here would widen a bond past what it, or its neighbour, was allocated to hold
-                engine.set_minimum_truncated_bond(size_type(1));
-                // the sweep's decompositions follow the expression's decomposition mode.  Those of a gram evaluation whose tolerance
-                // lies below the Gram matrix's resolution fall back to the exact svd, slow on the device for the many small matrices
-                // of a sweep, so they are served on the host where the cost model has it faster
-                engine.decomposition_mode() = m_opts.dmode;
-                if (m_opts.dmode == orthogonality::decomposition_mode::gram){linalg::host_svd_costs().enabled = true;}
-                // a chain zipup leaves the centre at the far end of its chain: carrying it back to the start, cutting each bond as it
-                // crosses it, truncates every bond of the chain once against its true singular values, as ITensor's truncate! does, and
-                // returns the centre in the same pass, where the full sweep of truncate cuts every bond twice over an Euler tour
+                // the sweep follows the expression's truncation criterion and decomposition mode, keeping the engine's randomised
+                // settings, and only cuts, against the true singular values alone
+                orthogonality::decomposition_settings<real_type> sweep_settings = m_opts.decomp;
+                sweep_settings.rsvd = guard.prev.rsvd;
+                sweep_settings.min_bond = 1;
+                engine.set_settings(sweep_settings);
+                if (m_opts.decomp.dmode == orthogonality::decomposition_mode::gram){linalg::host_svd_costs().enabled = true;}
+                // a chain zipup leaves the centre at the far end of its chain
                 bool one_pass = false;
                 if constexpr (std::is_same<ttn_type, ttn<T, backend>>::value)
                 {
@@ -2445,14 +2324,14 @@ namespace ttns
                 }
                 if (one_pass)
                 {
-                    CALL_AND_HANDLE(r.set_orthogonality_centre(m_tour_start, m_opts.tol, m_opts.nbond), "Failed to truncate the zipup's chain on the way back to its start.");
+                    CALL_AND_HANDLE(r.set_orthogonality_centre(m_tour_start, m_opts.trunc.tol, m_opts.trunc.nbond), "Failed to truncate the zipup's chain on the way back to its start.");
                     m_tour_end = m_tour_start;
                 }
                 else
                 {
                     const bool had_centre = r.has_orthogonality_centre();
                     const size_type centre = had_centre ? r.orthogonality_centre() : size_type(0);
-                    CALL_AND_HANDLE(r.truncate(m_opts.tol, m_opts.nbond, enforce), "Failed to apply the truncation sweep after the zipup.");
+                    CALL_AND_HANDLE(r.truncate(m_opts.trunc.tol, m_opts.trunc.nbond, enforce), "Failed to apply the truncation sweep after the zipup.");
                     // truncate leaves the centre at the root; the evaluation leaves it where it put it
                     if (had_centre && r.has_orthogonality_centre() && r.orthogonality_centre() != centre)
                     {
@@ -2462,14 +2341,7 @@ namespace ttns
             }
         }
 
-        // The zipup.  The terms keep the orthogonality centre C their operands share, when it lies among the nodes they act on, and the
-        // subtree root otherwise.  Where those nodes, less their leaves, form a chain with C at one end, the zipup is a single
-        // pass along it: each node is contracted with the remainder carried from the last and truncated across the bond to the next,
-        // the centre ending at the far end.  Otherwise it runs in two parts.  The first distributes each operand's bond weights away
-        // from C: the factor R_a of the operand, with the weights of the bond it was reached by applied, decomposed towards each
-        // neighbour a further from C.  The second contracts the nodes furthest from C first, each with the remainders carried from
-        // the nodes beyond it, and truncates it across the bond towards C to the singular values it has once R_a is applied to that
-        // bond, carrying the remainder towards C.  C keeps the orthogonality centre.
+        // The zipup.  The terms keep the orthogonality centre C their operands share.
         template <typename ttn_type>
         void tree_zipup(ttn_type &r)
         {
@@ -2487,8 +2359,7 @@ namespace ttns
             m_tour_end = C;
             m_chain_zipup = false;
 
-            // the result has its centre where the zipup leaves it unless a node it does not touch is left as it was in an operand
-            // that is not canonical about C
+            // the result has its centre where the zipup leaves it unless a node it does not touch is left as it was in an operand that is not canonical about C
             bool all_active = true;
             for (size_type ni = 0; ni < m_size; ++ni){all_active = all_active && node_active(ni);}
             // read before any node of an in-place result is touched, as a mutable access discards the result's centre
@@ -2504,13 +2375,7 @@ namespace ttns
             }
             if (!node_active(C)){return;}
 
-            auto neighbours = [&](std::size_t id)
-            {
-                std::vector<std::size_t> nb;
-                if (!cr[id].is_root()){nb.push_back(m_parent[id]);}
-                if (!cr[id].is_leaf()){for (size_type c = 0; c < cr[id].size(); ++c){nb.push_back(cr[id][c].id());}}
-                return nb;
-            };
+            auto neighbours = [&](std::size_t id){return tree_neighbours(cr, id);};
 
             // the nodes the zipup visits in order of their distance from C, and the neighbour of each on its path towards C
             m_toward.assign(m_size, m_size);
@@ -2529,7 +2394,7 @@ namespace ttns
             std::vector<bool> region(m_size);
             for (size_type ni = 0; ni < m_size; ++ni){region[ni] = node_active(ni);}
             auto leaf = [&](std::size_t id){return bool(cr[id].is_leaf());};
-            // a multiset result records one centre for all of its rows, which zip up one at a time, so its rows keep the centre at C
+            // a multiset result records one centre for all of its rows
             std::vector<std::size_t> path;
             if constexpr (std::is_same<ttn_type, ttn<T, backend>>::value){path = zipup_chain(m_size, region, neighbours, leaf);}
             if (!path.empty() && (path.front() == C || path.back() == C))
@@ -2567,14 +2432,7 @@ namespace ttns
             CALL_AND_HANDLE(zipup_step(r, C, C, false, bond_weighting::none), "Failed to contract the centre of the zipup.");
         }
 
-        // A decomposition is economy sized, its bond no wider than the side of the node it was taken on.  The remainders the tree zipup
-        // carries towards its centre C are, but one carried into a node through its parent bond has the width of the parent's side,
-        // which can exceed the rows of the node it lands in: C, or a node between C and the subtree root.  Such a node cannot be an
-        // isometry towards anything, and is taken for a saturated one (its rank at least its true dimension) and frozen, so no later
-        // orthogonalisation revisits it.  Each such node X, visited leaves first so that a parent narrowed in turn is seen after,
-        // is factorised as X = L Q, Q with orthonormal rows: X keeps L and Q is folded into its parent.  X lies on the path from C, so
-        // its parent is isometric towards it and stays so, as does X towards C, the rows of X lying in the row space of Q; the state
-        // and its centre are unchanged.
+        // A decomposition is economy sized, its bond no wider than the side of the node it was taken on.
         template <typename ttn_type>
         void narrow_wide_bonds(ttn_type &r)
         {
@@ -2597,27 +2455,26 @@ namespace ttns
             const size_type rows = e.dimen();
             const size_type cols = e.hrank();
             const size_type P = m_parent[E];
-            worker_scratch &ws = m_ws;
             side_scope _side(node_work_side(r, E, rows * cols));
             // E^T = U R, so E = R^T U^T with Q = U^T
-            ws.w_Y.resize(cols, rows);
-            ws.z_U.resize(cols, rows);
-            ws.z_V.resize(rows, rows);
-            ws.mark_buffers_scratch();
-            CALL_AND_HANDLE(ws.w_Y = linalg::trans(e.as_matrix()), "Failed to transpose a node.");
-            CALL_AND_HANDLE(exact_factorise(ws.qr_decomp, ws.w_Y, ws.z_U, ws.z_V, m_opts.trunc_mode), "Failed to factorise the parent bond of a node.");
-            const size_type k = ws.z_U.shape(1);
+            m_ws.w_Y.resize(cols, rows);
+            m_ws.z_U.resize(cols, rows);
+            m_ws.z_V.resize(rows, rows);
+            m_ws.mark_buffers_scratch();
+            CALL_AND_HANDLE(m_ws.w_Y = linalg::trans(e.as_matrix()), "Failed to transpose a node.");
+            CALL_AND_HANDLE(exact_factorise(m_ws.qr_decomp, m_ws.w_Y, m_ws.z_U, m_ws.z_V, m_opts.decomp.trunc_mode), "Failed to factorise the parent bond of a node.");
+            const size_type k = m_ws.z_U.shape(1);
             const std::vector<size_type> edims = e.dims();
-            ws.w_RT.resize(k, cols);
-            ws.mark_buffers_scratch();
-            ws.w_RT = linalg::trans(ws.z_U);
+            m_ws.w_RT.resize(k, cols);
+            m_ws.mark_buffers_scratch();
+            m_ws.w_RT = linalg::trans(m_ws.z_U);
 
             // the parent, with Q contracted into the slot of E
             {
                 const auto &p = static_cast<const ttn_type &>(r)[P].dataview(0);
                 std::vector<const linalg::matrix<T, backend> *> factors(p.nmodes(), nullptr);
-                factors[m_slot[E]] = &ws.w_RT;
-                const ttn_node_data<T, backend> &pn = ttn_algebra_detail::apply_child_factors_into(p, factors, ws.d_node, ws.ctx);
+                factors[m_slot[E]] = &m_ws.w_RT;
+                const ttn_node_data<T, backend> &pn = ttn_algebra_detail::apply_child_factors_into(p, factors, m_ws.d_node, m_ws.ctx);
                 const std::vector<size_type> pdims = pn.dims();
                 const size_type phrank = pn.hrank();
                 auto &pv = r[P].dataview(0);
@@ -2627,11 +2484,11 @@ namespace ttns
             }
             auto &ev = r[E].dataview(0);
             ev.resize(k, edims);
-            CALL_AND_HANDLE(ev.as_matrix() = linalg::trans(ws.z_V), "Failed to store a narrowed node.");
+            CALL_AND_HANDLE(ev.as_matrix() = linalg::trans(m_ws.z_V), "Failed to store a narrowed node.");
             r.stamp_node(E);
         }
 
-        // The index of the axis of node ni that points to its neighbour nb: the rank axis for its parent and the child's slot otherwise.
+        // The index of the axis of node ni that points to its neighbour nb.
         template <typename ttn_type>
         size_type axis_towards(const ttn_type &r, size_type ni, size_type nb) const
         {
@@ -2661,8 +2518,7 @@ namespace ttns
             out.resize(total / Y.dim(axis), Y.dim(axis));
         }
 
-        // Store U, a matricisation along axis as matricise_along gives it, into rv as a node with dimensions dims and rank hrank, the
-        // width of axis being the number of columns of U.
+        // Store U, a matricisation along axis as matricise_along gives it, into rv as a node with dimensions dims.
         static void store_matricised(linalg::matrix<T, backend> &U, std::vector<size_type> dims, size_type hrank, size_type axis, ttn_node_data<T, backend> &rv)
         {
             const size_type k = U.shape(1);
@@ -2684,8 +2540,7 @@ namespace ttns
             dst = linalg::trans(src);
         }
 
-        // The neighbours of x further from the zipup's centre than x itself: its parent when the tour reaches x through it, and
-        // each active child of x the tour reaches through x.
+        // The neighbours of x further from the zipup's centre than x itself.
         template <typename ttn_type>
         std::vector<size_type> away_from_centre(const ttn_type &r, size_type x) const
         {
@@ -2702,70 +2557,73 @@ namespace ttns
             return away;
         }
 
-        // The weights of each term's operand distributed away from the centre order[0], order listing the nodes visited in order of
-        // their distance from it.  Only an operand canonical about the centre has them, the others being weighted by the identity.
+        // The weights of each term's operand distributed away from the centre order[0].
         template <typename ttn_type>
         void distribute_bond_weights(const ttn_type &r, const std::vector<size_type> &order)
         {
             m_weights.assign(m_terms.size(), std::vector<linalg::matrix<T, backend>>());
+            const size_type C = order[0];
+            size_type ti = 0;
+            for (auto &&term : m_terms)
             {
-                worker_scratch &ws = m_ws;
-                const size_type C = order[0];
-                size_type ti = 0;
-                for (auto &&term : m_terms)
+                auto &W = m_weights[ti++];
+                if (!m_term_canonical[ti - 1] || term->operand_node(C) == nullptr){continue;}
+                W.resize(m_size);
+                for (size_type x : order)
                 {
-                    auto &W = m_weights[ti++];
-                    if (!m_term_canonical[ti - 1] || term->operand_node(C) == nullptr){continue;}
-                    W.resize(m_size);
-                    for (size_type x : order)
-                    {
-                        std::vector<size_type> away = away_from_centre(r, x);
-                        if (away.empty()){continue;}
+                    std::vector<size_type> away = away_from_centre(r, x);
+                    if (away.empty()){continue;}
 
-                        // the operand node with the weights of the bond towards the centre applied to it
-                        const ttn_node_data<T, backend> &X = *term->operand_node(x);
-                        const ttn_node_data<T, backend> *Xw = &X;
-                        side_scope _side(node_work_side(r, x, X.hrank() * X.dimen()));
-                        if (x != C)
+                    // the operand node with the weights of the bond towards the centre applied to it
+                    const ttn_node_data<T, backend> &X = *term->operand_node(x);
+                    const ttn_node_data<T, backend> *Xw = &X;
+                    side_scope _side(node_work_side(r, x, X.hrank() * X.dimen()));
+                    if (x != C)
+                    {
+                        const auto &R = W[x];
+                        const size_type axis = axis_towards(r, x, m_toward[x]);
+                        if (axis == X.nmodes())
                         {
-                            const auto &R = W[x];
-                            const size_type axis = axis_towards(r, x, m_toward[x]);
-                            if (axis == X.nmodes())
-                            {
-                                ws.w_RT.resize(R.shape(1), R.shape(0));
-                                ws.mark_buffers_scratch();
-                                ws.w_RT = linalg::trans(R);
-                                ws.d_node.resize(R.shape(0), X.dims());
-                                CALL_AND_HANDLE(ws.d_node.as_matrix() = X.as_matrix() * ws.w_RT, "Failed to weight an operand node along its parent bond.");
-                                Xw = &ws.d_node;
-                            }
-                            else
-                            {
-                                std::vector<const linalg::matrix<T, backend> *> factors(X.nmodes(), nullptr);
-                                factors[axis] = &R;
-                                Xw = &ttn_algebra_detail::apply_child_factors_into(X, factors, ws.d_node, ws.ctx);
-                            }
+                            m_ws.d_node.resize(R.shape(0), X.dims());
+                            CALL_AND_HANDLE(apply_rank_factor(X.as_matrix(), R, m_ws.d_node.as_matrix()), "Failed to weight an operand node along its parent bond.");
+                            Xw = &m_ws.d_node;
                         }
-                        for (size_type a : away)
+                        else
                         {
-                            const size_type axis = axis_towards(r, x, a);
-                            CALL_AND_HANDLE(matricise_along(*Xw, axis, ws.w_Y), "Failed to matricise an operand node along a bond.");
-                            const size_type rows = ws.w_Y.shape(0);
-                            const size_type cols = ws.w_Y.shape(1);
-                            const size_type width = std::min(rows, cols);
-                            ws.d_Q.resize(rows, width);
-                            W[a].resize(width, cols);
-                            ws.mark_buffers_scratch();
-                            CALL_AND_HANDLE(exact_factorise(ws.qr_decomp, ws.w_Y, ws.d_Q, W[a], m_opts.trunc_mode), "Failed to factorise the bond weights of an operand.");
+                            std::vector<const linalg::matrix<T, backend> *> factors(X.nmodes(), nullptr);
+                            factors[axis] = &R;
+                            Xw = &ttn_algebra_detail::apply_child_factors_into(X, factors, m_ws.d_node, m_ws.ctx);
                         }
                     }
+                    for (size_type a : away){CALL_AND_HANDLE(qr_along(*Xw, axis_towards(r, x, a), W[a]), "Failed to factorise the bond weights of an operand.");}
                 }
             }
         }
 
-        // The weights of every term applied to the columns of Y, node ni's matricisation along axis, into out: a term's block of the
-        // bond holds its operator index slowest and its operand's bond index fastest, so its weight is op (x) state, either being
-        // the identity where the term's pointer is null.  Returns false, leaving out untouched, when no term carries weights.
+        // The R factor of the qr decomposition of node's matricisation along axis.
+        void qr_along(const ttn_node_data<T, backend> &node, size_type axis, linalg::matrix<T, backend> &R)
+        {
+            CALL_AND_HANDLE(matricise_along(node, axis, m_ws.w_Y), "Failed to matricise a node along a bond.");
+            const size_type rows = m_ws.w_Y.shape(0);
+            const size_type cols = m_ws.w_Y.shape(1);
+            const size_type width = std::min(rows, cols);
+            m_ws.d_Q.resize(rows, width);
+            R.resize(width, cols);
+            m_ws.mark_buffers_scratch();
+            CALL_AND_HANDLE(exact_factorise(m_ws.qr_decomp, m_ws.w_Y, m_ws.d_Q, R, m_opts.decomp.trunc_mode), "Failed to factorise a node along a bond.");
+        }
+
+        // out = X R^T, the factor R applied along the rank axis of X, with out already sized.
+        template <typename Xtype, typename out_type>
+        void apply_rank_factor(const Xtype &X, const linalg::matrix<T, backend> &R, out_type &&out)
+        {
+            m_ws.w_RT.resize(R.shape(1), R.shape(0));
+            m_ws.mark_buffers_scratch();
+            m_ws.w_RT = linalg::trans(R);
+            out = X * m_ws.w_RT;
+        }
+
+        // The weights of every term applied to the columns of Y, node ni's matricisation along axis, into out.
         template <typename ttn_type>
         bool apply_bond_weights(const ttn_type &r, size_type ni, size_type axis, const linalg::matrix<T, backend> &Y, linalg::matrix<T, backend> &out,
                                 const std::vector<const linalg::matrix<T, backend> *> &state, const std::vector<const linalg::matrix<T, backend> *> &op)
@@ -2774,7 +2632,6 @@ namespace ttns
             for (size_type t = 0; t < m_terms.size(); ++t){any = any || state[t] != nullptr || op[t] != nullptr;}
             if (!any){return false;}
 
-            worker_scratch &ws = m_ws;
             const bool rank_axis = (axis == (r[ni].is_leaf() ? size_type(1) : size_type(r[ni].size())));
             const size_type rows = Y.shape(0);
             const size_type L = Y.shape(1);
@@ -2799,9 +2656,8 @@ namespace ttns
             ASSERT(total == L, "Failed to weight the zipup's bond.  The terms' blocks do not cover the bond.");
 
             out.resize(rows, width);
-            ws.mark_buffers_scratch();
-            // the blocks below each write only part of out's rows: fill it first so that those partial writes do not page a freshly
-            // allocated scratch buffer in from the other side
+            m_ws.mark_buffers_scratch();
+            // the blocks below each write only part of out's rows
             if (block.size() > 1){out.fill_zeros();}
             size_type off = 0;
             size_type offo = 0;
@@ -2817,33 +2673,30 @@ namespace ttns
                 }
                 const size_type w = (op[t] != nullptr) ? op[t]->shape(1) : s / state[t]->shape(1);
                 const size_type chi = s / w;
-                ws.w_B.resize(rows * w, chi);
-                ws.mark_buffers_scratch();
-                linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(rows, s, Y.read() + off, L, ws.w_B.write(), s); });
+                m_ws.w_B.resize(rows * w, chi);
+                m_ws.mark_buffers_scratch();
+                linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(rows, s, Y.read() + off, L, m_ws.w_B.write(), s); });
                 // the operand's weights on the fastest index
-                const linalg::matrix<T, backend> *P = &ws.w_B;
+                const linalg::matrix<T, backend> *P = &m_ws.w_B;
                 size_type m = chi;
                 if (state[t] != nullptr)
                 {
                     m = state[t]->shape(0);
-                    ws.w_RT.resize(chi, m);
-                    ws.w_P.resize(rows * w, m);
-                    ws.mark_buffers_scratch();
-                    ws.w_RT = linalg::trans(*state[t]);
-                    CALL_AND_HANDLE(ws.w_P = ws.w_B * ws.w_RT, "Failed to apply a term's operand weights to the zipup's bond.");
-                    P = &ws.w_P;
+                    m_ws.w_P.resize(rows * w, m);
+                    CALL_AND_HANDLE(apply_rank_factor(m_ws.w_B, *state[t], m_ws.w_P), "Failed to apply a term's operand weights to the zipup's bond.");
+                    P = &m_ws.w_P;
                 }
                 // and the operator's on the slower one
                 size_type wo = w;
                 if (op[t] != nullptr)
                 {
                     wo = op[t]->shape(0);
-                    ws.d_Q.resize(rows * wo, m);
-                    ws.mark_buffers_scratch();
+                    m_ws.d_Q.resize(rows * wo, m);
+                    m_ws.mark_buffers_scratch();
                     auto s3 = P->reinterpret_shape(rows, w, m);
-                    auto d3 = ws.d_Q.reinterpret_shape(rows, wo, m);
+                    auto d3 = m_ws.d_Q.reinterpret_shape(rows, wo, m);
                     CALL_AND_HANDLE(d3 = linalg::contract_mode(*op[t], s3), "Failed to apply a term's operator weights to the zipup's bond.");
-                    P = &ws.d_Q;
+                    P = &m_ws.d_Q;
                 }
                 linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(rows, wo * m, P->read(), wo * m, out.read_write() + offo, width); });
                 offo += wo * m;
@@ -2852,14 +2705,11 @@ namespace ttns
             return true;
         }
 
-        // Node x's operator core with the factors of every bond but skip applied: the operator's own weights m_op_out[x] across
-        // x's bond towards the centre, when with_out is set and x is not the centre, and Rin[b] across its bond to each neighbour b
-        // further from the centre.  The result lives in the worker's scratch.
+        // Node x's operator core with the factors of every bond but skip applied.
         template <typename ttn_type>
         const ttn_node_data<T, backend> &weighted_operator_core(const ttn_type &r, size_type x, const ttn_node_data<T, backend> &core, const std::vector<linalg::matrix<T, backend>> &Rin,
                                                                 const linalg::matrix<T, backend> *out_weight, size_type skip)
         {
-            worker_scratch &ws = m_ws;
             const size_type N = core.nmodes();
             std::vector<const linalg::matrix<T, backend> *> factors(N, nullptr);
             const linalg::matrix<T, backend> *rank_factor = nullptr;
@@ -2873,37 +2723,20 @@ namespace ttns
             auto visit = [&](size_type nb){if (nb != skip && node_active(nb) && m_toward[nb] == x && Rin[nb].size() != 0){place(nb, &Rin[nb]);}};
             if (!r[x].is_root()){visit(m_parent[x]);}
             if (!r[x].is_leaf()){for (size_type c = 0; c < r[x].size(); ++c){visit(r[x][c].id());}}
-            const ttn_node_data<T, backend> *cur = &ttn_algebra_detail::apply_child_factors_into(core, factors, ws.o_a, ws.ctx);
+            const ttn_node_data<T, backend> *cur = &ttn_algebra_detail::apply_child_factors_into(core, factors, m_ws.o_a, m_ws.ctx);
             if (rank_factor == nullptr){return *cur;}
-            ws.w_RT.resize(rank_factor->shape(1), rank_factor->shape(0));
-            ws.mark_buffers_scratch();
-            ws.w_RT = linalg::trans(*rank_factor);
-            ws.o_c.resize(rank_factor->shape(0), cur->dims());
-            CALL_AND_HANDLE(ws.o_c.as_matrix() = cur->as_matrix() * ws.w_RT, "Failed to weight an operator core along its parent bond.");
-            return ws.o_c;
+            m_ws.o_c.resize(rank_factor->shape(0), cur->dims());
+            CALL_AND_HANDLE(apply_rank_factor(cur->as_matrix(), *rank_factor, m_ws.o_c.as_matrix()), "Failed to weight an operator core along its parent bond.");
+            return m_ws.o_c;
         }
 
-        // The bond weights of each term's operator, as though it were canonicalised about the centre order[0]: m_op_in by a qr of
-        // each core towards the centre, furthest first, and, when outward is set, m_op_out by a qr of each core, weighted by
-        // everything but the bond in question, away from the centre.
+        // The bond weights of each term's operator, as though it were canonicalised about the centre order[0].
         template <typename ttn_type>
         void build_operator_weights(const ttn_type &r, const std::vector<size_type> &order, bool outward)
         {
-            worker_scratch &ws = m_ws;
             m_op_in.assign(m_terms.size(), std::vector<linalg::matrix<T, backend>>());
             m_op_out.assign(m_terms.size(), std::vector<linalg::matrix<T, backend>>());
-            if (!m_opts.operator_weights){return;}
-            auto qr_along = [&](const ttn_node_data<T, backend> &node, size_type axis, linalg::matrix<T, backend> &R)
-            {
-                CALL_AND_HANDLE(matricise_along(node, axis, ws.w_Y), "Failed to matricise an operator core along a bond.");
-                const size_type rows = ws.w_Y.shape(0);
-                const size_type cols = ws.w_Y.shape(1);
-                const size_type width = std::min(rows, cols);
-                ws.d_Q.resize(rows, width);
-                R.resize(width, cols);
-                ws.mark_buffers_scratch();
-                CALL_AND_HANDLE(exact_factorise(ws.qr_decomp, ws.w_Y, ws.d_Q, R, m_opts.trunc_mode), "Failed to factorise the bond weights of an operator.");
-            };
+            if (!m_opts.compress.operator_weights){return;}
             size_type ti = 0;
             for (auto &&term : m_terms)
             {
@@ -2943,12 +2776,10 @@ namespace ttns
             }
         }
 
-        // Node ni contracted with the operator and with every remainder carried into it so far: from its children across their
-        // bonds, and from its parent across its own.  The result lives in the worker's scratch.
+        // Node ni contracted with the operator and with every remainder carried into it so far.
         template <typename ttn_type>
         const ttn_node_data<T, backend> &zipup_contract(const ttn_type &r, size_type ni)
         {
-            worker_scratch &ws = m_ws;
             const bool is_root = r[ni].is_root();
             const bool is_leaf = r[ni].is_leaf();
             const linalg::matrix<T, backend> *F = m_has_down[ni] ? &m_downward[ni] : nullptr;
@@ -2963,28 +2794,20 @@ namespace ttns
                 factors.back() = F;
                 CALL_AND_RETHROW(return merge_branch(ni, is_root, factors));
             }
-            CALL_AND_HANDLE(build_raw_merge_leaf(ni, ws.z_merged), "Failed to contract the operator into a leaf.");
-            if (F == nullptr){return ws.z_merged;}
-            ws.z_par.resize(F->shape(1), ws.z_merged.dims());
-            CALL_AND_HANDLE(ws.z_par.as_matrix() = ws.z_merged.as_matrix() * (*F), "Failed to contract the remainder carried from the parent into a leaf.");
-            return ws.z_par;
+            CALL_AND_HANDLE(build_raw_merge_leaf(ni, m_ws.z_merged), "Failed to contract the operator into a leaf.");
+            if (F == nullptr){return m_ws.z_merged;}
+            m_ws.z_par.resize(F->shape(1), m_ws.z_merged.dims());
+            CALL_AND_HANDLE(m_ws.z_par.as_matrix() = m_ws.z_merged.as_matrix() * (*F), "Failed to contract the remainder carried from the parent into a leaf.");
+            return m_ws.z_par;
         }
 
-        // How a zipup step weights the bond it truncates: not at all, by the operator's weights beyond the bond (the single pass
-        // along a chain, whose operand is canonical about the node truncated), or by the operand's and the operator's weights on
-        // the centre's side of the bond (the collection towards the centre).
+        // How a zipup step weights the bond it truncates.
         enum class bond_weighting{none, beyond, centre_side};
 
-        // One node of the zipup: node ni is contracted and, unless toward is ni itself, factorised across the bond to toward, the
-        // remainder carried to toward.  truncate truncates that bond to tol and nbond, and a weighting chooses the kept subspace
-        // from the singular values the bond has once its weights are applied, the remainder then being the kept basis' overlap
-        // with the unweighted node.  A plain pass (the leaf-to-root sweep, and CBC's pass A) caps the bond at the pass cap
-        // m_pass_nbond rather than nbond and lets the floor pad the bond past the node's smaller dimension, and one that does not
-        // store keeps only the remainders it carries.
+        // One node of the zipup
         template <typename ttn_type>
         void zipup_step(ttn_type &r, size_type ni, size_type toward, bool truncate, bond_weighting weighting, bool plain_pass = false, bool store = true)
         {
-            worker_scratch &ws = m_ws;
             const bool is_leaf = r[ni].is_leaf();
             const bool is_root = r[ni].is_root();
             side_scope _side(node_work_side(r, ni, merged_element_count(ni, is_leaf, is_root)));
@@ -3001,10 +2824,10 @@ namespace ttns
 
             const size_type axis = axis_towards(r, ni, toward);
             const bool up = (axis == Y.nmodes());
-            // across the parent bond the node's own matricisation is the one factorised, so it is only copied out to be weighted
+            // across the parent bond the node's own matricisation is the one factorised
             const bool matricised = !up || weighting != bond_weighting::none;
             bool weights = false;
-            if (matricised){CALL_AND_HANDLE(matricise_along(Y, axis, ws.w_Y), "Failed to matricise a node of the zipup.");}
+            if (matricised){CALL_AND_HANDLE(matricise_along(Y, axis, m_ws.w_Y), "Failed to matricise a node of the zipup.");}
             if (weighting != bond_weighting::none)
             {
                 std::vector<const linalg::matrix<T, backend> *> state(m_terms.size(), nullptr), op(m_terms.size(), nullptr);
@@ -3017,7 +2840,7 @@ namespace ttns
                     }
                     else if (t < m_op_in.size() && !m_op_in[t].empty() && m_op_in[t][toward].size() != 0){op[t] = &m_op_in[t][toward];}
                 }
-                CALL_AND_HANDLE(weights = apply_bond_weights(r, ni, axis, ws.w_Y, ws.w_Yt, state, op), "Failed to weight a bond of the zipup.");
+                CALL_AND_HANDLE(weights = apply_bond_weights(r, ni, axis, m_ws.w_Y, m_ws.w_Yt, state, op), "Failed to weight a bond of the zipup.");
             }
 
             auto factorise = [&](const auto &A)
@@ -3025,44 +2848,43 @@ namespace ttns
                 const size_type rows = A.shape(0);
                 const size_type cols = A.shape(1);
                 const size_type minmn = std::min(rows, cols);
-                ws.z_U.resize(rows, minmn);
-                ws.z_V.resize(minmn, cols);
-                ws.mark_buffers_scratch();
+                m_ws.z_U.resize(rows, minmn);
+                m_ws.z_V.resize(minmn, cols);
+                m_ws.mark_buffers_scratch();
                 if (truncate)
                 {
-                    // the floor can only pad a bond up to the width it has, except in a plain pass, whose engine pads it up to the rows
-                    if (!plain_pass){ws.decomp.minimum_truncated_bond() = std::min(m_opts.min_bond, minmn);}
-                    CALL_AND_HANDLE(ws.decomp(A, ws.z_U, ws.z_V, ws.S, m_opts.tol, plain_pass ? m_pass_nbond : m_opts.nbond, m_opts.rel_truncate, m_opts.trunc_mode, false, true, m_opts.dmode), "Failed to truncate a bond of the zipup.");
-                    ws.decomp.minimum_truncated_bond() = m_opts.min_bond;
+                    // the floor can only pad a bond up to the width it has, except in a plain pass
+                    if (!plain_pass){m_ws.decomp.settings().min_bond = std::min(m_opts.decomp.min_bond, minmn);}
+                    CALL_AND_HANDLE(m_ws.decomp(A, m_ws.z_U, m_ws.z_V, m_ws.S, m_opts.trunc.tol, plain_pass ? m_pass_nbond : m_opts.trunc.nbond, m_opts.trunc.relative, m_opts.decomp.trunc_mode, false, true, m_opts.decomp.dmode), "Failed to truncate a bond of the zipup.");
+                    m_ws.decomp.settings().min_bond = m_opts.decomp.min_bond;
                 }
                 else
                 {
-                    CALL_AND_HANDLE(exact_factorise(ws.qr_decomp, A, ws.z_U, ws.z_V, m_opts.trunc_mode), "Failed to factorise a bond of the zipup.");
+                    CALL_AND_HANDLE(exact_factorise(m_ws.qr_decomp, A, m_ws.z_U, m_ws.z_V, m_opts.decomp.trunc_mode), "Failed to factorise a bond of the zipup.");
                 }
-                ws.mark_buffers_scratch();
+                m_ws.mark_buffers_scratch();
             };
-            if (weights){factorise(ws.w_Yt);}
-            else if (matricised){factorise(ws.w_Y);}
+            if (weights){factorise(m_ws.w_Yt);}
+            else if (matricised){factorise(m_ws.w_Y);}
             else{factorise(Y.as_matrix());}
 
-            // the remainder, mapping the node's side of the bond onto the kept basis: the engine's V where the bond was not
-            // weighted, and otherwise the kept basis' overlap with the unweighted node
-            linalg::matrix<T, backend> &M = weights ? ws.w_P : ws.z_V;
+            // the remainder, mapping the node's side of the bond onto the kept basis
+            linalg::matrix<T, backend> &M = weights ? m_ws.w_P : m_ws.z_V;
             if (weights)
             {
-                M.resize(ws.z_U.shape(1), ws.w_Y.shape(1));
-                ws.mark_buffers_scratch();
-                CALL_AND_HANDLE(M = linalg::adjoint(ws.z_U) * ws.w_Y, "Failed to project a node of the zipup onto its kept basis.");
+                M.resize(m_ws.z_U.shape(1), m_ws.w_Y.shape(1));
+                m_ws.mark_buffers_scratch();
+                CALL_AND_HANDLE(M = linalg::adjoint(m_ws.z_U) * m_ws.w_Y, "Failed to project a node of the zipup onto its kept basis.");
             }
             if (store)
             {
-                CALL_AND_HANDLE(store_matricised(ws.z_U, Y.dims(), Y.hrank(), axis, rv), "Failed to store a node of the zipup.");
+                CALL_AND_HANDLE(store_matricised(m_ws.z_U, Y.dims(), Y.hrank(), axis, rv), "Failed to store a node of the zipup.");
                 r.stamp_node(ni);
             }
             if (up)
             {
                 // the engine's V is handed over rather than copied, the scratch taking the old buffer back
-                if (!weights){std::swap(m_carried[ni], ws.z_V);}
+                if (!weights){std::swap(m_carried[ni], m_ws.z_V);}
                 else
                 {
                     m_carried[ni].resize(M.shape(0), M.shape(1));
@@ -3078,16 +2900,15 @@ namespace ttns
             }
         }
 
-        // The blind leaf-to-root passes decompose isometric nodes, whose flat spectra make a hard cap an
-        // arbitrary choice of subspace, so nbond is left to the canonical sweep wherever one can run.
+        // The blind leaf-to-root passes decompose isometric nodes.
         template <typename ttn_type>
         void set_pass_bond_cap()
         {
             // an ms_ttn slice cannot hold an orthogonality centre, so there nbond stays with the pass
-            if (m_opts.nbond == 0 || !ttn_algebra_detail::can_declare_centre<ttn_type>::value){m_pass_nbond = m_opts.nbond; return;}
-            if (m_opts.inter_bond_factor <= real_type(0)){m_pass_nbond = 0; return;}
-            size_type cap = static_cast<size_type>(std::ceil(m_opts.inter_bond_factor * static_cast<real_type>(m_opts.nbond)));
-            m_pass_nbond = (cap < m_opts.nbond ? m_opts.nbond : cap);
+            if (m_opts.trunc.nbond == 0 || !ttn_algebra_detail::can_declare_centre<ttn_type>::value){m_pass_nbond = m_opts.trunc.nbond; return;}
+            if (m_opts.compress.inter_bond_factor <= real_type(0)){m_pass_nbond = 0; return;}
+            size_type cap = static_cast<size_type>(std::ceil(m_opts.compress.inter_bond_factor * static_cast<real_type>(m_opts.trunc.nbond)));
+            m_pass_nbond = (cap < m_opts.trunc.nbond ? m_opts.trunc.nbond : cap);
         }
 
         template <typename ttn_type>
@@ -3099,29 +2920,6 @@ namespace ttns
             }
         }
 
-    protected:
-        // The staging buffers (temp1, t1, t2) are resized at their own use sites (evaluate_exact_leaf,
-        // evaluate_expression_exact_leaf, build_raw_merge_leaf) whenever they are about to be written into, so this only
-        // needs to validate that every active node's terms agree on their result rank, and to propagate the minimum
-        // truncated bond to the decomposition engine.
-        void resize_working()
-        {
-            for (size_t nii = 0; nii < m_size; ++nii)
-            {
-                size_type ni = static_cast<size_type>(nii);
-                if (!node_active(ni)){continue;}
-
-                std::vector<size_type> resSize;
-                std::vector<size_type> termSize;
-                for (auto &&term : m_terms)
-                {
-                    term->result_size(ni, termSize);
-                    if (resSize.size() == 0){resSize = termSize;}
-                    else{ASSERT(resSize.size() == termSize.size(), "Failed to evaluate ttn expression the terms do not all have compatible dimensions");}
-                }
-            }
-            m_ws.decomp.minimum_truncated_bond() = m_opts.min_bond;
-        }
     };
 
     template <typename T, typename backend>
@@ -3134,75 +2932,20 @@ namespace ttns
 
 }
 
-// Stamps out the same explicit lazy-expression arithmetic overloads (operator+/- of EXPR/STATE in every combination) that
-// ttnExpression/ttn and msttnExpression/ms_ttn each need, without introducing a generic operator template on the class
-// itself (a template<...> operator*(T, const C<T,backend>&) or similar in namespace ttns breaks nvcc's ADL).  Every
-// expansion is a concrete function template over T and backend only, exactly as if hand-written.
-#define PYTTN_LAZY_EXPR_ARITH_OPS(EXPR, STATE)                                            \
-    template <typename T, typename backend>                                              \
-    EXPR<T, backend> operator+(const EXPR<T, backend> &lhs, const EXPR<T, backend> &rhs)  \
-    {                                                                                     \
-        EXPR<T, backend> result;                                                         \
-        result += lhs;                                                                   \
-        result += rhs;                                                                   \
-        return result;                                                                   \
-    }                                                                                     \
-    template <typename T, typename backend>                                              \
-    EXPR<T, backend> operator+(const EXPR<T, backend> &lhs, const STATE<T, backend> &rhs) \
-    {                                                                                     \
-        EXPR<T, backend> result;                                                         \
-        result += lhs;                                                                   \
-        result += rhs;                                                                   \
-        return result;                                                                   \
-    }                                                                                     \
-    template <typename T, typename backend>                                              \
-    EXPR<T, backend> operator+(const STATE<T, backend> &lhs, const EXPR<T, backend> &rhs) \
-    {                                                                                     \
-        EXPR<T, backend> result;                                                         \
-        result += lhs;                                                                   \
-        result += rhs;                                                                   \
-        return result;                                                                   \
-    }                                                                                     \
-    template <typename T, typename backend>                                              \
-    EXPR<T, backend> operator+(const STATE<T, backend> &lhs, const STATE<T, backend> &rhs)\
-    {                                                                                     \
-        EXPR<T, backend> result;                                                         \
-        result += lhs;                                                                   \
-        result += rhs;                                                                   \
-        return result;                                                                   \
-    }                                                                                     \
-    template <typename T, typename backend>                                              \
-    EXPR<T, backend> operator-(const EXPR<T, backend> &lhs, const EXPR<T, backend> &rhs)  \
-    {                                                                                     \
-        EXPR<T, backend> result;                                                         \
-        result += lhs;                                                                   \
-        result -= rhs;                                                                   \
-        return result;                                                                   \
-    }                                                                                     \
-    template <typename T, typename backend>                                              \
-    EXPR<T, backend> operator-(const EXPR<T, backend> &lhs, const STATE<T, backend> &rhs) \
-    {                                                                                     \
-        EXPR<T, backend> result;                                                         \
-        result += lhs;                                                                   \
-        result -= rhs;                                                                   \
-        return result;                                                                   \
-    }                                                                                     \
-    template <typename T, typename backend>                                              \
-    EXPR<T, backend> operator-(const STATE<T, backend> &lhs, const EXPR<T, backend> &rhs) \
-    {                                                                                     \
-        EXPR<T, backend> result;                                                         \
-        result += lhs;                                                                   \
-        result -= rhs;                                                                   \
-        return result;                                                                   \
-    }                                                                                     \
-    template <typename T, typename backend>                                              \
-    EXPR<T, backend> operator-(const STATE<T, backend> &lhs, const STATE<T, backend> &rhs)\
-    {                                                                                     \
-        EXPR<T, backend> result;                                                         \
-        result += lhs;                                                                   \
-        result -= rhs;                                                                   \
-        return result;                                                                   \
-    }
+// One lazy-expression arithmetic overload: the result takes lhs, then rhs through ASSIGN.
+#define PYTTN_LAZY_EXPR_BINARY_OP(EXPR, OP, ASSIGN, LHS, RHS) \
+    template <typename T, typename backend> EXPR<T, backend> operator OP(const LHS<T, backend> &lhs, const RHS<T, backend> &rhs){EXPR<T, backend> result; result += lhs; result ASSIGN rhs; return result;}
+
+// Stamps out the same explicit lazy-expression arithmetic overloads for an expression and its state.
+#define PYTTN_LAZY_EXPR_ARITH_OPS(EXPR, STATE)               \
+    PYTTN_LAZY_EXPR_BINARY_OP(EXPR, +, +=, EXPR, EXPR)       \
+    PYTTN_LAZY_EXPR_BINARY_OP(EXPR, +, +=, EXPR, STATE)      \
+    PYTTN_LAZY_EXPR_BINARY_OP(EXPR, +, +=, STATE, EXPR)      \
+    PYTTN_LAZY_EXPR_BINARY_OP(EXPR, +, +=, STATE, STATE)     \
+    PYTTN_LAZY_EXPR_BINARY_OP(EXPR, -, -=, EXPR, EXPR)       \
+    PYTTN_LAZY_EXPR_BINARY_OP(EXPR, -, -=, EXPR, STATE)      \
+    PYTTN_LAZY_EXPR_BINARY_OP(EXPR, -, -=, STATE, EXPR)      \
+    PYTTN_LAZY_EXPR_BINARY_OP(EXPR, -, -=, STATE, STATE)
 
 namespace ttns
 {

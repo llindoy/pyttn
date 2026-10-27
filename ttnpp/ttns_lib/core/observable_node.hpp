@@ -44,7 +44,7 @@ namespace ttns
         size_type m_capacity = 0;
         size_type m_dim1 = 0;
         size_type m_dim2 = 0;
-        size_type m_reserve_ceiling = 0;
+        size_type m_reserve_max = 0;
 
     public:
         observable_node_data() {}
@@ -56,15 +56,12 @@ namespace ttns
         observable_node_data &operator=(const observable_node_data &o) = default;
         observable_node_data &operator=(observable_node_data &&o) = default;
 
-        void resize(size_type r)
-        {
-            m_data.resize(r);
-        }
+        void resize(size_type r){m_data.resize(r);}
 
         void expand_buffer(size_type size)
         {
             ASSERT(m_data.size() > 0, "Failed to expand buffers as the buffer has not been allocated.");
-            //the new matrices take the capacity and shape of the existing ones; their contents are not copied
+
             const size_type nold = m_data.size();
             if (size <= nold){return;}
             m_data.resize(size);
@@ -80,10 +77,7 @@ namespace ttns
         {
             try
             {
-                for (size_type i = 0; i < o.size(); ++i)
-                {
-                    m_data[i] = o[i];
-                }
+                for (size_type i = 0; i < o.size(); ++i){m_data[i] = o[i];}
                 m_has_identity = o.has_identity();
                 m_id = o.id();
                 return *this;
@@ -95,29 +89,27 @@ namespace ttns
             }
         }
 
-        // The largest matrix this may be asked to hold
-        void set_reserve_ceiling(size_type c) { m_reserve_ceiling = c; }
-        size_type reserve_ceiling() const { return m_reserve_ceiling; }
+        void set_reserve_max(size_type c) { m_reserve_max = c; }
+        size_type reserve_max() const { return m_reserve_max; }
 
-        // preserve: keep the values, as the leading block of the enlarged matrices with zeros elsewhere.  Without it the values are
-        // undefined after a change of shape (the buffer is reinterpreted with the new row length), which is all a caller needs that
-        // recomputes them before they are read.
-        void resize_matrices(size_type n, size_type m, bool preserve = false)
+        void resize_matrices(size_type n, size_type m, bool keep_elements = false)
         {
             const size_type need = n * m;
-            preserve = preserve && m_dim1 != 0 && m_dim2 != 0 && n >= m_dim1 && m >= m_dim2 && (n != m_dim1 || m != m_dim2);
-            if (preserve)
+            keep_elements = keep_elements && m_dim1 != 0 && m_dim2 != 0 && n >= m_dim1 && m >= m_dim2 && (n != m_dim1 || m != m_dim2);
+            if (keep_elements)
             {
                 std::vector<linalg::matrix<T, B>> old(m_data.size() + (m_has_identity ? 1 : 0));
+
                 for (size_type i = 0; i < m_data.size(); ++i){CALL_AND_HANDLE(old[i] = m_data[i], "Failed to copy a matrix of an observable node.");}
                 if (m_has_identity){CALL_AND_HANDLE(old[m_data.size()] = m_id, "Failed to copy the identity buffer.");}
                 CALL_AND_RETHROW(resize_matrices(n, m, false));
-                //a matrix that was never computed has no values to keep, so it is left zero
+
                 for (size_type i = 0; i < m_data.size(); ++i)
                 {
                     CALL_AND_HANDLE(m_data[i].fill_zeros(), "Failed to zero a resized matrix of an observable node.");
                     if (old[i].storage().initialised()){CALL_AND_HANDLE(m_data[i].set_subblock(old[i]), "Failed to restore a matrix of an observable node.");}
                 }
+
                 if (m_has_identity)
                 {
                     CALL_AND_HANDLE(m_id.fill_zeros(), "Failed to zero the resized identity buffer.");
@@ -127,7 +119,7 @@ namespace ttns
             }
             if (need > m_capacity)
             {
-                const size_type target = static_cast<size_type>(capacity_policy::grow_target(static_cast<std::size_t>(m_capacity),static_cast<std::size_t>(need),static_cast<std::size_t>(m_reserve_ceiling),capacity_policy{}.growth_factor));
+                const size_type target = static_cast<size_type>(capacity_policy::grow_target(static_cast<std::size_t>(m_capacity),static_cast<std::size_t>(need),static_cast<std::size_t>(m_reserve_max),capacity_policy{}.growth_factor));
                 CALL_AND_HANDLE(reallocate_matrices(target), "Failed to grow the matrices of an observable node.");
             }
             m_dim1 = n;
@@ -163,7 +155,7 @@ namespace ttns
                 m_capacity = 0;
                 m_dim1 = 0;
                 m_dim2 = 0;
-                m_reserve_ceiling = 0;
+                m_reserve_max = 0;
             }
             catch (const std::exception &ex)
             {

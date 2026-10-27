@@ -95,7 +95,7 @@ namespace ttns
 
         // Optional grow_to_fit hook (see sweeping_algorithm::forward_grow_to_fit).
         // No buffers of its own - forwards to the wrapped engine.
-        void grow_to_fit(const capacity_summary &s)
+        void grow_to_fit(const capacity_info &s)
         {
             CALL_AND_HANDLE(m_ss_expand.grow_to_fit(s), "Failed to grow the twosite subspace expansion engine's buffers to fit the state.");
         }

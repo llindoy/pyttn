@@ -20,6 +20,7 @@
 #include "../../lazy_context.hpp"
 #include "residency_bindings.hpp"
 #include <ttns_lib/operators/apply_op.hpp>
+#include "../operators/apply_options_bindings.hpp"
 #include <ttns_lib/ttn/node_policy.hpp>
 
 
@@ -268,13 +269,13 @@ void init_ttn(py::module &m, const std::string &label)
          .def(py::init<const multiset_ttn_slice<T, backend, true> &>())
          .def(py::init<const multiset_ttn_slice<T, backend, false> &>())
 
-         .def(py::init<const ntree<size_t> &, bool, bool, bool, bool>(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
-         .def(py::init<const ntree<size_t> &, const ntree<size_t> &, bool, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
-         .def(py::init<const std::string &, bool, bool, bool, bool>(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
-         .def(py::init<const std::string &, const std::string, bool, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true, R"mydelim(
+         .def(py::init<const ntree<size_t> &, bool, bool, bool, bool>(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = false)
+         .def(py::init<const ntree<size_t> &, const ntree<size_t> &, bool, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = false)
+         .def(py::init<const std::string &, bool, bool, bool, bool>(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = false)
+         .def(py::init<const std::string &, const std::string, bool, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = false, R"mydelim(
             For details see :class:`ttn_dtype`
 
-            :param allocate_full: Whether every node allocates its full capacity-tree shape up front (True, the default - the behaviour pyTTN has always had) or only its initial occupied shape, growing geometrically towards that maximum as the bonds grow (False).  Lazy allocation makes an adaptive run in a large capacity tree pay only for the bond dimensions it has actually reached, at the cost of a bounded number of value-preserving reallocations per node.  Note that a numpy array returned by ``as_matrix()`` is invalidated by such a reallocation, so it must be re-fetched after any operation that can grow a bond.
+            :param allocate_full: Whether every node allocates its full capacity-tree shape up front (True) or only its initial occupied shape, growing geometrically towards that maximum as the bonds grow (False, the default).  Lazy allocation makes an adaptive run in a large capacity tree pay only for the bond dimensions it has actually reached, at the cost of a bounded number of value-preserving reallocations per node.  Note that a numpy array returned by ``as_matrix()`` is invalidated by such a reallocation, so it must be re-fetched after any operation that can grow a bond.
             :type allocate_full: bool, optional
 
             )mydelim")
@@ -326,12 +327,6 @@ void init_ttn(py::module &m, const std::string &label)
               { o.orthogonality_engine().decomposition_mode() = m; }, R"mydelim(
             How decompositions are performed.
             )mydelim")
-         .def("randomised_statistics", [](const _ttn &o)
-              { const auto &r = o.orthogonality_engine().randomised_stats(); py::dict d; d["accepted"] = r.accepted; d["declined"] = r.declined; d["retries"] = r.retries; d["skipped"] = r.skipped; return d; },
-              "statistics for randomised svd.")
-         .def("reset_randomised_statistics", [](_ttn &o)
-              { o.orthogonality_engine().reset_randomised_stats(); },
-              "Zero the randomised_statistics().")
          .def_property("minimum_truncated_bond", [](const _ttn &o)
               { return o.minimum_truncated_bond(); }, [](_ttn &o, size_t n)
               { o.set_minimum_truncated_bond(n); }, R"mydelim(
@@ -378,10 +373,10 @@ void init_ttn(py::module &m, const std::string &label)
          //.def("reset_orthogonality", &_ttn::reset_orthogonality)
          .def("reset_orthogonality_centre", &_ttn::reset_orthogonality_centre)
 
-         .def("resize", static_cast<void (_ttn::*)(const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
-         .def("resize", static_cast<void (_ttn::*)(const ntree<size_t, std::allocator<size_t>> &, const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
-         .def("resize", static_cast<void (_ttn::*)(const std::string &, size_t, bool, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
-         .def("resize", static_cast<void (_ttn::*)(const std::string &, const std::string &, size_t, bool, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true, "For details see :meth:`pyttn.ttn_dtype.resize`")
+         .def("resize", static_cast<void (_ttn::*)(const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = false)
+         .def("resize", static_cast<void (_ttn::*)(const ntree<size_t, std::allocator<size_t>> &, const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = false)
+         .def("resize", static_cast<void (_ttn::*)(const std::string &, size_t, bool, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = false)
+         .def("resize", static_cast<void (_ttn::*)(const std::string &, const std::string &, size_t, bool, bool, bool, bool)>(&_ttn::resize), py::arg(), py::arg(), py::arg("nset") = 1, py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = false, "For details see :meth:`pyttn.ttn_dtype.resize`")
          .def("set_seed", &_ttn::template set_seed<int>, "For details see :meth:`pyttn.ttn_dtype.set_seed`")
 
          .def("set_state", &_ttn::template set_state<int>, py::arg(), py::arg("random_primitive") = false, py::arg("random_internal") = true)
@@ -692,64 +687,19 @@ void init_ttn(py::module &m, const std::string &label)
                     ttns::apply_options<T> a;
                     const bool truncating = tol > real_type(0) || nchi > 0;
                     a.expr.eval = truncating ? (zipup ? ttns::eval_mode::zipup : ttns::eval_mode::cbc) : ttns::eval_mode::exact;
-                    a.expr.tol = truncating ? std::max(tol, real_type(0)) : real_type(0);
-                    a.expr.nbond = nchi;
+                    a.expr.trunc.tol = truncating ? std::max(tol, real_type(0)) : real_type(0);
+                    a.expr.trunc.nbond = nchi;
                     CALL_AND_RETHROW(return ttns::apply_operator(o, op, a)); },
               py::arg(), py::arg("tol")=-1.0, py::arg("nchi")=0, py::arg("zipup")=false,
               "Apply a one- or two-body operator.")
-         .def("apply_operator", [](_ttn &o, Optype &op, ttns::eval_mode mode, size_t nbond, real_type tol,
-                                   size_t nsweeps, ttns::eval_mode als_guess, bool full_contraction,
-                                   size_t nthreads, bool force_ttno, real_type tol_op, size_t nbond_op, bool dense,
-                                   bool restrict_active, real_type intermediate_bond_factor, orthogonality::decomposition_mode decomposition_mode,
-                                   size_t randomised_min_dimension, real_type randomised_max_fraction,
-                                   size_t randomised_oversampling, size_t randomised_power_iterations, real_type randomised_cap_factor) -> _ttn &
-              {
-                    ttns::apply_options<T> a;
-                    a.expr.eval = mode; a.expr.nbond = nbond; a.expr.tol = tol; a.expr.nsweeps = nsweeps;
-                    a.expr.als_guess = als_guess; a.expr.full_contraction = full_contraction;
-                    a.expr.nthreads = nthreads; a.force_ttno = force_ttno; a.restrict_active = restrict_active;
-                    a.expr.inter_bond_factor = intermediate_bond_factor;
-                    a.op_opts.tol_op = tol_op; a.op_opts.nbond_op = nbond_op; a.op_opts.dense = dense;
-                    a.expr.dmode = decomposition_mode; a.expr.rsvd_min_dim = randomised_min_dimension;
-                    a.expr.rsvd_max_fraction = randomised_max_fraction; a.expr.rsvd_p = randomised_oversampling;
-                    a.expr.rsvd_q = randomised_power_iterations; a.expr.rsvd_cap_factor = randomised_cap_factor;
-                    CALL_AND_RETHROW(return ttns::apply_operator(o, op, a)); },
-              py::return_value_policy::reference_internal, py::arg("op"), py::arg("mode") = ttns::eval_mode::zipup, py::arg("nbond") = 0,
-              py::arg("tol") = 0.0, py::arg("nsweeps") = 1, py::arg("als_guess") = ttns::eval_mode::none,
-              py::arg("full_contraction") = false, py::arg("nthreads") = 1, py::arg("force_ttno") = false,
-              py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("dense") = true, py::arg("restrict_active") = true,
-              py::arg("intermediate_bond_factor") = real_type(0),
-              py::arg("decomposition_mode") = orthogonality::decomposition_mode::qr_first,
-              py::arg("randomised_min_dimension") = 64, py::arg("randomised_max_fraction") = real_type(-1),
-              py::arg("randomised_oversampling") = 8, py::arg("randomised_power_iterations") = 1, py::arg("randomised_cap_factor") = real_type(0),
-              "Apply a dense operator acting on any number of modes.")
-         .def("apply_operators", [](_ttn &o, const std::vector<Optype> &ops, ttns::eval_mode mode, size_t nbond,
-                                    real_type tol, size_t nsweeps, ttns::eval_mode als_guess, bool full_contraction,
-                                    size_t nthreads, bool force_ttno, real_type tol_op, size_t nbond_op, bool dense,
-                                    bool restrict_active, real_type intermediate_bond_factor, orthogonality::decomposition_mode decomposition_mode,
-                                    size_t randomised_min_dimension, real_type randomised_max_fraction,
-                                    size_t randomised_oversampling, size_t randomised_power_iterations, real_type randomised_cap_factor) -> _ttn &
-              {
-                    ttns::apply_options<T> a;
-                    a.expr.eval = mode; a.expr.nbond = nbond; a.expr.tol = tol; a.expr.nsweeps = nsweeps;
-                    a.expr.als_guess = als_guess; a.expr.full_contraction = full_contraction;
-                    a.expr.nthreads = nthreads; a.force_ttno = force_ttno; a.restrict_active = restrict_active;
-                    a.expr.inter_bond_factor = intermediate_bond_factor;
-                    a.op_opts.tol_op = tol_op; a.op_opts.nbond_op = nbond_op;
-                    a.op_opts.dense = dense;
-                    a.expr.dmode = decomposition_mode; a.expr.rsvd_min_dim = randomised_min_dimension;
-                    a.expr.rsvd_max_fraction = randomised_max_fraction; a.expr.rsvd_p = randomised_oversampling;
-                    a.expr.rsvd_q = randomised_power_iterations; a.expr.rsvd_cap_factor = randomised_cap_factor;
-                    CALL_AND_RETHROW(return ttns::apply_operators(o, ops, a)); },
-              py::return_value_policy::reference_internal, py::arg("ops"), py::arg("mode") = ttns::eval_mode::zipup, py::arg("nbond") = 0,
-              py::arg("tol") = 0.0, py::arg("nsweeps") = 1, py::arg("als_guess") = ttns::eval_mode::none,
-              py::arg("full_contraction") = false, py::arg("nthreads") = 1, py::arg("force_ttno") = false,
-              py::arg("tol_op") = 0.0, py::arg("nbond_op") = 0, py::arg("dense") = true,
-              py::arg("restrict_active") = true, py::arg("intermediate_bond_factor") = real_type(0),
-              py::arg("decomposition_mode") = orthogonality::decomposition_mode::qr_first,
-              py::arg("randomised_min_dimension") = 64, py::arg("randomised_max_fraction") = real_type(-1),
-              py::arg("randomised_oversampling") = 8, py::arg("randomised_power_iterations") = 1, py::arg("randomised_cap_factor") = real_type(0),
-              "Apply a product of operators as a single ttno.")
+         .def("apply_operator", [](_ttn &o, Optype &op, py::kwargs kw) -> _ttn &
+              { CALL_AND_RETHROW(return ttns::apply_operator(o, op, python_bindings::apply_options_from<T>(kw))); },
+              py::return_value_policy::reference_internal, py::arg("op"),
+              "Apply a dense operator acting on any number of modes, with the settings of apply_options as keywords.")
+         .def("apply_operators", [](_ttn &o, const std::vector<Optype> &ops, py::kwargs kw) -> _ttn &
+              { CALL_AND_RETHROW(return ttns::apply_operators(o, ops, python_bindings::apply_options_from<T>(kw))); },
+              py::return_value_policy::reference_internal, py::arg("ops"),
+              "Apply a product of operators as a single ttno, with the settings of apply_options as keywords.")
          .def("apply_operator", [](_ttn &o, siteop &op, bool shift_orthogonality)
               { CALL_AND_RETHROW(return o.apply_operator(op, shift_orthogonality)); }, py::arg(), py::arg("shift_orthogonality") = true)
          .def("apply_operator", [](_ttn &o, prodop &op, bool shift_orthogonality)

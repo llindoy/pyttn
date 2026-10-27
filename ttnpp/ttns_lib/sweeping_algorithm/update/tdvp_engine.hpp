@@ -124,7 +124,7 @@ namespace ttns
         void initialise(const ttn_type &A, const parameter_list &o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
         void initialise(const ttn_type &A, parameter_list &&o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
 
-        void grow_to_fit(const capacity_summary &s)
+        void grow_to_fit(const capacity_info &s)
         {
             if (s.buffer_maxcapacity > m_reserved_capacity)
             {

@@ -15,7 +15,9 @@
 #ifndef PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_SWEEPING_FORWARD_DECL_HPP_
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_SWEEPING_FORWARD_DECL_HPP_
 
+#include <cstdint>
 #include <string_view>
+#include <vector>
 
 #include "../core/matrix_element_buffer.hpp"
 
@@ -48,11 +50,11 @@ namespace ttns
         struct buffer_type
         {
             using size_type = typename linalg::traits<backend>::size_type;
-            using capacity_summary = ttns::capacity_summary;
+            using capacity_info = ttns::capacity_info;
             template <typename state_type>
-            static capacity_summary summarise(const state_type &A)
+            static capacity_info get_capacity_info(const state_type &A)
             {
-                return matrix_element_buffer<T, backend>::summarise(A);
+                return matrix_element_buffer<T, backend>::get_capacity_info(A);
             }
             void reallocate(size_t, size_t) {}
             void resize(size_type, size_type) {}
@@ -91,11 +93,7 @@ namespace ttns
         inline void update_env_down(const environment_type &, const hnode &, node_type &, node_type &) {}
         inline void update_env_up(const environment_type &, const hnode &, node_type &, bool = false) {}
         inline void update_env_up(const environment_type &, const hnode &, node_type &, node_type &, bool = false) {}
-
-        // Kept in sync with sop_environment::grow_to_fit / als_environment::grow_to_fit.
-        // There are no buffers here to grow, so this environment is always already
-        // large enough for whatever the state has grown to.
-        inline void grow_to_fit(const ttn_type &, const typename buffer_type::capacity_summary &) {}
+        inline void grow_to_fit(const ttn_type &, const typename buffer_type::capacity_info &) {}
 
 
 #ifdef CEREAL_LIBRARY_FOUND
@@ -152,10 +150,11 @@ namespace ttns
         static inline void initialise(const ttn_type &, const env_type &, const parameter_list &) {}
         static inline void initialise(const ttn_type &, const env_type &, parameter_list &&) {}
         void clear() {}
-        void grow_to_fit(const capacity_summary &) {}
+        void grow_to_fit(const capacity_info &) {}
         void set_sizing_full(bool) {}
 
         void set_expansion_nthreads(size_type) {}
+        void set_revived_sets(const std::vector<std::uint8_t> &) {}
 
         // perform the subspace expansion as we are moving down a tree.  This requires us to evaluate the optimal functions to add
         // into A2.  For A1 they will be overwriten by the r matrix in the next step so we just
@@ -225,7 +224,7 @@ namespace ttns
         static inline void initialise(const ttn_type &, const parameter_list &) {}
         static inline void initialise(const ttn_type &, parameter_list &&) {}
         void clear() {}
-        void grow_to_fit(const capacity_summary &) {}
+        void grow_to_fit(const capacity_info &) {}
         void set_sizing_full(bool) {}
         T E() const { return T(0); }
         size_type update_site_tensor(hnode & /* A */, const environment_type & /* env */, env_node_type & /* h */, const env_type & /* op */) { return 0; }

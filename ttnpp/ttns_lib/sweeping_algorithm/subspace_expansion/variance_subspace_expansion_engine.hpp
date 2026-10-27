@@ -142,7 +142,7 @@ namespace ttns
         void initialise(const ttn_type &A, const env_type &ham, const parameter_list &o) { CALL_AND_RETHROW(initialise(A, ham, o.krylov_dim, o.neigenvalues)); }
         void initialise(const ttn_type &A, const env_type &ham, parameter_list &&o) { CALL_AND_RETHROW(initialise(A, ham, o.krylov_dim, o.neigenvalues)); }
 
-        void grow_to_fit(const capacity_summary &s)
+        void grow_to_fit(const capacity_info &s)
         {
             const size_type maxcapacity = has_selection ? s.buffer_maxcapacity : s.maxcapacity;
             if (maxcapacity > m_reserved_capacity)

@@ -32,19 +32,17 @@
 
 namespace ttns
 {
-    // The environment updates and actions of a sum of product operator: every term of every set pair (a single set node has the one
-    // pair (0, 0)) as one program of operator expression terms (see sop_terms).  The nodes are node data or tree nodes, of single set
-    // or multiset states.
+    // The environment updates and actions of a sum of product operator over single set and multiset states.
     template <typename T, typename backend>
     struct sop_environment_core
     {
         using buffer_type = matrix_element_buffer<T, backend>;
+        using plans_type = plan_storage<T, backend>;
         using terms_type = sop_terms<T, backend>;
 
-        // The single particle matrices of A (bra B, which may be A) into its environment node hspf, from its operator node cinf of the
-        // operator h (or the site operators h of a leaf): their sizes, then the terms of the pairs of the update (see update_pairs).
+        // The single particle matrices of a node into its environment node, from the operator h.
         template <typename H, typename C, typename BN, typename N, typename E>
-        static void spf(const H &h, const C &cinf, const BN &B, const N &A, E &hspf, const buffer_type &buffer, const update_options &opt = {})
+        static void spf(const H &h, const C &cinf, const BN &B, const N &A, E &hspf, const buffer_type &buffer, plans_type *plans, const update_options &opt = {})
         {
             constexpr bool ms = !std::is_same<C, sttn_node_data<T, backend>>::value;
             constexpr bool ms_env = std::is_same<std::decay_t<decltype(hspf())>, ms_sop_env_node_data<T, backend>>::value;
@@ -59,26 +57,23 @@ namespace ttns
             terms_type &s = buffer.terms;
             s.begin(terms_type::statement::spf, std::size_t(-1), {!same(A, B) || opt.compute_identity, !opt.update_all});
             CALL_AND_RETHROW(s.gather(cinf, nullptr, hspf, B, A, pairs, hspf.is_leaf(), terms_type::ops_of(h)));
-            CALL_AND_HANDLE(s.evaluate(buffer.action_ctx, buffer.plan_of(hspf, plan_kind::spf, s.variant()), nworkers), "Failed to evaluate the single particle operator update.");
+            CALL_AND_HANDLE(run(buffer, plans, hspf.id(), plan_kind::spf, nworkers), "Failed to evaluate the single particle operator update.");
         }
 
-        // The mean field matrices of the child of A (bra B) whose environment node is h, from the operator nodes of the child (hinf) and
-        // of A (hinf_p), over the pairs of the update.
+        // The mean field matrices of a child of a node, over the pairs of the update.
         template <typename C, typename BN, typename N, typename E>
-        static void mf(const C &hinf, const C &hinf_p, const BN &B, const N &A, E &h, const buffer_type &buffer, const update_options &opt = {})
+        static void mf(const C &hinf, const C &hinf_p, const BN &B, const N &A, E &h, const buffer_type &buffer, plans_type *plans, const update_options &opt = {})
         {
             if (h.is_root()){return;}
             terms_type &s = buffer.terms;
             s.begin(terms_type::statement::mf, h.child_id(), {!same(A, B)});
             CALL_AND_RETHROW(s.gather(hinf, &hinf_p, h.parent(), B, A, update_pairs(hinf, opt, buffer.flat.pairs), false, terms_type::no_ops()));
-            CALL_AND_HANDLE(s.evaluate(buffer.action_ctx, buffer.plan_of(h, plan_kind::mf, s.variant()), total_worker_count(buffer.buf, opt.nthreads)), "Failed to evaluate a mean field operator update.");
+            CALL_AND_HANDLE(run(buffer, plans, h.id(), plan_kind::mf, total_worker_count(buffer.buf, opt.nthreads)), "Failed to evaluate a mean field operator update.");
         }
 
-        // res[row] += the action (kind: on the site, or on the bond above h) of the operator hprim, whose node is cinf, on v (a set, or
-        // the vector of the sets of a multiset node) at environment node h, over the pairs whose output set the selection updates and
-        // whose input set it reads.  With a bra b (the trial node of an ALS fit) every pair is an overlap, the outputs of b's shape.
+        // res[row] += the action of the operator hprim on v at environment node h, over the pairs the selection updates.
         template <typename C, typename H, typename V, typename E, typename R>
-        static void action(const buffer_type &buffer, plan_kind kind, const C &cinf, const H &hprim, const V &v, E &h, R &res, const update_options &opt = {}, const V *b = nullptr)
+        static void action(const buffer_type &buffer, plans_type *plans, plan_kind kind, const C &cinf, const H &hprim, const V &v, E &h, R &res, const update_options &opt = {}, const V *b = nullptr)
         {
             constexpr bool ms = !std::is_same<C, sttn_node_data<T, backend>>::value;
             auto &pairs = buffer.flat.pairs;
@@ -96,23 +91,23 @@ namespace ttns
                 auto &&m = as_matrix_of(env_access<ms>::out(res, row));
                 s.result(m, m.shape(0), m.shape(1));
             }
-            CALL_AND_HANDLE(s.evaluate(buffer.action_ctx, buffer.plan_of(h, kind, s.variant()), total_worker_count(buffer.buf, opt.nthreads)), "Failed to apply the terms of an action.");
+            CALL_AND_HANDLE(run(buffer, plans, h.id(), kind, total_worker_count(buffer.buf, opt.nthreads)), "Failed to apply the terms of an action.");
         }
 
     private:
+        // evaluate the statement gathered in the buffer's terms through the plan of node id
+        static void run(const buffer_type &buffer, plans_type *plans, std::size_t id, plan_kind kind, std::size_t nworkers)
+        {
+            terms_type &s = buffer.terms;
+            CALL_AND_RETHROW(s.evaluate(buffer.action_context, plan_of(plans, id, kind, s.variant(), buffer.transient_plan), nworkers));
+        }
+
         template <typename A, typename B>
         static bool same(const A &a, const B &b) { return static_cast<const void *>(&a) == static_cast<const void *>(&b); }
     };
 
-    // The action of a sum of product operator at a node (kind action) or on the bond above it (kind bond), on a vector of the sets of the
-    // node (or of the bond matrices; a single set state has one), whose legs set_pointer binds from the node data (bond matrices) the
-    // vectors stand for.
-    //
-    // A multiset action may be restricted to the sets a selection updates (bind_selection): the vectors then hold those sets only, one
-    // after the other (active_layout), and nothing of the other sets is written.  A set that is read but not updated does not change
-    // during the update, so all such sets contribute one constant vector, the source.  It is evaluated once, and the vectors carry one
-    // more element after their sets: the coefficient the source is added with, in units of the norm of the sets it comes from
-    // (scale_source), which is the weight those sets have in a solve over every set.
+    // The action of a sum of product operator at a node or on the bond above it, on a vector of the node's sets.
+    // A multiset action may be restricted to the sets a selection updates, the other sets contributing one constant source vector.
     template <typename T, typename backend>
     class sop_action
     {
@@ -121,7 +116,8 @@ namespace ttns
         using in_view = ttn_node_data_view<T, backend>;
         using out_view = ttn_node_data_mutable_view<T, backend>;
 
-        explicit sop_action(plan_kind kind = plan_kind::action, std::size_t nthreads = 1) : m_kind(kind), m_nthreads(nthreads) {}
+        // nnodes: the nodes of the environment the action is applied at, whose plans it keeps
+        explicit sop_action(plan_kind kind = plan_kind::action, std::size_t nthreads = 1, std::size_t nnodes = 0) : m_kind(kind), m_nthreads(nthreads) {m_plans.resize(nnodes);}
 
         // Bind the node data (or bond matrices) p, of one or more sets, that the vectors hold.
         template <typename P>
@@ -158,8 +154,7 @@ namespace ttns
         {
             restrict(selection, x, [&](){CALL_AND_RETHROW(evaluate(h, hprim, buffer));});
         }
-        // Restrict a bond action to the sets the selection updates: the other sets are not read, as a set that is not updated has no
-        // bond matrix during a sweep.
+        // Restrict a bond action to the sets the selection updates.
         void bind_selection(const multiset_action_selection &selection) const
         {
             multiset_action_selection updated;
@@ -203,7 +198,6 @@ namespace ttns
             }
             else
             {
-                // both squared norms in one read back
                 using dv = typename linalg::device_type<T, backend>::type;
                 const std::size_t nx = x.size();
                 if (m_source_norms.size() != 2){CALL_AND_HANDLE(m_source_norms.resize(2), "Failed to resize the norms of the source of a multiset action.");}
@@ -217,7 +211,6 @@ namespace ttns
                 all = std::real(h[0]);
                 part = std::real(h[1]);
             }
-            // the difference loses the other sets to rounding when they are small; the floor keeps the coefficient above their norm
             real_type rest = std::sqrt(std::max(all - part, std::numeric_limits<real_type>::epsilon() * all));
             if (!(rest > real_type(0))){rest = real_type(1);}
             m_source_scale = T(real_type(1) / rest);
@@ -239,7 +232,7 @@ namespace ttns
         void evaluate(E &h, const H &hprim, B &buffer) const
         {
             const auto &cinf = hprim.contraction_info()[h.id()]();
-            CALL_AND_RETHROW(core_type::action(buffer, m_kind, cinf, hprim, m_in, h, m_out, {false, true, m_nthreads, &m_selection}));
+            CALL_AND_RETHROW(core_type::action(buffer, &m_plans, m_kind, cinf, hprim, m_in, h, m_out, {false, true, m_nthreads, &m_selection}));
         }
 
         // Point the views at the sets of v (which holds extra elements after them).
@@ -284,6 +277,7 @@ namespace ttns
 
         plan_kind m_kind;
         std::size_t m_nthreads;
+        mutable plan_storage<T, backend> m_plans;               // the plans of the action at each node
         mutable std::vector<std::vector<std::size_t>> m_legs;     // the legs of each set (the views point at them)
         mutable std::vector<std::array<std::size_t, 2>> m_shapes;
         mutable block_layout m_layout;
@@ -293,11 +287,10 @@ namespace ttns
         mutable linalg::vector<T, backend> m_source;
         mutable T m_source_scale = T(1);
         mutable bool m_has_source = false;
-        mutable linalg::vector<T, backend> m_source_norms;      // |x|^2 and |updated|^2 for scale_source on a device, read back together
+        mutable linalg::vector<T, backend> m_source_norms;      // squared norms for scale_source
     };
 
-    // The environment of a sum of product operator on a state: the tree of its blocks, the operator, the set selection an environment
-    // update is restricted to, and the action.
+    // The environment of a sum of product operator on a state: its blocks, the operator, the set selection and the action.
     template <typename ttn_type>
     struct sop_environment_traits;
 

@@ -24,18 +24,13 @@
 
 #include "../linalg_forward_decl.hpp"
 
-// The layout of a grouped gemm: variable-sized gemms (and sums of gemms into one output) run over a pointer table
-// (ptr_batch_table::grouped), with the small ones in one launch of a small-problem kernel on the cuda backend.
+
 namespace linalg
 {
-    // The size limits under which the cuda backend computes a product of a grouped gemm with its own small-problem kernel, all
-    // such products of a group in one launch, rather than with cuBLAS.  A product is small when each of m, n and k is at most
-    // max_dim and m n k is at most max_work; an output is small when all of its products are.
     struct grouped_gemm_limits
     {
         std::size_t max_dim = std::size_t(1) << 30;
         std::size_t max_work = std::size_t(1) << 21;
-        // the multiprocessors a launch spreads its blocks over, which sets the tile size of a group (grouped_gemm_detail::group_tile)
         std::size_t sms = 108;
 
         bool small(std::size_t m, std::size_t n, std::size_t k) const {return m <= max_dim && n <= max_dim && k <= max_dim && m * n * k <= max_work;}
@@ -43,7 +38,6 @@ namespace linalg
         bool operator!=(const grouped_gemm_limits &o) const {return !(*this == o);}
     };
 
-    // The limits in force for the whole process.  A plan finalised under other limits is routed again when it is next used.
     inline grouped_gemm_limits &grouped_gemm_small_limits()
     {
         static grouped_gemm_limits limits;
@@ -55,36 +49,21 @@ namespace linalg
         // the transform of an operand as the small-problem kernel reads it
         enum grouped_op : std::int32_t { gop_n = 0, gop_t = 1, gop_h = 2 };
 
-        // One output of the small-problem kernel: C = table[c] (m x n, column major with leading dimension ldc) becomes
-        // alpha sum_p op(A_p) op(B_p) + beta C over the products [pbegin, pend), with (alpha, beta) the coef-th pair of the
-        // coefficient table.  Its tiles (of its group's tile side), column of tiles after column of tiles, are the blocks tbegin,
-        // tbegin + 1, ... of its group's launch, for each of its chunks of k in turn (tile_layout); in a vector group (every
-        // output a single column) its blocks of rows instead (vector_layout).  When it has more than one chunk, chunk c sums into
-        // scratch[scratch + c m n, ...) of the plan's scratch and a second launch adds the chunks.
+        //structure recording the output record and how it maps to the underlying sum over contractions
         struct output_record { std::int32_t c, m, n, ldc, pbegin, pend, tbegin, coef, chunks, scratch; };
-        // One product: A = table[a], B = table[b], the contraction length k, and ops = op(A) + 4 op(B).
+        //structure for a single product
         struct product_record { std::int32_t a, b, k, lda, ldb, ops; };
-        // One diagonal item: out = alpha diag in, the diagonal applied to the middle index of in read as (npre, d, npost), out in
-        // the same layout or (rotate, with npre = 1) as the (npost, d) transpose.  Its elements are begin, begin + 1, ... of its
-        // group's diagonal launch, and alpha is the coef-th coefficient (as a pair with beta zero).
+        // structure for a diagonal operator
         struct diagonal_record { std::int32_t out, diag, in, npre, d, npost, rotate, coef; std::int64_t begin; };
-        // One scatter item: out = table[out] (m x n, column major with leading dimension ldc) becomes sum_p alpha_p in_p (plus out when
-        // accumulate) over its sources [sbegin, send), in_p = table[in] the contiguous m x n column major source and alpha_p its
-        // coef-th coefficient.  Its elements are begin, begin + 1, ... of its group's scatter launch.
+        //structure for a scatter operation
         struct scatter_record { std::int32_t out, m, n, ldc, accumulate, sbegin, send, pad; std::int64_t begin; };
         struct source_record { std::int32_t in, coef; };
 
-        // the smallest tile side of the small-problem kernel, and the sides it is built for
         static constexpr std::size_t tile = 16;
         static constexpr std::size_t tile_sides[3] = {16, 32, 64};
         inline std::size_t align16(std::size_t bytes){return (bytes + 15) & ~std::size_t(15);}
         inline std::size_t tiles(std::size_t m, std::size_t n, std::size_t ts = tile){return ((m + ts - 1) / ts) * ((n + ts - 1) / ts);}
 
-        // The tile side of a launch of the small-problem kernel over outs, whose k are the summed contraction lengths of their
-        // products.  A launch takes about the longer of its busiest block and its whole work spread over sms multiprocessors,
-        // both counted in multiply-adds over whole tiles (padding included) and weighted by the side: larger tiles run faster per
-        // multiply-add, much more so in a lone block than in a full device (weights fitted on an A100, complex double).  The
-        // side of least such time is taken.
         inline std::size_t group_tile(const output_record *outs, const std::size_t *k, std::size_t nout, std::size_t sms)
         {
             constexpr double lone[3] = {1.5, 0.87, 0.57}, full[3] = {1.0, 0.8, 0.75};
@@ -107,9 +86,7 @@ namespace linalg
             return best;
         }
 
-        // Lay out the blocks of outs, per_chunk(o) blocks for each of the chunks(o) chunks of output o: its tbegin, chunks and
-        // scratch (the offset of its partial sums, chunks m n of them, when it has more than one chunk).  Returns the blocks, and
-        // sets scratch to the elements of the partial sums.
+        // Lay out the blocks of each output's chunks, with scratch for their partial sums.
         template <typename PerChunk, typename Chunks>
         inline std::size_t place(output_record *outs, std::size_t nout, PerChunk &&per_chunk, Chunks &&chunks, std::size_t &scratch)
         {
@@ -127,17 +104,10 @@ namespace linalg
             return b;
         }
 
-        // The rows of a block of 256 threads of the vector kernel for an output of m rows: 1, 8 or 32, the fewest that take it
-        // whole (32 past that).  Its 256 / rows threads to a row each sum a slot of every chunk of k (vector_layout).
+        // The rows a vector kernel block takes of an output of m rows.
         inline std::size_t vector_rows(std::size_t m){return m == 1 ? 1 : (m <= 8 ? 8 : 32);}
 
-        // The layout of a vector group of the outputs outs, whose k are the summed contraction lengths of their products: an
-        // output of m rows is cut into blocks of rows = vector_rows(m) rows, and its terms (counted over its products in turn)
-        // into chunks of per_thread terms a thread, per_thread 256 / rows terms, a block for each.  per_thread is 64 (measured
-        // best on an A100 over most shapes), halved (to no less than 16) while the group has fewer than 2 blocks a multiprocessor,
-        // so that a few long outputs still spread over the device, or doubled while it has more than 16, to keep its partial sums
-        // few.  Sets each output's tbegin, chunks and scratch (the offset of its partial sums, when it has more than one chunk),
-        // and returns the blocks; scratch is set to the elements of the partial sums.
+        // Lay out a group of single-column outputs as blocks of rows and chunks of terms for the vector kernel.
         inline std::size_t vector_layout(output_record *outs, const std::size_t *k, std::size_t nout, std::size_t sms, std::size_t &per_thread, std::size_t &scratch)
         {
             auto chunks = [&](std::size_t o, std::size_t pt){const std::size_t l = pt * (256 / vector_rows(static_cast<std::size_t>(outs[o].m))); return k[o] == 0 ? std::size_t(1) : (k[o] + l - 1) / l;};
@@ -157,11 +127,7 @@ namespace linalg
             return place(outs, nout, row_blocks, [&](std::size_t o){return chunks(o, per_thread);}, scratch);
         }
 
-        // The layout of a tile group of side ts of the outputs outs, whose k are the summed contraction lengths of their products:
-        // an output's blocks are its tiles for each of its chunks of chunk terms in turn.  The chunk is the whole of the longest k
-        // (one chunk each), halved (to a multiple of 64 terms, no less than 256) while the group has fewer than 2 blocks a
-        // multiprocessor, so that a few long outputs still spread over the device.  Sets each output's tbegin, chunks and scratch,
-        // and returns the blocks; scratch is set to the elements of the partial sums.
+        // Lay out a group of outputs as tiles of side ts and chunks of terms for the tile kernel.
         inline std::size_t tile_layout(output_record *outs, const std::size_t *k, std::size_t nout, std::size_t ts, std::size_t sms, std::size_t &chunk, std::size_t &scratch)
         {
             auto chunks = [&](std::size_t o, std::size_t l){return k[o] == 0 ? std::size_t(1) : (k[o] + l - 1) / l;};
@@ -181,19 +147,11 @@ namespace linalg
         }
     } // namespace grouped_gemm_detail
 
-    // The launches of a grouped gemm over a pointer table (ptr_batch_table): groups, run in order, of items that are independent of
-    // each other within a group.  An item is either
-    //   - an output: C = table[c] becomes alpha sum_p op(A_p) op(B_p) + beta C over the products added after it (at least one), or
-    //   - a diagonal: table[out] = alpha diag(table[diag]) table[in] on a middle index (diagonal_record), always run by its kernel, or
-    //   - a scatter: the strided block table[out] (+)= sum_p alpha_p table[in_p] (scatter_record), always run by its kernel.
-    // finalise() routes each output: the small ones (grouped_gemm_limits) of a type the kernels are built for (grouped_kernel_type)
-    // become records of the small-problem kernel, staged behind the pointers in the same copy, and the rest are left to cuBLAS.  The records hold indices into the table rather than pointers, so a
-    // plan stays valid while the pointers change from call to call; only the shapes must not change.  op_c (conjugate without
-    // transpose) is not supported.
-    // the element types the small-problem kernels are built for (the device's complex double specialises it beside the kernels)
+    // the element types the small-problem kernels are built for
     template <typename T>
     struct grouped_kernel_type : std::integral_constant<bool, std::is_same<T, double>::value || std::is_same<T, std::complex<double>>::value> {};
 
+    // The launches of a grouped gemm over a table of pointers
     template <typename T, typename backend>
     class grouped_gemm_plan
     {
@@ -215,9 +173,9 @@ namespace linalg
         struct group_info
         {
             std::size_t output_end = 0;                            // the outputs added up to the end of the group
-            std::size_t small_begin = 0, small_end = 0, tiles = 0; // its outputs among the kernel records, and their tile (or vector block) count
+            std::size_t small_begin = 0, small_end = 0, tiles = 0; // its kernel records and their block count
             std::size_t tile = grouped_gemm_detail::tile;          // the tile side of its small-problem launch
-            std::size_t chunk = 0, scratch = 0;                    // its terms a chunk (a thread a chunk, in a vector group), and the scratch its partial sums take
+            std::size_t chunk = 0, scratch = 0;                    // the terms per chunk and the scratch of the partial sums
             std::size_t large_begin = 0, large_end = 0;            // its items left to cuBLAS, in large()
             bool vector = false;                                   // its small outputs are all single columns, run by the vector kernel
             std::size_t diagonal_end = 0;                          // the diagonals added up to the end of the group
@@ -229,8 +187,7 @@ namespace linalg
         void clear(){*this = grouped_gemm_plan();}
 
         bool built() const {return m_built;}
-        // the pointers of the table: those finalise() was given, then one more, at scratch_slot(), the device scratch of
-        // scratch_elements() elements of T (null when none) that the owner provides for the vector groups' partial sums
+        // the table's pointers, then a scratch slot for the vector groups' partial sums
         std::size_t nptr() const {return m_nptr;}
         std::size_t scratch_slot() const {return m_nptr - 1;}
         std::size_t scratch_elements() const {return m_scratch;}
@@ -246,8 +203,7 @@ namespace linalg
         std::size_t nlarge() const {return m_large.size();}  // items left to cuBLAS
         const grouped_gemm_limits &limits() const {return m_limits;}
 
-        // The kernel records start record_offset() pointers into the staged table (so 16 byte aligned), which then takes
-        // table_words() pointers in all.  coef_offset() and product_offset() are byte offsets into the records.
+        // Where the kernel records, their coefficients and their products sit in the staged table
         std::size_t record_offset() const {return (m_nptr + 1) & ~std::size_t(1);}
         std::size_t table_words() const {return record_offset() + m_records.size() / sizeof(void *);}
         const unsigned char *records() const {return m_records.data();}
@@ -281,14 +237,14 @@ namespace linalg
             m_diagonals.push_back({out, diag, in, npre, d, npost, rotate, alpha});
         }
 
-        // a scatter into the m x n block at table[out] (leading dimension ldc), whose sources are added after it with add_source
+        // a scatter into the m x n block at table[out]
         void add_scatter(std::size_t out, std::size_t m, std::size_t n, std::size_t ldc, bool accumulate)
         {
             m_built = false;
             m_scatters.push_back({out, m, n, ldc, accumulate, m_sources.size(), m_sources.size()});
         }
 
-        // a source of the last scatter added: table[in], contiguous m x n column major, times alpha
+        // a source of the last scatter added, times alpha
         void add_source(std::size_t in, T alpha)
         {
             if (m_scatters.size() == group_scatter_begin(m_groups.size())){RAISE_EXCEPTION("A grouped gemm scatter source was added with no open scatter to add it to.");}
@@ -297,7 +253,7 @@ namespace linalg
             m_scatters.back().send = m_sources.size();
         }
 
-        // close the group: the items added since the last end_group run after the earlier groups, in any order among themselves
+        // close the group of items added since the last end_group
         void end_group()
         {
             m_built = false;
@@ -361,8 +317,7 @@ namespace linalg
                     add_record(x.c, x.m, x.n, x.ldc, pbegin, x.alpha, x.beta);
                 }
 
-                // a group whose small outputs are all single columns runs the vector kernel (vector_layout); the others run the tile
-                // kernel, one block per tile of the side group_tile picks
+                // single-column groups run the vector kernel, the others the tile kernel
                 gr.vector = outs.size() > gr.small_begin;
                 for (std::size_t o = gr.small_begin; o < outs.size(); ++o){gr.vector = gr.vector && outs[o].n == 1;}
                 gr.tile = grouped_gemm_detail::tile;
@@ -432,8 +387,7 @@ namespace linalg
             if (m_built && limits != m_limits){finalise(m_nptr - 1, limits);}
         }
 
-        // Output o as a loop of gemm(opA, opB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc) calls over table, which holds pointers
-        // on the side gemm runs on: the first product takes beta, the rest accumulate.
+        // Output o as a loop of gemm calls over the table's pointers
         template <typename Gemm>
         void loop_output(std::size_t o, void *const *table, Gemm &&gemm) const
         {

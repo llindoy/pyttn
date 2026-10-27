@@ -68,30 +68,6 @@ py::dict leaf_transform_to_dict(const std::map<std::size_t, linalg::matrix<T>> &
     return res;
 }
 
-inline void initialise_ttn_to_sop_report(py::module &m)
-{
-    using namespace ttns;
-    py::class_<ttn_to_sop_report>(m, "ttn_to_sop_report", "Reports how many sum-of-products terms a ttn_to_sop() promotion produced, and how many were pruned by tol.")
-        .def(py::init<>())
-        .def_readonly("total_terms", &ttn_to_sop_report::total_terms, "Total number of sum-of-products terms in the promoted operator, summed over every node.")
-        .def_readonly("total_terms_dropped", &ttn_to_sop_report::total_terms_dropped, "Total number of internal-node tensor entries dropped by ttn_to_sop_options.tol during the sparse expansion.")
-        .def("__repr__", [](const ttn_to_sop_report &r)
-             { return "ttn_to_sop_report(total_terms=" + std::to_string(r.total_terms) + ", total_terms_dropped=" + std::to_string(r.total_terms_dropped) + ")"; });
-}
-
-// ms_ttn_to_sop_report is likewise plain (non-templated) - register once.
-inline void initialise_ms_ttn_to_sop_report(py::module &m)
-{
-    using namespace ttns;
-    py::class_<ms_ttn_to_sop_report>(m, "ms_ttn_to_sop_report", "Reports how many sum-of-products terms an ms_ttn_to_sop() promotion produced across every (i,j) block, and how many were pruned by tol.")
-        .def(py::init<>())
-        .def_readonly("blocks", &ms_ttn_to_sop_report::blocks, "One ttn_to_sop_report per (i,j) block, row-major (nset*nset entries).")
-        .def_readonly("total_terms", &ms_ttn_to_sop_report::total_terms, "Total number of sum-of-products terms across every block.")
-        .def_readonly("total_terms_dropped", &ms_ttn_to_sop_report::total_terms_dropped, "Total number of entries dropped by tol across every block.")
-        .def("__repr__", [](const ms_ttn_to_sop_report &r)
-             { return "ms_ttn_to_sop_report(total_terms=" + std::to_string(r.total_terms) + ", total_terms_dropped=" + std::to_string(r.total_terms_dropped) + ")"; });
-}
-
 template <typename T, typename backend>
 void init_ttn_to_sop_materialise(py::module &m)
 {
@@ -194,11 +170,6 @@ void init_ttn_to_sop_functions(py::module &m)
           :returns: The  operator.
           :rtype: sop_operator_complex
           )mydelim");
-    m.def(
-        "ttn_to_sop", [](const ttn_type &A, const opts_type &opt, ttn_to_sop_report &report)
-        { return ttn_to_sop(A, opt, &report); },
-        py::arg("A"), py::arg("options"), py::arg("report"),
-        "ttn_to_sop(A, options), with additional reporting.");
 }
 
 template <typename T, typename backend>
@@ -246,11 +217,6 @@ void init_ttn_to_sop_from_ttn(py::module &m, const std::string &label)
           :returns: The promoted multiset operator.
           :rtype: multiset_sop_operator_complex
           )mydelim");
-    m.def(
-        "ms_ttn_to_sop", [](const ms_ttn_matrix_type &V, const opts_type &opt, ms_ttn_to_sop_report &report)
-        { return ms_ttn_to_sop(V, opt, &report); },
-        py::arg("V"), py::arg("options"), py::arg("report"),
-        "ms_ttn_to_sop(V, options), with additional reporting.");
 
 }
 
@@ -260,8 +226,6 @@ void initialise_ttn_to_sop_types(py::module &m)
     using namespace ttns;
     using complex_type = std::complex<real_type>;
 
-    initialise_ttn_to_sop_report(m);
-    initialise_ms_ttn_to_sop_report(m);
 
 #ifdef BUILD_REAL_TTN
     init_ttn_to_sop_from_ttn<real_type, backend>(m, "real");

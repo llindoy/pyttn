@@ -46,13 +46,10 @@ namespace ttns
         template <typename hnode>
         void initialise(const sttn_node_data<T, backend_type> &h, const hnode &a)
         {
-            if (h.nterms() > m_spf.size())
-            {
-                CALL_AND_HANDLE(resize(h.nterms()), "Failed to resize matrix element container.");
-            }
+            if (h.nterms() > m_spf.size()){CALL_AND_HANDLE(resize(h.nterms()), "Failed to resize matrix element container.");}
             const size_type reserve = a().hrank_reserve() * a().hrank_reserve();
-            const size_type ceiling = a.maxhrank(true) * a.maxhrank(true);
-            CALL_AND_HANDLE(set_reserve_ceiling(ceiling), "Failed to set the reserve ceiling of the mel tensors.");
+            const size_type max_capacity = a.maxhrank(true) * a.maxhrank(true);
+            CALL_AND_HANDLE(set_reserve_max(max_capacity), "Failed to set the reserve max capacity of the mel tensors.");
             CALL_AND_HANDLE(reallocate_matrices(reserve), "Failed to reallocate mel tensors.");
             CALL_AND_HANDLE(resize_matrices(a.maxhrank(), a.maxhrank()), "Failed to reallocate mel tensors.");
         }
@@ -93,10 +90,10 @@ namespace ttns
         }
 
         // The largest matrix either spf or mf will need to hold
-        void set_reserve_ceiling(size_type c)
+        void set_reserve_max(size_type c)
         {
-            CALL_AND_RETHROW(m_spf.set_reserve_ceiling(c));
-            CALL_AND_RETHROW(m_mf.set_reserve_ceiling(c));
+            CALL_AND_RETHROW(m_spf.set_reserve_max(c));
+            CALL_AND_RETHROW(m_mf.set_reserve_max(c));
         }
 
         void initialise_root()

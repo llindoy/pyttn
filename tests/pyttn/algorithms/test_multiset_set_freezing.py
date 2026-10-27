@@ -5,6 +5,8 @@ check.  They exercise the complete-step invariants when run in the normal
 runtime test suite.
 """
 
+import copy
+
 import numpy as np
 
 from pyttn import (
@@ -68,8 +70,8 @@ def test_set_weights_match_dense_per_set_norms():
     sweep.step(state, operator)
     dense = np.asarray(state.todense())
     expected = np.sum(np.abs(dense) ** 2, axis=1)
-    np.testing.assert_allclose(np.asarray(sweep.current_set_weights), expected, atol=1e-11)
-    np.testing.assert_allclose(np.sum(sweep.current_set_weights), np.sum(expected), atol=1e-11)
+    np.testing.assert_allclose(np.asarray(state.set_weights()), expected, atol=1e-11)
+    np.testing.assert_allclose(np.sum(state.set_weights()), np.sum(expected), atol=1e-11)
 
 
 def test_set_weights_are_gauge_invariant_for_random_state():
@@ -88,8 +90,8 @@ def test_set_weights_are_gauge_invariant_for_random_state():
     sweep.dt = 0.0
     sweep.coefficient = 0.0
     sweep.step(state, operator)
-    np.testing.assert_allclose(np.asarray(sweep.current_set_weights), expected, atol=1e-10)
-    np.testing.assert_allclose(np.sum(sweep.current_set_weights), 1.0, atol=1e-10)
+    np.testing.assert_allclose(np.asarray(state.set_weights()), expected, atol=1e-10)
+    np.testing.assert_allclose(np.sum(state.set_weights()), 1.0, atol=1e-10)
 
 
 def test_lookahead_freezing_preserves_frozen_blocks_and_returns_centre():
@@ -125,12 +127,9 @@ def test_lookahead_freezing_preserves_frozen_blocks_and_returns_centre():
             active_changed = True
     assert active_changed
     assert state.orthogonality_centre() == initial_centre
-    assert sweep.estimator_actions_requested == 1
-    assert sweep.estimator_actions_executed == 1
 
 
-def test_depth_one_and_two_estimator_diagnostics_are_deterministic():
-    diagnostics = {}
+def test_depth_one_and_two_estimators_are_deterministic():
     for depth in (1, 2):
         runs = []
         for _ in range(2):
@@ -142,31 +141,29 @@ def test_depth_one_and_two_estimator_diagnostics_are_deterministic():
             sweep.dt = 0.01
             sweep.coefficient = -1.0j
             sweep.step(state, operator)
-            runs.append((sweep.estimator_actions_executed,
-                         np.asarray(sweep.predicted_set_weights)))
-        assert all(executed == depth for executed, _ in runs)
-        assert np.isfinite(runs[0][1]).all()
-        np.testing.assert_allclose(runs[0][1], runs[1][1], rtol=1e-10, atol=1e-12)
-        diagnostics[depth] = runs[0]
+            runs.append((_snapshot_all_set_blocks(state), list(sweep.frozen_set_mask)))
+        _assert_snapshots_equal(runs[0][0], runs[1][0])
+        assert runs[0][1] == runs[1][1]
 
 
 def test_two_steps_without_candidates_use_zero_action_fast_path():
     state, operator = _small_multiset_problem()
     state.random()
     state.normalise()
-    sweep = tdvp(
-        state, operator, expansion="subspace", krylov_dim=4,
-        freeze_sets=True, freeze_weight_absolute_tolerance=0.0,
-        freeze_weight_relative_tolerance=0.0, freeze_estimator_actions=2,
-    )
-    sweep.dt = 0.01
-    sweep.coefficient = -1.0j
-    for _ in range(2):
-        sweep.step(state, operator)
-        assert sweep.number_frozen_sets == 0
-        assert sweep.freeze_fast_path_used
-        assert sweep.estimator_actions_requested == 2
-        assert sweep.estimator_actions_executed == 0
+    reference = copy.deepcopy(state)
+    states = []
+    for freeze in (True, False):
+        A = state if freeze else reference
+        kwargs = dict(freeze_weight_absolute_tolerance=0.0, freeze_weight_relative_tolerance=0.0, freeze_estimator_actions=2) if freeze else {}
+        sweep = tdvp(A, operator, expansion="subspace", krylov_dim=4, freeze_sets=freeze, **kwargs)
+        sweep.dt = 0.01
+        sweep.coefficient = -1.0j
+        for _ in range(2):
+            sweep.step(A, operator)
+            if freeze:
+                assert not np.asarray(sweep.frozen_set_mask).any()
+        states.append(_snapshot_all_set_blocks(A))
+    _assert_snapshots_equal(states[0], states[1])
 
 
 def test_disabled_multiset_freezing_is_all_active():

@@ -63,8 +63,7 @@ namespace ttns
         operator_contraction_info(const spf_index_type &spf, const mf_index_type &mf, const literal::coeff<T> &c, const accum_coeff_int_type &spf_c, const accum_coeff_int_type &mf_c, bool idspf, bool idmf)
             : m_is_identity_spf(idspf), m_is_identity_mf(idmf), m_is_time_dependent(false), m_spf_index(spf), m_mf_index(mf), _m_coeff(c), _m_spf_coeff(spf_c), _m_mf_coeff(mf_c)
         {
-            ASSERT(m_spf_index.size() == _m_spf_coeff.size() || m_mf_index.size() == _m_mf_coeff.size(),
-                   "Failed to construct operator contraction info object.");
+            ASSERT(m_spf_index.size() == _m_spf_coeff.size() || m_mf_index.size() == _m_mf_coeff.size(), "Failed to construct operator contraction info object.");
 
             m_spf_coeff.resize(_m_spf_coeff.size());
             m_mf_coeff.resize(_m_mf_coeff.size());
@@ -84,15 +83,10 @@ namespace ttns
         void resize_indexing(const std::vector<size_type> &spfsize, const std::vector<size_type> &mfsize)
         {
             m_spf_index.resize(spfsize.size());
-            for (size_type i = 0; i < spfsize.size(); ++i)
-            {
-                m_spf_index.resize(spfsize[i]);
-            }
+            for (size_type i = 0; i < spfsize.size(); ++i){m_spf_index.resize(spfsize[i]);}
+
             m_mf_index.resize(mfsize.size());
-            for (size_type i = 0; i < mfsize.size(); ++i)
-            {
-                m_mf_index[i].resize(mfsize[i]);
-            }
+            for (size_type i = 0; i < mfsize.size(); ++i){m_mf_index[i].resize(mfsize[i]);}
         }
 
         void clear()
@@ -109,23 +103,14 @@ namespace ttns
 
         void update_coefficients(real_type t, bool force_update = true)
         {
-            if (_m_coeff.is_time_dependent() || force_update)
-            {
-                m_coeff = _m_coeff(t);
-            }
+            if (_m_coeff.is_time_dependent() || force_update){m_coeff = _m_coeff(t);}
             for (size_t i = 0; i < m_spf_coeff.size(); ++i)
             {
-                if (_m_spf_coeff[i].is_time_dependent() || force_update)
-                {
-                    m_spf_coeff[i] = _m_spf_coeff[i](t);
-                }
+                if (_m_spf_coeff[i].is_time_dependent() || force_update){m_spf_coeff[i] = _m_spf_coeff[i](t);}
             }
             for (size_t i = 0; i < m_mf_coeff.size(); ++i)
             {
-                if (_m_mf_coeff[i].is_time_dependent() || force_update)
-                {
-                    m_mf_coeff[i] = _m_mf_coeff[i](t);
-                }
+                if (_m_mf_coeff[i].is_time_dependent() || force_update){m_mf_coeff[i] = _m_mf_coeff[i](t);}
             }
         }
 

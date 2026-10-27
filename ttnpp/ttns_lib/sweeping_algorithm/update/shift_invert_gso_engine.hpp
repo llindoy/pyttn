@@ -30,9 +30,7 @@ namespace ttns
     template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
     class shift_invert_gso_engine;
 
-    // for computing interior eigenstates using shift-invert arnoldi.  A multiset node is optimised as one vector of all of its
-    // sets, or, under a selection that leaves sets out, as one vector of the updated sets alone (see updated_sets_only), which is
-    // rescaled to the joint weight they held before the solve and written back.
+    // for computing interior eigenstates using shift-invert arnoldi.  
     template <typename T, typename backend, template <typename, typename> class ttn_class>
     class shift_invert_gso_engine<T, backend, ttn_class, sop_environment>
     {
@@ -52,7 +50,7 @@ namespace ttns
 
         using mat_type = linalg::matrix<T, backend>;
         using vec_type = linalg::vector<T, backend>;
-        // the scratch the shifted action is staged in: the shape of the node matrix, or the vector of every set
+
         using scratch_type = std::conditional_t<policy::has_selection, vec_type, mat_type>;
         using bond_matrix_type = typename ttn_type::bond_matrix_type;
 
@@ -88,7 +86,6 @@ namespace ttns
         };
 
          // evaluate r = (H_eff + shift)^{-1} v using BICGSTAB(l)
-
         template <typename action_type>
         struct inverse_action
         {
@@ -178,7 +175,6 @@ namespace ttns
         bool m_require_converged_solves;
         // set when a linear solve in the current update produced a non-finite iterate
         bool m_discarded_solve = false;
-        std::conditional_t<policy::has_selection, multiset_update_buffer<T, backend>, std::nullptr_t> mbuf{};
 
         bool m_sizing_full = true;
         size_type m_reserved_capacity = 0;
@@ -206,7 +202,6 @@ namespace ttns
             {
                 CALL_AND_HANDLE(clear(), "Failed to clear the shift invert gso engine.");
 
-                if constexpr (policy::has_selection){CALL_AND_RETHROW(mbuf.initialise(A, m_sizing_full));}
                 size_type maxcapacity = 0;
                 for (const auto &a : A)
                 {
@@ -237,7 +232,7 @@ namespace ttns
         void initialise(const ttn_type &A, const parameter_list &o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
         void initialise(const ttn_type &A, parameter_list &&o) { CALL_AND_RETHROW(initialise(A, o.krylov_dim)); }
 
-        void grow_to_fit(const capacity_summary &s)
+        void grow_to_fit(const capacity_info &s)
         {
             if (s.buffer_maxcapacity > m_reserved_capacity)
             {
@@ -245,7 +240,6 @@ namespace ttns
                 CALL_AND_HANDLE(m_eigensolver.resize(m_eigensolver.krylov_dim(), m_reserved_capacity), "Failed to grow the krylov subspace engine object.");
                 CALL_AND_HANDLE(m_linsolver.resize(m_linsolver_L, m_reserved_capacity), "Failed to grow the linear solver object.");
             }
-            if constexpr (policy::has_selection){CALL_AND_HANDLE(mbuf.grow_to_fit(s), "Failed to grow the multiset update buffer to fit the state.");}
         }
 
         void clear()
@@ -257,7 +251,6 @@ namespace ttns
             {
                 CALL_AND_HANDLE(m_eigensolver.clear(), "Failed to clear the krylov subspace engine.");
                 CALL_AND_HANDLE(m_linsolver.clear(), "Failed to clear the linear solver engine.");
-                if constexpr (policy::has_selection){mbuf.clear();}
                 m_vt.clear();
                 m_rt.clear();
                 m_b.clear();
@@ -315,25 +308,10 @@ namespace ttns
                 inverse_action<std::decay_t<decltype(action)>> iact;
                 iact.eng = this;
                 iact.act = &action;
-                const auto eigensolve = [&](auto &x){CALL_AND_HANDLE(ret = m_eigensolver(x, Einv, iact, h, op, env.buffer()), "Failed to update the coefficient matrix.");};
                 action.set_pointer(&(A()));
+                if constexpr (policy::has_selection){ASSERT(A().active_selection() == nullptr || A().active_selection()->all_active(), "The shift invert optimisation updates every set.");}
                 decltype(auto) x = policy::solver_view(A());
-                if constexpr (!policy::has_selection){eigensolve(x);}
-                else
-                {
-                    const auto *selection = A().active_selection();
-                    if (selection == nullptr || selection->all_active()){eigensolve(x);}
-                    else
-                    {
-                        action.bind_selection(updated_sets_only(A().layout(), *selection), x, h, op, env.buffer());
-                        // the solved sets keep the joint weight they held, so that the total norm is unchanged
-                        auto &y = mbuf.gather(A(), selection, true);
-                        const real_type weight = mbuf.gathered_weight();
-                        eigensolve(y);
-                        mbuf.rescale_gathered(weight);
-                        mbuf.scatter(A(), selection, true);
-                    }
-                }
+                CALL_AND_HANDLE(ret = m_eigensolver(x, Einv, iact, h, op, env.buffer()), "Failed to update the coefficient matrix.");
                 action.unset_pointer();
             };
             solve(env.site);
@@ -353,7 +331,12 @@ namespace ttns
             CALL_AND_HANDLE(ar(cereal::make_nvp("eigensolver", m_eigensolver)), "Failed to serialise shift invert gso engine.  Failed to serialise eigensolver.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("E", m_curr_E)), "Failed to serialise shift invert gso engine.  Failed to serialise current energy.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("shift", m_shift)), "Failed to serialise shift invert gso engine.  Failed to serialise shift.");
-            if constexpr (policy::has_selection){CALL_AND_HANDLE(ar(cereal::make_nvp("buf", mbuf)), "Failed to serialise shift invert gso engine.  Failed to serialise buffer.");}
+            if constexpr (policy::has_selection)
+            {
+                // the archive keeps the multiset update buffer these engines used to hold
+                multiset_update_buffer<T, backend> buf;
+                CALL_AND_HANDLE(ar(cereal::make_nvp("buf", buf)), "Failed to serialise shift invert gso engine.  Failed to serialise buffer.");
+            }
         }
         template <typename archive>
         void load(archive &ar)
@@ -361,7 +344,12 @@ namespace ttns
             CALL_AND_HANDLE(ar(cereal::make_nvp("eigensolver", m_eigensolver)), "Failed to serialise shift invert gso engine.  Failed to serialise eigensolver.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("E", m_curr_E)), "Failed to serialise shift invert gso engine.  Failed to serialise current energy.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("shift", m_shift)), "Failed to serialise shift invert gso engine.  Failed to serialise shift.");
-            if constexpr (policy::has_selection){CALL_AND_HANDLE(ar(cereal::make_nvp("buf", mbuf)), "Failed to serialise shift invert gso engine.  Failed to serialise buffer.");}
+            if constexpr (policy::has_selection)
+            {
+                // the archive keeps the multiset update buffer these engines used to hold
+                multiset_update_buffer<T, backend> buf;
+                CALL_AND_HANDLE(ar(cereal::make_nvp("buf", buf)), "Failed to serialise shift invert gso engine.  Failed to serialise buffer.");
+            }
         }
 #endif
 

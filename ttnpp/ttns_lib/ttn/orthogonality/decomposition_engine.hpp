@@ -41,25 +41,39 @@ namespace ttns
         {
             weight_truncation = 0,
             singular_values_truncation = 1,
-            // 2 is unused: it was second_order_truncation, never implemented, and the values are kept for serialised states
-            discarded_norm_truncation = 3
+            discarded_norm_truncation = 2
         };
 
-        // How the site decompositions factorise a node tensor
-        //   gesvd      - svd
-        //   qr_first   - Householder QR then SVD of R matrix - only useful for cuda
-        //   randomised - randomised svd with exact svd fall back
-        //   gram       -  eigen decomposition of gram matrix
         enum decomposition_mode
         {
-            gesvd = 0,
-            qr_first = 1,
-            randomised = 2,
-            gram = 3
+            gesvd = 0,      //svd
+            qr_first = 1,   //householder QR then SVD of R
+            randomised = 2, //randomised SVD
+            gram = 3        //eigen decomposition of gram matrix
         };
 
-        // What a decomposition has to leave in S.  Only the first needs an SVD: a QR gives the other two, with a placeholder that
-        // preserves the norm of the spectrum when its norm is all that is read, and with nothing when the spectrum is not read at all.
+        // The settings of the randomised decomposition
+        template <typename real_type>
+        struct randomised_settings
+        {
+            std::size_t min_dimension = 64;           // matrices whose smaller dimension is below this use the exact svd
+            real_type max_fraction = real_type(-1);   // the attempt gives up past this fraction of the smaller dimension; < 0: the backend default
+            std::size_t oversampling = 8;
+            std::size_t power_iterations = 1;
+            real_type cap_factor = real_type(0);      // how close to the best truncation at the bond cap a sketch must be, 0 declining them all
+        };
+
+        // The settings of a truncating decomposition: the criterion, the narrowest bond it may leave, and how it is factorised
+        template <typename real_type>
+        struct decomposition_settings
+        {
+            truncation_mode trunc_mode = truncation_mode::singular_values_truncation;
+            std::size_t min_bond = 2;
+            decomposition_mode dmode = decomposition_mode::qr_first;
+            randomised_settings<real_type> rsvd;
+        };
+
+        // What a decomposition has to leave in S. 
         enum class spectrum
         {
             values = 0,
@@ -88,18 +102,16 @@ namespace ttns
             }
         } // namespace detail
 
-        // Fill columns k..n-1 of the row-major m x n matrix M with unit vectors orthogonal to one another
         template <typename Mtype, typename T, typename backend>
-        void complete_isometry_columns(Mtype &M,
-                                       typename linalg::traits<backend>::size_type m,
-                                       typename linalg::traits<backend>::size_type n,
-                                       typename linalg::traits<backend>::size_type k,
-                                       linalg::matrix<T, backend> &pad_Q, linalg::matrix<T, backend> &pad_v,
-                                       linalg::matrix<T, backend> &pad_w, linalg::matrix<T, backend> &pad_p)
+        void complete_isometry_columns(Mtype &M, typename linalg::traits<backend>::size_type m, typename linalg::traits<backend>::size_type n, 
+            typename linalg::traits<backend>::size_type k, linalg::matrix<T, backend> &pad_Q, linalg::matrix<T, backend> &pad_v, 
+            linalg::matrix<T, backend> &pad_w, linalg::matrix<T, backend> &pad_p)
         {
             using size_type = typename linalg::traits<backend>::size_type;
             using real_type = typename linalg::get_real_type<T>::type;
+
             if (n <= k){return;}
+
             ASSERT(n <= m, "Failed to complete the columns of a matrix to an orthonormal set.  It has fewer rows than columns.");
             using int_type = typename linalg::traits<backend>::int_type;
             using device_value_type = typename linalg::device_type<T, backend>::type;
@@ -146,16 +158,11 @@ namespace ttns
         public:
             using real_type = typename linalg::get_real_type<T>::type;
 
-            //the side the eigendecomposition runs on is set by the computeScope of the decomposition step (see decomposition_scope),
-            //except that a small one requested on the device is done on the host (host_svd_size)
             template <typename gram_type, typename vals_type, typename vecs_type>
             void operator()(gram_type &G, vals_type &vals, vecs_type &vecs)
             {
                 std::optional<linalg::computeScope> host;
-                if constexpr (!std::is_same<backend, linalg::blas_backend>::value)
-                {
-                    if (linalg::computeScope::on_device() && linalg::small_decomposition_on_host(G.shape(0), G.shape(1))){host.emplace(linalg::compute_side::host);}
-                }
+                if constexpr (!std::is_same<backend, linalg::blas_backend>::value){if (linalg::computeScope::on_device() && linalg::small_decomposition_on_host(G.shape(0), G.shape(1))){host.emplace(linalg::compute_side::host);}}
                 CALL_AND_HANDLE(m_solver(G, vals, vecs), "Failed to diagonalise a gram matrix.");
             }
 
@@ -284,10 +291,7 @@ namespace ttns
         protected:
             // Put the singular values of the decomposition just computed into m_shost.
             template <typename Stype>
-            void singular_values_to_host(const Stype &S)
-            {
-                CALL_AND_HANDLE(m_shost = S, "Failed to copy singular values to host.");
-            }
+            void singular_values_to_host(const Stype &S){CALL_AND_HANDLE(m_shost = S, "Failed to copy singular values to host.");}
 
             template <typename Utype>
             void resizeU(Utype &U, size_t m, size_t n, bool isometric = false)
@@ -304,7 +308,7 @@ namespace ttns
                 }
                 else{linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(U.shape(0), n, U.read(), U.shape(1), m_temp2.write(), n); });}
 
-                // and overwrite U with m_temp2
+                //and overwrite U with m_temp2
                 CALL_AND_HANDLE(U = m_temp2, "Failed to copy U from m_temp2");
             }
 
@@ -327,7 +331,7 @@ namespace ttns
             }
 
         public:
-            // The cut a truncation makes: tol <= 0 and nchi == 0 keep the full rank
+            // Truncation parameters
             struct truncation
             {
                 real_type tol;
@@ -337,7 +341,6 @@ namespace ttns
                 bool active() const { return tol > real_type(0) || nchi > 0; }
             };
 
-            // What the factorisation of an m x n matrix leaves for the rank selection and its application
             struct factorisation
             {
                 decomposition_mode route;  // gesvd or qr_first for an exact decomposition, gram or randomised
@@ -348,7 +351,7 @@ namespace ttns
                 bool learn_rank;           // whether the rank kept updates the randomised rank guess
             };
 
-            // Decompose A (m x n) as A = U V: factorise, select the rank kept, apply it
+            // Decompose A (m x n) as A = U V. Factorise, select the rank kept, apply it
             template <typename Atype, typename Utype, typename Vtype, typename Stype>
             PYTTN_FORCE_INLINE size_type operator()(const Atype &A, Utype &U, Vtype &V, Stype &S, real_type tol = real_type(-1), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation, bool save_shost = false, bool economy = false, decomposition_mode dmode = decomposition_mode::qr_first, spectrum needs = spectrum::values)
             {
@@ -380,8 +383,7 @@ namespace ttns
                 }
             }
 
-            // Factorise A by the route dmode asks for where it applies, and exactly otherwise.  The spectrum is left in S, and in
-            // Shost() when the truncation reads it; the factors in U and V, or for the randomised route in the engine.
+            // Factorise A by the route dmode asks for where it applies, and exactly otherwise.
             template <typename Atype, typename Utype, typename Vtype, typename Stype>
             factorisation factorise(const Atype &A, Utype &U, Vtype &V, Stype &S, const truncation &trunc, bool save_shost, bool economy, decomposition_mode dmode, spectrum needs)
             {
@@ -391,11 +393,9 @@ namespace ttns
                 {
                     if constexpr (std::is_same<Utype, matrix_type>::value && std::is_same<Vtype, matrix_type>::value)
                     {
-                        // only a tolerance can certify a sketch, a bond cap alone having nothing to check it against
                         const bool criterion_supported = (trunc.mode == truncation_mode::singular_values_truncation) || (trunc.mode == truncation_mode::discarded_norm_truncation);
-                        f.learn_rank = economy && trunc.tol > real_type(0) && criterion_supported && f.width >= m_rsvd_min_dim;
-                        if (!f.learn_rank){++m_rsvd_stats.skipped;}
-                        else if (randomised_factorise(A, trunc, f)){return f;}
+                        f.learn_rank = economy && trunc.tol > real_type(0) && criterion_supported && f.width >= m_settings.rsvd.min_dimension;
+                        if (f.learn_rank && randomised_factorise(A, trunc, f)){return f;}
                     }
                 }
                 else if (dmode == decomposition_mode::gram && gram_eligible(trunc) && gram_factorise(A, S, f)){return f;}
@@ -422,14 +422,12 @@ namespace ttns
                 return factorisation{dmode, m, n, minmn, 0, s_valid, learn_rank};
             }
 
-            // The rank the factorisation keeps under the truncation
             PYTTN_FORCE_INLINE size_type select_rank(const factorisation &f, const truncation &trunc) const
             {
                 return f.route == decomposition_mode::randomised ? f.rank : select_rank(m_shost, f.width, f.rows, trunc);
             }
 
-            // The rank kept from the spectrum s (width values, largest first) of a matrix with the given number of rows.  s is read
-            // only when tol > 0.  A cut across several spectra selects from them merged and keeps each one's values above the cut.
+            // The rank kept from the spectrum s 
             size_type select_rank(const dmat_host_type &s, size_type width, size_type rows, const truncation &trunc) const
             {
                 size_type k = (trunc.nchi > 0) ? std::min(trunc.nchi, width) : width;
@@ -444,10 +442,7 @@ namespace ttns
                         snorm = std::sqrt(snorm);
                     }
                     size_type nb = 0;
-                    if (trunc.mode == truncation_mode::singular_values_truncation)
-                    {
-                        for (size_type i = 0; i < width; ++i){if (std::abs(s(i, i)) > tol * snorm){++nb;}}
-                    }
+                    if (trunc.mode == truncation_mode::singular_values_truncation){for (size_type i = 0; i < width; ++i){if (std::abs(s(i, i)) > tol * snorm){++nb;}}}
                     else if (trunc.mode == truncation_mode::discarded_norm_truncation)
                     {
                         const real_type ref = trunc.rel ? std::abs(s(0, 0)) : real_type(1.0);
@@ -471,12 +466,12 @@ namespace ttns
                     else{RAISE_EXCEPTION("Failed to determine the truncated bond dimension.  Unknown truncation mode.");}
                     k = std::min(nb, k);
                 }
-                // a truncation keeps at least m_min_bond, where the matrix has the rows for it
-                if (trunc.active() && k < m_min_bond){k = std::min(m_min_bond, rows);}
+                // a truncation keeps at least min_bond, where the matrix has the rows for it
+                if (trunc.active() && k < m_settings.min_bond){k = std::min(m_settings.min_bond, rows);}
                 return k;
             }
 
-            // Keep k columns of U, values of S and rows of V = S Vh (or R) from the factorisation f; returns k
+            //Change decomposition to rank k
             template <typename Atype, typename Utype, typename Vtype, typename Stype>
             size_type apply_rank(const factorisation &f, size_type k, const Atype &A, Utype &U, Vtype &V, Stype &S, bool save_shost)
             {
@@ -493,7 +488,6 @@ namespace ttns
                     CALL_AND_HANDLE(resizeS(S, k), "Failed to resize S matrix.");
                     if (save_shost){CALL_AND_HANDLE(singular_values_to_host(S), "Failed to copy singular values to host.");}
                     m_rsvd_fraction = real_type(k) / real_type(minmn);
-                    ++m_rsvd_stats.accepted;
                     return k;
                 }
                 if (f.route == decomposition_mode::gram)
@@ -557,8 +551,7 @@ namespace ttns
             }
 
         protected:
-            // The spectrum of A (m x n) from the eigendecomposition of its smaller Gram matrix, whose eigenvectors stay in the
-            // engine.  False when A has no nonzero singular value, leaving the exact decomposition to it.
+            // The spectrum of A (m x n) from the eigendecomposition of its smaller Gram matrix
             template <typename Atype, typename Stype>
             bool gram_factorise(const Atype &A, Stype &S, factorisation &f)
             {
@@ -567,7 +560,6 @@ namespace ttns
                 const bool wide = (m <= n);
                 const size_type r = wide ? m : n;
 
-                // the Gram matrix negated, so that the ascending eigenvalues come out as the singular values largest first
                 CALL_AND_HANDLE(m_gram_G.resize(r, r), "Failed to resize the Gram matrix.");
                 CALL_AND_HANDLE(m_gram_vecs.resize(r, r), "Failed to resize the Gram eigenvectors.");
                 if (wide){CALL_AND_HANDLE(m_gram_G = A * linalg::adjoint(A), "Failed to form the Gram matrix A A^dagger.");}
@@ -621,13 +613,8 @@ namespace ttns
             }
 
         protected:
-            // Fill columns k..n-1 of the m x n matrix M with unit vectors orthogonal to one another and
-            // to its first k columns, reusing this engine's padding scratch buffers.
             template <typename Mtype>
-            void complete_isometry(Mtype &M, size_type m, size_type n, size_type k)
-            {
-                CALL_AND_RETHROW(complete_isometry_columns(M, m, n, k, m_pad_Q, m_pad_v, m_pad_w, m_pad_p));
-            }
+            void complete_isometry(Mtype &M, size_type m, size_type n, size_type k){CALL_AND_RETHROW(complete_isometry_columns(M, m, n, k, m_pad_Q, m_pad_v, m_pad_w, m_pad_p));}
 
         public:
             template <typename Vtype>
@@ -660,37 +647,35 @@ namespace ttns
             const dmat_type &S() const{return m_s;}
             const dmat_host_type &Shost() const{return m_shost;}
 
-            struct randomised_statistics
-            {
-                size_type accepted = 0;  // decompositions the randomised path returned
-                size_type declined = 0;  // attempts that fell back to the exact SVD
-                size_type retries = 0;   // rank doublings inside accepted or declined attempts
-                size_type skipped = 0;   // requests not eligible (too small, not truncating, other criteria)
-            };
             static constexpr real_type default_randomised_max_fraction()
             {
                 return std::is_same<backend, linalg::blas_backend>::value ? real_type(0.35) : real_type(0.65);
             }
 
-            size_type &randomised_min_dimension() { return m_rsvd_min_dim; }
-            const size_type &randomised_min_dimension() const { return m_rsvd_min_dim; }
-            real_type &randomised_max_fraction() { return m_rsvd_max_fraction; }
-            const real_type &randomised_max_fraction() const { return m_rsvd_max_fraction; }
-            size_type &randomised_oversampling() { return m_rsvd_p; }
-            const size_type &randomised_oversampling() const { return m_rsvd_p; }
-            size_type &randomised_power_iterations() { return m_rsvd_q; }
-            const size_type &randomised_power_iterations() const { return m_rsvd_q; }
-            real_type &randomised_cap_factor() { return m_rsvd_cap_factor; }
-            const real_type &randomised_cap_factor() const { return m_rsvd_cap_factor; }
-            // The narrowest bond a truncation may leave, where the matricisation has the rows for it
-            size_type &minimum_truncated_bond() { return m_min_bond; }
-            const size_type &minimum_truncated_bond() const { return m_min_bond; }
-            const randomised_statistics &randomised_stats() const { return m_rsvd_stats; }
-            void reset_randomised_stats() { m_rsvd_stats = randomised_statistics(); }
+            // s with a max_fraction left at its default (< 0) resolved to this backend's
+            static randomised_settings<real_type> resolved(randomised_settings<real_type> s)
+            {
+                if (s.max_fraction < real_type(0)){s.max_fraction = default_randomised_max_fraction();}
+                return s;
+            }
+            // the default settings, their max_fraction resolved to this backend's
+            static decomposition_settings<real_type> default_settings()
+            {
+                decomposition_settings<real_type> s;
+                s.rsvd = resolved(s.rsvd);
+                return s;
+            }
+            // The engine applies min_bond (where the matricisation has the rows for it) and rsvd; trunc_mode and dmode are passed with each decomposition
+            const decomposition_settings<real_type> &settings() const { return m_settings; }
+            decomposition_settings<real_type> &settings() { return m_settings; }
+            // a randomised max_fraction left at its default keeps the engine's current one
+            void set_settings(decomposition_settings<real_type> s)
+            {
+                if (s.rsvd.max_fraction < real_type(0)){s.rsvd.max_fraction = m_settings.rsvd.max_fraction;}
+                m_settings = s;
+            }
 
         protected:
-            // Sketch A at a growing rank until the sketch certifies a rank for the truncation, leaving the sketch in the engine.
-            // False when the sketch would grow past the size limit, leaving the exact decomposition to it.
             template <typename Atype>
             bool randomised_factorise(const Atype &A, const truncation &trunc, factorisation &f)
             {
@@ -699,18 +684,14 @@ namespace ttns
                 const size_type mn = m * n;
 
                 ASSERT(trunc.tol > real_type(0), "The randomised truncation needs a tolerance to certify its sketch against.");
-                const bool cap_rule = (nchi > 0 && m_rsvd_cap_factor > real_type(0));
-                const size_type kmax = (nchi == 0) ? minmn : std::min(minmn, cap_rule ? nchi + std::max<size_type>(m_rsvd_p, 1) : nchi);
+                const bool cap_rule = (nchi > 0 && m_settings.rsvd.cap_factor > real_type(0));
+                const size_type kmax = (nchi == 0) ? minmn : std::min(minmn, cap_rule ? nchi + std::max<size_type>(m_settings.rsvd.oversampling, 1) : nchi);
                 size_type k = (m_rsvd_fraction > real_type(0)) ? static_cast<size_type>(std::ceil(real_type(1.1) * m_rsvd_fraction * real_type(minmn))) + 2 : minmn / 4;
                 if (k > kmax){k = kmax;}
-                if (k < m_min_bond){k = (minmn < m_min_bond ? minmn : m_min_bond);}
+                if (k < m_settings.min_bond){k = (minmn < m_settings.min_bond ? minmn : m_settings.min_bond);}
 
                 // decide before touching A: a guess already past the limit goes straight to the exact SVD
-                if (real_type(k + m_rsvd_p) > m_rsvd_max_fraction * real_type(minmn))
-                {
-                    ++m_rsvd_stats.declined;
-                    return false;
-                }
+                if (real_type(k + m_settings.rsvd.oversampling) > m_settings.rsvd.max_fraction * real_type(minmn)){return false;}
                 ASSERT(static_cast<size_type>(A.size()) == mn, "The randomised decomposition needs a contiguous input matrix.");
                 // the backend's own scalar type (cuda::std::complex on the cuda backend), and the real part of one
                 using device_value_type = typename linalg::device_type<T, backend>::type;
@@ -724,12 +705,8 @@ namespace ttns
 
                 while (true)
                 {
-                    if (real_type(k + m_rsvd_p) > m_rsvd_max_fraction * real_type(minmn))
-                    {
-                        ++m_rsvd_stats.declined;
-                        return false;
-                    }
-                    CALL_AND_HANDLE(rsvd(A, m_rsvd_S, m_rsvd_u, m_rsvd_vh, k, m_rsvd_p, m_rsvd_q), "Failed to evaluate the randomised singular value decomposition.");
+                    if (real_type(k + m_settings.rsvd.oversampling) > m_settings.rsvd.max_fraction * real_type(minmn)){return false;}
+                    CALL_AND_HANDLE(rsvd(A, m_rsvd_S, m_rsvd_u, m_rsvd_vh, k, m_settings.rsvd.oversampling, m_settings.rsvd.power_iterations), "Failed to evaluate the randomised singular value decomposition.");
 
                     // the residual of the rank k approximation, formed explicitly: R = U (S Vh) - A
                     m_rsvd_svh.resize(k, n);
@@ -751,16 +728,11 @@ namespace ttns
                         return true;
                     }
 
-                    ++m_rsvd_stats.retries;
                     // grow by half, which lands closer to the rank needed than doubling and so wastes
                     // fewer attempts that overshoot the fraction limit
-                    size_type knew = k + std::max<size_type>(k / 2, m_rsvd_p);
+                    size_type knew = k + std::max<size_type>(k / 2, m_settings.rsvd.oversampling);
                     if (knew > kmax){knew = kmax;}
-                    if (knew <= k)
-                    {
-                        ++m_rsvd_stats.declined;
-                        return false;
-                    }
+                    if (knew <= k){return false;}
                     k = knew;
                 }
             }
@@ -801,18 +773,18 @@ namespace ttns
                 }
 
                 if (certified && nchi > 0 && chi > nchi){certified = false;}
-                if (!certified && nchi > 0 && m_rsvd_cap_factor > real_type(0) && k > nchi)
+                if (!certified && nchi > 0 && m_settings.rsvd.cap_factor > real_type(0) && k > nchi)
                 {
                     real_type tail2 = 0;
                     for (size_type i = nchi; i < k; ++i){tail2 += m_rsvd_shost(i, i) * m_rsvd_shost(i, i);}
-                    if (tail2 > real_type(0) && std::sqrt(res2 + tail2) <= m_rsvd_cap_factor * std::sqrt(tail2))
+                    if (tail2 > real_type(0) && std::sqrt(res2 + tail2) <= m_settings.rsvd.cap_factor * std::sqrt(tail2))
                     {
                         certified = true;
                         chi = nchi;
                     }
                 }
                 if (!certified){return 0;}
-                if (chi < m_min_bond){chi = std::min(m_min_bond, std::min(k, rows));}
+                if (chi < m_settings.min_bond){chi = std::min(m_settings.min_bond, std::min(k, rows));}
                 return chi < 1 ? 1 : chi;
             }
 
@@ -832,13 +804,8 @@ namespace ttns
             matrix_type m_rsvd_u, m_rsvd_vh, m_rsvd_svh, m_rsvd_r;
             dmat_type m_rsvd_S;
             dmat_host_type m_rsvd_shost;
-            size_type m_rsvd_min_dim = 64;
-            real_type m_rsvd_max_fraction = default_randomised_max_fraction();
-            size_type m_rsvd_p = 8;
-            size_type m_rsvd_q = 1;
-            real_type m_rsvd_cap_factor = real_type(0);
+            decomposition_settings<real_type> m_settings = default_settings();
             real_type m_rsvd_fraction = real_type(-1);
-            randomised_statistics m_rsvd_stats;
 
         protected:
             template <typename decomp_type, typename resize_obj>
@@ -887,7 +854,6 @@ namespace ttns
             matrix_type m_pad_v;
             matrix_type m_pad_w;
             matrix_type m_pad_p;
-            size_type m_min_bond = 2;
             svd_engine m_svd;
             // scratch of the gram truncation
             matrix_type m_gram_G;

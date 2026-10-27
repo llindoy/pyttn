@@ -122,14 +122,8 @@ namespace python_bindings
     }
 
     template<typename Alg>
-    void bind_lazy_allocation_diagnostics(py::class_<Alg>& cls)
+    void bind_sizing_full(py::class_<Alg>& cls)
     {
-        cls.def(
-            "capacity_growth_events", [](const Alg &o){ return o.capacity_growth_events(); },
-            "The number of times grow_to_fit has had to grow one of this object's dependent buffers since initialise() (or the last load()).  Zero for the whole of a fully allocated (allocate_full=True) run.");
-        cls.def(
-            "synced_capacity", [](const Alg &o){ return o.synced_capacity(); },
-            "The (maxcapacity, buffer_maxcapacity) pair this object's dependent buffers are currently sized for, as a 2-tuple - maxcapacity is a MAX over nodes of one set slice's physical capacity, buffer_maxcapacity a MAX over nodes of the SUM over that node's sets (the two coincide for a single-set ttn).");
         cls.def(
             "sizing_full", [](const Alg &o){ return o.sizing_full(); },
             "The sizing basis actually resolved for the environment's dependent buffers by the last initialise(): True if they were reserved at the logical maximum, False if they were sized from A's physical capacity at initialise() time (and may since have grown).  This is the resolved value of the allocate_full ctor/initialise argument, not the argument itself - passing None resolves to A.allocate_full().");
@@ -152,7 +146,7 @@ namespace python_bindings
 
         BIND_RW_PROPERTY(cls, Alg, bool, freeze_saturated_nodes, "Whether nodes whose bond dimension fully saturates the true Hilbert-space dimension of the subtree they root are treated as fixed, gauge-only basis transforms and skipped during sweeps (exact, not an approximation). (Default: True)");
 
-        bind_lazy_allocation_diagnostics(cls);
+        bind_sizing_full(cls);
 
         cls.doc() = docs::class_doc(alg_name).c_str();
     }

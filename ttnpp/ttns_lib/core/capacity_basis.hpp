@@ -19,7 +19,6 @@
 
 namespace ttns
 {
-    //helper functions for determining the capacity of buffers based on the different resizing procedures.
     namespace capacity_basis
     {
         // The capacity a buffer of a single set buffer

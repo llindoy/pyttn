@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from pyttn import matrix_element, ms_ttn
-from pyttn.ttnpp import ms_ttn_matrix_complex, ms_ttn_to_sop, ms_ttn_to_sop_report
+from pyttn.ttnpp import ms_ttn_matrix_complex, ms_ttn_to_sop
 from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 
 # Python port of src/ms_ttn_to_sop_test.cpp - the multiset generalisation of
@@ -60,19 +60,12 @@ def matrix_and_operator():
             V[i, j] = A
             rng_seed += 1
 
-    rep = ms_ttn_to_sop_report()
-    H = ms_ttn_to_sop(V, ttn_to_sop_options(), rep)
-    return nset, V, H, rep
-
-
-def test_ms_ttn_to_sop_report(matrix_and_operator):
-    nset, V, H, rep = matrix_and_operator
-    assert rep.total_terms > 0
-    assert len(rep.blocks) == nset * nset
+    H = ms_ttn_to_sop(V, ttn_to_sop_options())
+    return nset, V, H
 
 
 def test_ms_ttn_to_sop_diagonal_block(matrix_and_operator):
-    nset, V, H, rep = matrix_and_operator
+    nset, V, H = matrix_and_operator
     rng = np.random.default_rng(4242)
     maxerr = 0.0
     for _ in range(15):
@@ -90,7 +83,7 @@ def test_ms_ttn_to_sop_diagonal_block(matrix_and_operator):
 
 
 def test_ms_ttn_to_sop_offdiagonal_block(matrix_and_operator):
-    nset, V, H, rep = matrix_and_operator
+    nset, V, H = matrix_and_operator
     rng = np.random.default_rng(1234)
     maxerr_offdiag = 0.0
     maxerr_offocc = 0.0

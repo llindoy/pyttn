@@ -128,13 +128,13 @@ void init_msttn(py::module &m, const std::string &label)
               { throw std::runtime_error("to_device requires a pyTTN build with CUDA support (this build has no pyttn.ttnpp.cuda)."); }, py::arg("gpu_threshold") = py::none(), "Return a new ms_ttn on the device (cuda) backend.  Not available in this build, which has no CUDA support.")
 #endif
 
-        .def(py::init<size_t, const ntree<size_t> &, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("allocate_full") = true)
-        .def(py::init<size_t, const ntree<size_t> &, const ntree<size_t> &, bool, bool, bool>(), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("allocate_full") = true)
-        .def(py::init<size_t, const std::string &, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("allocate_full") = true)
-        .def(py::init<size_t, const std::string &, const std::string, bool, bool, bool>(), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("allocate_full") = true, R"mydelim(
+        .def(py::init<size_t, const ntree<size_t> &, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("allocate_full") = false)
+        .def(py::init<size_t, const ntree<size_t> &, const ntree<size_t> &, bool, bool, bool>(), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("allocate_full") = false)
+        .def(py::init<size_t, const std::string &, bool, bool, bool>(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("allocate_full") = false)
+        .def(py::init<size_t, const std::string &, const std::string, bool, bool, bool>(), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("allocate_full") = false, R"mydelim(
             For details see :class:`ms_ttn_dtype`
 
-            :param allocate_full: Whether every set of every node allocates its full capacity-tree shape up front (True, the default - the behaviour pyTTN has always had) or only its initial occupied shape, growing geometrically towards that maximum as the bonds grow (False).  Lazy allocation makes an adaptive run in a large capacity tree pay only for the bond dimensions it has actually reached, at the cost of a bounded number of value-preserving reallocations per node.  Note that a numpy array returned by ``as_matrix()`` is invalidated by such a reallocation, so it must be re-fetched after any operation that can grow a bond.
+            :param allocate_full: Whether every set of every node allocates its full capacity-tree shape up front (True) or only its initial occupied shape, growing geometrically towards that maximum as the bonds grow (False, the default).  Lazy allocation makes an adaptive run in a large capacity tree pay only for the bond dimensions it has actually reached, at the cost of a bounded number of value-preserving reallocations per node.  Note that a numpy array returned by ``as_matrix()`` is invalidated by such a reallocation, so it must be re-fetched after any operation that can grow a bond.
             :type allocate_full: bool, optional
 
             )mydelim")
@@ -219,10 +219,10 @@ void init_msttn(py::module &m, const std::string &label)
         .def("bond_capacities", [](const _msttn &o)
              {typename _msttn::hrank_info res;  o.bond_capacities(res);   return res; })
 
-        .def("resize", static_cast<void (_msttn::*)(const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
-        .def("resize", static_cast<void (_msttn::*)(const ntree<size_t, std::allocator<size_t>> &, const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
-        .def("resize", static_cast<void (_msttn::*)(const std::string &, size_t, bool, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
-        .def("resize", static_cast<void (_msttn::*)(const std::string &, const std::string &, size_t, bool, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = true)
+        .def("resize", static_cast<void (_msttn::*)(const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = false)
+        .def("resize", static_cast<void (_msttn::*)(const ntree<size_t, std::allocator<size_t>> &, const ntree<size_t, std::allocator<size_t>> &, size_t, bool, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = false)
+        .def("resize", static_cast<void (_msttn::*)(const std::string &, size_t, bool, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = false)
+        .def("resize", static_cast<void (_msttn::*)(const std::string &, const std::string &, size_t, bool, bool, bool, bool)>(&_msttn::resize), py::arg(), py::arg(), py::arg(), py::arg("collapse_bond_matrices") = true, py::arg("purification") = false, py::arg("ttndo") = false, py::arg("allocate_full") = false)
         .def("set_seed", &_msttn::template set_seed<int>)
         .def("reset_orthogonality_centre", &_msttn::reset_orthogonality_centre)
 

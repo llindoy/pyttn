@@ -124,9 +124,7 @@ namespace ttns
             }
         }
 
-        // union based extraction of single particle operators at a node from its children.  This call iterates over the product of each of the children operators
-        // and so works well when there are few terms for each children.  When there are many terms this becomes much less efficient than simply iterating over
-        // each term in the Hamiltonian
+        // union based extraction of single particle operators at a node from its children.  T
         template <typename node_type>
         static inline void update_spf_union(node_type &n, size_t nterms)
         {
@@ -171,10 +169,7 @@ namespace ttns
                 bool fully_bound = false;
                 for (size_t i = 0; i < nmodes; ++i)
                 {
-                    if (prod_iter[i].m_inds.size() == bound_iter[i])
-                    {
-                        fully_bound = true;
-                    }
+                    if (prod_iter[i].m_inds.size() == bound_iter[i]){fully_bound = true;}
                 }
 
                 if (!fully_bound)
@@ -217,10 +212,7 @@ namespace ttns
             }
         }
 
-        // term iteration based extraction of single particle operators at a node from its children.  This call iterates over each term in the Hamiltonian and
-        // figures out the child operators present in the term binding them into forming a new operator at this node.  This call has roughly constant cost
-        // for each node in the tree but for systems with large numbers of terms in the Hamiltonian this can be quite a high cost, in which case it may be
-        // beneficial to use the union based scheme.
+        // term iteration based extraction of single particle operators at a node from its children. 
         template <typename node_type>
         static inline void update_spf_term(node_type &n, size_t nterms)
         {
@@ -237,10 +229,7 @@ namespace ttns
             }
 
             std::vector<size_t> bounds(n.size());
-            for (size_t i = 0; i < n.size(); ++i)
-            {
-                bounds[i] = n[i]().spf().size();
-            }
+            for (size_t i = 0; i < n.size(); ++i){bounds[i] = n[i]().spf().size();}
             tuple_indexer ops(bounds, nterms);
             std::vector<size_t> currop(n.size());
 
@@ -294,8 +283,7 @@ namespace ttns
         }
 
     protected:
-        // setup the spf operator information. This function switches between union and array based implementations depending on the number of terms
-        // that will be treated in each term.  Doing so can dramatically increase the efficiency of the code.
+        // setup the spf operator information.
         static inline void setup_spf(const compressedSOP<T> &csop, tree<auto_sop::node_op_info<T>> &bp)
         {
             INIT_TIMER;
@@ -554,32 +542,17 @@ namespace ttns
 
                             if (auto it = repeated_edges.find(m_inds); it != repeated_edges.end())
                             {
-                                if (it->second.size() == 0)
-                                {
-                                    accum_coeff.push_back(cr[_r]);
-                                }
-                                else
-                                {
-                                    accum_coeff.push_back(literal::coeff<T>(T(1.0)));
-                                }
-                                for (size_t rsi = 0; rsi < it->second.size(); ++rsi)
-                                {
-                                    composite_r_list.push_back(it->second[rsi]);
-                                }
+                                if (it->second.size() == 0){accum_coeff.push_back(cr[_r]);}
+                                else{accum_coeff.push_back(literal::coeff<T>(T(1.0)));}
+                                for (size_t rsi = 0; rsi < it->second.size(); ++rsi){composite_r_list.push_back(it->second[rsi]);}
                             }
-                            else
-                            {
-                                accum_coeff.push_back(cr[_r]);
-                            }
+                            else{accum_coeff.push_back(cr[_r]);}
                         }
                     }
 
                     oinf.m_is_identity = all_identity;
 
-                    if (accum_coeff.size() == 1)
-                    {
-                        accum_coeff[0] = T(1.0);
-                    }
+                    if (accum_coeff.size() == 1){accum_coeff[0] = T(1.0);}
                     assign_sorted_unique(composite_r_list, composite_rs, nterms);
                     new_spf.push_back(auto_sop::operator_data<T>(oinf, composite_rs, accum_coeff));
 

@@ -34,47 +34,10 @@
 
 #include "block_pair_driver.hpp"
 #include "sop_terms.hpp"
+#include "contraction_plans.hpp"
 
 namespace ttns
 {
-
-    namespace mean_field_workspace
-    {
-        //reporting of mean field workspace
-        inline void report(std::size_t wsize, std::size_t capacity, const char *site)
-        {
-            if (wsize <= capacity){return;}
-            static std::mutex m;
-            static std::set<std::string> seen;
-            const std::string msg = std::string("workspace reserve outrun at ") + site + ": the mean field tensordot wants " + std::to_string(wsize) + " elements, the bound slot reserves " + std::to_string(capacity) + ".  The buffer will be reallocated mid sweep.";
-            {
-                std::lock_guard<std::mutex> lock(m);
-                if (seen.insert(std::string(site)).second){logging::warn(msg);}
-            }
-        }
-    } // namespace mean_field_workspace
-
-    // Gemm-epilogue fusion helper (unit E1).  `X` here is always a plain,
-    // already-materialised dense tensor/matrix (a leaf/kron_prod output, or a
-    // bond/site tensor view) rather than an unevaluated matrix-product
-    // expression, so `coeff * X` cannot be folded into a gemm's alpha; adding
-    // it into `Y` this way is a single BLAS-1 axpy call instead of building
-    // `coeff * X` as its own elementwise expression-template kernel and then
-    // a second kernel to add it in.
-    template <typename Y_type, typename X_type>
-    inline void axpy_accumulate(const typename Y_type::value_type &coeff, const X_type &X, Y_type &Y)
-    {
-        using backend_type = typename Y_type::backend_type;
-        // typename Y_type::device_value_type is ambiguous on some tensor
-        // types (multiple base classes each expose the member), so resolve
-        // the device-side value type via the free device_type trait instead,
-        // matching the convention used by the matrix-matrix product
-        // expression templates (dense_dense_matrix_multiplication.hpp).
-        using device_value_type = typename linalg::device_type<typename Y_type::value_type, backend_type>::type;
-        ASSERT(X.size() == Y.size(), "Failed to accumulate coeff*X into Y via axpy.  X and Y have different sizes.");
-        CALL_AND_HANDLE(linalg::dispatch<backend_type>([&](auto ops){ ops.axpy(Y.size(), device_value_type(coeff), X.read(), 1, Y.read_write(), 1); }),
-                        "Failed to accumulate coeff*X into Y via axpy.");
-    }
 
     namespace helper
     {
@@ -107,52 +70,18 @@ namespace ttns
 
     }
 
-    // buffers for sizing 
-    struct capacity_summary
+    // sizes for setting up buffers 
+    struct capacity_info
     {
         std::size_t maxsize = 0;
         std::size_t maxcapacity = 0;
         std::size_t buffer_maxcapacity = 0;
     };
 
-    // The statements written at their call sites, whose plans matrix_element_buffer::plan looks up by node and kind.
-    // (the blocks of matrix elements, mel, and of traces, trace, are planned in the owner's tree of blocks)
-    enum class plan_kind : std::size_t { spf, mf, action, bond, mel, trace };
-    inline constexpr std::size_t nplan_kinds = 6;
-
-    // The plans of the statements of one node, by plan_kind and options variant, owned with the node's environment.
-    template <typename T, typename backend>
-    struct node_plans
-    {
-        std::array<typename sop_terms<T, backend>::plan_type, 4 * nplan_kinds> terms;
-    };
-
-    // The plans of every node of an environment, kept by its owner (a sweep's environment) for as long as it keeps the
-    // environment, and handed to the updates through matrix_element_buffer::plans.  Without one, every update builds transient
-    // plans of its own.
-    template <typename T, typename backend>
-    class plan_store
-    {
-    public:
-        // the plans point into the trees of their owner, so a copy (or a move, with the owner's trees moving under it) starts empty
-        plan_store() = default;
-        plan_store(const plan_store &) {}
-        plan_store(plan_store &&) {}
-        plan_store &operator=(const plan_store &) { m_nodes.clear(); return *this; }
-        plan_store &operator=(plan_store &&) { m_nodes.clear(); return *this; }
-
-        void resize(std::size_t n){if (m_nodes.size() != n){m_nodes = std::vector<node_plans<T, backend>>(n);}}
-        std::size_t size() const {return m_nodes.size();}
-        node_plans<T, backend> &operator[](std::size_t i){return m_nodes[i];}
-
-    private:
-        std::vector<node_plans<T, backend>> m_nodes;
-    };
-
     template <typename T, typename backend = linalg::blas_backend>
     struct matrix_element_buffer
     {
-        using capacity_summary = ttns::capacity_summary;
+        using capacity_info = ttns::capacity_info;
 
         using mat_type = linalg::matrix<T, backend>;
         using triad_type = std::vector<mat_type>;
@@ -171,42 +100,19 @@ namespace ttns
 
         mutable triad_type HA;
         mutable triad_type temp;
-        mutable triad_type temp2;
-        mutable triad_type res;
-        // conj of the bra tensors of the node a mean field update is taken at: written once per update, read by every term
-        mutable mat_type conj;
-        // scratch of the site operators applied by each slot, grown to the largest leaf on first use
-        mutable std::vector<linalg::vector<T, backend>> op_scratch;
 
-        // Index lists of the block-pair drivers
+        //block indexing
         mutable block_pair_scratch flat;
 
-        // The evaluation context of the statements
-        mutable linalg::indexed::context<T, backend> action_ctx;
+        //The evaluation context object
+        mutable linalg::indexed::context<T, backend> action_context;
 
-        // The plans of the nodes, owned by whoever owns the environment (never by the buffer, so not copied with it); null gives
-        // transient plans
-        plan_store<T, backend> *plans = nullptr;
+        //temporary storage for plan (if we don't have a stored plan)
+        mutable typename sop_terms<T, backend>::plan_type transient_plan;
 
-        node_plans<T, backend> *plans_for(std::size_t id) const {return (plans != nullptr && id < plans->size()) ? &(*plans)[id] : nullptr;}
-
-        // The plan of the statement of this kind and options variant at node n (see sop_terms): the node's, or without a plan store a
-        // transient one, planned afresh.
-        template <typename node_type>
-        typename sop_terms<T, backend>::plan_type &plan_of(const node_type &n, plan_kind kind, std::size_t variant) const
-        {
-            plan_store<T, backend> *store = (kind == plan_kind::mel || kind == plan_kind::trace) ? core_plans : plans;
-            if (store == nullptr || n.id() >= store->size()){transient_terms.forget(); return transient_terms;}
-            return (*store)[n.id()].terms[4 * std::size_t(kind) + variant];
-        }
-        mutable typename sop_terms<T, backend>::plan_type transient_terms;
-        // the terms of the statement being evaluated (scratch of their inputs)
+        // the type of the terms being evaluated
         using terms_type = sop_terms<T, backend>;
         mutable terms_type terms;
-
-        // The plans of the matrix element blocks of the tree of blocks the owner evaluates into (never the buffer's own); null gives
-        // transient plans
-        plan_store<T, backend> *core_plans = nullptr;
 
         mutable size_t cap = 0;
         mutable size_t buf = 0;
@@ -217,18 +123,10 @@ namespace ttns
             buf = nbuffers;
             CALL_AND_HANDLE(HA.resize(nbuffers), "Failed to resize the opA array.");
             CALL_AND_HANDLE(temp.resize(nbuffers), "Failed to resize the temporary matrix.");
-            CALL_AND_HANDLE(temp2.resize(nbuffers), "Failed to resize the temporary matrix.");
-            CALL_AND_HANDLE(res.resize(nbuffers), "Failed to resize the temporary matrix.");
-            CALL_AND_HANDLE(op_scratch.resize(nbuffers), "Failed to resize the site operator scratch.");
-
-            const size_t maxworkspace = workspace_size(maxcapacity);
             for (size_t i = 0; i < HA.size(); ++i)
             {
                 CALL_AND_HANDLE(HA[i].reallocate(maxcapacity), "Failed to resize the opA array.");
                 CALL_AND_HANDLE(temp[i].reallocate(maxcapacity), "Failed to resize the temporary matrix.");
-                CALL_AND_HANDLE(temp2[i].reallocate(maxworkspace), "Failed to reszie temporary matrix.");
-                CALL_AND_HANDLE(res[i].reallocate(maxworkspace), "Failed to reszie temporary matrix.");
-
             }
             mark_buffers_scratch();
         }
@@ -237,8 +135,6 @@ namespace ttns
         {
             for (const auto &t : HA){t.set_scratch();}
             for (const auto &t : temp){t.set_scratch();}
-            for (const auto &t : temp2){t.set_scratch();}
-            for (const auto &t : res){t.set_scratch();}
         }
 
         void resize(size_t s1, size_t s2)
@@ -247,8 +143,6 @@ namespace ttns
             {
                 CALL_AND_HANDLE(HA[i].resize(s1, s2), "Failed to resize the opA array.");
                 CALL_AND_HANDLE(temp[i].resize(s1, s2), "Failed to resize the temporary matrix.");
-                CALL_AND_HANDLE(temp2[i].resize(s1, s2), "Failed to reszie temporary matrix.");
-                CALL_AND_HANDLE(res[i].resize(s1, s2), "Failed to reszie temporary matrix.");
             }
             mark_buffers_scratch();
         }
@@ -259,19 +153,12 @@ namespace ttns
             {
                 CALL_AND_HANDLE(HA[i].clear(), "Failed to clear a temporary working array tree.");
                 CALL_AND_HANDLE(temp[i].clear(), "Failed to clear a temporary working array tree.");
-                CALL_AND_HANDLE(temp2[i].clear(), "Failed to clear a temporary working array tree.");
-                CALL_AND_HANDLE(res[i].clear(), "Failed to clear a temporary working array tree.");
             }
 
-            CALL_AND_HANDLE(op_scratch.clear(), "Failed to clear the site operator scratch.");
-
-            CALL_AND_HANDLE(temp2.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(HA.clear(), "Failed to clear a temporary working array tree.");
             CALL_AND_HANDLE(temp.clear(), "Failed to clear a temporary working array tree.");
-            CALL_AND_HANDLE(res.clear(), "Failed to clear a temporary working array tree.");
-            CALL_AND_HANDLE(conj.clear(), "Failed to clear a temporary working array tree.");
             flat = block_pair_scratch();
-            action_ctx = linalg::indexed::context<T, backend>();
+            action_context = linalg::indexed::context<T, backend>();
             cap = 0;
             buf = 0;
         }
@@ -283,85 +170,9 @@ namespace ttns
             for (const auto &a : A)
             {
                 size_t size = a.maxsize();
-                if (size > maxsize)
-                {
-                    maxsize = size;
-                }
+                if (size > maxsize){maxsize = size;}
             }
             return maxsize;
-        }
-
-        static std::size_t contraction_plan_reserve()
-        {
-#ifdef PYTTN_BUILD_CUDA
-            if constexpr (std::is_same<backend, linalg::cuda_backend>::value)
-            {
-                static std::atomic<std::size_t> s_reserve{0};
-                static std::atomic<std::size_t> s_limit{0};
-                static std::atomic<bool> s_known{false};
-
-                if (!linalg::cuda_backend::is_initialised())
-                {
-                    return 0;
-                }
-
-                const std::size_t limit = linalg::cuda_backend::environment().plan_workspace_limit();
-                if (s_known.load(std::memory_order_acquire) && s_limit.load(std::memory_order_relaxed) == limit)
-                {
-                    return s_reserve.load(std::memory_order_relaxed);
-                }
-
-                std::size_t reserve = 0;
-                try
-                {
-                    constexpr std::size_t nprobe_a = 16 * 16 * 16;
-                    constexpr std::size_t nprobe_b = 16 * 16;
-                    linalg::matrix<T, backend> abuf(1, nprobe_a + 1);
-                    linalg::matrix<T, backend> bbuf(1, nprobe_b + 1);
-                    abuf.fill_zeros();
-                    bbuf.fill_zeros();
-
-                    const std::array<std::array<std::size_t, 3>, 3> shapes = {{{{1, 1, 16}}, {{4, 4, 4}}, {{16, 16, 16}}}};
-                    for (std::size_t offset = 0; offset < 2; ++offset)
-                    {
-                        for (const auto &s : shapes)
-                        {
-                            linalg::reinterpreted_tensor<T, 3, backend> av(linalg::subview(abuf.storage(), offset, s[0] * s[1] * s[2]), true, s[0], s[1], s[2]);
-                            linalg::reinterpreted_tensor<T, 3, backend> bv(linalg::subview(bbuf.storage(), offset, s[0] * s[2]), true, s[0], 1, s[2]);
-                            auto expr = linalg::tensordot(av, bv, std::array<int, 2>{{0, 2}}, std::array<int, 2>{{0, 2}});
-                            const std::size_t w = static_cast<std::size_t>(expr.working_size());
-                            if (w > reserve)
-                            {
-                                reserve = w;
-                            }
-                        }
-                    }
-                }
-                catch (...)
-                {
-                    return 0;
-                }
-
-                s_reserve.store(reserve, std::memory_order_relaxed);
-                s_limit.store(limit, std::memory_order_relaxed);
-                s_known.store(true, std::memory_order_release);
-                return reserve;
-            }
-#endif
-            return 0;
-        }
-
-        static size_t workspace_size(size_t maxcapacity)
-        {
-            const std::size_t terms = 2 * maxcapacity;
-            const std::size_t plan = contraction_plan_reserve();
-            return terms > plan ? terms : plan;
-        }
-
-        template <typename state_type>
-        static size_t get_maximum_workspace(const state_type &A)
-        {
-            return workspace_size(get_maximum_capacity(A));
         }
 
         template <typename state_type>
@@ -371,35 +182,23 @@ namespace ttns
             for (const auto &a : A)
             {
                 size_t capacity = a.maxcapacity();
-                if (capacity > maxcapacity)
-                {
-                    maxcapacity = capacity;
-                }
+                if (capacity > maxcapacity){maxcapacity = capacity;}
             }
             return maxcapacity;
         }
 
         template <typename state_type>
-        static capacity_summary summarise(const state_type &A)
+        static capacity_info get_capacity_info(const state_type &A)
         {
-            capacity_summary s;
+            capacity_info s;
             for (const auto &a : A)
             {
                 const size_t size = a.maxsize();
                 const size_t capacity = a.maxcapacity();
                 const size_t bcapacity = a.buffer_maxcapacity();
-                if (size > s.maxsize)
-                {
-                    s.maxsize = size;
-                }
-                if (capacity > s.maxcapacity)
-                {
-                    s.maxcapacity = capacity;
-                }
-                if (bcapacity > s.buffer_maxcapacity)
-                {
-                    s.buffer_maxcapacity = bcapacity;
-                }
+                if (size > s.maxsize){s.maxsize = size;}
+                if (capacity > s.maxcapacity){s.maxcapacity = capacity;}
+                if (bcapacity > s.buffer_maxcapacity){s.buffer_maxcapacity = bcapacity;}
             }
             return s;
         }
@@ -411,29 +210,20 @@ namespace ttns
             for (size_t ind = 0; ind < A.size(); ++ind)
             {
                 size_t capacity = helper::contraction_capacity::evaluate(A[ind], B[ind]);
-                if (capacity > maxcapacity)
-                {
-                    maxcapacity = capacity;
-                }
+                if (capacity > maxcapacity){maxcapacity = capacity;}
             }
             return maxcapacity;
         }
 
         template <typename node_type_A, typename node_type_B>
-        static size_t get_size(const node_type_A &a, const node_type_B &b)
-        {
-            return a.maxsize() > b.maxsize() ? a.maxsize() : b.maxsize();
-        }
+        static size_t get_size(const node_type_A &a, const node_type_B &b){return a.maxsize() > b.maxsize() ? a.maxsize() : b.maxsize();}
 
         template <typename node_type_A, typename node_type_B>
         static size_t get_capacity(const node_type_A &a, const node_type_B &b, bool use_capacity = false)
         {
             size_t capacity = helper::contraction_capacity::evaluate(a, b);
             size_t size = get_size(a, b);
-            if (use_capacity)
-            {
-                return capacity > size ? capacity : size;
-            }
+            if (use_capacity){return capacity > size ? capacity : size;}
             return size;
         }
     };

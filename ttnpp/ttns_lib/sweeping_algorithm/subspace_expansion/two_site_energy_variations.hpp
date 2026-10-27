@@ -19,6 +19,7 @@
 #include <type_traits>
 
 #include "../../core/sop_terms.hpp"
+#include "../../ttn/ttn_nodes/capacity_policy.hpp"
 #include "../environment/sum_of_product_operator_env.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
 #include <common/work_dispatcher.hpp>
@@ -70,7 +71,7 @@ namespace ttns
     protected:
         size_type m_nthreads = 1;
         // evaluation context of the indexed matvec and its intermediate t1
-        mutable linalg::indexed::context<T, backend> m_ctx;
+        mutable linalg::indexed::context<T, backend> m_context;
         mutable mat m_t1;
 
     public:
@@ -82,10 +83,10 @@ namespace ttns
         two_site_variations &operator=(two_site_variations &&o) = default;
 
     public:
-        void set_nthreads(size_type n) { m_nthreads = n < 1 ? 1 : n; m_ctx.set_nthreads(m_nthreads); }
+        void set_nthreads(size_type n) { m_nthreads = n < 1 ? 1 : n; m_context.set_nthreads(m_nthreads); }
         size_type nthreads() const { return m_nthreads; }
-        // preallocate the matvec scratch for nodes of up to capacity elements (and contraction workspaces of workspace elements)
-        void reserve_scratch(size_type capacity, size_type workspace) { m_ctx.reserve(std::max(capacity, workspace)); }
+        // preallocate the matvec scratch for nodes of up to capacity elements (twice that: the operands of a contraction at that size)
+        void reserve_scratch(size_type capacity) { m_context.reserve(2 * capacity); }
 
     public:
         static inline size_type get_nterms(const sttn_node_data<T, backend> &h)
@@ -164,9 +165,10 @@ namespace ttns
             try
             {
                 const auto &a = A().as_matrix();
-                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A(), rmat, hprim.mode_operators()));
-                CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h));
+                // the statements prepare their own operands; the projection reads A on every worker
+                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
                 if (AF.empty()){AF.resize(1);}
+                CALL_AND_HANDLE(capacity_policy::reserve(AF[0], a.shape(0) * rmat.shape(1)), "Failed to grow the product of a node and its bond matrix.");
                 CALL_AND_HANDLE(AF[0].resize(a.shape(0), rmat.shape(1)), "Failed to resize the product of a node and its bond matrix.");
                 CALL_AND_HANDLE(AF[0] = a * rmat, "Failed to apply the bond matrix.");
                 context_type local;
@@ -191,7 +193,6 @@ namespace ttns
                 const size_type mode = h.child_id();
                 const auto &h_p = h.parent();
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
-                CALL_AND_RETHROW(prepare_environment<backend>(nworkers, h_p));
                 context_type local;
                 context_type &c = ctx != nullptr ? *ctx : local;
                 c.set_nthreads(nworkers);
@@ -258,14 +259,14 @@ namespace ttns
                     auto t1 = m_t1.reinterpret_shape(m_t1.size());
                     auto V = v.reinterpret_shape(d0, 1, d2);
                     auto R = res.reinterpret_shape(d0, 1, d2);
-                    evaluate(m_ctx, into(t1) = sum(r, c[r] * O1[r] * as_vector(tensordot(O2[r], V, axes(0, 2), axes(0, 2)))),
+                    evaluate(m_context, into(t1) = sum(r, c[r] * O1[r] * as_vector(tensordot(O2[r], V, axes(0, 2), axes(0, 2)))),
                                     into(R) = conj(sum(r, mode_product(O2[r], c[r] * (trans(O1[r]) * linalg::conj(t1)), 0))));
                 }
                 else
                 {
                     m_t1.resize(d0 * d2, 1);
                     auto t1 = m_t1.reinterpret_shape(d0, 1, d2);
-                    evaluate(m_ctx, into(t1) = sum(r, mode_product(O2[r], c[r] * trans(O1[r]) * v, 0)),
+                    evaluate(m_context, into(t1) = sum(r, mode_product(O2[r], c[r] * trans(O1[r]) * v, 0)),
                                     into(res) = sum(r, conj(c[r]) * (conj(O1[r]) * as_vector(tensordot(conj(O2[r]), t1, axes(0, 2), axes(0, 2))))));
                 }
             }
@@ -367,7 +368,7 @@ namespace ttns
             const index_set r{nterms};
             const auto O1 = family(r, op1);
             const auto O2 = family(r, op2);
-            CALL_AND_HANDLE(evaluate(m_ctx, into(N1)[r] = dot(conj(O1[r]), O1[r]), into(N2)[r] = dot(conj(O2[r]), O2[r])), "Failed to evaluate the term norms.");
+            CALL_AND_HANDLE(evaluate(m_context, into(N1)[r] = dot(conj(O1[r]), O1[r]), into(N2)[r] = dot(conj(O2[r]), O2[r])), "Failed to evaluate the term norms.");
             CALL_AND_HANDLE(norms_host = norms, "Failed to copy the term norms to the host.");
             real_type bound = 0;
             for (size_type i = 0; i < nterms; ++i)

@@ -23,8 +23,8 @@ namespace py = pybind11;
 inline void initialise_pivot_strategy_enum(py::module &m)
 {
     py::enum_<linalg::pivot_strategy>(m, "pivot_strategy")
-        .value("full", linalg::pivot_strategy::full, "Scan the entire remaining candidate superblock at every pivot step (O(n*m) per pivot) - exhaustive, most robust.")
-        .value("rook", linalg::pivot_strategy::rook, "Alternately maximise over the remaining rows then remaining columns from a random starting column until a locally-dominant entry is found (O(n+m) per pivot) - the default, avoids materialising/scanning full superblocks.");
+        .value("full", linalg::pivot_strategy::full, "Scan the entire remaining candidate superblock at every pivot step (O(n*m) per pivot) - exhaustive, most robust, the default.")
+        .value("rook", linalg::pivot_strategy::rook, "Alternately maximise over the remaining rows then remaining columns from a random starting column until a locally-dominant entry is found (O(n+m) per pivot).");
 }
 
 template <typename T, typename backend>
@@ -36,12 +36,18 @@ void init_tci_options(py::module &m, const std::string &label)
 
     py::class_<opts>(m, label.c_str(), "Options controlling a tree_cross_interpolation run.")
         .def(py::init<>())
-        .def_readwrite("tol", &opts::tol, "Relative pivot-magnitude tolerance used by prrLU at every edge: a candidate pivot is rejected once it falls below tol * (first pivot magnitude found at that edge). (Default: 1e-10)")
+        .def_readwrite("tol", &opts::tol, "Pivot-magnitude tolerance used by prrLU at every edge: a candidate pivot is rejected once it falls below tol times the largest |f| evaluated so far (normalize_error) or tol times the first pivot found at that edge. (Default: 1e-10)")
+        .def_readwrite("normalize_error", &opts::normalize_error, "Measure pivot errors against the largest |f| evaluated so far instead of each edge's first pivot. (Default: True)")
         .def_readwrite("nbond", &opts::nbond, "Hard cap on the bond dimension (rank) of any edge. 0 = unlimited (governed by tol alone). (Default: 0)")
-        .def_readwrite("max_sweeps", &opts::max_sweeps, "Number of enrichment+nesting sweeps performed by run(). (Default: 20)")
-        .def_readwrite("n_random_pivots", &opts::n_random_pivots, "Number of random 'global pivot' proposals added to each side of every edge's superblock on each sweep of run() - required for the sweep to discover rank at all (see tree_cross_interpolation's own documentation for why). (Default: 4)")
+        .def_readwrite("max_sweeps", &opts::max_sweeps, "Most sweeps (each followed by a global error search) performed by run() before the nesting sweeps. (Default: 20)")
+        .def_readwrite("n_random_pivots", &opts::n_random_pivots, "Number of uniformly random proposals added to each side of every edge's superblock on each sweep of run(). (Default: 0)")
+        .def_readwrite("n_global_starts", &opts::n_global_starts, "Number of starting points of the global error search run after each sweep of run(); 0 disables it. (Default: 4)")
+        .def_readwrite("global_search_rounds", &opts::global_search_rounds, "Rounds of one-leaf-at-a-time climbing of |f - f~| from each starting point of the global search. (Default: 2)")
+        .def_readwrite("max_global_pivots", &opts::max_global_pivots, "Most points the global search inserts as global pivots per sweep. (Default: 4)")
+        .def_readwrite("pool_size", &opts::pool_size, "Spare pivots kept per edge past its accepted rank during the sweeps of run(); a neighbouring edge that selects one promotes it into this edge's pivots. (Default: 0)")
+        .def_readwrite("clean_sweeps", &opts::clean_sweeps, "Number of consecutive clean sweeps (every edge error below tol and the global search grows no edge) run() requires to converge. (Default: 2)")
         .def_readwrite("nesting_sweeps", &opts::nesting_sweeps, "Number of additional pure-nested (no random proposals) cleanup sweeps performed by run() after convergence. (Default: 2)")
-        .def_readwrite("search", &opts::search, "Pivot search strategy used by prrLU at every edge - pivot_strategy.full or pivot_strategy.rook. (Default: pivot_strategy.rook)")
+        .def_readwrite("search", &opts::search, "Pivot search strategy used by prrLU at every edge - pivot_strategy.full or pivot_strategy.rook. (Default: pivot_strategy.full)")
         .def_readwrite("max_superblock_size", &opts::max_superblock_size, "Guard against evaluating a superblock larger than this many entries; 0 = unlimited. (Default: 0)")
         .def_readwrite("cache", &opts::cache, "Whether function evaluations are memoised across the sweep (recommended - superblocks at adjacent edges/sweeps overlap heavily). (Default: True)")
         .def_readwrite("seed", &opts::seed, "Seed for the random pivot proposals used by enrichment sweeps and sample_error(). (Default: 0)")
@@ -72,7 +78,7 @@ void init_tci(py::module &m, const std::string &label)
               :type prototype: ttn_complex
               :param f: A callable f(multi_index: List[int]) -> value, taking one integer index per leaf (in the ttn's own leaf ordering) and returning the tensor entry at that multi-index.
               :type f: Callable[[List[int]], complex]
-              :param options: Options controlling the sweep (tolerance, max bond dimension, enrichment, pivot search strategy). (Default: tci_options_complex())
+              :param options: Options controlling the sweep (tolerance, max bond dimension, global error search, enrichment, pivot search strategy). (Default: tci_options_complex())
               :type options: tci_options_complex, optional
               )mydelim");
     cls.def("initialise", &alg::initialise,
@@ -82,11 +88,15 @@ void init_tci(py::module &m, const std::string &label)
     cls.def("set_function", &alg::set_function, py::arg("f"), "Replace the function being interpolated (clears the function-evaluation cache).");
     cls.def("set_initial_pivot", &alg::set_initial_pivot, py::arg("multi_index"),
             "Reset every edge's pivot set to the single global pivot given (length must equal the number of leaves, in the ttn's own leaf ordering).");
+    cls.def("insert_global_pivot", &alg::insert_global_pivot, py::arg("multi_index"),
+            "Insert a full multi-index as a global pivot: every edge whose interpolation error there exceeds tol gains the pair (restriction to its subtree, restriction to its complement), keeping the pivots nested.  Returns the number of edges whose rank grew.");
 
     cls.def("step", &alg::step, py::arg("n_random_pivots"),
             "Perform one full sweep (post-order update, leaves -> root; then pre-order update, root -> leaves) with the given number of random enrichment proposals appended to every edge's superblock.  Returns the largest per-edge relative pivot error observed.");
+    cls.def("global_search", &alg::global_search,
+            "Search for multi-indices where the current interpolant is worst, by climbing |f - f~| one leaf index at a time from tci_options.n_global_starts points, and insert those above tol as global pivots.  Returns the number of edges whose rank grew.");
     cls.def("run", &alg::run,
-            "Sweep to convergence (tci_options.max_sweeps enriched sweeps, or fewer if the per-edge error drops below tol first), then perform tci_options.nesting_sweeps pure-nested cleanup sweeps.  Returns True if tol was reached before max_sweeps was exhausted.");
+            "Sweep to convergence (up to tci_options.max_sweeps sweeps, each followed by a global error search; converged after tci_options.clean_sweeps consecutive sweeps whose per-edge errors are below tol and whose search grows no edge), then perform tci_options.nesting_sweeps pure-nested cleanup sweeps.  Returns True if converged before max_sweeps was exhausted.");
 
     cls.def(
         "construct", [](const alg &o, _ttn &A)
@@ -116,9 +126,11 @@ void init_tci(py::module &m, const std::string &label)
 
         Given a black-box function f(i_1,...,i_d) -> value (one integer index per leaf of a
         TTN topology), adaptively constructs a ttn approximating the corresponding tensor, by
-        selecting pivot multi-indices per bond via rank-revealing LU (prrLU).  See
-        tree_cross_interpolation.hpp for the full derivation and the cold-start enrichment
-        mechanism this relies on to grow rank away from a trivial seed pivot.
+        selecting pivot multi-indices per bond via rank-revealing LU (prrLU).  After each sweep a
+        global search climbs the interpolation error |f - f~| one leaf index at a time and inserts
+        the worst points as nested global pivots at every edge, which is how rank reaches edges
+        between interior nodes that carry no physical index.  Errors are measured against the
+        largest |f| evaluated (tci_options.normalize_error).
         )mydelim";
 
 }

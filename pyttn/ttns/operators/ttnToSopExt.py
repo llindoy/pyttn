@@ -18,10 +18,8 @@ from pyttn.ttnpp import (
     to_dense_msttno as _to_dense_msttno_blas,
     to_sparse_msttno as _to_sparse_msttno_blas,
     ms_ttn_to_sop,
-    ms_ttn_to_sop_report,
     ttn_to_sop as _ttn_to_sop_blas,
     ttn_to_sop_options_complex,
-    ttn_to_sop_report,
 )
 
 # and attempt to import the cuda backend
@@ -48,7 +46,6 @@ except ImportError:
 __all__ = [
     "ttn_to_sop",
     "ttn_to_sop_options",
-    "ttn_to_sop_report",
     "combine",
     "to_dense_ttno",
     "to_sparse_ttno",
@@ -56,7 +53,6 @@ __all__ = [
     "to_dense_msttno",
     "to_sparse_msttno",
     "ms_ttn_to_sop",
-    "ms_ttn_to_sop_report",
 ]
 
 
@@ -100,8 +96,8 @@ def ttn_to_sop(A, *args, **kwargs):
 
     :param A: The Tree Tensor Network.
     :type A: ttn
-    :param `*args`: The options (a :func:`ttn_to_sop_options` object) and optionally a :class:`ttn_to_sop_report`.
-    :param `**kwargs`: The same, by keyword (``options``, ``report``).
+    :param `*args`: The options (a :func:`ttn_to_sop_options` object).
+    :param `**kwargs`: The same, by keyword (``options``).
     :returns: The operator.
     :rtype: sop_operator
     """

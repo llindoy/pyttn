@@ -26,8 +26,7 @@ namespace linalg
 {
     namespace internal
     {
-        //an owning, uninitialised host allocation in either pinned or pageable memory.  Used as one side of the
-        //heterogeneous buffer.
+        //an owning, uninitialised host allocation in either pinned or pageable memory.
         template <typename T>
         class host_buffer
         {
@@ -60,8 +59,6 @@ namespace linalg
             host_buffer &operator=(const host_buffer &) = delete;
             ~host_buffer() { deallocate(); }
 
-            //allocate at least nelems elements with the requested policy, discarding the current contents if a
-            //reallocation is needed
             void allocate(std::size_t nelems, host_memory_policy policy)
             {
                 if (nelems <= m_capacity && (policy == m_policy || m_ptr == nullptr)){m_policy = policy; return;}
@@ -73,7 +70,6 @@ namespace linalg
                 m_policy = policy;
             }
 
-            //move the allocation to a new policy, keeping the first nkeep elements
             void change_policy(host_memory_policy policy, std::size_t nkeep)
             {
                 if (policy == m_policy){return;}

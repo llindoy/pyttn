@@ -16,8 +16,6 @@
 #define PYTTN_LINALG_BACKENDS_CUTENSOR_WRAPPER_CUH_
 
 #include "cuda_utils.cuh"
-// for cuda_backend::environment(), which owns the cutensor handle and, since
-// unit D1, the cuTENSOR plan cache these wrappers acquire their plans from.
 #include "cuda_backend.hpp"
 
 #include <cuda_runtime.h>
@@ -102,8 +100,7 @@ namespace linalg
 
         inline void destroy_tensor_descriptor(cutensorTensorDescriptor_t desc){CALL_AND_HANDLE(cutensor_safe_call(cutensorDestroyTensorDescriptor(desc)), "Failed to destroy cutensor descriptor");}
 
-        // The alignment a plan of p is keyed on: cap where p has it, otherwise at most 16 bytes (the widest load), so that the views
-        // at the many offsets into one buffer share a plan rather than one for each power of two they happen to be aligned to.
+        // The alignment a plan of p is keyed on
         inline uint32_t pointer_alignment(const void *p, uint32_t cap = 256)
         {
             const std::uintptr_t a = reinterpret_cast<std::uintptr_t>(p);
@@ -113,8 +110,7 @@ namespace linalg
             return low >= static_cast<std::uintptr_t>(cap) ? cap : static_cast<uint32_t>(low < 16 ? low : 16);
         }
 
-        // The number of elements of a permutation of A into B (B's mode i A's mode inds[i]) that only moves legs of extent one, so
-        // that both have the same dense layout and it is a copy; zero otherwise.
+        // The number of elements of a permutation of A into B
         inline std::size_t permutation_copy_size(const std::vector<int64_t> &extentB, const std::vector<int64_t> &strideA, const std::vector<int64_t> &strideB, const std::vector<size_type> &inds)
         {
             std::vector<std::pair<int64_t, int64_t>> legs;

@@ -170,10 +170,8 @@ namespace linalg
 
         // Solve A*X = B (square A only) given an already-computed in-place
         // LU factorisation (as produced by operator()(A, ipiv) above) - B is
-        // overwritten with the solution X.  Mirrors that overload's
-        // row-major/column-major "transpose trick" (LDA=LU.size(1),
-        // LDB=B.size(1)), which is exact for square matrices since
-        // size(0)==size(1) there.
+        // overwritten with the solution X.  Both are row-major, so with trans='N'
+        // this solves X A = B for the A that was factorised.
         template <typename mat_type, typename mat_typeb>
         typename std::enable_if<internal::valid_decomposition_matrix<mat_type, value_type, backend_type>::value, void>::type
         solve(const mat_type &LU, const vector<typename traits<backend_type>::int_type, backend_type> &ipiv, mat_typeb &B, char trans = 'N')
@@ -181,7 +179,7 @@ namespace linalg
             try
             {
                 ASSERT(LU.size(0) == LU.size(1), "Failed to solve linear system.  The LU factor is not a square matrix.");
-                CALL_AND_HANDLE(backend_algebra<blas_backend>::getrs(trans, LU.size(1), B.size(1), const_cast<value_type *>(LU.read()), LU.size(1), const_cast<typename traits<backend_type>::int_type *>(ipiv.read()), B.read_write(), B.size(1)), "Lapack call failed.");
+                CALL_AND_HANDLE(backend_algebra<blas_backend>::getrs(trans, LU.size(1), B.size(0), const_cast<value_type *>(LU.read()), LU.size(1), const_cast<typename traits<backend_type>::int_type *>(ipiv.read()), B.read_write(), B.size(1)), "Lapack call failed.");
             }
             catch (const common::invalid_value &ex)
             {

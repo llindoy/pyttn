@@ -15,9 +15,7 @@
 #ifndef PYTTN_LINALG_ALGEBRA_OPEXPR_TERMS_HPP_
 #define PYTTN_LINALG_ALGEBRA_OPEXPR_TERMS_HPP_
 
-// Operator expressions over the sets of a node: a sum of Kronecker products of operators on the legs of the sets, written by an
-// operator's adapter as a term list, planned once into indexed statements (indexed::mode_chain, indexed::dense_contract) and
-// evaluated with the data of each call.
+// Operator expressions over the sets of a node: a sum of Kronecker products of operators on the legs of the sets, planned into indexed statements.
 
 #include <array>
 #include <cstddef>
@@ -25,6 +23,7 @@
 #include <vector>
 
 #include "../indexed/indexed.hpp"
+#include <ttns_lib/ttn/ttn_nodes/capacity_policy.hpp>
 
 namespace linalg
 {
@@ -39,15 +38,7 @@ namespace linalg
         // What an operand is, as the adapter that wrote the terms describes it (it fills the operands from these on every call).
         using source = std::array<std::size_t, 4>;
 
-        // The terms of one statement over the blocks (set pairs) of a node, as an operator's adapter writes them:
-        //
-        //      with a bra:     out[o_t] = sum_t c_t  op(B_g) (x_{j != open} O_t,j) A_g          op(B) = B^H, or B^T
-        //      without:        out[o_t] (+)= sum_t c_t  (x_{j < L-1} O_t,j) A_g  O_t,L-1^T        (leg open, if any, kept in place)
-        //
-        // over the legs j = 0..L-1 of the sets: the children, then the parent leg (the sets' columns).  Group g is a block, its ket and bra
-        // sets (without a bra, the bra gives the legs of the output) and their legs.  The terms of an output are consecutive, and an
-        // output the sparse terms write but none of them reach is zeroed.  A dense term is a dense core contracted with stacks of
-        // matrices on the legs (see indexed::dense_contract).  Every ref indexes the operands of a call, filled from the sources.
+        // The terms of one statement over the blocks (set pairs) of a node, as an operator's adapter writes them.
         struct term_list
         {
             std::size_t nlegs = 0, open = npos;
@@ -56,9 +47,7 @@ namespace linalg
             std::vector<std::size_t> group, out, coeff;    // term t: its group, output and coefficient
             std::vector<leg> legs;                         // term t: its factors legs[Lt, L(t + 1))
             std::vector<std::size_t> shape;                // output o: rows and columns, and whether the sparse terms write it
-            // A dense term of group g: its core (a ref), open leg (L: none) and whether it stays in place, the key its outputs are shared
-            // by (consecutive equal keys run in order), and at data[first..] its core legs (L), the output of each index of the open
-            // leg (one with none; npos: no output) and the stack of each other leg in turn (npos: the identity).
+            // A dense term of group g: its core, open leg, output sharing key and the data locating its legs' outputs and stacks.
             struct dense_term { std::size_t group, core, open, key, first; bool keeps_open; };
             std::vector<dense_term> dense;
             std::vector<std::size_t> data;
@@ -100,16 +89,7 @@ namespace linalg
             void clear() { refs.clear(); sets.clear(); outs.clear(); coeffs.clear(); }
         };
 
-        // The plan of one statement of a node, kept by the caller (one per node, statement and options): the term list, remade by its
-        // adapter when what it is made of (the binding) changes, and planned then into indexed statements of one of three layouts:
-        //  - natural: the chain steps the legs before the parent leg in order (with a bra, B^H the chain; without, the chain times the
-        //    parent leg's factor);
-        //  - cycled (a bra, leg f < L-1 open, where the grouped gemm lowers it): the sets copied with their legs cycled to f+1..L-1, 0..f,
-        //    the chain over the legs but f, B^H the chain;
-        //  - in place (a bra, f < L-1, otherwise): the ket read as a column, the chain over every leg but f, contracted with the
-        //    conjugated bra read as (legs before f, f, legs after f).
-        // Where the grouped gemm lowers a chain that steps past its first leg, every leg it skips gets an identity step, so that it is
-        // applied leg by leg.  The plan depends on the shapes alone; the factors, sets, outputs and coefficients are read on every call.
+        // The plan of one statement of a node, kept by the caller and planned into indexed statements in natural, cycled or in place layout.
         template <typename T, typename backend, typename G>
         class plan
         {
@@ -280,6 +260,7 @@ namespace linalg
                     for (std::size_t j = 0; j < terms.nlegs; ++j){size *= legs[j]; if (j <= terms.open){pre *= legs[j];}}
                     const auto in = indexed::dense_core<T, backend>::view(m_x->sets[s], pre, size / pre);
                     mat &out = store[q];
+                    CALL_AND_HANDLE(ttns::capacity_policy::reserve(out, size), "Failed to grow a copy of a set.");
                     if (m_layout == layout::in_place)
                     {
                         CALL_AND_HANDLE(out.resize(pre, size / pre), "Failed to resize a conjugated set.");

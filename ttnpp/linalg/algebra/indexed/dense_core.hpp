@@ -31,8 +31,7 @@ namespace linalg
 {
     namespace indexed
     {
-        // The largest running tensor, in bytes, a dense core contraction holds before it cuts the core into blocks (see
-        // dense_core::zip).
+        // The largest running tensor, in bytes, a dense core contraction holds before it cuts the core into blocks.
         inline std::size_t &dense_core_block_bytes()
         {
             static std::size_t bytes = std::size_t(256) << 20;
@@ -54,11 +53,7 @@ namespace linalg
             std::vector<size_type> r, k, b; // core, ket and bra dimension of each leg
         };
 
-        // The contraction of a dense TTNO core with a node tensor and the operators on its legs: every use is the same tensor network
-        //
-        //      ket A[k_0..k_n],  bra conj(B)[b_0..b_n],  core W[r_0..r_n],  stacks S_i[r_i, b_i, k_i]
-        //
-        // with one piece left out (see dense_contract): the bra and the stack of an open leg, or the bra alone.
+        // The contraction of a dense TTNO core with a node tensor and the operators on its legs, with one piece left out.
         template <typename T, typename backend = linalg::blas_backend>
         class dense_core
         {
@@ -143,21 +138,7 @@ namespace linalg
             }
 
         public:
-            // The contraction of A, W and the stacks of the legs closed lists, leaving ws.x = X[r_o.. | k_o.. | b_c..], o the legs left
-            // open, in leg order, and c the closed ones, in the order given.  With no leg closed X is the outer product of W and A.
-            // Otherwise, with 1 and 2 the first two closed legs and r.., k.. the core and ket legs of the others,
-            //
-            //      F[r_1 | b_1, k.., k_2]       = S_1[r_1, b_1 | k_1] A[k_1 | k.., k_2]
-            //      X[r_2, r.. | b_1, k.., k_2]  = W[r_2, r.. | r_1] F[r_1 | b_1, k.., k_2]
-            //      Y[r.. | b_1, k.. | b_2]      = sum over r_2 of X[r_2 | r.., b_1, k.. | k_2] S_2[r_2 | b_2 | k_2]
-            //
-            // with A and W reordered first, so that every product is one of contiguous blocks and nothing as large as X is transposed.
-            // Each further stack is absorbed into Y by contracting its core and ket legs at once, which appends its bra leg, and b_1
-            // is moved behind the open ket legs at the end.
-            //
-            // X is the largest tensor of the contraction: the result widened by r_2 k_2 / b_2 and by the same ratio of every leg still
-            // to close.  To keep it within dense_core_block_bytes() it is formed n indices of r_2 at a time, each block a contiguous
-            // slab of W and of S_2 that is summed into Y, so the blocks cost no copy and no extra work.
+            // Contract A, W and the stacks of the closed legs into ws.x, forming the largest intermediate in blocks of r_2 to bound its memory.
             template <typename storage_type>
             static inline void zip(storage_type A, const mat &W, const std::vector<size_type> &closed, workspace &ws)
             {
@@ -174,8 +155,7 @@ namespace linalg
                     return;
                 }
 
-                // A[k_1 | k.., k_2] and W[r_2, r.. | r_1], from their legs grouped as [before, lo, between, hi, after] with lo, hi the
-                // legs 1 and 2 in leg order (a single closed leg has no leg 2, which is then an empty group)
+                // Group the legs of A and W around the two closed legs being contracted.
                 const size_type c1 = closed[0], c2 = (closed.size() > 1 ? closed[1] : nlegs);
                 const size_type lo = std::min(c1, c2), hi = std::max(c1, c2);
                 std::array<size_type, 5> kd{{1, 1, 1, 1, 1}}, rd{{1, 1, 1, 1, 1}};
@@ -204,8 +184,7 @@ namespace linalg
                     CALL_AND_RETHROW(eval(ws.x, ws, at != 0, linalg::tensordot(view(X.storage(), m, mid, k2), view(linalg::subview_from(ws.stacks[c2].storage(), at * b2 * k2), m, b2, k2), i2{{0, 2}}, i2{{0, 2}}), mid, b2));
                 }
 
-                // the running tensor is now X[core legs left | b_1 | ket legs left | bra legs done].  a and s are the sizes of the core
-                // and ket legs left ahead of the one being closed
+                // the running tensor now carries the bra legs done; a and s are the sizes of the legs ahead of the one being closed
                 size_type cl = core, ph = b1 * kets * b2;
                 std::vector<bool> left(nlegs, true);
                 left[c1] = false;
@@ -234,8 +213,7 @@ namespace linalg
                 }
             }
 
-            // Close the result of zip with the bra B (storage of the bra dimensions ws.b in leg order) on the open leg, leaving
-            // Z[r_o, k_o, b_o] in ws.y.
+            // Close the result of zip with the bra B on the open leg, leaving Z in ws.y.
             template <typename storage_type>
             static inline void close(storage_type B, size_type open, workspace &ws)
             {
@@ -254,9 +232,7 @@ namespace linalg
                 return view(linalg::subview_from(ws.x.storage(), ind * k * rest), k, rest);
             }
 
-            // Instance r of the dense contraction d (see dense_contract) written to its outputs o: with no leg open o[0] (+)= X, otherwise
-            // *o.at(w) (+)= Z_w^T, or X_w with the open leg in place where d keeps it open (d.keeps_open(r)), for every index w of the open
-            // leg with an output (o.at(w) not null).
+            // Write instance r of the dense contraction d to its outputs o, closed with the bra or with the open leg in place.
             template <typename D, typename Out>
             static void evaluate(const D &d, std::size_t r, workspace &ws, Out &&o, bool accumulate)
             {
@@ -302,8 +278,7 @@ namespace linalg
                 }
             }
 
-            // the result of zip with leg open in place: *o.at(w) = X_w read as (pre, k_o, post), pre and post the bra dimensions of the
-            // legs before and after it
+            // the result of zip with leg open in place, read as (pre, k_o, post)
             template <typename Out>
             static void write_open(Out &&o, size_type open, workspace &ws)
             {

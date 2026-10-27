@@ -95,15 +95,7 @@ for a multiset network.
 .. autofunction:: pyttn.ttns.ttn_to_sop
 .. autofunction:: pyttn.ttns.ttn_to_sop_options
 
-.. autoclass:: pyttn.ttns.ttn_to_sop_report
-   :members:
-   :undoc-members:
-
 .. autofunction:: pyttn.ttns.ms_ttn_to_sop
-
-.. autoclass:: pyttn.ttns.ms_ttn_to_sop_report
-   :members:
-   :undoc-members:
 
 .. autofunction:: pyttn.ttns.to_dense_ttno
 .. autofunction:: pyttn.ttns.to_sparse_ttno

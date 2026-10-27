@@ -113,7 +113,7 @@ namespace ttns
             }
         }
 
-        //append the subtree of A below n to the ntree node t, with bond dimension 1 on every bond or (capacity) the bond capacities of A
+        //append the subtree of A below n to the ntree node t
         template <typename ttn_type, typename node_type>
         void append_topology(const ttn_type &A, const node_type &n, typename ntree<std::size_t>::node_type &t, bool capacity)
         {
@@ -133,8 +133,7 @@ namespace ttns
             }
         }
 
-        //a copy of A with the bond capacities of A, whose nodes only allocate the storage they occupy and grow on demand.  Every
-        //intermediate of the initialisation is a copy of this state, so none of them is allocated at the bond capacity of A.
+        //a copy of A with the bond capacities of A.
         template <typename ttn_type>
         ttn_type working_copy(const ttn_type &A)
         {
@@ -176,11 +175,7 @@ namespace ttns
         }
     } // namespace krylov_initialise_detail
 
-    //initialise unoccupied SPFs of tensor network A using direction propagated using a power series approximation
-    //to the short time dynamics under H.  This start by compressing each bond in A down to max(2, exact_rank), then evaluating
-    //powers of the Hamiltonian on this state and accumulating phi = sum_{k=1}^{order} (-i dt)^k/k! H^k A.
-    //Each power and each partial sum is truncated to the relative tolerance step_tol, so that the intermediates stay at the bond
-    //dimension the expansion needs.  The final states is then prepared as A + 0*phi with exact summation followed by orthogonalisation without truncation
+    //initialise unoccupied SPFs of tensor network A using direction propagated using a power series approximation to the short time dynamics under H
     template <typename T, typename backend, template <typename, typename> class ttn_class>
     void krylov_initialise(ttn_class<T, backend> &A, const typename node_policy<ttn_class<T, backend>>::operator_type &H, typename linalg::get_real_type<T>::type dt, std::size_t order = 2, typename linalg::get_real_type<T>::type tol = 1e-14, std::size_t max_chi = 0, typename linalg::get_real_type<T>::type step_tol = 1e-10)
     {
