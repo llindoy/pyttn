@@ -429,64 +429,6 @@ namespace linalg
         }
 
         template <typename T>
-        static inline void set_tensor_block(const T* src, const size_type* src_dims, T* dest, const size_type* dest_dims, const size_type* skip, size_type D)
-        {
-            size_type n_to_add = 1;
-            for(size_type i = 0; i < D; ++i)
-            {
-                ASSERT(src_dims[i] + skip[i] <= dest_dims[i], "fill tensor block call failed.  The sublock cannot fit in the location specified");
-                n_to_add *= src_dims[i];
-            }
-
-            //set up an array of the indices
-            std::vector<size_type> index(D, 0);
-
-            std::vector<size_type> dest_stride(D, 1);
-            for(size_type k = 1; k < D; ++k)
-            {
-                size_type kd = D-(k+1);
-                dest_stride[kd] = dest_stride[kd+1]*dest_dims[kd+1];
-            }
-
-            //now iterate over the source dims array
-            for(size_type ind = 0; ind < n_to_add; ++ind)
-            {
-                size_type dest_index = 0;
-                for(size_type k = 0; k < D; ++k)
-                {
-                    size_type kd = D-(k+1);
-                    dest_index += (index[kd]+skip[kd])*dest_stride[kd];
-                }
-
-                dest[dest_index] = src[ind];
-
-                //now advance the current index in the tensor
-                if(ind+1 != n_to_add)
-                {
-                    bool update_index = true;
-                    for(size_type k = 0; k < D && update_index; ++k)
-                    {
-                        size_type kd = D-(k+1);
-                        index[kd] += 1;
-                        if (index[kd] < src_dims[kd])
-                        {
-                            update_index = false;
-                        }
-                        else
-                        {
-                            index[kd] = 0;
-                            update_index = true;
-                        }
-                    }
-                }
-            }
-            for(size_t i = 0; i < D; ++i)
-            {
-                ASSERT(index[i]+1 == src_dims[i], "Something when wrong when setting tensor block.");
-            }
-        }
-
-        template <typename T>
         static inline void fill_matrix_upper_triangle(const T *src, size_type m1, size_type n1, T *dest, size_type m2, size_type n2)
         {
             ASSERT(n1 <= n2 && m1 <= m2, "fill_block call failed.  The subblock is larger than the full matrix.");

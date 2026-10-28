@@ -70,7 +70,7 @@ namespace ttns
 
     public:
         mutable buffer_type m_buf;
-        mutable std::vector<plan_storage<T, backend>> m_plans;
+        mutable std::vector<als_plan_storage<T, backend>> m_plans;
         size_type m_nthreads = 1;
         size_type m_maxcapacity = 0;
         size_type m_maxsize = 0;
@@ -126,7 +126,7 @@ namespace ttns
 
                 CALL_AND_HANDLE(env.construct_topology(A), "Failed to construct the topology of the ALS environment tree.");
 
-                m_plans = std::vector<plan_storage<T, backend>>(expr.als_nterms());
+                m_plans = decltype(m_plans)(expr.als_nterms());
                 for (auto &p : m_plans){p.resize(A.size());}
 
                 for (auto z : zip(env, A))
@@ -229,7 +229,7 @@ namespace ttns
         buffer_type &buffer() { return m_buf; }
 
         // the plans of term ti
-        plan_storage<T, backend> *plans(size_type ti) const { return ti < m_plans.size() ? &m_plans[ti] : nullptr; }
+        als_plan_storage<T, backend> *plans(size_type ti) const { return ti < m_plans.size() ? &m_plans[ti] : nullptr; }
 
 #ifdef CEREAL_LIBRARY_FOUND
     public:

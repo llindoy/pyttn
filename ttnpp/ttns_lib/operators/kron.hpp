@@ -21,7 +21,7 @@
 namespace ttns
 {
 
-    class kron
+    class kron_prod
     {
     protected:
         static inline void advance_state(const std::vector<size_t>& dims, std::vector<size_t>& mind)

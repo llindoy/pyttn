@@ -34,6 +34,7 @@ namespace ttns
 
         using single_set = two_site_variations<T, backend>;
         using context_type = typename single_set::context_type;
+        using buffer_type = typename single_set::buffer_type;
 
         using ms_environment_type = sop_environment<T, backend, ms_ttn>;
 
@@ -122,9 +123,10 @@ namespace ttns
 
         // The terms hinds (of the blocks cis) of set row of the node A further from the root, each times the bond matrix of its source
         // set (or its amplitude where src_r_valid says the source has none), projected onto the complement of set row when asked.  AF is
-        // scratch for the products of the sets with their bond matrices; ctx the evaluation context (a temporary one when null).
+        // scratch for the products of the sets with their bond matrices; buf and plans (null: none kept) run the terms; ctx the evaluation
+        // context of the projection (a temporary one when null).
         template <typename RSetType>
-        static inline void construct_two_site_energy_terms_lower(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, const ms_env_type &hprim, triad &res, triad &AF, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, const RSetType &rset, const std::vector<real_type> &src_amp, const std::vector<uint8_t> &src_r_valid, size_type nworkers, bool apply_projector = true, context_type *ctx = nullptr)
+        static inline void construct_two_site_energy_terms_lower(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, const ms_env_type &hprim, triad &res, triad &AF, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, const RSetType &rset, const std::vector<real_type> &src_amp, const std::vector<uint8_t> &src_r_valid, const buffer_type &buf, typename single_set::plans_type *plans, size_type nworkers, bool apply_projector = true, context_type *ctx = nullptr)
         {
             try
             {
@@ -146,11 +148,8 @@ namespace ttns
                     if (rvalid){CALL_AND_HANDLE(AF[col] = a * rset[col], "Failed to apply the source-set bond matrix.");}
                     else{CALL_AND_HANDLE(AF[col] = T(src_amp[col]) * a, "Failed to apply the source-set scalar amplitude.");}
                 }
-                context_type local;
-                context_type &c = ctx != nullptr ? *ctx : local;
-                c.set_nthreads(nworkers);
-                CALL_AND_RETHROW(single_set::energy_terms(c, false, size_type(-1), hinf, h, A, row, hinds, &cis, hprim, &AF, res, nworkers));
-                if (apply_projector){CALL_AND_HANDLE(single_set::project_lower(c, A(row).as_matrix(), res, hinds.size(), nworkers), "Failed to project the multiset two site energy terms.");}
+                CALL_AND_RETHROW(single_set::template energy_terms<false>(buf, plans_at(plans, h.id(), row), size_type(-1), hinf(), h, A, row, hinds, &cis, hprim, &AF, res, nworkers));
+                if (apply_projector){CALL_AND_HANDLE(single_set::project_lower(ctx, A(row).as_matrix(), res, hinds.size(), nworkers), "Failed to project the multiset two site energy terms.");}
             }
             catch (const std::exception &ex)
             {
@@ -160,18 +159,15 @@ namespace ttns
         }
 
         // The terms of set row of the node A closer to the root, h the environment node of its child the bond leads to (see the lower terms).
-        static inline void construct_two_site_energy_terms_upper(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, rank_4 &res, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, size_type nworkers, bool apply_projector = true, context_type *ctx = nullptr)
+        static inline void construct_two_site_energy_terms_upper(hnode &A, size_type row, const ms_sop_node_type &hinf, ms_env_node_type &h, rank_4 &res, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> &cis, const buffer_type &buf, typename single_set::plans_type *plans, size_type nworkers, bool apply_projector = true, context_type *ctx = nullptr)
         {
             try
             {
                 const size_type mode = h.child_id();
                 auto &h_p = h.parent();
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
-                context_type local;
-                context_type &c = ctx != nullptr ? *ctx : local;
-                c.set_nthreads(nworkers);
-                CALL_AND_RETHROW(single_set::energy_terms(c, true, mode, hinf, h_p, A, row, hinds, &cis, sop_terms<T, backend>::no_site_ops(), nullptr, res, nworkers));
-                if (apply_projector){CALL_AND_HANDLE(single_set::project_upper(c, A(row).as_rank_3(mode), res, hinds.size(), nworkers), "Failed to project the multiset two site energy terms.");}
+                CALL_AND_RETHROW(single_set::template energy_terms<true>(buf, plans_at(plans, h.id(), row), mode, hinf(), h_p, A, row, hinds, &cis, hinf.parent()(), nullptr, res, nworkers));
+                if (apply_projector){CALL_AND_HANDLE(single_set::project_upper(ctx, A(row).as_rank_3(mode), res, hinds.size(), nworkers), "Failed to project the multiset two site energy terms.");}
             }
             catch (const std::exception &ex)
             {

@@ -20,7 +20,6 @@
 #include <ttns_lib/ttn/ttn_to_dense.hpp>
 #include <ttns_lib/operators/site_operators/site_operator.hpp>
 #include <ttns_lib/operators/sop_operator.hpp>
-#include <ttns_lib/ttn/sop_ttn_contraction.hpp>
 #include <ttns_lib/ttn/ttnAlgebra/ttnExpression.hpp>
 #include "../../utils.hpp"
 

@@ -28,6 +28,7 @@
 #include <linalg/linalg.hpp>
 #include <linalg/backends/compute_scope.hpp>
 #include <linalg/backends/dispatch.hpp>
+#include <linalg/algebra/indexed/dense_core.hpp>
 #include <common/exception_handling.hpp>
 #include <common/work_dispatcher.hpp>
 
@@ -35,12 +36,10 @@
 #include "../ttnTraits.hpp"
 #include "../ttn_node_utils.hpp"
 #include "../multiset_ttn_slice.hpp"
-#include "../sop_ttn_contraction.hpp"
 #include "../orthogonality/decomposition_engine.hpp"
 #include "../orthogonality/root_to_leaf_decomposition.hpp"
 #include "../../operators/sop_operator.hpp"
 #include "../../operators/ttn_to_sop.hpp"
-#include "../../observables/matrix_element.hpp"
 #include "../../core/als_env_node.hpp"
 #include "../../core/matrix_element_buffer.hpp"
 #include "../../core/prepare_inputs.hpp"
@@ -52,52 +51,6 @@ namespace ttns
 
     namespace ttn_algebra_detail
     {
-        // Dispatch helper for the set_tensor_block<T,D> operation of a backend.
-        template <typename backend, std::size_t D, typename src_view, typename dest_view>
-        inline void set_tensor_block_d(const src_view &src, const std::vector<typename backend::size_type> &src_dims,
-                                        dest_view dest, const std::vector<typename backend::size_type> &dest_dims,
-                                        const std::vector<typename backend::size_type> &skip)
-        {
-            using size_type = typename backend::size_type;
-            std::array<size_type, D> sd, dd, sk;
-            for (std::size_t i = 0; i < D; ++i)
-            {
-                sd[i] = src_dims[i];
-                dd[i] = dest_dims[i];
-                sk[i] = skip[i];
-            }
-            linalg::dispatch<backend>([&](auto ops){ ops.set_tensor_block(src.read(), sd, dest.read_write(), dd, sk); });
-        }
-
-        template <typename backend, typename src_view, typename dest_view>
-        inline void set_tensor_block_dispatch(std::size_t D, const src_view &src, const std::vector<typename backend::size_type> &src_dims,
-                                               dest_view dest, const std::vector<typename backend::size_type> &dest_dims,
-                                               const std::vector<typename backend::size_type> &skip)
-        {
-            switch (D)
-            {
-            case 1:
-                set_tensor_block_d<backend, 1>(src, src_dims, dest, dest_dims, skip);
-                break;
-            case 2:
-                set_tensor_block_d<backend, 2>(src, src_dims, dest, dest_dims, skip);
-                break;
-            case 3:
-                set_tensor_block_d<backend, 3>(src, src_dims, dest, dest_dims, skip);
-                break;
-            case 4:
-                set_tensor_block_d<backend, 4>(src, src_dims, dest, dest_dims, skip);
-                break;
-            case 5:
-                set_tensor_block_d<backend, 5>(src, src_dims, dest, dest_dims, skip);
-                break;
-            case 6:
-                set_tensor_block_d<backend, 6>(src, src_dims, dest, dest_dims, skip);
-                break;
-            default:
-                linalg::dispatch<backend>([&](auto ops){ ops.set_tensor_block(src.read(), src_dims.data(), dest.read_write(), dest_dims.data(), skip.data(), D); });
-            }
-        }
         template <typename U, typename = void>
         struct can_declare_centre : std::false_type {};
         template <typename U>
@@ -115,16 +68,13 @@ namespace ttns
         virtual ~ttnExpressionTermBase() = default;
 
         // the leaf node node_index of this term, as the transpose of its matrix, into r
-        virtual void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &HA, linalg::matrix<T, backend> &r, linalg::indexed::context<T, backend> &ctx) = 0;
+        virtual void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &HA, linalg::matrix<T, backend> &r, const matrix_element_buffer<T, backend> &buf) = 0;
         // Make the buffers this term only reads, and that other terms evaluated concurrently may share, valid on both sides.
         virtual void prepare_shared_reads() const {}
-        // This term's block of the raw merged tensor r at a branch node, every axis whole.
-        virtual void evaluate_branch_node(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, linalg::reinterpreted_tensor<T, 2, backend> &r, bool dense) = 0;
-
         // The action of the dense section of this term's operator at a branch node.
         using factor_list = std::vector<const linalg::matrix<T, backend> *>;
         virtual void add_dense_branch(size_type /*node_index*/, const std::vector<size_type> & /*offset*/, const std::vector<size_type> & /*dest_dims*/, const factor_list & /*factors*/,
-                                      ttn_node_data<T, backend> & /*r*/, dense_core_workspace<T, backend> & /*ws*/) const {}
+                                      linalg::reinterpreted_tensor<T, 2, backend> & /*r*/, linalg::indexed::dense_workspace<T, backend> & /*ws*/) const {}
         // Whether this term's operator has a dense section at a branch node, and whether it has anything else there.
         virtual bool has_dense_branch(size_type /*node_index*/) const { return false; }
         virtual bool has_sparse_branch(size_type /*node_index*/) const { return true; }
@@ -178,7 +128,7 @@ namespace ttns
 
         using als_slice_type = als_env_slice<T, backend>;
         using als_buffer_type = matrix_element_buffer<T, backend>;
-        using als_plans_type = plan_storage<T, backend>;
+        using als_plans_type = als_plan_storage<T, backend>;
         using als_hnode = typename ttn<T, backend>::node_type;
 
         virtual size_type als_nterms(size_type /*node_index*/) const { RAISE_EXCEPTION("Term does not support ALS environment construction."); }
@@ -214,30 +164,6 @@ namespace ttns
         template <typename T, typename backend, bool CONST>
         inline const std::vector<typename linalg::traits<backend>::size_type> &mode_dimensions_of(const multiset_ttn_slice<T, backend, CONST> &ref){return ref.obj().mode_dimensions();}
 
-        // The identity: no terms, so that an environment update gives the overlaps alone
-        template <typename T, typename backend>
-        inline const sttn_node_data<T, backend> &identity_cinf(){static const sttn_node_data<T, backend> id; return id;}
-
-        // coeff times the identity, as the energy shift of an operator with no terms (the operator of a scaled state)
-        template <typename T, typename backend>
-        struct scaled_identity
-        {
-            using container_type = typename sop_operator<T, backend>::container_type;
-            T coeff;
-            T Eshift() const { return coeff; }
-            bool is_time_dependent() const { return false; }
-            static const container_type &no_site_operators(){static const container_type none; return none;}
-            const container_type &mode_operators() const { return no_site_operators(); }
-        };
-
-        // The ALS environment tensor of the operator at node A of the state it acts on, added to res.
-        template <typename T, typename backend, typename cinf_type, typename op_type>
-        void als_action(const cinf_type &cinf, const op_type &hprim, const ttn_node_data<T, backend> &A, const typename ttn<T, backend>::node_type &trial, als_env_slice<T, backend> env,
-                        const matrix_element_buffer<T, backend> &buffer, plan_storage<T, backend> *plans, linalg::matrix<T, backend> &res)
-        {
-            const auto &B = trial.dataview(0);
-            CALL_AND_RETHROW((sop_environment_core<T, backend>::action(buffer, plans, plan_kind::action, cinf, hprim, A, env, res, {}, &B)));
-        }
     }
 
     // The generic expression term for handling ttn objects.  
@@ -316,7 +242,53 @@ namespace ttns
         void copy_node(size_type node_index, ttn<T, backend> &r) const override { copy_node_into(node_index, r); }
         void copy_node(size_type node_index, multiset_ttn_slice<T, backend, false> &r) const override { copy_node_into(node_index, r); }
 
+        using als_hnode = typename base_type::als_hnode;
+        using als_slice_type = typename base_type::als_slice_type;
+        using als_buffer_type = typename base_type::als_buffer_type;
+        using als_plans_type = typename base_type::als_plans_type;
+
+        // The ALS environment updates and environment tensor of the operator als_operator gives at the node, the trial's nodes the bras.
+        void als_update_env_up(size_type node_index, const als_hnode &trial_node, als_slice_type env, als_buffer_type &buffer, als_plans_type *plans) override
+        {
+            const auto H = als_operator(node_index);
+            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(H, H.cinf, trial_node.dataview(0), m_ttn_ref[node_index].dataview(0), env, buffer, plans)), "Failed to evaluate an ALS single particle operator update.");
+        }
+
+        void als_update_env_down(size_type node_index, const als_hnode &trial_parent_node, als_slice_type env, als_buffer_type &buffer, als_plans_type *plans) override
+        {
+            const auto H = als_operator(node_index);
+            CALL_AND_HANDLE((sop_environment_core<T, backend>::mf(H.cinf, H.cinf_p, trial_parent_node.dataview(0), m_ttn_ref[node_index].parent().dataview(0), env, buffer, plans)), "Failed to evaluate an ALS mean field operator update.");
+        }
+
+        void als_env_tensor(size_type node_index, const als_hnode &trial_node, als_slice_type env, const als_buffer_type &buffer, als_plans_type *plans, linalg::matrix<T, backend> &result) const override
+        {
+            const auto H = als_operator(node_index);
+            const ttn_node_data<T, backend> &A = m_ttn_ref[node_index].dataview(0), &B = trial_node.dataview(0);
+            linalg::matrix<T, backend> contrib(result.shape(0), result.shape(1));
+            contrib.fill_zeros();
+            CALL_AND_HANDLE((sop_environment_core<T, backend>::action(buffer, plans, H.cinf, H, A, env, contrib, {}, &B)), "Failed to evaluate the ALS environment tensor.");
+            result += this->m_coeff * contrib;
+        }
+
     protected:
+        // The operator of the ALS statements at a node: its node data and its parent's, its site operators and energy shift.
+        struct als_op
+        {
+            using container_type = typename sop_operator<T, backend>::container_type;
+            const sttn_node_data<T, backend> &cinf, &cinf_p;
+            const container_type &ops;
+            T shift;
+            const container_type &mode_operators() const { return ops; }
+            T Eshift() const { return shift; }
+        };
+        // this term's (here the identity: no terms and a unit shift, so that the updates give the overlaps alone)
+        virtual als_op als_operator(size_type /*node_index*/) const
+        {
+            static const sttn_node_data<T, backend> id;
+            static const typename als_op::container_type none;
+            return {id, id, none, T(1.0)};
+        }
+
         ttn_ref m_ttn_ref;
 
     private:
@@ -342,11 +314,6 @@ namespace ttns
         using ttn_ref = typename base_type::ttn_ref;
 
         using op_type = sop_operator<T, backend>;
-
-        using als_hnode = typename ttnExpressionTermBase<T, backend>::als_hnode;
-        using als_slice_type = typename ttnExpressionTermBase<T, backend>::als_slice_type;
-        using als_buffer_type = typename ttnExpressionTermBase<T, backend>::als_buffer_type;
-        using als_plans_type = typename ttnExpressionTermBase<T, backend>::als_plans_type;
 
     protected:
         using base_type::m_ttn_ref;
@@ -376,9 +343,9 @@ namespace ttns
         bool is_node_active(size_type node_index) const override{return m_active.empty() || m_active[node_index];}
 
         // HA[ind] = sum_i c_i O_i A over the terms of the leaf, then r = HA with the legs of each term transposed.
-        void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &HA, linalg::matrix<T, backend> &r, linalg::indexed::context<T, backend> &ctx) override
+        void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> &HA, linalg::matrix<T, backend> &r, const matrix_element_buffer<T, backend> &buf) override
         {
-            using namespace linalg::indexed;
+            using namespace linalg::opexpr;
             const auto &op = m_operator.contraction_info()[node_index]();
             const auto &a = m_ttn_ref[node_index].dataview(0);
             const size_type d = a.as_matrix().shape(0), h = a.as_matrix().shape(1);
@@ -386,41 +353,106 @@ namespace ttns
 
             bool identity_added = false;
             const size_type w = op_width(op, identity_added);
-            auto term = [&](size_type ind){return linalg::reinterpreted_tensor<T, 2, backend>(linalg::subview(HA.storage(), ind * d * h, d * h), true, d, h);};
+            std::vector<linalg::reinterpreted_tensor<T, 2, backend>> terms;
+            terms.reserve(w);
             for (size_type ind = 0; ind < w; ++ind)
             {
-                if (ind >= op.nterms() || op[ind].is_identity_spf()){CALL_AND_HANDLE(term(ind) = a.as_matrix(), "Failed to copy the leaf tensor for an identity term.");}
+                terms.emplace_back(linalg::subview(HA.storage(), ind * d * h, d * h), true, d, h);
+                if (ind >= op.nterms() || op[ind].is_identity_spf()){CALL_AND_HANDLE(terms[ind] = a.as_matrix(), "Failed to copy the leaf tensor for an identity term.");}
             }
             m_plans.resize(m_ttn_ref.size());
-            sop_terms<T, backend> s;
-            s.begin(sop_terms<T, backend>::statement::spf, size_type(-1), {false, false, false});
-            s.gather_leaf(op, a, sop_terms<T, backend>::ops_of(m_operator.mode_operators()));
-            for (size_type ind = 0; ind < w; ++ind){s.result(term(ind), d, h);}
-            CALL_AND_HANDLE(s.evaluate(ctx, m_plans[node_index].terms[4 * std::size_t(plan_kind::spf)], 1), "Failed to apply the site operators of a leaf.");
+            const auto S = sop<T, backend>(op, a, m_operator.mode_operators(), terms);
+            auto [i, k, t, n] = S.index();
+            [[maybe_unused]] auto [c, hs, M, W] = S.families();
+            [[maybe_unused]] auto [B, A] = S.blocks();
+            CALL_AND_HANDLE(into(S.terms())(i, k)[t] = sum(n[t], c[n] * kron(hs[n]) * A[k]) | with(buf, plans_at(&m_plans, node_index)), "Failed to apply the site operators of a leaf.");
 
             auto bv = r.reinterpret_shape(w, h, d);
             CALL_AND_HANDLE(bv = linalg::transpose(HA.reinterpret_shape(w, d, h), {0, 2, 1}), "Failed to transpose the terms of a leaf.");
         }
 
-        void evaluate_branch_node(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, linalg::reinterpreted_tensor<T, 2, backend> &r, bool dense) override
-        {
-            const auto &cinf_full = m_operator.contraction_info();
-            const auto &cinf = cinf_full[node_index];
-            const auto &a = m_ttn_ref[node_index].dataview(0);
-
-            // scatter-accumulate this term's own contribution directly into its designated sub-block of the output tensor            
-            CALL_AND_HANDLE((sop_ttn_contraction_engine<T, backend>::sop_ttn_contraction_branch(cinf, a, r, m_includes_constant, m_operator.Eshift(), this->m_coeff, dest_dims, offset, dense)),"Failed to evaluate sop ttn contraction at branch node.");
-        }
-
         using factor_list = typename ttnExpressionTermBase<T, backend>::factor_list;
 
+        // The action of the dense section of the operator node on the node tensor a, added to r (dims dest_dims).  Legs 0..n-1 are the
+        // children and leg n the parent bond.  Along leg i the terms of an expression lie side by side on the merged axis D_i, this
+        // operator's block starting at offset[i] and holding the core index r_i slowest and the ket index k_i fastest.  A leg with a
+        // factor, F_i[b_i, D_i] for a child and F_n[D_n, b_n] for the parent bond, is contracted with it and has the dest axis b_i; a leg
+        // without one (null, or beyond the end of factors) keeps the merged axis D_i.  The stacks S_i[r_i, b_i, k_i] of the factors are
+        // zipped with a and the core W, the legs whose factors shrink them most first, and the result scattered into its block of r.
         void add_dense_branch(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, const factor_list &factors,
-                              ttn_node_data<T, backend> &r, dense_core_workspace<T, backend> &ws) const override
+                              linalg::reinterpreted_tensor<T, 2, backend> &dest, linalg::indexed::dense_workspace<T, backend> &ws) const override
         {
             const auto &cinf = m_operator.contraction_info()[node_index];
-            if (cinf().dense_width() == 0){return;}
-            CALL_AND_HANDLE(add_dense_section(cinf(), m_ttn_ref[node_index].dataview(0), cinf.is_root() ? this->m_coeff : T(1.0), factors, offset, dest_dims, r.as_matrix().storage(), ws),
-                            "Failed to apply the dense section of the operator at a branch node.");
+            const auto &op = cinf();
+            if (op.dense_width() == 0){return;}
+            const auto &a = m_ttn_ref[node_index].dataview(0);
+            const size_type n = a.nmodes();
+            ASSERT(op.dense_child_dims().size() == n, "Failed to apply a dense section.  Its child dimensions do not match the node's number of children.");
+            ws.r.assign(op.dense_child_dims().begin(), op.dense_child_dims().end());
+            ws.r.push_back(op.dense_width());
+            ws.k.assign(a.dims().begin(), a.dims().end());
+            ws.k.push_back(a.hrank());
+            ws.b.resize(n + 1);
+            if (ws.stacks.size() < n + 1){ws.stacks.resize(n + 1);}
+
+            std::vector<size_type> closed;
+            for (size_type i = 0; i <= n; ++i)
+            {
+                const size_type r = ws.r[i], k = ws.k[i];
+                ws.b[i] = r * k;
+                if (i >= factors.size() || factors[i] == nullptr){continue;}
+                const auto &F = *factors[i];
+                const size_type b = F.shape(i < n ? 0 : 1);
+                ASSERT(offset[i] + r * k <= F.shape(i < n ? 1 : 0), "Failed to apply a dense section.  A factor does not cover the operator's block of its axis.");
+                CALL_AND_HANDLE(ws.stacks[i].resize(r, b * k), "Failed to resize a dense core operator stack.");
+                if (i < n)
+                {
+                    // the columns [b, (r k)] of the block, then S[r, b, k]
+                    CALL_AND_HANDLE(ws.y.resize(b, r * k), "Failed to resize the dense core scratch buffer.");
+                    linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(b, r * k, F.read() + offset[i], F.shape(1), ws.y.write(), r * k); });
+                    CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(ws.y.storage(), {b, r, k}, {1, 0, 2}, ws.stacks[i].storage()), "Failed to gather a carried factor as an operator stack.");
+                }
+                else
+                {
+                    // the rows [(r k), b] of the block are contiguous
+                    CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(linalg::subview_from(F.storage(), offset[n] * b), {r, k, b}, {0, 2, 1}, ws.stacks[n].storage()), "Failed to gather the parent factor as an operator stack.");
+                }
+                ws.b[i] = b;
+                closed.push_back(i);
+            }
+            std::stable_sort(closed.begin(), closed.end(), [&ws](size_type i, size_type j){return ws.b[i] * ws.r[j] * ws.k[j] < ws.b[j] * ws.r[i] * ws.k[i];});
+            CALL_AND_HANDLE((linalg::indexed::dense_core<T, backend>::zip(a.as_matrix().storage(), op.dense_tensor(), closed, ws)), "Failed to contract the dense core with the node tensor.");
+
+            // X[r_o.. | k_o.. | b_c..] (o the open legs, c the closed ones) -> Z[l_0..l_n], and the position of the operator's block in dest
+            const size_type nopen = n + 1 - closed.size();
+            std::vector<size_type> xdims(nopen + n + 1), perm, stride(n + 1, 1);
+            for (size_type i = n; i-- > 0;){stride[i] = stride[i + 1] * dest_dims[i + 1];}
+            size_type start = 0;
+            for (size_type i = 0, io = 0; i <= n; ++i)
+            {
+                const auto c = std::find(closed.begin(), closed.end(), i);
+                if (c == closed.end())
+                {
+                    ASSERT(offset[i] + ws.b[i] <= dest_dims[i], "Failed to apply a dense section.  The operator's block lies outside its axis.");
+                    xdims[io] = ws.r[i];
+                    xdims[nopen + io] = ws.k[i];
+                    perm.push_back(io);
+                    perm.push_back(nopen + io++);
+                    start += offset[i] * stride[i];
+                }
+                else
+                {
+                    ASSERT(ws.b[i] == dest_dims[i], "Failed to apply a dense section.  A factor does not match its axis.");
+                    const size_type ic = 2 * nopen + static_cast<size_type>(c - closed.begin());
+                    xdims[ic] = ws.b[i];
+                    perm.push_back(ic);
+                }
+            }
+            CALL_AND_HANDLE(ws.y.resize(1, ws.x.size()), "Failed to resize the dense core scratch buffer.");
+            CALL_AND_HANDLE(ttn_algebra_detail::permute_axes<backend>(ws.x.storage(), xdims, perm, ws.y.storage()), "Failed to order the axes of a dense section's action.");
+            const T coeff = cinf.is_root() ? this->m_coeff : T(1.0);
+            CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.scatter_accumulate_block(typename linalg::device_type<T, backend>::type(coeff), start, ws.y.read(), ws.y.size() / ws.b[n], ws.b[n], dest.read_write(), ws.b, stride); }),
+                            "Failed to accumulate the action of a dense section.");
         }
 
         bool has_dense_branch(size_type node_index) const override { return m_operator.contraction_info()[node_index]().dense_width() != 0; }
@@ -498,7 +530,7 @@ namespace ttns
             }
             // the constant shift: the implicit identity of a node without one of its own, and the shift itself at the root
             opind = idind;
-            if (m_includes_constant && !is_root && !sop_ttn_contraction_engine<T, backend>::node_has_identity(op)){put(op.nterms(), T(1));}
+            if (m_includes_constant && !is_root && !node_has_identity(op)){put(op.nterms(), T(1));}
             if (m_includes_constant && is_root){put(0, this->m_coeff * m_operator.Eshift());}
             return true;
         }
@@ -585,31 +617,21 @@ namespace ttns
 
         size_type als_nterms(size_type node_index) const override{return m_operator.contraction_info()[node_index]().nterms();}
 
-        void als_update_env_up(size_type node_index, const als_hnode &trial_node, als_slice_type env, als_buffer_type &buffer, als_plans_type *plans) override
+        typename base_type::als_op als_operator(size_type node_index) const override
         {
-            const auto &cinf = m_operator.contraction_info();
-            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(m_operator, cinf[node_index](), trial_node, m_ttn_ref[node_index], env, buffer, plans)), "Failed to evaluate ALS single particle operator environment update (sop_ttn_contraction term).");
-        }
-
-        void als_update_env_down(size_type node_index, const als_hnode &trial_parent_node, als_slice_type env, als_buffer_type &buffer, als_plans_type *plans) override
-        {
-            const auto &cinf = m_operator.contraction_info();
-            const auto &cinf_node = cinf[node_index];
-            const auto &cinf_p = cinf_node.parent();
-            const auto &B = trial_parent_node.dataview(0);
-            const auto &A = m_ttn_ref[node_index].parent().dataview(0);
-            CALL_AND_HANDLE((sop_environment_core<T, backend>::mf(cinf_node(), cinf_p(), B, A, env, buffer, plans)), "Failed to evaluate ALS mean field operator environment update (sop_ttn_contraction term).");
-        }
-
-        void als_env_tensor(size_type node_index, const als_hnode &trial_node, als_slice_type env, const als_buffer_type &buffer, als_plans_type *plans, linalg::matrix<T, backend> &result) const override
-        {
-            linalg::matrix<T, backend> contrib(result.shape(0), result.shape(1));
-            contrib.fill_zeros();
-            CALL_AND_HANDLE((ttn_algebra_detail::als_action(m_operator.contraction_info()[node_index](), m_operator, m_ttn_ref[node_index].dataview(0), trial_node, env, buffer, plans, contrib)), "Failed to evaluate the ALS environment tensor (sop_ttn_contraction term).");
-            result += this->m_coeff * contrib;
+            const auto &c = m_operator.contraction_info()[node_index];
+            return {c(), c.is_root() ? c() : c.parent()(), m_operator.mode_operators(), T(m_operator.Eshift())};
         }
 
     protected:
+        // Whether a term of the operator node op is the identity.
+        template <typename ntype>
+        static bool node_has_identity(const ntype &op)
+        {
+            for (size_type ind = 0; ind < op.nterms(); ++ind){if (op.is_identity_spf_at(ind)){return true;}}
+            return false;
+        }
+
         // The width this node's operator core contributes.
         template <typename ntype>
         size_type op_width(const ntype &op, bool &identity_added) const
@@ -618,7 +640,7 @@ namespace ttns
             size_type w = op.nterms();
             if (m_includes_constant)
             {
-                identity_added = sop_ttn_contraction_engine<T, backend>::node_has_identity(op);
+                identity_added = node_has_identity(op);
                 w += identity_added ? 0 : 1;
             }
             return w;
@@ -629,7 +651,7 @@ namespace ttns
         bool m_includes_constant;
         std::vector<bool> m_active;
         // the plans of the leaf statements, by node (a copy starts unplanned)
-        plan_storage<T, backend> m_plans;
+        plan_storage<T, backend, plan_kind::leaf> m_plans;
     };
 
     // The owner of the diagonal operator a ttn_hadamard_op contracts with, a base initialised before the sop_ttn_contraction that refers to it.
@@ -689,33 +711,17 @@ namespace ttns
         using size_type = typename base_type::size_type;
         using ttn_ref = typename base_type::ttn_ref;
 
-        using als_hnode = typename ttnExpressionTermBase<T, backend>::als_hnode;
-        using als_slice_type = typename ttnExpressionTermBase<T, backend>::als_slice_type;
-        using als_buffer_type = typename ttnExpressionTermBase<T, backend>::als_buffer_type;
-        using als_plans_type = typename ttnExpressionTermBase<T, backend>::als_plans_type;
-
     protected:
         using base_type::m_ttn_ref;
 
     public:
         ttn_scal_op(const ttn_type &A, T coeff = T(1.0)) : base_type(A, coeff) {}
 
-        void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> & /*HA*/, linalg::matrix<T, backend> &r, linalg::indexed::context<T, backend> & /*ctx*/) override
+        void evaluate_leaf_node(size_type node_index, linalg::matrix<T, backend> & /*HA*/, linalg::matrix<T, backend> &r, const matrix_element_buffer<T, backend> & /*buf*/) override
         {
             const auto &a = m_ttn_ref[node_index]().as_matrix();
             T c = m_ttn_ref[node_index].is_root() ? this->m_coeff : T(1.0);
             r = c * linalg::trans(a);
-        }
-
-        void evaluate_branch_node(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, linalg::reinterpreted_tensor<T, 2, backend> &r, bool /*dense*/) override
-        {
-            const auto &a = m_ttn_ref[node_index].dataview(0);
-
-            std::vector<size_type> src_size;
-            this->result_size(node_index, src_size);
-            T c = m_ttn_ref[node_index].is_root() ? this->m_coeff : T(1.0);
-            linalg::matrix<T, backend> scaled = c * a.as_matrix();
-            ttn_algebra_detail::set_tensor_block_dispatch<backend>(src_size.size(), scaled.storage(), src_size, r.storage(), dest_dims, offset);
         }
 
         // the whole node tensor is one block at the start of every axis, scaled only at the root
@@ -752,28 +758,6 @@ namespace ttns
 
         size_type als_nterms(size_type /*node_index*/) const override { return 0; }
 
-        // the environments of the identity: the overlaps alone
-        void als_update_env_up(size_type node_index, const als_hnode &trial_node, als_slice_type env, als_buffer_type &buffer, als_plans_type *plans) override
-        {
-            const auto &id = ttn_algebra_detail::identity_cinf<T, backend>();
-            const auto &B = trial_node.dataview(0);
-            const auto &A = m_ttn_ref[node_index].dataview(0);
-            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(ttn_algebra_detail::scaled_identity<T, backend>::no_site_operators(), id, B, A, env, buffer, plans, {true})), "Failed to evaluate the ALS overlap (ttn_scal_op term).");
-        }
-
-        void als_update_env_down(size_type node_index, const als_hnode &trial_parent_node, als_slice_type env, als_buffer_type &buffer, als_plans_type *plans) override
-        {
-            const auto &id = ttn_algebra_detail::identity_cinf<T, backend>();
-            const auto &B = trial_parent_node.dataview(0);
-            const auto &A = m_ttn_ref[node_index].parent().dataview(0);
-            CALL_AND_HANDLE((sop_environment_core<T, backend>::mf(id, id, B, A, env, buffer, plans)), "Failed to evaluate the ALS overlap mean field (ttn_scal_op term).");
-        }
-
-        // the action of coeff times the identity
-        void als_env_tensor(size_type node_index, const als_hnode &trial_node, als_slice_type env, const als_buffer_type &buffer, als_plans_type *plans, linalg::matrix<T, backend> &result) const override
-        {
-            CALL_AND_HANDLE((ttn_algebra_detail::als_action(ttn_algebra_detail::identity_cinf<T, backend>(), ttn_algebra_detail::scaled_identity<T, backend>{this->m_coeff}, m_ttn_ref[node_index].dataview(0), trial_node, env, buffer, plans, result)), "Failed to evaluate the ALS environment tensor (ttn_scal_op term).");
-        }
     };
 
     namespace helper
@@ -1092,13 +1076,12 @@ namespace ttns
                 capacity_policy p;
                 p.allocate_full = false;
                 for (ttn_node_data<T, backend> *n : {&z_merged, &z_fold_a, &z_par, &d_node, &o_a, &o_c}){n->set_policy(p);}
+                buf.reallocate(0, 1);
             }
 
             linalg::matrix<T, backend> temp1;
-            linalg::matrix<T, backend> t1;
-            linalg::matrix<T, backend> t2;
-            // the context of the leaf statements, whose slots hold the scratch of the site operators they apply
-            linalg::indexed::context<T, backend> ctx;
+            // the context, terms and operand scratch of every statement the worker runs, and the leaf scratch HA[0] and temp[0]
+            matrix_element_buffer<T, backend> buf;
 
             // the decomposition engine used in the passes 
             orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value> decomp;
@@ -1136,7 +1119,15 @@ namespace ttns
                 std::vector<size_type> seg_offset, start, seg_term, key;     // per segment
                 std::vector<std::vector<size_type>> ext;                     // per term
                 std::vector<size_type> strides, structure;
-                std::vector<std::vector<linalg::indexed::plan<T, backend>>> plans;
+                std::vector<const ttn_node_data<T, backend> *> nodes;        // the exact branch: per term
+                // instance (start s, term t, coefficient a, source q) appended to the segments, a new one where the start changes
+                void place(size_type s, size_type t, T a, size_type q)
+                {
+                    if (c.empty() || s != start.back()){seg_offset.push_back(c.size()); start.push_back(s); seg_term.push_back(t); key.push_back(key.size());}
+                    c.push_back(a);
+                    source.push_back(q);
+                }
+                void clear_segments(){c.clear(); source.clear(); seg_offset.clear(); start.clear(); seg_term.clear(); key.clear();}
             } f;
             // the zipup's node matricised along the bond it is truncated across, and that matrix with the bond weights applied
             linalg::matrix<T, backend> w_Y;
@@ -1155,7 +1146,7 @@ namespace ttns
             orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value> qr_decomp;
 
             // the contraction of the operators' dense sections
-            dense_core_workspace<T, backend> dense;
+            linalg::indexed::dense_workspace<T, backend> dense;
 
             // singular-value scratch
             typename orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>::dmat_type S;
@@ -1164,8 +1155,6 @@ namespace ttns
             void mark_buffers_scratch() const
             {
                 temp1.set_scratch();
-                t1.set_scratch();
-                t2.set_scratch();
                 b_U.set_scratch();
                 b_tm.set_scratch();
                 b_C.set_scratch();
@@ -1194,6 +1183,9 @@ namespace ttns
 
         // the expression's scratch buffers (a single worker is used today)
         worker_scratch m_ws;
+        // the recorded programs of each node's exact branch statement and of the runs of its fused merge, owned by the single worker
+        node_storage<linalg::indexed::plan<T, backend>> m_exact_plans;
+        indexed_plan_storage<T, backend> m_fused_plans;
 
         // zipup-only working state: whether the R factor has been moved to the parent
         std::vector<linalg::matrix<T, backend>> m_carried;
@@ -1431,15 +1423,12 @@ namespace ttns
                 term->result_size(ni, termSize);
                 size_type nelem = termSize[0] * termSize[1];
 
-                m_ws.t1.resize(1, nelem);
-                m_ws.t2.resize(1, nelem);
-                m_ws.mark_buffers_scratch();
+                auto &b = m_ws.buf;
+                b.resize(1, nelem);
 
-                // evaluate the expression into t1
-                CALL_AND_HANDLE(term->evaluate_leaf_node(ni, m_ws.t2, m_ws.t1, m_ws.ctx), "Failed to evaluate tensor network expression at leaf node.");
-
-                // now copy t1 into the correct location in the temp array
-                linalg::dispatch<backend>([&](auto ops){ ops.copy(m_ws.t1.read(), m_ws.t1.size(), m_ws.temp1.read_write() + skip); });
+                // evaluate the expression into temp[0], then copy it into its place in temp1
+                CALL_AND_HANDLE(term->evaluate_leaf_node(ni, b.HA[0], b.temp[0], b), "Failed to evaluate tensor network expression at leaf node.");
+                linalg::dispatch<backend>([&](auto ops){ ops.copy(b.temp[0].read(), b.temp[0].size(), m_ws.temp1.read_write() + skip); });
                 skip += nelem;
             }
             res = linalg::trans(m_ws.temp1);
@@ -1473,10 +1462,80 @@ namespace ttns
             }
         }
 
-        void evaluate_expression_exact_branch(linalg::reinterpreted_tensor<T, 2, backend> &r, const std::vector<size_type> &dest_dims, size_type ni, bool is_root, bool dense = true)
+        // The blocks (start, extents of the term, strides) of the tensor *dest that the segments of a fused or exact branch statement write.
+        template <typename X>
+        struct blocks_of
         {
+            X *dest;
+            const typename worker_scratch::fused_scratch &f;
+            linalg::indexed::strided_block<X> operator[](std::size_t g) const { return {dest, f.start[g], &f.ext[f.seg_term[g]], &f.strides}; }
+        };
+        // The structure s of a statement as the key of its plan.
+        struct binding_of
+        {
+            const std::vector<size_type> &s;
+            void binding(std::vector<std::size_t> &key) const { key.insert(key.end(), s.begin(), s.end()); }
+            void structure(std::vector<std::size_t> &out) const { out.insert(out.end(), s.begin(), s.end()); }
+        };
+
+        // The merged tensor r (dims shape) of branch node ni: the sparse blocks of every term, r[block] += c A, as one strided block
+        // statement whose plan is kept per node, then (dense) the dense sections.
+        void evaluate_expression_exact_branch(linalg::reinterpreted_tensor<T, 2, backend> &r, const std::vector<size_type> &shape, size_type ni, bool is_root, bool dense = true)
+        {
+            using namespace linalg::indexed;
+            struct placed { size_type start, term; T coeff; };
+            auto &f = m_ws.f;
+            const size_type N = shape.size() - 1;
+            f.strides.assign(N + 1, 1);
+            for (size_type c = N; c-- > 0;){f.strides[c] = f.strides[c + 1] * shape[c + 1];}
+            f.nodes.clear();
+            f.ext.resize(m_terms.size());
+            std::vector<typename ttnExpressionTermBase<T, backend>::branch_block> blocks;
+            std::vector<placed> inst;
+            for_each_term_block(ni, is_root, [&](ttnExpressionTermBase<T, backend> &term, const std::vector<size_type> &offset)
+            {
+                const auto *a = term.operand_node(ni);
+                ASSERT(a != nullptr && term.branch_blocks(ni, blocks), "Failed to evaluate a branch node.  A term does not list its blocks.");
+                auto &e = f.ext[f.nodes.size()];
+                e.assign(a->dims().begin(), a->dims().end());
+                e.push_back(a->hrank());
+                for (const auto &b : blocks)
+                {
+                    size_type start = 0;
+                    for (size_type c = 0; c <= N; ++c){start += (offset[c] + b.o[c] * e[c]) * f.strides[c];}
+                    inst.push_back({start, f.nodes.size(), b.coeff});
+                }
+                f.nodes.push_back(a);
+            });
+            std::stable_sort(inst.begin(), inst.end(), [](const placed &x, const placed &y){return x.start < y.start;});
+            f.clear_segments();
+            for (const placed &x : inst){f.place(x.start, x.term, x.coeff, x.term);}
+            f.seg_offset.push_back(inst.size());
             r.fill_zeros();
-            for_each_term_block(ni, is_root, [&](ttnExpressionTermBase<T, backend> &term, const std::vector<size_type> &offset){term.evaluate_branch_node(ni, offset, dest_dims, r, dense);});
+            if (!inst.empty())
+            {
+                f.structure.assign(f.strides.begin(), f.strides.end());
+                for (const auto *v : {&f.seg_offset, &f.start, &f.seg_term, &f.source}){f.structure.push_back(std::size_t(-1)); f.structure.insert(f.structure.end(), v->begin(), v->end());}
+                for (size_type t = 0; t < f.nodes.size(); ++t){f.structure.push_back(std::size_t(-1)); f.structure.insert(f.structure.end(), f.ext[t].begin(), f.ext[t].end());}
+                struct sources
+                {
+                    using value_type = linalg::matrix<T, backend>;
+                    const typename worker_scratch::fused_scratch &f;
+                    linalg::reinterpreted_tensor<const T, 2, backend> operator[](std::size_t i) const { const auto &m = f.nodes[f.source[i]]->as_matrix(); return {m.storage(), true, m.size(), std::size_t(1)}; }
+                } S{f};
+                const blocks_of<linalg::reinterpreted_tensor<T, 2, backend>> Y{&r, f};
+                const index_set i{f.c.size()};
+                const segments seg{i, f.seg_offset, f.key};
+                const auto c = coefficients(i, f.c);
+                m_exact_plans.resize(m_size);
+                m_ws.buf.action_context.set_nthreads(1);
+                CALL_AND_HANDLE(linalg::indexed::evaluate(m_ws.buf.action_context, m_exact_plans.at(ni, 0)->bind(binding_of{f.structure}), into(Y)[seg] += sum(i, c[i] * family(i, S)[i])), "Failed to place the sparse blocks of a branch node.");
+            }
+            if (!dense){return;}
+            for_each_term_block(ni, is_root, [&](ttnExpressionTermBase<T, backend> &term, const std::vector<size_type> &offset)
+            {
+                CALL_AND_HANDLE(term.add_dense_branch(ni, offset, shape, {}, r, m_ws.dense), "Failed to contract the dense section of an operator into a node.");
+            });
         }
 
         template <typename ttn_type>
@@ -1657,8 +1716,9 @@ namespace ttns
             }
             run_first.push_back(chains.size());
             std::stable_sort(inst.begin(), inst.end(), [&run_of](const placed &x, const placed &y){return run_of[x.chain] != run_of[y.chain] ? run_of[x.chain] < run_of[y.chain] : x.start < y.start;});
-            if (f.plans.size() < m_size){f.plans.resize(m_size);}
-            if (f.plans[ni].size() < run_first.size() - 1){f.plans[ni].resize(run_first.size() - 1);}
+            m_fused_plans.resize(m_size);
+            auto &plans = *m_fused_plans.at(ni, 0);
+            if (plans.size() < run_first.size() - 1){plans.resize(run_first.size() - 1);}
 
             struct inputs
             {
@@ -1681,18 +1741,8 @@ namespace ttns
                     return {linalg::subview(w.f.R.storage(), w.f.chain_offset[q], w.f.chain_size[q]), true, w.f.chain_size[q], std::size_t(1)};
                 }
             } S{m_ws};
-            struct blocks_of
-            {
-                worker_scratch &w;
-                strided_block<linalg::matrix<T, backend>> operator[](std::size_t g) const { return {&w.f.Y, w.f.start[g], &w.f.ext[w.f.seg_term[g]], &w.f.strides}; }
-            } Yg{m_ws};
-            struct binding_of
-            {
-                const std::vector<size_type> &s;
-                void binding(std::vector<std::size_t> &key) const { key.insert(key.end(), s.begin(), s.end()); }
-                void structure(std::vector<std::size_t> &out) const { out.insert(out.end(), s.begin(), s.end()); }
-            };
-            m_ws.ctx.set_nthreads(1);
+            const blocks_of<linalg::matrix<T, backend>> Yg{&m_ws.f.Y, m_ws.f};
+            m_ws.buf.action_context.set_nthreads(1);
 
             for (size_type run = 0, i0 = 0; run + 1 < run_first.size(); ++run)
             {
@@ -1721,16 +1771,12 @@ namespace ttns
                     f.chain_size.push_back(ch.size);
                     rsize += ch.size;
                 }
-                f.c.clear(); f.source.clear();
-                f.seg_offset.assign(1, 0); f.start.clear(); f.seg_term.clear(); f.key.clear();
-                for (size_type n = 0; i0 < inst.size() && inst[i0].chain < q1; ++i0, ++n)
+                f.clear_segments();
+                for (; i0 < inst.size() && inst[i0].chain < q1; ++i0)
                 {
                     const placed &x = inst[i0];
-                    if (n != 0 && x.start != f.start.back()){f.seg_offset.push_back(n);}
-                    if (n == 0 || x.start != f.start.back()){f.start.push_back(x.start); f.seg_term.push_back(x.term); f.key.push_back(f.key.size());}
+                    f.place(x.start, x.term, x.coeff, x.chain - q0);
                     ASSERT(f.ext[x.term] == f.ext[f.seg_term.back()], "Failed to fuse the branch contraction.  Blocks of different shapes share a placement.");
-                    f.c.push_back(x.coeff);
-                    f.source.push_back(x.chain - q0);
                 }
                 f.seg_offset.push_back(f.c.size());
                 f.R.resize(1, rsize);
@@ -1745,7 +1791,7 @@ namespace ttns
                 const index_set q{f.input.size()}, i{f.c.size()};
                 const segments seg{i, f.seg_offset, f.key};
                 const auto c = coefficients(i, f.c);
-                CALL_AND_HANDLE(linalg::indexed::evaluate(m_ws.ctx, f.plans[ni][run].bind(binding_of{f.structure}), into(Rq)[q] = mode_chain(family(q, X)[q], f.K), into(Yg)[seg] += sum(i, c[i] * family(i, S)[i])),
+                CALL_AND_HANDLE(linalg::indexed::evaluate(m_ws.buf.action_context, plans[run].bind(binding_of{f.structure}), into(Rq)[q] = mode_chain(family(q, X)[q], f.K), into(Yg)[seg] += sum(i, c[i] * family(i, S)[i])),
                                 "Failed to evaluate the fused branch contraction.");
             }
 
@@ -1765,7 +1811,7 @@ namespace ttns
                 dense = dense || term->has_dense_branch(ni);
                 sparse = sparse || term->has_sparse_branch(ni);
             }
-            const bool raw = m_raw_sparse && merged_element_count(ni, false, is_root) * sizeof(T) <= dense_core_block_bytes();
+            const bool raw = m_raw_sparse && merged_element_count(ni, false, is_root) * sizeof(T) <= linalg::indexed::dense_core_block_bytes();
             if (sparse && !raw){CALL_AND_HANDLE(fused = fused_sparse_merge(ni, is_root, factors, m_ws.z_par), "Failed to evaluate the fused branch contraction.");}
             if (fused && !dense){return m_ws.z_par;}
 
@@ -1780,7 +1826,7 @@ namespace ttns
                     CALL_AND_HANDLE(evaluate_expression_exact_branch(m_ws.z_merged.as_matrix(), shape, ni, is_root, false), "Failed to build the raw merged branch tensor.");
                     if (have_raw != nullptr){*have_raw = true;}
                 }
-                Y = &ttn_algebra_detail::apply_child_factors_into(m_ws.z_merged, factors, m_ws.z_fold_a, m_ws.ctx);
+                Y = &ttn_algebra_detail::apply_child_factors_into(m_ws.z_merged, factors, m_ws.z_fold_a, m_ws.buf.action_context);
                 if (!dense && F == nullptr){return *Y;}
             }
 
@@ -1796,7 +1842,7 @@ namespace ttns
             }
             for_each_term_block(ni, is_root, [&](ttnExpressionTermBase<T, backend> &term, const std::vector<size_type> &offset)
             {
-                CALL_AND_HANDLE(term.add_dense_branch(ni, offset, shape, factors, m_ws.z_par, m_ws.dense), "Failed to contract the dense section of an operator into a node.");
+                CALL_AND_HANDLE(term.add_dense_branch(ni, offset, shape, factors, m_ws.z_par.as_matrix(), m_ws.dense), "Failed to contract the dense section of an operator into a node.");
             });
             m_ws.mark_buffers_scratch();
             return m_ws.z_par;
@@ -2019,7 +2065,7 @@ namespace ttns
                     std::vector<const linalg::matrix<T, backend> *> own(nmodes_ni, nullptr);
                     own[k] = &m_carried[child_id];
                     const ttn_node_data<T, backend> *curw = nullptr;
-                    CALL_AND_HANDLE(curw = &ttn_algebra_detail::apply_child_factors_into(cur, own, m_ws.d_node, m_ws.ctx), "Failed to fold the child's own factor into the merged tensor in CBC pass B.");
+                    CALL_AND_HANDLE(curw = &ttn_algebra_detail::apply_child_factors_into(cur, own, m_ws.d_node, m_ws.buf.action_context), "Failed to fold the child's own factor into the merged tensor in CBC pass B.");
                     CALL_AND_HANDLE(
                         (orthogonality::root_to_leaf_decomposition_engine<T, backend>::evaluate(m_ws.decomp, *curw, m_ws.b_U, m_ws.b_X, m_ws.S, m_ws.b_tm, k, m_opts.trunc.tol, m_opts.trunc.nbond, m_opts.trunc.relative, m_opts.decomp.trunc_mode, false, true, m_opts.decomp.dmode)),
                         "Failed to decompose the whitened merged tensor toward a child node in CBC pass B.");
@@ -2474,7 +2520,7 @@ namespace ttns
                 const auto &p = static_cast<const ttn_type &>(r)[P].dataview(0);
                 std::vector<const linalg::matrix<T, backend> *> factors(p.nmodes(), nullptr);
                 factors[m_slot[E]] = &m_ws.w_RT;
-                const ttn_node_data<T, backend> &pn = ttn_algebra_detail::apply_child_factors_into(p, factors, m_ws.d_node, m_ws.ctx);
+                const ttn_node_data<T, backend> &pn = ttn_algebra_detail::apply_child_factors_into(p, factors, m_ws.d_node, m_ws.buf.action_context);
                 const std::vector<size_type> pdims = pn.dims();
                 const size_type phrank = pn.hrank();
                 auto &pv = r[P].dataview(0);
@@ -2592,7 +2638,7 @@ namespace ttns
                         {
                             std::vector<const linalg::matrix<T, backend> *> factors(X.nmodes(), nullptr);
                             factors[axis] = &R;
-                            Xw = &ttn_algebra_detail::apply_child_factors_into(X, factors, m_ws.d_node, m_ws.ctx);
+                            Xw = &ttn_algebra_detail::apply_child_factors_into(X, factors, m_ws.d_node, m_ws.buf.action_context);
                         }
                     }
                     for (size_type a : away){CALL_AND_HANDLE(qr_along(*Xw, axis_towards(r, x, a), W[a]), "Failed to factorise the bond weights of an operand.");}
@@ -2723,7 +2769,7 @@ namespace ttns
             auto visit = [&](size_type nb){if (nb != skip && node_active(nb) && m_toward[nb] == x && Rin[nb].size() != 0){place(nb, &Rin[nb]);}};
             if (!r[x].is_root()){visit(m_parent[x]);}
             if (!r[x].is_leaf()){for (size_type c = 0; c < r[x].size(); ++c){visit(r[x][c].id());}}
-            const ttn_node_data<T, backend> *cur = &ttn_algebra_detail::apply_child_factors_into(core, factors, m_ws.o_a, m_ws.ctx);
+            const ttn_node_data<T, backend> *cur = &ttn_algebra_detail::apply_child_factors_into(core, factors, m_ws.o_a, m_ws.buf.action_context);
             if (rank_factor == nullptr){return *cur;}
             m_ws.o_c.resize(rank_factor->shape(0), cur->dims());
             CALL_AND_HANDLE(apply_rank_factor(cur->as_matrix(), *rank_factor, m_ws.o_c.as_matrix()), "Failed to weight an operator core along its parent bond.");

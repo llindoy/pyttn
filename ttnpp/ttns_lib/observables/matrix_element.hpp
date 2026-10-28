@@ -72,7 +72,7 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
 
         using me_core = matrix_element_engine<T, backend>;
-        using op_base = typename me_core::op_base;
+        using op_base = ops::primitive<T, backend>;
 
         using ancestor_index = typename ttn<T, backend>::ancestor_index;
 
@@ -87,10 +87,10 @@ namespace ttns
 
         // The environment of the sum of product operator evaluations
         tree<observable_node_data<T, backend>> m_sop_matel;
-        std::vector<plan_storage<T, backend>> m_sop_stores;
+        std::vector<plan_storage<T, backend, plan_kind::spf>> m_sop_stores;
 
         // the plans used for evaluating the contractions
-        plan_storage<T, backend> m_core_store;
+        plan_storage<T, backend, plan_kind::block> m_core_store;
 
     public:
         matrix_element() 
@@ -140,7 +140,7 @@ namespace ttns
                 m_hmat.clear();
                 m_sop_matel.clear();
                 m_sop_stores.clear();
-                m_core_store = plan_storage<T, backend>();
+                m_core_store = decltype(m_core_store)();
             }
             catch (const std::exception &ex)
             {
@@ -266,9 +266,7 @@ namespace ttns
                 side_scope _side(bra.pair_side(ind, ket));
                 CALL_AND_RETHROW(m_buf.resize(ket[ind](s).shape(0), ket[ind](s).shape(1)));
                 const site_op *o = bra[ind].is_leaf() ? p.at(bra[ind].leaf_index()) : nullptr;
-                // a contraction of every node contracts a leaf with an operator faster as one product, one along the sparse paths
-                // through its planned statement
-                CALL_AND_HANDLE(me_core::contract(m_buf, &m_core_store, true, bra[ind](s), ket[ind](s), m_matel[ind], 0, same ? &m_is_identity[ind] : nullptr, o, nullptr, !sparse), "Failed to compute node contraction.");
+                CALL_AND_HANDLE(me_core::template contract<true>(m_buf, &m_core_store, bra[ind](s), ket[ind](s), m_matel[ind], 0, same ? &m_is_identity[ind] : nullptr, o, nullptr, !sparse), "Failed to compute node contraction.");
                 if (same){m_is_identity[ind]() = false;}
             };
             if (sparse){for (const auto &pair : inds){node(std::get<0>(pair));}}

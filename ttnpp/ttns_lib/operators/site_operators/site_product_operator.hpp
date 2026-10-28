@@ -201,7 +201,7 @@ namespace ttns
                     linalg::matrix<T> ret(this->size(), this->size());
 
                     T coeff(1.0);
-                    CALL_AND_HANDLE(kron::eval(coeff, matrices, ret), "Failed to evaluate kron prod");
+                    CALL_AND_HANDLE(kron_prod::eval(coeff, matrices, ret), "Failed to evaluate kron prod");
                     return ret;
                 }
             }

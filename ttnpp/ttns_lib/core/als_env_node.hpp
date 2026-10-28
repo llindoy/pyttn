@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "sop_env_node.hpp"
+#include "contraction_plans.hpp"
 #include "../ttn/tree/tree.hpp"
 
 #ifdef CEREAL_LIBRARY_FOUND
@@ -28,6 +29,10 @@
 
 namespace ttns
 {
+    // the plans of one ALS term: its environment updates and environment tensor
+    template <typename T, typename backend>
+    using als_plan_storage = plan_storage<T, backend, plan_kind::spf, plan_kind::mf, plan_kind::action>;
+
     template <typename T, typename backend>
     class als_env_node_data
     {

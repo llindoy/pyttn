@@ -1077,52 +1077,6 @@ public:
         }
 
         template <typename T>
-        static inline void set_tensor_block(const T* src, const size_type* src_dims, T* dest, const size_type* dest_dims, const size_type* skip, size_type D)
-        {
-            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend fill_n operation failed.  The cuda environment has not yet been initialised.");
-            using meta_type = cuda_kernels::subblock_meta<>;
-            ASSERT(D <= meta_type::max_rank, "cuda backend set_tensor_block call failed.  D exceeds the maximum rank supported by the copy_tensor_subblock_nd kernel.");
-
-            {
-                std::size_t sn = 1;
-                std::size_t dn = 1;
-                for (size_type k = 0; k < D; ++k)
-                {
-                    sn *= static_cast<std::size_t>(src_dims[k]);
-                    dn *= static_cast<std::size_t>(dest_dims[k]);
-                }
-            }
-
-            std::vector<size_type> dest_stride(D, 1);
-            std::vector<size_type> src_stride(D, 1);
-
-            for(size_type k = 1; k < D; ++k)
-            {
-                size_type kd = D-(k+1);
-                dest_stride[kd] = dest_stride[kd+1]*dest_dims[kd+1];
-                src_stride[kd] = src_stride[kd+1]*src_dims[kd+1];
-            }
-            size_t n = src_stride[0]*src_dims[0];
-
-            if (n == 0){return;}
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-
-            meta_type meta{};
-            meta.D = D;
-            for(size_type k = 0; k < D; ++k)
-            {
-                meta.src_strides[k] = src_stride[k];
-                meta.src_dims[k] = src_dims[k];
-                meta.dst_strides[k] = dest_stride[k];
-                meta.dst_offset[k] = skip[k];
-            }
-
-            cuda_kernels::copy_tensor_subblock_nd<<<dg, db, 0, hCuda()>>>(src, dest, meta, n);
-        }
-
-        template <typename T>
         static inline void scatter_accumulate_block(const T &lcoeff, size_type coeff_index, const T *Ai, size_type Ai_rows, size_type Ai_cols, T *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &dest_stride)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend scatter_accumulate_block operation failed.  The cuda environment has not yet been initialised.");

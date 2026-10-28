@@ -41,7 +41,6 @@ namespace ttns
         using container_type = typename traits_type::container_type;
         using environment_type = typename traits_type::environment_type;
 
-        using action_type = typename traits_type::action_type;
         using core_type = sop_environment_core<T, backend>;
 
         using node_type = typename container_type::node_type;
@@ -77,8 +76,9 @@ namespace ttns
     public:
         buffer_type m_buf;
         // the plans of the statements of every node of the environment, kept for as long as it is
-        plan_storage<T, backend> m_plans;
-        action_type bond{plan_kind::bond}, site{plan_kind::action};
+        plan_storage<T, backend, plan_kind::spf, plan_kind::mf> m_plans;
+        sop_action<T, backend, true> bond;
+        sop_action<T, backend> site;
         size_type m_nthreads = 1;
         size_type m_maxcapacity = 0;
         size_type m_maxsize = 0;
@@ -108,7 +108,7 @@ namespace ttns
             using common::rzip;
             using common::zip;
             // a new environment (and perhaps a new operator or state): no plan of the old one carries over
-            m_plans = plan_storage<T, backend>();
+            m_plans = decltype(m_plans)();
             m_plans.resize(A.size());
             try
             {
@@ -133,8 +133,8 @@ namespace ttns
                 {
                     m_buf.reallocate(maxcapacity, nt);
                     m_buf.resize(1, maxsize);
-                    bond = action_type(plan_kind::bond, nt, A.size());
-                    site = action_type(plan_kind::action, nt, A.size());
+                    bond = decltype(bond)(nt, A.size());
+                    site = decltype(site)(nt, A.size());
                 }
                 catch (const std::exception &ex)
                 {
@@ -174,9 +174,9 @@ namespace ttns
             logging::trace("clearing sum of product operator environment.");
 #endif
             CALL_AND_HANDLE(m_buf.clear(), "Failed to clear sop object.");
-            m_plans = plan_storage<T, backend>();
-            bond = action_type(plan_kind::bond, m_nthreads);
-            site = action_type(plan_kind::action, m_nthreads);
+            m_plans = decltype(m_plans)();
+            bond = decltype(bond)(m_nthreads);
+            site = decltype(site)(m_nthreads);
             m_maxsize = 0;
             m_maxcapacity = 0;
         }
@@ -255,8 +255,8 @@ namespace ttns
         {
             m_buf.reallocate(m_maxcapacity, m_nthreads);
             m_buf.resize(1, m_maxsize);
-            bond = action_type(plan_kind::bond, m_nthreads);
-            site = action_type(plan_kind::action, m_nthreads);
+            bond = decltype(bond)(m_nthreads);
+            site = decltype(site)(m_nthreads);
         }
         catch (const std::exception &ex)
         {

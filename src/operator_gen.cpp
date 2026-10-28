@@ -9,7 +9,6 @@
 #endif
 
 #include <ttns_lib/ttns.hpp>
-#include <ttns_lib/ttn/sop_ttn_contraction.hpp>
 
 #include <ttns_lib/sop/sSOP.hpp>
 #include <ttns_lib/sop/SOP.hpp>

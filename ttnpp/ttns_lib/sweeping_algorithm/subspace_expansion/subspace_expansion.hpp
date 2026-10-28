@@ -95,6 +95,7 @@ namespace ttns
                     }
                 }
 
+                this->m_plans.resize(A.size());
                 m_max_two_site_energy_terms = 0;
 
                 for (const auto &hinf : sop.contraction_info())
@@ -245,9 +246,9 @@ namespace ttns
                         twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                         // compute the one site objects that are used to compute the two site projected energy
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, this->m_kets, m_inds, r, twosite_workers(buf), true, &this->m_projection_context),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, this->m_kets, m_inds, r, buf, &this->m_plans, twosite_workers(buf), true, &this->m_projection_context),
                                         "Failed to construct the component of the two site energy acting on the lower site.");
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, m_inds, twosite_workers(buf), true, &this->m_projection_context),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, m_inds, buf, &this->m_plans, twosite_workers(buf), true, &this->m_projection_context),
                                         "Failed to construct the component of the two site energy acting on the upper site.");
 
                         // now we compute the singular value using the sparse functions
@@ -418,9 +419,9 @@ namespace ttns
                         twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                         // compute the one site objects that are used to compute the two site projected energy
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, m_inds, twosite_workers(buf), true, &this->m_projection_context),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, m_inds, buf, &this->m_plans, twosite_workers(buf), true, &this->m_projection_context),
                                         "Failed to construct the component of the two site energy acting on the upper site.");
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, this->m_kets, m_inds, r, twosite_workers(buf), true, &this->m_projection_context),
+                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, this->m_kets, m_inds, r, buf, &this->m_plans, twosite_workers(buf), true, &this->m_projection_context),
                                         "Failed to construct the component of the two site energy acting on the lower site.");
 
                         // CALL_AND_HANDLE(m_twosite.generate_orthogonal_trial_vector(A1(), A1().nmodes(), rng, m_rvec), "Failed to generate othrogonal tensor.");

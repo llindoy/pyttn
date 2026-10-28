@@ -175,8 +175,8 @@ namespace linalg
                 const element<ket_view> K{{}, m_ket};
                 auto run = [&](auto &&sparse)
                 {
-                    if (terms.accumulate){CALL_AND_RETHROW(indexed::evaluate(ctx, m_program, into(m_dense_out) += dense_contract(m_dense), into(m_outs)[seg] += std::move(sparse)));}
-                    else{CALL_AND_RETHROW(indexed::evaluate(ctx, m_program, into(m_dense_out) = dense_contract(m_dense), into(m_outs)[seg] = std::move(sparse)));}
+                    if (terms.accumulate){CALL_AND_RETHROW(indexed::evaluate(ctx, m_program, indexed::into(m_dense_out) += dense_contract(m_dense), indexed::into(m_outs)[seg] += std::move(sparse)));}
+                    else{CALL_AND_RETHROW(indexed::evaluate(ctx, m_program, indexed::into(m_dense_out) = dense_contract(m_dense), indexed::into(m_outs)[seg] = std::move(sparse)));}
                 };
                 if (m_layout == layout::in_place){run(sum(r, c * tensordot(element<slice_view>{{}, m_slices}, reshape(mode_chain(K, m_chains), m_shape_view), axes(0, 2), axes(0, 2))));}
                 else if (!terms.bra){run(sum(r, c * mode_chain(K, m_chains) * optional_element<mat, trailing_view>{{}, m_trail, true}));}

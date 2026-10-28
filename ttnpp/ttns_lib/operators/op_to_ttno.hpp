@@ -50,7 +50,7 @@ namespace ttns
         // (sop_operator::set_dense) instead of enumerating it as r_up*nb sparse
         // (index, coefficient) terms.  Leaves always stay sparse regardless (one
         // site_operator per operator-bond index).  A dense core is applied by
-        // direct contraction (add_dense_section) in place of one scatter per
+        // direct contraction (add_dense_branch) in place of one scatter per
         // sparse entry; not compatible with term_cutoff (mirrors
         // ttn_to_sop_options::dense).
         bool dense = true;
@@ -519,7 +519,7 @@ namespace ttns
             if (opt.dense)
             {
                 ASSERT(opt.term_cutoff == real_type(0), "Failed to build a ttno from an Op/op_layer.  op_ttno_options::dense and ::term_cutoff are not supported together.");
-                // set_dense (and the branch contraction's add_dense_section) need one
+                // set_dense (and the branch contraction's add_dense_branch) need one
                 // dimension per ACTUAL child of this state node, not just the ones
                 // this cluster's core touches - core.child_slots omits children
                 // with no acted-on leaf beneath them, which the sparse path below

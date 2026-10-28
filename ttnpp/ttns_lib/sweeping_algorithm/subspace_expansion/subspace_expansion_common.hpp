@@ -52,6 +52,7 @@ namespace ttns
         triad_type m_2s_1;
         std::vector<linalg::tensor<T, 3, backend>> m_2s_2;
         triad_type m_kets;   // the products of the lower node's sets with their bond matrices
+        typename two_site_variations<T, backend>::plans_type m_plans;   // the plans of the two site energy terms of each bond, by its child and set row
 
         size_type m_max_two_site_energy_terms = 0;
         real_type m_spawning_threshold = -1.0;

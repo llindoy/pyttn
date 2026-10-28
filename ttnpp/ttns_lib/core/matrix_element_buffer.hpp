@@ -33,7 +33,7 @@
 #include <linalg/backends/dispatch.hpp>
 
 #include "block_pair_driver.hpp"
-#include "sop_terms.hpp"
+#include "sop_family.hpp"
 #include "contraction_plans.hpp"
 
 namespace ttns
@@ -107,12 +107,11 @@ namespace ttns
         //The evaluation context object
         mutable linalg::indexed::context<T, backend> action_context;
 
-        //temporary storage for plan (if we don't have a stored plan)
-        mutable typename sop_terms<T, backend>::plan_type transient_plan;
-
-        // the type of the terms being evaluated
-        using terms_type = sop_terms<T, backend>;
-        mutable terms_type terms;
+        // the plan of a statement whose plans are not kept, its terms, and the operands and plan key of every statement
+        mutable contraction_plan<T, backend> transient_plan;
+        mutable sop_terms<T, backend> terms;
+        mutable linalg::opexpr::operands<T, backend> operands;
+        mutable std::vector<std::size_t> key;
 
         mutable size_t cap = 0;
         mutable size_t buf = 0;
@@ -176,18 +175,6 @@ namespace ttns
         }
 
         template <typename state_type>
-        static size_t get_maximum_capacity(const state_type &A)
-        {
-            size_t maxcapacity = 0;
-            for (const auto &a : A)
-            {
-                size_t capacity = a.maxcapacity();
-                if (capacity > maxcapacity){maxcapacity = capacity;}
-            }
-            return maxcapacity;
-        }
-
-        template <typename state_type>
         static capacity_info get_capacity_info(const state_type &A)
         {
             capacity_info s;
@@ -203,18 +190,6 @@ namespace ttns
             return s;
         }
 
-        template <typename state_type_A, typename state_type_B>
-        static size_t get_maximum_capacity(const state_type_A &A, const state_type_B &B)
-        {
-            size_t maxcapacity = 0;
-            for (size_t ind = 0; ind < A.size(); ++ind)
-            {
-                size_t capacity = helper::contraction_capacity::evaluate(A[ind], B[ind]);
-                if (capacity > maxcapacity){maxcapacity = capacity;}
-            }
-            return maxcapacity;
-        }
-
         template <typename node_type_A, typename node_type_B>
         static size_t get_size(const node_type_A &a, const node_type_B &b){return a.maxsize() > b.maxsize() ? a.maxsize() : b.maxsize();}
 
@@ -227,6 +202,10 @@ namespace ttns
             return size;
         }
     };
+
+    // The indexed context of a buffer, which a statement written with it runs through.
+    template <typename T, typename backend>
+    linalg::indexed::context<T, backend> &context_of(const matrix_element_buffer<T, backend> &b) { return b.action_context; }
 
 } // namespace ttns
 

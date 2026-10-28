@@ -19,44 +19,80 @@
 #include <cstddef>
 #include <vector>
 
-#include "sop_terms.hpp"
+#include <linalg/algebra/opexpr/terms.hpp>
+#include "../operators/site_operators/site_operator.hpp"
 
 namespace ttns
 {
 
-    // The contraction types a plan can represent
-    enum class plan_kind : std::size_t { spf, mf, action, bond, mel, trace };
-    inline constexpr std::size_t nplan_kinds = 6;
+    // The contraction types a plan can represent (block: a matrix element or trace; lower and upper: two site energy terms; leaf: the
+    // site operators of a leaf applied to it)
+    enum class plan_kind : std::size_t { spf, mf, action, bond, block, lower, upper, leaf };
+    // the options variants of a kind (spf and mf: overlaps and time dependent only; action and bond: overlaps; block: leaf and conjugate)
+    constexpr std::size_t nvariants(plan_kind k) { return k == plan_kind::spf || k == plan_kind::mf || k == plan_kind::block ? 4 : k == plan_kind::action || k == plan_kind::bond ? 2 : 1; }
 
-    // The contraction plans for a given node
     template <typename T, typename backend>
-    struct node_plans{std::array<typename sop_terms<T, backend>::plan_type, 4 * nplan_kinds> terms;};
+    using contraction_plan = linalg::opexpr::plan<T, backend, site_operator<T, backend>>;
 
-    // The contraction plans for all nodes in a ttn
-    template <typename T, typename backend>
-    class plan_storage
+    // The contraction plans of a node, one per variant of each kind K its owner runs, reached only through plan_of
+    template <typename T, typename backend, plan_kind... K>
+    class node_plans
     {
-    public:
-        plan_storage() = default;
-        plan_storage(const plan_storage &o) { resize(o.size()); }
-        plan_storage(plan_storage &&o) { resize(o.size()); }
-        plan_storage &operator=(const plan_storage &o) { m_nodes.clear(); resize(o.size()); return *this; }
-        plan_storage &operator=(plan_storage &&o) { m_nodes.clear(); resize(o.size()); return *this; }
+        static constexpr std::size_t offset(plan_kind k)
+        {
+            const plan_kind kinds[] = {K...};
+            std::size_t o = 0;
+            for (plan_kind x : kinds){if (x == k){return o;} o += nvariants(x);}
+            return std::size_t(-1);
+        }
 
-        void resize(std::size_t n){if (m_nodes.size() != n){m_nodes = std::vector<node_plans<T, backend>>(n);}}
-        std::size_t size() const {return m_nodes.size();}
-        node_plans<T, backend> &operator[](std::size_t i){return m_nodes[i];}
+    public:
+        using plan_type = contraction_plan<T, backend>;
+        // The plan of kind k and options variant v
+        template <plan_kind k>
+        plan_type &slot(std::size_t v)
+        {
+            static_assert(offset(k) != std::size_t(-1), "The owner of these plans does not run statements of this kind.");
+            ASSERT(v < nvariants(k), "A plan's variant is out of range for its kind.");
+            return m_terms[offset(k) + v];
+        }
 
     private:
-        std::vector<node_plans<T, backend>> m_nodes;
+        std::array<plan_type, (nvariants(K) + ...)> m_terms;
     };
 
-    // The plan of this kind and options variant at node id
-    template <typename T, typename backend>
-    typename sop_terms<T, backend>::plan_type &plan_of(plan_storage<T, backend> *plans, std::size_t id, plan_kind kind, std::size_t variant, typename sop_terms<T, backend>::plan_type &transient)
+    // The plans N of all nodes in a ttn (rows: per node, the rows of its sets that keep their own plans)
+    template <typename N>
+    class node_storage
     {
-        if (plans == nullptr || id >= plans->size()){transient.forget(); return transient;}
-        return (*plans)[id].terms[4 * std::size_t(kind) + variant];
+    public:
+        using node_type = N;
+        void resize(std::size_t n, std::size_t rows = 1){if (size() != n || m_rows != rows){m_rows = rows; m_nodes = std::vector<node_type>(n * rows);}}
+        std::size_t size() const {return m_rows == 0 ? 0 : m_nodes.size() / m_rows;}
+        // the plans of node id for row (null: none kept)
+        node_type *at(std::size_t id, std::size_t row) { return id < size() && row < m_rows ? &m_nodes[id * m_rows + row] : nullptr; }
+
+    private:
+        std::vector<node_type> m_nodes;
+        std::size_t m_rows = 1;
+    };
+
+    template <typename T, typename backend, plan_kind... K>
+    using plan_storage = node_storage<node_plans<T, backend, K...>>;
+    // the recorded programs of a node's raw indexed statements, one per statement it runs
+    template <typename T, typename backend>
+    using indexed_plan_storage = node_storage<std::vector<linalg::indexed::plan<T, backend>>>;
+
+    // The plans of node id (and set row) among plans (null: none kept).
+    template <typename P>
+    typename P::node_type *plans_at(P *plans, std::size_t id, std::size_t row = 0) { return plans != nullptr ? plans->at(id, row) : nullptr; }
+
+    // The plan of kind k and options variant v among a node's plans (none kept: the transient plan, forgotten).
+    template <plan_kind k, typename NP>
+    typename NP::plan_type &plan_of(NP *plans, std::size_t v, typename NP::plan_type &transient)
+    {
+        if (plans == nullptr){transient.forget(); return transient;}
+        return plans->template slot<k>(v);
     }
 
 } // namespace ttns

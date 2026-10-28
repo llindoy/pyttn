@@ -309,7 +309,7 @@ namespace ttns
             }
             T coeff(1.0);
             //now construct the dense matrix from these operators
-            CALL_AND_HANDLE(kron::eval(coeff, mats, ret), "Failed to evaluate kron prod");
+            CALL_AND_HANDLE(kron_prod::eval(coeff, mats, ret), "Failed to evaluate kron prod");
         }
 
         void todense(linalg::matrix<T>& ret) const{ret = m_op->todense();}
@@ -328,7 +328,7 @@ namespace ttns
 
             T coeff(1.0);
             //now construct the dense matrix from these operators
-            CALL_AND_HANDLE(kron::eval(coeff, mats, ret), "Failed to evaluate kron prod");
+            CALL_AND_HANDLE(kron_prod::eval(coeff, mats, ret), "Failed to evaluate kron prod");
             return ret;
         }
 

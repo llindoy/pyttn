@@ -28,7 +28,7 @@
 #include "../operators/multiset_sop_operator.hpp"
 #include "matrix_element_buffer.hpp"
 #include "multiset_sop_env_node.hpp"
-#include "sop_terms.hpp"
+#include "sop_family.hpp"
 
 namespace ttns
 {
@@ -37,78 +37,63 @@ namespace ttns
     struct sop_environment_core
     {
         using buffer_type = matrix_element_buffer<T, backend>;
-        using plans_type = plan_storage<T, backend>;
-        using terms_type = sop_terms<T, backend>;
 
         // The single particle matrices of a node into its environment node, from the operator h.
-        template <typename H, typename C, typename BN, typename N, typename E>
-        static void spf(const H &h, const C &cinf, const BN &B, const N &A, E &hspf, const buffer_type &buffer, plans_type *plans, const update_options &opt = {})
+        template <typename H, typename C, typename BN, typename N, typename E, typename P>
+        static void spf(const H &h, const C &cinf, const BN &Bn, const N &An, E &hspf, const buffer_type &buffer, P *plans, const update_options &opt = {})
         {
+            using namespace linalg::opexpr;
             constexpr bool ms = !std::is_same<C, sttn_node_data<T, backend>>::value;
-            constexpr bool ms_env = std::is_same<std::decay_t<decltype(hspf())>, ms_sop_env_node_data<T, backend>>::value;
-            using acc = env_access<ms>;
             const auto &pairs = update_pairs(cinf, opt, buffer.flat.pairs);
-            const std::size_t nworkers = total_worker_count(buffer.buf, opt.nthreads);
-            dispatch_work_items<backend>(pairs.size(), nworkers, std::size_t(0), [&](std::size_t p, std::size_t)
+            dispatch_work_items<backend>(pairs.size(), total_worker_count(buffer.buf, opt.nthreads), std::size_t(0), [&](std::size_t p, std::size_t)
             {
                 const std::size_t row = pairs[p][0], ci = pairs[p][1];
-                CALL_AND_HANDLE(env_access<ms_env>::block(hspf, row, ci).resize_matrices(acc::set(B, row).size(1), acc::set(A, acc::col(cinf, row, ci)).size(1)), "Failed to resize the single-particle Hamiltonian operator matrices.");
+                CALL_AND_HANDLE(env_block(hspf, row, ci).resize_matrices(set_at<ms, false>(Bn, row).size(1), set_at<ms, false>(An, pair_col<ms>(cinf, row, ci)).size(1)), "Failed to resize the single-particle Hamiltonian operator matrices.");
             });
-            terms_type &s = buffer.terms;
-            s.begin(terms_type::statement::spf, std::size_t(-1), {!same(A, B) || opt.compute_identity, !opt.update_all});
-            CALL_AND_RETHROW(s.gather(cinf, nullptr, hspf, B, A, pairs, hspf.is_leaf(), terms_type::ops_of(h)));
-            CALL_AND_HANDLE(run(buffer, plans, hspf.id(), plan_kind::spf, nworkers), "Failed to evaluate the single particle operator update.");
+            const auto S = sop<T, backend>(cinf, hspf, Bn, An, pairs, h, opt);
+            auto [a, b, t, r] = S.index();
+            [[maybe_unused]] auto [c, hs, M, W] = S.families();
+            auto [B, A] = S.blocks();
+            CALL_AND_HANDLE(into(spfs(hspf))(a, b)[t] = sum(r[t], c[r] * dag(B[a]) * kron(hs[r]) * A[b]) + dag(B[a]) * tucker(W, hs) * A[b]
+                                                      | with(buffer, plans_at(plans, hspf.id())), "Failed to evaluate the single particle operator update.");
         }
 
         // The mean field matrices of a child of a node, over the pairs of the update.
-        template <typename C, typename BN, typename N, typename E>
-        static void mf(const C &hinf, const C &hinf_p, const BN &B, const N &A, E &h, const buffer_type &buffer, plans_type *plans, const update_options &opt = {})
+        template <typename C, typename BN, typename N, typename E, typename P>
+        static void mf(const C &hinf, const C &hinf_p, const BN &Bn, const N &An, E &h, const buffer_type &buffer, P *plans, const update_options &opt = {})
         {
+            using namespace linalg::opexpr;
             if (h.is_root()){return;}
-            terms_type &s = buffer.terms;
-            s.begin(terms_type::statement::mf, h.child_id(), {!same(A, B)});
-            CALL_AND_RETHROW(s.gather(hinf, &hinf_p, h.parent(), B, A, update_pairs(hinf, opt, buffer.flat.pairs), false, terms_type::no_ops()));
-            CALL_AND_HANDLE(run(buffer, plans, h.id(), plan_kind::mf, total_worker_count(buffer.buf, opt.nthreads)), "Failed to evaluate a mean field operator update.");
+            const auto S = sop<T, backend>(hinf, hinf_p, h, Bn, An, update_pairs(hinf, opt, buffer.flat.pairs), opt);
+            auto [a, b, t, r] = S.index();
+            auto [c, hs, M, W] = S.families();
+            auto [B, A] = S.blocks();
+            CALL_AND_HANDLE(into(mfs(h))(a, b)[t] = sum(r[t], c[r] * dag(B[a]) * kron(hs[r], M[r]) * A[b]) + dag(B[a]) * tucker(W, hs, M) * A[b]
+                                                  | with(buffer, plans_at(plans, h.id())), "Failed to evaluate a mean field operator update.");
         }
 
-        // res[row] += the action of the operator hprim on v at environment node h, over the pairs the selection updates.
-        template <typename C, typename H, typename V, typename E, typename R>
-        static void action(const buffer_type &buffer, plans_type *plans, plan_kind kind, const C &cinf, const H &hprim, const V &v, E &h, R &res, const update_options &opt = {}, const V *b = nullptr)
+        // res[row] += the action of the operator hprim (bond: on the bond above h) on v at environment node h, over the pairs the selection
+        // updates; the trial node of ALS is the bra.
+        template <bool bond = false, typename P, typename C, typename H, typename V, typename E, typename R>
+        static void action(const buffer_type &buffer, P *plans, const C &cinf, const H &hprim, const V &v, E &h, R &res, const update_options &opt = {}, const V *trial = nullptr)
         {
-            constexpr bool ms = !std::is_same<C, sttn_node_data<T, backend>>::value;
+            using namespace linalg::opexpr;
             auto &pairs = buffer.flat.pairs;
             const multiset_action_selection *sel = opt.selection;
-            if constexpr (ms){build_block_pairs(cinf, res.size(), [sel](std::size_t row, std::size_t col){return sel == nullptr || sel->all_active() || (sel->output_active(row) && sel->input_active(col));}, pairs);}
+            if constexpr (!std::is_same<C, sttn_node_data<T, backend>>::value){build_block_pairs(cinf, res.size(), [sel](std::size_t row, std::size_t col){return sel == nullptr || sel->all_active() || (sel->output_active(row) && sel->input_active(col));}, pairs);}
             else{pairs.assign(1, {{0, 0}});}
-            terms_type &s = buffer.terms;
-            s.begin(kind == plan_kind::bond ? terms_type::statement::bond : terms_type::statement::action, std::size_t(-1), {b != nullptr});
-            CALL_AND_RETHROW(s.template gather<true>(cinf, nullptr, h, b != nullptr ? *b : v, v, pairs, kind != plan_kind::bond && h.is_leaf(), terms_type::ops_of(hprim)));
-            // the output of each row the pairs write (a row outside the selection is left alone)
-            for (std::size_t row = 0, q = 0; row < (ms ? res.size() : 1); ++row)
-            {
-                while (q < pairs.size() && pairs[q][0] < row){++q;}
-                if (q == pairs.size() || pairs[q][0] != row){s.result_none(); continue;}
-                auto &&m = as_matrix_of(env_access<ms>::out(res, row));
-                s.result(m, m.shape(0), m.shape(1));
-            }
-            CALL_AND_HANDLE(run(buffer, plans, h.id(), kind, total_worker_count(buffer.buf, opt.nthreads)), "Failed to apply the terms of an action.");
+            const auto S = sop<T, backend, bond>(cinf, h, v, res, pairs, hprim, opt, trial);
+            auto [a, b, t, r] = S.index();
+            auto [c, hs, M, W] = S.families();
+            [[maybe_unused]] auto [B, A] = S.blocks();
+            CALL_AND_HANDLE(into(rows_of(res))[a] += sum(r[t], c[r] * kron(hs[r], M[r]) * A[b]) + tucker(W, hs, M) * A[b]
+                                                   | with(buffer, plans_at(plans, h.id())), "Failed to apply the terms of an action.");
         }
-
-    private:
-        // evaluate the statement gathered in the buffer's terms through the plan of node id
-        static void run(const buffer_type &buffer, plans_type *plans, std::size_t id, plan_kind kind, std::size_t nworkers)
-        {
-            terms_type &s = buffer.terms;
-            CALL_AND_RETHROW(s.evaluate(buffer.action_context, plan_of(plans, id, kind, s.variant(), buffer.transient_plan), nworkers));
-        }
-
-        template <typename A, typename B>
-        static bool same(const A &a, const B &b) { return static_cast<const void *>(&a) == static_cast<const void *>(&b); }
     };
 
     // The action of a sum of product operator at a node or on the bond above it, on a vector of the node's sets.
     // A multiset action may be restricted to the sets a selection updates, the other sets contributing one constant source vector.
-    template <typename T, typename backend>
+    template <typename T, typename backend, bool bond = false>
     class sop_action
     {
     public:
@@ -117,7 +102,7 @@ namespace ttns
         using out_view = ttn_node_data_mutable_view<T, backend>;
 
         // nnodes: the nodes of the environment the action is applied at, whose plans it keeps
-        explicit sop_action(plan_kind kind = plan_kind::action, std::size_t nthreads = 1, std::size_t nnodes = 0) : m_kind(kind), m_nthreads(nthreads) {m_plans.resize(nnodes);}
+        explicit sop_action(std::size_t nthreads = 1, std::size_t nnodes = 0) : m_nthreads(nthreads) {m_plans.resize(nnodes);}
 
         // Bind the node data (or bond matrices) p, of one or more sets, that the vectors hold.
         template <typename P>
@@ -232,7 +217,7 @@ namespace ttns
         void evaluate(E &h, const H &hprim, B &buffer) const
         {
             const auto &cinf = hprim.contraction_info()[h.id()]();
-            CALL_AND_RETHROW(core_type::action(buffer, &m_plans, m_kind, cinf, hprim, m_in, h, m_out, {false, true, m_nthreads, &m_selection}));
+            CALL_AND_RETHROW(core_type::template action<bond>(buffer, &m_plans, cinf, hprim, m_in, h, m_out, {false, true, m_nthreads, &m_selection}));
         }
 
         // Point the views at the sets of v (which holds extra elements after them).
@@ -275,9 +260,8 @@ namespace ttns
             m_selection.bind(node_layout, kept, selection.output_active());
         }
 
-        plan_kind m_kind;
         std::size_t m_nthreads;
-        mutable plan_storage<T, backend> m_plans;               // the plans of the action at each node
+        mutable plan_storage<T, backend, bond ? plan_kind::bond : plan_kind::action> m_plans;   // the plans of the action at each node
         mutable std::vector<std::vector<std::size_t>> m_legs;     // the legs of each set (the views point at them)
         mutable std::vector<std::array<std::size_t, 2>> m_shapes;
         mutable block_layout m_layout;
@@ -299,7 +283,6 @@ namespace ttns
     {
         using container_type = tree<sop_env_node_data<T, backend>>;
         using environment_type = sop_operator<T, backend>;
-        using action_type = sop_action<T, backend>;
         // a single set state has no selection
         template <typename H>
         static constexpr std::nullptr_t active_selection(const environment_type &, const H &) { return nullptr; }
@@ -310,7 +293,6 @@ namespace ttns
     {
         using container_type = tree<ms_sop_env_node_data<T, backend>>;
         using environment_type = multiset_sop_operator<T, backend>;
-        using action_type = sop_action<T, backend>;
         // that of the step the state is in, unless the operator is time dependent
         template <typename H>
         static const multiset_action_selection *active_selection(const environment_type &op, const H &a) { return !op.is_time_dependent() ? a().active_selection() : nullptr; }

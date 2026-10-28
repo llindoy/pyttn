@@ -18,7 +18,7 @@
 #include <algorithm>
 #include <type_traits>
 
-#include "../../core/sop_terms.hpp"
+#include "../../core/sop_family.hpp"
 #include "../../ttn/ttn_nodes/capacity_policy.hpp"
 #include "../environment/sum_of_product_operator_env.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
@@ -52,6 +52,8 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
 
         using environment_type = sop_environment<T, backend>;
+        // the plans of the energy terms of each bond, by its child and set row
+        using plans_type = plan_storage<T, backend, plan_kind::lower, plan_kind::upper>;
 
         using env_container_type = typename environment_type::container_type;
         using env_node_type = typename env_container_type::node_type;
@@ -67,6 +69,7 @@ namespace ttns
         using rank_4 = std::vector<linalg::tensor<value_type, 3, backend>>;
         using dmat_type = linalg::diagonal_matrix<real_type, backend>;
         using context_type = linalg::indexed::context<T, backend>;
+        using buffer_type = matrix_element_buffer<T, backend>;
 
     protected:
         size_type m_nthreads = 1;
@@ -116,51 +119,54 @@ namespace ttns
             }
         }
 
-        // R_r -= a (a^dagger R_r): the lower terms projected onto the orthogonal complement of the ket matrix a
+        // R_r -= a (a^dagger R_r): the lower terms projected onto the orthogonal complement of the ket matrix a (ctx null: a temporary context)
         template <typename amat>
-        static void project_lower(context_type &ctx, const amat &a, triad &res, size_type nterms, size_type nworkers)
+        static void project_lower(context_type *ctx, const amat &a, triad &res, size_type nterms, size_type nworkers)
         {
             using namespace linalg::indexed;
             const index_set r{nterms};
             const auto R = family(r, res);
-            ctx.set_nthreads(nworkers);
-            evaluate(ctx, into(res)[r] -= a * (linalg::adjoint(a) * R[r]));
+            context_type local;
+            context_type &c = ctx != nullptr ? *ctx : local;
+            c.set_nthreads(nworkers);
+            evaluate(c, into(res)[r] -= a * (linalg::adjoint(a) * R[r]));
         }
 
         // R_r -= A x (A^dagger R_r): the upper terms projected onto the orthogonal complement of the ket A, a rank 3 tensor open
         // at the bond
         template <typename atype>
-        static void project_upper(context_type &ctx, const atype &A3, rank_4 &res, size_type nterms, size_type nworkers)
+        static void project_upper(context_type *ctx, const atype &A3, rank_4 &res, size_type nterms, size_type nworkers)
         {
             using namespace linalg::indexed;
             const index_set r{nterms};
             const auto R = family(r, res);
-            ctx.set_nthreads(nworkers);
-            evaluate(ctx, into(res)[r] -= mode_product(tensordot(R[r], conj(A3), axes(0, 2), axes(0, 2)), A3, 1));
+            context_type local;
+            context_type &c = ctx != nullptr ? *ctx : local;
+            c.set_nthreads(nworkers);
+            evaluate(c, into(res)[r] -= mode_product(tensordot(R[r], conj(A3), axes(0, 2), axes(0, 2)), A3, 1));
         }
 
-        // The two site energy terms hinds (of the blocks cis of set row) of node A whose environment node is h (see sop_terms): of the
-        // lower node, R_r = sum_i c_i K_i(A F) with kets AF; or of the upper one (h the parent of the child the bond leads to, leg open
-        // to it), R_r = sum_i c_i K_i(A) M_i^T.  The dense terms included, with a transient plan.
-        template <typename C, typename E, typename N, typename H, typename R>
-        static void energy_terms(context_type &ctx, bool upper, std::size_t open, const C &cinf, E &&h, const N &A, std::size_t row, const linalg::vector<size_type> &hinds, const linalg::vector<size_type> *cis,
-                                 const H &hprim, const triad *AF, std::vector<R> &res, size_type nworkers)
+        // The two site energy terms hinds (of the blocks cis of set row) of node A whose environment node is h, with the plans np (null:
+        // a transient one): of the lower node, R_r = sum_i c_i K_i(A F) with kets AF (by the operator hprim); or of the upper one (h the
+        // parent of the child the bond leads to, leg open to it, hprim the parent's operator node), R_r = sum_i c_i K_i(A) M_i^T.
+        template <bool upper, typename C, typename E, typename N, typename H, typename R>
+        static void energy_terms(const buffer_type &buf, typename plans_type::node_type *np, std::size_t open, const C &cinf, E &h, const N &A, std::size_t row, const linalg::vector<size_type> &hinds,
+                                 const linalg::vector<size_type> *cis, const H &hprim, const triad *AF, std::vector<R> &res, size_type nworkers)
         {
-            using terms_type = sop_terms<T, backend>;
-            terms_type s;
-            typename terms_type::plan_type p;
-            std::vector<std::array<std::size_t, 2>> pairs;
-            s.begin(upper ? terms_type::statement::upper : terms_type::statement::lower, open);
-            CALL_AND_RETHROW(s.gather(cinf(), upper ? &cinf.parent()() : nullptr, h, A, A, terms_type::selected_pairs(row, cis, pairs), !upper && h.is_leaf(), terms_type::ops_of(hprim)));
-            if (!upper){s.columns(*AF);}
-            s.select(hinds, cis, res);
-            CALL_AND_HANDLE(s.evaluate(ctx, p, nworkers), "Failed to construct the two site energy terms.");
+            using namespace linalg::opexpr;
+            const auto S = sop<T, backend, upper>(cinf, h, A, sop_terms<T, backend>::selected_pairs(row, cis, buf.flat.pairs), hprim, {&hinds, cis, AF}, res, open, nworkers);
+            auto [a, b, t, r] = S.index();
+            auto [c, hs, M, W] = S.families();
+            [[maybe_unused]] auto [B, K] = S.blocks();
+            if constexpr (upper){CALL_AND_HANDLE(into(S.terms())(a, b)[t] = sum(r[t], c[r] * kron(hs[r], M[r]) * K[b]) + tucker(W, hs, M) * K[b] | with(buf, np), "Failed to construct the two site energy terms.");}
+            else{CALL_AND_HANDLE(into(S.terms())(a, b)[t] = sum(r[t], c[r] * kron(hs[r]) * K[b]) + tucker(W, hs) * K[b] | with(buf, np), "Failed to construct the two site energy terms.");}
         }
 
         // The terms hinds of the node A further from the root (environment node h), each times the bond matrix rmat, projected onto the
-        // complement of A when asked.  AF is scratch for A rmat; ctx the evaluation context (a temporary one when null).
-        static inline void construct_two_site_energy_terms_lower(hnode &A, const sop_node_type &hinf, const env_node_type &h, const env_type &hprim, triad &res, triad &AF,
-                                                                  const linalg::vector<size_type> &hinds, const mat &rmat, size_type nworkers, bool apply_projector = true, context_type *ctx = nullptr)
+        // complement of A when asked.  AF is scratch for A rmat; buf and plans (null: none kept) run the terms; ctx the evaluation context
+        // of the projection (a temporary one when null).
+        static inline void construct_two_site_energy_terms_lower(hnode &A, const sop_node_type &hinf, const env_node_type &h, const env_type &hprim, triad &res, triad &AF, const linalg::vector<size_type> &hinds,
+                                                                  const mat &rmat, const buffer_type &buf, plans_type *plans, size_type nworkers, bool apply_projector = true, context_type *ctx = nullptr)
         {
             try
             {
@@ -171,11 +177,8 @@ namespace ttns
                 CALL_AND_HANDLE(capacity_policy::reserve(AF[0], a.shape(0) * rmat.shape(1)), "Failed to grow the product of a node and its bond matrix.");
                 CALL_AND_HANDLE(AF[0].resize(a.shape(0), rmat.shape(1)), "Failed to resize the product of a node and its bond matrix.");
                 CALL_AND_HANDLE(AF[0] = a * rmat, "Failed to apply the bond matrix.");
-                context_type local;
-                context_type &c = ctx != nullptr ? *ctx : local;
-                c.set_nthreads(nworkers);
-                CALL_AND_RETHROW(energy_terms(c, false, size_type(-1), hinf, h, A(), 0, hinds, nullptr, hprim, &AF, res, nworkers));
-                if (apply_projector){CALL_AND_HANDLE(project_lower(c, a, res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
+                CALL_AND_RETHROW(energy_terms<false>(buf, plans_at(plans, h.id()), size_type(-1), hinf(), h, A(), 0, hinds, nullptr, hprim, &AF, res, nworkers));
+                if (apply_projector){CALL_AND_HANDLE(project_lower(ctx, a, res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
             }
             catch (const std::exception &ex)
             {
@@ -185,19 +188,16 @@ namespace ttns
         }
 
         // The terms hinds of the node A closer to the root, h the environment node of its child the bond leads to (see the lower terms).
-        static inline void construct_two_site_energy_terms_upper(hnode &A, const sop_node_type &hinf, const env_node_type &h, rank_4 &res, const linalg::vector<size_type> &hinds, size_type nworkers,
-                                                                  bool apply_projector = true, context_type *ctx = nullptr)
+        static inline void construct_two_site_energy_terms_upper(hnode &A, const sop_node_type &hinf, const env_node_type &h, rank_4 &res, const linalg::vector<size_type> &hinds, const buffer_type &buf,
+                                                                  plans_type *plans, size_type nworkers, bool apply_projector = true, context_type *ctx = nullptr)
         {
             try
             {
                 const size_type mode = h.child_id();
                 const auto &h_p = h.parent();
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
-                context_type local;
-                context_type &c = ctx != nullptr ? *ctx : local;
-                c.set_nthreads(nworkers);
-                CALL_AND_RETHROW(energy_terms(c, true, mode, hinf, h_p, A(), 0, hinds, nullptr, sop_terms<T, backend>::no_site_ops(), nullptr, res, nworkers));
-                if (apply_projector){CALL_AND_HANDLE(project_upper(c, A().as_rank_3(mode), res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
+                CALL_AND_RETHROW(energy_terms<true>(buf, plans_at(plans, h.id()), mode, hinf(), h_p, A(), 0, hinds, nullptr, hinf.parent()(), nullptr, res, nworkers));
+                if (apply_projector){CALL_AND_HANDLE(project_upper(ctx, A().as_rank_3(mode), res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
             }
             catch (const std::exception &ex)
             {

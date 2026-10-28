@@ -9,7 +9,7 @@
 
 #include <linalg/linalg.cuh>
 #include <ttns_lib/ttns.hpp>
-#include <ttns_lib/ttn/sop_ttn_contraction.hpp>
+#include <ttns_lib/ttn/ttnAlgebra/ttnExpression.hpp>
 
 #include <ttns_lib/sop/sSOP.hpp>
 #include <ttns_lib/sop/SOP.hpp>
@@ -180,8 +180,11 @@ int main(int argc, char* argv[])
                 sweep.maximum_bond_dimension() = counter;
                 auto t1 = std::chrono::high_resolution_clock::now();
                 sweep(A, sop_op);
-                sop_ttn_contraction_engine<complex_type, backend_type>::sop_ttn_contraction(sop_op, A, B);
-                sop_ttn_contraction_engine<complex_type, backend_type>::sop_ttn_contraction(h2op, A, C);
+                ttnExpression<complex_type, backend_type> HA, H2A;
+                HA += sop_ttn_contraction<ttn<complex_type, backend_type>>(sop_op, A);
+                H2A += sop_ttn_contraction<ttn<complex_type, backend_type>>(h2op, A);
+                HA.evaluate(B);     B.orthogonalise(true);
+                H2A.evaluate(C);    C.orthogonalise(true);
                 auto t2 = std::chrono::high_resolution_clock::now();
                 auto duration = std::chrono::duration_cast<std::chrono::microseconds>(t2-t1);
                 //std::cout << (i+1)*sweep.dt() << " " << std::real(mel(op, A)) << " " << std::real(mel(sop_op, A)) << " " << std::real(mel(A, B)) << " " << A.maximum_bond_dimension() << " " << B.maximum_bond_dimension() << " " << duration.count() << std::endl;

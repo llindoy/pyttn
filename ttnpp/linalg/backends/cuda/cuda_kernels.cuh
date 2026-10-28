@@ -159,7 +159,7 @@ namespace linalg
             size_t N;
         };
 
-        // GPU port of sop_ttn_contraction.hpp's add_block
+        // Adds lcoeff times the block Ai into its strided place in dest
         template <typename T, size_t MAX_D = 32>
         __global__ void scatter_accumulate_block(const T* __restrict__ Ai, size_t Ai_rows, size_t Ai_cols, scatter_block_meta<MAX_D> meta, T lcoeff, size_t coeff_index, T* __restrict__ dest)
         {

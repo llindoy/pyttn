@@ -168,6 +168,7 @@ namespace ttns
                     }
                 }
 
+                this->m_plans.resize(A.size(), A.nset());
                 m_max_two_site_energy_terms = 0;
                 for (const auto &hinf : sop.contraction_info())
                 {
@@ -505,9 +506,9 @@ namespace ttns
 
                     ms_twosite::set_indices(hinf_node(), alpha, m_inds, m_cis, m_coeffs, op, selection, in_transit);
 
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, this->m_kets, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, twosite_workers(buf), true, &this->m_projection_context),
+                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_lower(A1, alpha, hinf_node, h, op, m_2s_1, this->m_kets, m_inds, m_cis, rset, m_src_amp, m_src_r_valid, buf, &this->m_plans, twosite_workers(buf), true, &this->m_projection_context),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
-                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, m_inds, m_cis, twosite_workers(buf), true, &this->m_projection_context),
+                    CALL_AND_HANDLE(ms_twosite::construct_two_site_energy_terms_upper(A2, alpha, hinf_node, h, m_2s_2, m_inds, m_cis, buf, &this->m_plans, twosite_workers(buf), true, &this->m_projection_context),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
 
                     auto &grown = down ? a2 : a1;

@@ -56,7 +56,7 @@ namespace ttns
         tree<observable_node_data<T, backend>> m_matel;
         matrix_element_buffer<T, backend> m_buf;
         // the plans of the blocks of m_matel, invalidated whenever its blocks move
-        plan_storage<T, backend> m_core_store;
+        plan_storage<T, backend, plan_kind::block> m_core_store;
         linalg::matrix<T> m_hmat;
         matrix_type m_opT;     // the transpose of the operator of a trace
         size_type m_subtree_size = 0; // number of nodes in one branch, not counting the shared root
@@ -75,7 +75,7 @@ namespace ttns
         void clear()
         {
             CALL_AND_HANDLE(m_matel.clear(), "Failed to clear ttndo_trace object.");
-            m_core_store = plan_storage<T, backend>();
+            m_core_store = decltype(m_core_store)();
             m_buf.clear();
             m_hmat.clear();
             m_subtree_size = 0;
@@ -194,7 +194,7 @@ namespace ttns
                     CALL_AND_RETHROW(m_buf.resize(s(0).shape(0), s(0).shape(1)));
 
                     const matrix_type *o = op != nullptr && s.is_leaf() && s.leaf_index() == mode ? &m_opT : nullptr;
-                    CALL_AND_HANDLE(engine::contract(m_buf, &m_core_store, false, s(0), t(0), m_matel[ind], r, nullptr, nullptr, o), "Failed to compute node contraction.");
+                    CALL_AND_HANDLE(engine::template contract<false>(m_buf, &m_core_store, s(0), t(0), m_matel[ind], r, nullptr, nullptr, o), "Failed to compute node contraction.");
                 }
 
                 T retval;

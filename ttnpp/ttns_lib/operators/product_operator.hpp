@@ -415,7 +415,7 @@ namespace ttns
                 }
                 else{mats[i] = linalg::matrix<T>(mode_dims[i],mode_dims[i],[](size_t x, size_t y){return x == y ? T(1.0) : T(0.0);});}
             }
-            CALL_AND_HANDLE(kron::eval(m_coeff, mats, ret),"Failed to evaluate kron prod");
+            CALL_AND_HANDLE(kron_prod::eval(m_coeff, mats, ret),"Failed to evaluate kron prod");
         }
 
 #ifdef CEREAL_LIBRARY_FOUND
