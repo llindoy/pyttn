@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import pyttn
-from pyttn.simulation import DMRGSimulation, InitialState, MixedState, ModelBuilder, MultisetModelBuilder, Observable, Simulation, TDVPSimulation, compile_operator, outer
+from pyttn.simulation import DMRGSimulation, InitialState, MixedState, ModelBuilder, Observable, Simulation, TDVPSimulation, compile_operator, outer
 from pyttn.simulation.initial_state import _resolved_terms, assemble_sum_of_products, pad_bond_dimensions
 from pyttn.simulation.simulation import _state_from_build
 from pyttn.ttns.sop import OperatorBuilder, SystemInfo
@@ -30,7 +30,7 @@ def _tfim(N=4, J=1.0, h=1.0):
 
 def _build(N=4, min_chi=4, max_chi=8):
     sysinfo, H, labels = _tfim(N)
-    return ModelBuilder(sysinfo, H).build(min_chi=min_chi, max_chi=max_chi), labels
+    return ModelBuilder(sysinfo, H).build(chi=(min_chi, max_chi)), labels
 
 
 def _dense_product(build, vectors):
@@ -223,7 +223,7 @@ def test_a_mixed_state_on_a_hilbert_build_raises():
     with pytest.raises(ValueError, match="wavefunction"):
         _state_from_build(build, initial_state=outer(InitialState.product({labels[0]: 1})))
     with pytest.raises(ValueError, match="wavefunction"):
-        ModelBuilder(*_tfim()[:2]).build(min_chi=4, max_chi=8, initial_state=MixedState.product({labels[0]: rho}))
+        ModelBuilder(*_tfim()[:2]).build(chi=(4, 8), initial_state=MixedState.product({labels[0]: rho}))
 
 
 # ---------------------------------------------------------------- mixed states
@@ -446,16 +446,16 @@ def test_a_build_initial_state_matches_passing_it_to_from_build():
     sysinfo, H, labels = _tfim()
     state = InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1})
 
-    on_build = Simulation.from_build(ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8, initial_state=state),
+    on_build = Simulation.from_build(ModelBuilder(sysinfo, H).build(chi=(4, 8), initial_state=state),
                                      dt=0.02, nstep=1, initial_ramp_steps=0, krylov_init_order=0)
-    on_call = Simulation.from_build(ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8),
+    on_call = Simulation.from_build(ModelBuilder(sysinfo, H).build(chi=(4, 8)),
                                     dt=0.02, nstep=1, initial_state=state, initial_ramp_steps=0, krylov_init_order=0)
     assert np.max(np.abs(np.array(on_build.state.todense()).reshape(-1) - np.array(on_call.state.todense()).reshape(-1))) < 1e-12
 
 
 def test_from_build_overrides_the_build_initial_state():
     sysinfo, H, labels = _tfim()
-    build = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8, initial_state=InitialState.product({labels[0]: 1}))
+    build = ModelBuilder(sysinfo, H).build(chi=(4, 8), initial_state=InitialState.product({labels[0]: 1}))
     sim = Simulation.from_build(build, dt=0.02, nstep=1, initial_state=InitialState.product(), initial_ramp_steps=0, krylov_init_order=0)
     expected = _state_from_build(build.__class__(**{**build.__dict__, "initial_state": None}), initial_state=InitialState.product())
     np.testing.assert_allclose(np.array(sim.state.todense()).reshape(-1), np.array(expected.todense()).reshape(-1), rtol=1e-10, atol=1e-12)
@@ -463,7 +463,7 @@ def test_from_build_overrides_the_build_initial_state():
 
 def test_a_supplied_state_takes_precedence_over_the_build_initial_state():
     sysinfo, H, labels = _tfim()
-    build = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8, initial_state=InitialState.product({labels[0]: 1}))
+    build = ModelBuilder(sysinfo, H).build(chi=(4, 8), initial_state=InitialState.product({labels[0]: 1}))
     A = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
     A.set_state([0 for _ in range(build.system_modes.nmodes())], random_internal=False)
     sim = Simulation.from_build(build, dt=0.02, nstep=1, A=A, initial_ramp_steps=0)
@@ -473,13 +473,13 @@ def test_a_supplied_state_takes_precedence_over_the_build_initial_state():
 def test_an_unknown_label_fails_at_build_time():
     sysinfo, H, _ = _tfim()
     with pytest.raises(ValueError, match="not a system mode"):
-        ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8, initial_state=InitialState.product({"not_a_mode": 0}))
+        ModelBuilder(sysinfo, H).build(chi=(4, 8), initial_state=InitialState.product({"not_a_mode": 0}))
 
 
 def test_a_malformed_entry_fails_at_build_time():
     sysinfo, H, labels = _tfim()
     with pytest.raises(ValueError, match="local dimension"):
-        ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8, initial_state=InitialState.product({labels[0]: np.ones(3)}))
+        ModelBuilder(sysinfo, H).build(chi=(4, 8), initial_state=InitialState.product({labels[0]: np.ones(3)}))
 
 
 def test_a_multiset_build_stores_the_initial_state_and_from_build_now_uses_it():
@@ -494,7 +494,7 @@ def test_a_multiset_build_stores_the_initial_state_and_from_build_now_uses_it():
     b = OperatorBuilder()
     H = b.wrap(0.5 * b.op("sx", "spin") + 0.3 * b.op("sz", "spin") * b.op("n", "b0") + 0.2 * b.op("n", "b1")).to_lCSOP()
     state = InitialState.product({"b0": 1})
-    build = MultisetModelBuilder(sysinfo, H).build(set_mode="spin", chi=8, initial_state=state)
+    build = ModelBuilder(sysinfo, H).build(chi=8, initial_state=state, multiset="spin")
 
     assert build.initial_state is state
     sim = Simulation.from_build(build, dt=0.05, nstep=1, initial_ramp_steps=0, krylov_init_order=0)
@@ -503,7 +503,7 @@ def test_a_multiset_build_stores_the_initial_state_and_from_build_now_uses_it():
 
 def test_dmrg_from_build_uses_the_same_initial_state_precedence():
     sysinfo, H, labels = _tfim()
-    build = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8, initial_state=InitialState.product({labels[0]: 1}))
+    build = ModelBuilder(sysinfo, H).build(chi=(4, 8), initial_state=InitialState.product({labels[0]: 1}))
     sim = DMRGSimulation.from_build(build, nsweep=2)
     assert isinstance(sim, DMRGSimulation)
     sim.step()
@@ -654,10 +654,10 @@ def test_krylov_init_padding_matters_on_an_adaptive_run():
     sysinfo, H, labels = _tfim(6)
     state = InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1})
 
-    build = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=16)
+    build = ModelBuilder(sysinfo, H).build(chi=(4, 16))
     exact = _dense_tfim_trajectory(build, labels, dt, nstep)
     padded, padded_start, padded_end = _adaptive(build, labels, state, dt, nstep, krylov_init_pad=True)
-    unpadded, unpadded_start, unpadded_end = _adaptive(ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=16), labels, state, dt, nstep, krylov_init_pad=False)
+    unpadded, unpadded_start, unpadded_end = _adaptive(ModelBuilder(sysinfo, H).build(chi=(4, 16)), labels, state, dt, nstep, krylov_init_pad=False)
 
     padded_error = np.max(np.abs(padded.data["sz"][: padded.count] - exact))
     unpadded_error = np.max(np.abs(unpadded.data["sz"][: unpadded.count] - exact))
@@ -704,7 +704,7 @@ def test_the_core_classes_drive_a_closed_system_build_on_their_own():
 
     assert {"InitialState", "MixedState", "outer"} <= set(simulation.__all__)
     sysinfo, H, labels = _tfim(4)
-    build = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8, initial_state=simulation.InitialState.product({labels[0]: 1}))
+    build = ModelBuilder(sysinfo, H).build(chi=(4, 8), initial_state=simulation.InitialState.product({labels[0]: 1}))
     sim = simulation.Simulation.from_build(build, dt=0.02, nstep=1, observables=[Observable("sz", op=_sz(labels[0]))], initial_ramp_steps=0)
     assert np.real(sim.evaluate()["sz"]) == pytest.approx(-1.0, abs=1e-12)
     mixed = simulation.outer(simulation.InitialState.product({labels[0]: 1}))

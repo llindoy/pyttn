@@ -51,13 +51,14 @@ def xychain_dynamics(Ns, alpha, wc, eta, chi, dt, method="unitary", Nb=40, Nw=4.
     for i in range(Ns):
         bath = oqs.BosonicBath(J, beta=beta) if unitary_like else oqs.BosonicBath(J, beta=beta, wmax=wc * Ecut)
         coupling = OperatorBuilder()
-        if unitary_like:
-            params = {"decomposition": oqs.OrthopolDiscretisation(Nb, bath.find_wmin(Nw * wc), Nw * wc), "truncation": utils.EnergyTruncation(Ecut * wc, Lmax=nbose, Lmin=nbose_min), "degree": degree if degree is not None else 1, "chi0": chi0, "chi": chi, "geom": geom}
-        else:
-            params = {"decomposition": oqs.ESPRITDecomposition(K=K, tmax=nstep * dt, Nt=nstep), "truncation": utils.EnergyTruncation(Ecut * wc, Lmax=L, Lmin=Lmin), "degree": degree if degree is not None else 1, "chi0": chi0, "chi": chi}
-        model.add_bath(bath, coupling.wrap(coupling.op("sz", labels[i])), tag=f"bath{i}", params=params)
+        model.add_bath(bath, coupling.wrap(coupling.op("sz", labels[i])), tag=f"bath{i}")
 
-    result = oqs.MethodBuilder(model).build(method, min_chi=chi0, max_chi=chi)
+    degree = degree if degree is not None else 1
+    if unitary_like:
+        options = oqs.DiscreteOptions(oqs.OrthopolDiscretisation(Nb, bath.find_wmin(Nw * wc), Nw * wc), utils.EnergyTruncation(Ecut * wc, Lmax=nbose, Lmin=nbose_min), geom=geom, degree=degree, chi=(chi0, chi))
+    else:
+        options = oqs.ExpFitOptions(oqs.ESPRITDecomposition(K=K, tmax=nstep * dt, Nt=nstep), utils.EnergyTruncation(Ecut * wc, Lmax=L, Lmin=Lmin), degree=degree, chi=(chi0, chi))
+    result = oqs.MethodBuilder(model, oqs.methods()[method](options)).build(chi=(chi0, chi))
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
     state = [0 for _ in range(result.system_modes.nmodes())]
     state[result.topology.leaf_order().index(labels[(Ns - 1) // 2])] = 1 if unitary_like else 3

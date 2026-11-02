@@ -16,7 +16,7 @@ from .build_result import BuildResult
 from .ensemble import Ensemble
 from .initial_state import InitialState, MixedState, outer
 from .liouville import LiouvilleBuild, promote_to_liouville
-from .model_builder import ModelBuilder, ModelBuilderBase, MultisetModelBuilder
+from .model_builder import ModelBuilder
 from .multiset_simulation import MultisetDMRGSimulation, MultisetTDVPSimulation, multiset_state_from_initial_state
 from .observable import Observable
 from .operators import compile_operator
@@ -44,7 +44,5 @@ __all__: list[str] = [
     "ttndo_trace",
     "BuildResult",
     "ModelBuilder",
-    "ModelBuilderBase",
-    "MultisetModelBuilder",
     "compile_operator",
 ]

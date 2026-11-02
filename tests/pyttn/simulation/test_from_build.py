@@ -8,7 +8,7 @@ import pytest
 import pyttn
 from pyttn.simulation import Observable, Simulation, TDVPSimulation, compile_operator
 from pyttn.simulation.build_result import BuildResult
-from pyttn.simulation.model_builder import ModelBuilder, MultisetModelBuilder
+from pyttn.simulation.model_builder import ModelBuilder
 from pyttn.ttns.sop import OperatorBuilder, SystemInfo
 
 
@@ -43,7 +43,7 @@ def test_from_build_matches_the_hand_written_driver():
     """from_build on a closed-system build reproduces the hand-written TDVP boilerplate exactly."""
     N, nstep, dt = 4, 5, 0.05
     sysinfo, H, labels = _labelled_tfim_model(N)
-    build = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8)
+    build = ModelBuilder(sysinfo, H).build(chi=(4, 8))
 
     b = OperatorBuilder()
     sz0 = b.wrap(b.op("sz", labels[0]))
@@ -67,7 +67,7 @@ def test_from_build_matches_the_hand_written_driver():
 
 def test_from_build_accepts_a_supplied_state_and_initial_state():
     sysinfo, H, labels = _labelled_tfim_model(4)
-    build = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8)
+    build = ModelBuilder(sysinfo, H).build(chi=(4, 8))
     b = OperatorBuilder()
     state = [0 for _ in range(build.system_modes.nmodes())]
     state[build.site_map[labels[0]]] = 1
@@ -85,7 +85,7 @@ def test_from_build_accepts_a_supplied_state_and_initial_state():
 
 def test_from_build_requires_dt():
     sysinfo, H, _ = _labelled_tfim_model(4)
-    build = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8)
+    build = ModelBuilder(sysinfo, H).build(chi=(4, 8))
     with pytest.raises(ValueError):
         Simulation.from_build(build, nstep=2)
 
@@ -95,7 +95,7 @@ def test_from_build_dispatches_a_multiset_build_to_the_multiset_simulation():
     from pyttn.simulation.multiset_simulation import MultisetTDVPSimulation
 
     sysinfo, H = _spin_boson_labelled_model()
-    build = MultisetModelBuilder(sysinfo, H).build(set_mode="spin", chi=8)
+    build = ModelBuilder(sysinfo, H).build(chi=8, multiset="spin")
     assert build.nset is not None
     sim = Simulation.from_build(build, dt=0.05, nstep=1, initial_ramp_steps=0)
     assert isinstance(sim, MultisetTDVPSimulation)
@@ -151,7 +151,7 @@ def _toy_build(dt=0.25):
 
 def test_registry_dispatches_to_the_most_specific_handler():
     sysinfo, H, _ = _labelled_tfim_model(4)
-    plain = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8)
+    plain = ModelBuilder(sysinfo, H).build(chi=(4, 8))
 
     assert type(Simulation.from_build(plain, dt=0.05, nstep=1, initial_ramp_steps=0)) is TDVPSimulation
     assert type(Simulation.from_build(_toy_build(), nstep=2, observables=[Observable("n")])) is _ToySimulation

@@ -74,20 +74,7 @@ system and its Hamiltonian, turned into a topology, a generator and a site map.
 
 .. autoclass:: pyttn.simulation.ModelBuilder
    :members:
-   :special-members: __new__,__init__,__call__,__str__
-   :exclude-members: __module__,__annotations__
-   :undoc-members:
-   :show-inheritance:
-
-.. autoclass:: pyttn.simulation.MultisetModelBuilder
-   :members:
-   :special-members: __new__,__init__,__call__,__str__
-   :exclude-members: __module__,__annotations__
-   :undoc-members:
-   :show-inheritance:
-
-.. autoclass:: pyttn.simulation.ModelBuilderBase
-   :members:
+   :special-members: __init__,__call__,__str__
    :exclude-members: __module__,__annotations__
    :undoc-members:
    :show-inheritance:

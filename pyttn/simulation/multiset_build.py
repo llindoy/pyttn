@@ -10,12 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-"""Shared tail for building a multiset (ms_ttn-compatible) BuildResult.
-
-Used by both `pyttn.oqs.method_builder.multiset` and
-`pyttn.simulation.model_builder.MultisetModelBuilder` - kept here (not in `pyttn.oqs`) so that
-`pyttn.simulation` does not depend on `pyttn.oqs`.
-"""
+"""Shared tail of every multiset build, used by ModelBuilder and the pyttn.oqs method builders."""
 
 from typing import Dict, List, Optional, Union
 

@@ -38,10 +38,10 @@ def sbm_dynamics_timing(Nb, alpha, wc, s, eps, delta, chi, nbose, dt, beta=None,
     bath = oqs.BosonicBath(J, beta=beta)
     coupling = OperatorBuilder()
     chi0 = min(4, chi) if adaptive else chi
-    params = {"decomposition": oqs.OrthopolDiscretisation(Nb, bath.find_wmin(Nw * wc), Nw * wc), "truncation": utils.DepthTruncation(nbose), "degree": degree, "chi0": chi0, "chi": chi, "geom": "star"}
-    model.add_bath(bath, coupling.wrap(coupling.op("sz", "spin")), tag="phonon", params=params)
+    model.add_bath(bath, coupling.wrap(coupling.op("sz", "spin")), tag="phonon")
 
-    result = oqs.MethodBuilder(model).build("unitary", min_chi=chi0, max_chi=chi)
+    options = oqs.DiscreteOptions(oqs.OrthopolDiscretisation(Nb, bath.find_wmin(Nw * wc), Nw * wc), utils.DepthTruncation(nbose), geom="star", degree=degree, chi=(chi0, chi))
+    result = oqs.MethodBuilder(model, oqs.Unitary(options)).build(chi=(chi0, chi))
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
     A.set_state([0 for _ in range(result.system_modes.nmodes())])
     h = pyttn.sop_operator(result.generator, A, result.system_modes, compress=compress)

@@ -122,7 +122,7 @@ def test_build_operator_passes_through_prebuilt_operator_and_none():
 def test_compile_operator_full_hamiltonian_matches_direct_sop_operator():
     N = 4
     sysinfo, H, labels = _labelled_tfim(N)
-    result = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8)
+    result = ModelBuilder(sysinfo, H).build(chi=(4, 8))
 
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
     A.random()
@@ -138,7 +138,7 @@ def test_compile_operator_full_hamiltonian_matches_direct_sop_operator():
 def test_compile_operator_single_site_does_not_require_a_state():
     N = 4
     sysinfo, H, labels = _labelled_tfim(N)
-    result = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8)
+    result = ModelBuilder(sysinfo, H).build(chi=(4, 8))
 
     b = OperatorBuilder()
     sz0 = b.wrap(b.op("sz", labels[0])).to_lCSOP()
@@ -149,7 +149,7 @@ def test_compile_operator_single_site_does_not_require_a_state():
 def test_compile_operator_backend_mismatch_with_state_raises():
     N = 4
     sysinfo, H, labels = _labelled_tfim(N)
-    result = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=8, backend="blas")
+    result = ModelBuilder(sysinfo, H).build(chi=(4, 8), backend="blas")
 
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128, backend="blas")
     with pytest.raises(ValueError):

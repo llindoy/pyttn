@@ -219,14 +219,15 @@ def chi_nn_dynamics(Nimp, ng0, T, J0, K, chi, dt, W=20.0, ws=1.0, chi0=16, tmax=
         def c_i(i=i):
             return pyttn.fop("c", f"c_{i}")
 
-        model.add_bath(bath, oqs.BathCoupling(cdag_i(), c_i()), tag=f"env_{i}", params={"decomposition": decomp, "Ef": 0.0, "attachment": "branch", "degree": 2, "chi0": chi0, "chi": chi})
+        model.add_bath(bath, oqs.BathCoupling(cdag_i(), c_i()), tag=f"env_{i}")
 
     # The charging term couples every pair of orbitals, so the interaction graph is complete
     # and the proposed topology would be a star: every orbital, and the bath hanging off it,
     # a direct child of the root, with all inter-orbital correlation forced through the one
     # root tensor.  Capping the node degree makes the generator insert logical nodes instead,
     # grouping the orbitals hierarchically by interaction weight.
-    result = oqs.MethodBuilder(model, "heom").build(min_chi=chi0, max_chi=chi, max_children=max_children, jordan_wigner_ordering="tree")
+    heom = oqs.HEOM(oqs.ExpFitOptions(decomp, Ef=0.0, attachment="branch", degree=2, chi=(chi0, chi)))
+    result = oqs.MethodBuilder(model, heom).build(chi=(chi0, chi), jordan_wigner_ordering="tree", topology_options={"max_children": max_children})
     timings["build"] = time.perf_counter() - t_start
     if fit_only:
         if verbose:

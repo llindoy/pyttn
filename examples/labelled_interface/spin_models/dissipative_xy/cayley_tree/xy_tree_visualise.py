@@ -48,10 +48,10 @@ def visualise(Nl, alpha=0.32, wc=4, eta=0.04, K=4, L=20, Lmin=4):
     for i in range(Ns):
         bath = oqs.BosonicBath(J, wmax=wc * 10)
         coupling = OperatorBuilder()
-        params = {"decomposition": oqs.ESPRITDecomposition(K=K, tmax=10.0, Nt=100), "truncation": utils.EnergyTruncation(10 * wc, Lmax=L, Lmin=Lmin), "chi0": 8, "chi": 16}
-        model.add_bath(bath, coupling.wrap(coupling.op("sz", labels[i])), tag=f"bath{i}", params=params)
+        model.add_bath(bath, coupling.wrap(coupling.op("sz", labels[i])), tag=f"bath{i}")
 
-    result = oqs.MethodBuilder(model).build("heom", min_chi=8, max_chi=16)
+    heom = oqs.HEOM(oqs.ExpFitOptions(oqs.ESPRITDecomposition(K=K, tmax=10.0, Nt=100), utils.EnergyTruncation(10 * wc, Lmax=L, Lmin=Lmin), chi=(8, 16)))
+    result = oqs.MethodBuilder(model, heom).build(chi=(8, 16))
     visualise_tree(result.topology.tree, prog="twopi", add_labels=False)
     plt.show()
 

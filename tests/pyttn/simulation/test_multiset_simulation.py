@@ -7,7 +7,7 @@ import pytest
 
 import pyttn
 from pyttn.simulation import DMRGSimulation, InitialState, Observable, Simulation, TDVPSimulation
-from pyttn.simulation.model_builder import ModelBuilder, MultisetModelBuilder
+from pyttn.simulation.model_builder import ModelBuilder
 from pyttn.simulation.multiset_simulation import MultisetDMRGSimulation, MultisetTDVPSimulation, multiset_state_from_initial_state
 from pyttn.ttns.sop import OperatorBuilder, SystemInfo
 
@@ -32,12 +32,12 @@ def _model():
 
 def _plain_build(min_chi=4, max_chi=8):
     sysinfo, H = _model()
-    return ModelBuilder(sysinfo, H).build(min_chi=min_chi, max_chi=max_chi)
+    return ModelBuilder(sysinfo, H).build(chi=(min_chi, max_chi))
 
 
 def _multiset_build(chi=8):
     sysinfo, H = _model()
-    return MultisetModelBuilder(sysinfo, H).build(set_mode="s0", chi=chi)
+    return ModelBuilder(sysinfo, H).build(chi=chi, multiset="s0")
 
 
 def _n_b0_labelled():

@@ -93,12 +93,12 @@ def sisyphus_build(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonator_
         # decomposition objects for the filled and empty contributions to the bath respectively
         decomp_filled = oqs.OrthopolDiscretisation(Nb, *bath.estimate_bounds(wmax=W, sigma="+"))
         decomp_empty = oqs.OrthopolDiscretisation(Nb, *bath.estimate_bounds(wmax=W, sigma="-"))
-        lead_params = {"decomposition": (decomp_filled, decomp_empty), "channels": "filled_empty", "Ef": 0.0, "attachment": "branch", "degree": degree, "chi0": chi0, "chi": chi, "geom": geom}
+        options = oqs.DiscreteOptions((decomp_filled, decomp_empty), channels="filled_empty", Ef=0.0, attachment="branch", geom=geom, degree=degree, chi=(chi0, chi))
     else:
         # exponential fit of the filled and empty channel correlation functions; the
         # Liouville builder splits the channels internally
         decomp = oqs.ESPRITDecomposition(K=Nk, tmax=nstep * dt, Nt=nstep)
-        lead_params = {"decomposition": decomp, "Ef": 0.0, "attachment": "branch", "degree": degree, "chi0": chi0, "chi": chi}
+        options = oqs.ExpFitOptions(decomp, Ef=0.0, attachment="branch", degree=degree, chi=(chi0, chi))
 
     # One independent lead per island orbital, each coupling only to its own orbital.  The
     # hybridisation density V is unchanged, so each orbital keeps the coupling strength it
@@ -115,7 +115,7 @@ def sisyphus_build(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonator_
         def c_i(i=i):
             return pyttn.fop("c", f"c_{i}")
 
-        model.add_bath(bath, oqs.BathCoupling(cdag_i(), c_i()), tag=f"env_{i}", params=lead_params)
+        model.add_bath(bath, oqs.BathCoupling(cdag_i(), c_i()), tag=f"env_{i}")
 
     # The proposed system topology is a spanning tree of the interaction graph, and the
     # island's graph is *complete* - the charging term couples every pair of orbitals, and
@@ -130,7 +130,7 @@ def sisyphus_build(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonator_
     # deriving the Jordan-Wigner ordering from that tree keeps every orbital adjacent to its
     # own lead and the hybridisation terms carry short strings; it also avoids naming the
     # Liouville auxiliary modes, which the builder generates and which are not known here.
-    result = oqs.MethodBuilder(model, method).build(min_chi=chi0, max_chi=chi, max_children=max_children, jordan_wigner_ordering="tree")
+    result = oqs.MethodBuilder(model, oqs.methods()[method](options)).build(chi=(chi0, chi), jordan_wigner_ordering="tree", topology_options={"max_children": max_children})
     return result, {"n": n, "q": q, "p": p, "nres": nres, "cdag": cdag, "c": c}
 
 

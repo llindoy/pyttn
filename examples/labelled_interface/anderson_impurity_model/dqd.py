@@ -57,17 +57,17 @@ def siam_dynamics(Nb, Gamma, W, eps1, eps2, U, chi, dt, chi0=8, beta=None, nstep
     #and decomposition objects for the filled and empty contributions to the bath respectively
     decomp_filled = oqs.OrthopolDiscretisation(Nb, *bath.estimate_bounds(wmax=W, sigma="+"))
     decomp_empty = oqs.OrthopolDiscretisation(Nb, *bath.estimate_bounds(wmax=W, sigma="-"))
-    lead_params = {"decomposition": (decomp_filled, decomp_empty), "channels": "filled_empty", "Ef": 0.0, "attachment": "branch", "degree": degree, "chi0": chi0, "chi": chi, "geom": geom}
+    unitary = oqs.Unitary(oqs.DiscreteOptions((decomp_filled, decomp_empty), channels="filled_empty", Ef=0.0, attachment="branch", geom=geom, degree=degree, chi=(chi0, chi)))
 
     #set up the coupling operators and add them to the bath
     for label in ["d1", "u1", "d2", "u2"]:
-        model.add_bath(bath, oqs.BathCoupling(cdag(label), c(label)), tag="lead_"+label, params=lead_params)
+        model.add_bath(bath, oqs.BathCoupling(cdag(label), c(label)), tag="lead_"+label)
 
     # Jordan-Wigner ordering: reversed within the down-spin channel, normal within the up-spin channel 
     jw_ordering_1 = list(reversed(["c_d1"] + [f"lead_d1_{i}" for i in range(2 * Nb)])) + ["c_u1"] + [f"lead_u1_{i}" for i in range(2 * Nb)]
     jw_ordering_2 = list(reversed(["c_d2"] + [f"lead_d2_{i}" for i in range(2 * Nb)])) + ["c_u2"] + [f"lead_u2_{i}" for i in range(2 * Nb)]
 
-    result = oqs.MethodBuilder(model, "unitary").build(min_chi=chi0, max_chi=chi, jordan_wigner_ordering=jw_ordering_1+jw_ordering_2)
+    result = oqs.MethodBuilder(model, unitary).build(chi=(chi0, chi), jordan_wigner_ordering=jw_ordering_1+jw_ordering_2)
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
     print(result.topology.tree)
     # initial state: Fermi sea in both leads (occupied/"filled" orbitals populated, empty orbitals not)

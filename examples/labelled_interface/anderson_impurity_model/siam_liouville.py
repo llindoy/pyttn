@@ -56,13 +56,13 @@ def siam_liouville_dynamics(Nk, Gamma, W, epsd, U, chi, dt, method="heom", chi0=
     # set up fermionic bath object and the exponential fit of its correlation functions
     bath = oqs.FermionicBath(V, beta=beta)
     decomp = oqs.ESPRITDecomposition(K=Nk, tmax=nstep * dt, Nt=nstep)
-    lead_params = {"decomposition": decomp, "Ef": 0.0, "attachment": "branch", "degree": degree, "chi0": chi0, "chi": chi}
+    options = oqs.ExpFitOptions(decomp, Ef=0.0, attachment="branch", degree=degree, chi=(chi0, chi))
 
     # set up the coupling operators and add them to the bath
-    model.add_bath(bath, oqs.BathCoupling(cdag("d"), c("d")), tag="lead_d", params=lead_params)
-    model.add_bath(bath, oqs.BathCoupling(cdag("u"), c("u")), tag="lead_u", params=lead_params)
+    model.add_bath(bath, oqs.BathCoupling(cdag("d"), c("d")), tag="lead_d")
+    model.add_bath(bath, oqs.BathCoupling(cdag("u"), c("u")), tag="lead_u")
 
-    result = oqs.MethodBuilder(model, method).build(min_chi=chi0, max_chi=chi, jordan_wigner_ordering="tree")
+    result = oqs.MethodBuilder(model, oqs.methods()[method](options)).build(chi=(chi0, chi), jordan_wigner_ordering="tree")
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
 
     # initial state: impurity empty, filled-channel bath modes occupied (with their

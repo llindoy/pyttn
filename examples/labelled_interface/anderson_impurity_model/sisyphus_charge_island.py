@@ -135,12 +135,10 @@ def charge_island_build(ng0, g, T, w0, dng, ncharge, nres, wc, method, dt, nstep
     tfit = min(nstep * dt, 2.0 / T) if T > 0 else nstep * dt
     nfit = min(int(np.ceil(2.5 * wc * tfit)) + 1, 8000)
     for tag, coupling in (("tunnel_x", Tx()), ("tunnel_y", Ty())):
-        bath = oqs.BosonicBath(J, beta=beta)
-        params = {"decomposition": oqs.ESPRITDecomposition(K=K, tmax=tfit, Nt=nfit),
-                  "truncation": utils.EnergyTruncation(10 * wc, Lmax=L, Lmin=4)}
-        model.add_bath(bath, coupling, tag=tag, params=params)
+        model.add_bath(oqs.BosonicBath(J, beta=beta), coupling, tag=tag)
 
-    result = oqs.MethodBuilder(model, method).build(min_chi=chi0, max_chi=chi, max_children=max_children, opdict=opdict)
+    options = oqs.ExpFitOptions(oqs.ESPRITDecomposition(K=K, tmax=tfit, Nt=nfit), utils.EnergyTruncation(10 * wc, Lmax=L, Lmin=4))
+    result = oqs.MethodBuilder(model, oqs.methods()[method](options)).build(chi=(chi0, chi), opdict=opdict, topology_options={"max_children": max_children})
 
     @pyttn.operator
     def dn():

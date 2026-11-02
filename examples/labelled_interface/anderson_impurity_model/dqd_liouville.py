@@ -56,14 +56,14 @@ def dqd_liouville_dynamics(Nk, Gamma, W, eps1, eps2, U, chi, dt, method="heom", 
     # set up fermionic bath object and the exponential fit of its correlation functions
     bath = oqs.FermionicBath(V, beta=beta)
     decomp = oqs.ESPRITDecomposition(K=Nk, tmax=nstep * dt, Nt=nstep)
-    lead_params = {"decomposition": decomp, "Ef": 0.0, "attachment": "branch", "degree": degree, "chi0": chi0, "chi": chi}
+    options = oqs.ExpFitOptions(decomp, Ef=0.0, attachment="branch", degree=degree, chi=(chi0, chi))
 
     # set up the coupling operators and add them to the bath
     labels = ["d1", "u1", "d2", "u2"]
     for label in labels:
-        model.add_bath(bath, oqs.BathCoupling(cdag(label), c(label)), tag="lead_" + label, params=lead_params)
+        model.add_bath(bath, oqs.BathCoupling(cdag(label), c(label)), tag="lead_" + label)
 
-    result = oqs.MethodBuilder(model, method).build(min_chi=chi0, max_chi=chi, jordan_wigner_ordering="tree")
+    result = oqs.MethodBuilder(model, oqs.methods()[method](options)).build(chi=(chi0, chi), jordan_wigner_ordering="tree")
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
 
     # initial state: dots empty, filled-channel bath modes occupied (with their

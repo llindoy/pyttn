@@ -9,7 +9,7 @@ import pytest
 
 import pyttn
 from pyttn.simulation import Observable, TDVPSimulation
-from pyttn.simulation.model_builder import ModelBuilder, ModelBuilderBase, MultisetModelBuilder
+from pyttn.simulation.model_builder import ModelBuilder
 from pyttn.ttns.sop import OperatorBuilder, SystemInfo
 from pyttn.ttns.sop.multiset_conversion import convert_to_multiset
 from pyttn.ttns.ttns.topology_tree import TopoTree
@@ -34,7 +34,7 @@ def _labelled_tfim_model(N, J=1.0, h=1.0):
 def test_model_builder_build_produces_consistent_result():
     N = 6
     sysinfo, H, labels = _labelled_tfim_model(N)
-    result = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=16)
+    result = ModelBuilder(sysinfo, H).build(chi=(4, 16))
 
     assert set(result.topology.leaf_order()) == set(labels)
     assert set(result.capacity.leaf_order()) == set(labels)
@@ -57,7 +57,7 @@ def test_model_builder_matches_manual_construction():
     chi = 8
     topo = TopoTree(pyttn.ntreeBuilder.mps_tree(dims, chi), list(labels))
 
-    result = ModelBuilder(sysinfo, H).build(topology=topo, min_chi=chi, max_chi=chi)
+    result = ModelBuilder(sysinfo, H).build(chi=chi, topology=topo)
     assert result.topology.leaf_order() == labels
 
     A1 = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
@@ -101,7 +101,7 @@ def test_model_builder_matches_manual_construction():
 def test_model_builder_via_tdvp_simulation():
     N = 6
     sysinfo, H, labels = _labelled_tfim_model(N)
-    result = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=16)
+    result = ModelBuilder(sysinfo, H).build(chi=(4, 16))
 
     A = pyttn.ttn(result.topology.tree, result.capacity.tree, dtype=np.complex128)
     A.random()
@@ -121,7 +121,7 @@ def test_model_builder_via_tdvp_simulation():
 def test_model_builder_build_generator_reuses_topology():
     N = 4
     sysinfo, H0, labels = _labelled_tfim_model(N, J=1.0, h=1.0)
-    result0 = ModelBuilder(sysinfo, H0).build(min_chi=4, max_chi=8)
+    result0 = ModelBuilder(sysinfo, H0).build(chi=(4, 8))
 
     _, H1, _ = _labelled_tfim_model(N, J=1.0, h=4.0)
     result1 = ModelBuilder(sysinfo, H1).build_generator(result0)
@@ -134,7 +134,7 @@ def test_model_builder_build_generator_reuses_topology():
 
 
 # =============================================================================
-# MultisetModelBuilder
+# Multiset builds
 # =============================================================================
 
 
@@ -154,36 +154,23 @@ def _spin_boson_labelled_model():
     return sysinfo, b.wrap(H).to_lCSOP()
 
 
-def test_model_builder_dispatch_plain():
-    sysinfo, H = _spin_boson_labelled_model()
-    builder = ModelBuilder(sysinfo, H)
-    assert type(builder) is ModelBuilder
-
-
-def test_model_builder_dispatch_multiset_flag():
-    sysinfo, H = _spin_boson_labelled_model()
-    builder = ModelBuilder(sysinfo, H, multiset=True)
-    assert type(builder) is MultisetModelBuilder
-
-
-def test_model_builder_dispatch_multiset_by_type():
+def test_model_builder_builds_a_pre_promoted_generator_as_multiset():
     sysinfo, H = _spin_boson_labelled_model()
     new_sysinfo, promoted = convert_to_multiset(H, sysinfo, "spin")
-    builder = ModelBuilder(new_sysinfo, promoted)
-    assert type(builder) is MultisetModelBuilder
+    assert ModelBuilder(new_sysinfo, promoted).build(chi=8).nset is not None
 
 
 def test_multiset_model_builder_requires_set_mode_for_plain_operator():
     sysinfo, H = _spin_boson_labelled_model()
     with pytest.raises(ValueError):
-        MultisetModelBuilder(sysinfo, H).build(chi=8)
+        ModelBuilder(sysinfo, H).build(chi=8, multiset=True)
 
 
 def test_multiset_model_builder_rejects_set_mode_for_pre_promoted():
     sysinfo, H = _spin_boson_labelled_model()
     new_sysinfo, promoted = convert_to_multiset(H, sysinfo, "spin")
     with pytest.raises(ValueError):
-        MultisetModelBuilder(new_sysinfo, promoted).build(set_mode="spin", chi=8)
+        ModelBuilder(new_sysinfo, promoted).build(chi=8, multiset="spin")
 
 
 def test_multiset_model_builder_pre_promoted_requires_set_mode_info():
@@ -193,12 +180,12 @@ def test_multiset_model_builder_pre_promoted_requires_set_mode_info():
     bad_sysinfo["b0"] = pyttn.boson_mode(4)
     bad_sysinfo["b1"] = pyttn.boson_mode(4)
     with pytest.raises(ValueError):
-        MultisetModelBuilder(bad_sysinfo, promoted).build(chi=8)
+        ModelBuilder(bad_sysinfo, promoted).build(chi=8)
 
 
 def test_multiset_model_builder_build_produces_consistent_result():
     sysinfo, H = _spin_boson_labelled_model()
-    result = MultisetModelBuilder(sysinfo, H).build(set_mode="spin", chi=16)
+    result = ModelBuilder(sysinfo, H).build(chi=16, multiset="spin")
 
     assert result.nset == 2
     assert result.set_mode_info[0] == "spin"
@@ -213,10 +200,10 @@ def test_multiset_model_builder_pre_promoted_matches_set_mode_path():
     operator by hand first and feeding the already-promoted ms_lCSOP straight in."""
     sysinfo, H = _spin_boson_labelled_model()
 
-    result_a = MultisetModelBuilder(sysinfo, H).build(set_mode="spin", chi=16)
+    result_a = ModelBuilder(sysinfo, H).build(chi=16, multiset="spin")
 
     new_sysinfo, promoted = convert_to_multiset(H, sysinfo, "spin")
-    result_b = MultisetModelBuilder(new_sysinfo, promoted).build(chi=16)
+    result_b = ModelBuilder(new_sysinfo, promoted).build(chi=16)
 
     assert result_a.nset == result_b.nset
     assert set(result_a.topology.leaf_order()) == set(result_b.topology.leaf_order())
@@ -230,7 +217,7 @@ def test_multiset_model_builder_matches_plain_via_dynamics():
     read out as a population difference across multiset slices)."""
     sysinfo, H = _spin_boson_labelled_model()
 
-    plain = ModelBuilder(sysinfo, H).build(min_chi=4, max_chi=16)
+    plain = ModelBuilder(sysinfo, H).build(chi=(4, 16))
     A = pyttn.ttn(plain.topology.tree, plain.capacity.tree, dtype=np.complex128)
     occ = [0] * plain.system_modes.nmodes()
     occ[plain.site_map["spin"]] = 1
@@ -242,7 +229,7 @@ def test_multiset_model_builder_matches_plain_via_dynamics():
     mel = pyttn.matrix_element(A)
     n_b0_plain = pyttn.site_operator(pyttn.sOP("n", plain.site_map["b0"]), plain.system_modes)
 
-    ms = MultisetModelBuilder(sysinfo, H).build(set_mode="spin", chi=16)
+    ms = ModelBuilder(sysinfo, H).build(chi=16, multiset="spin")
     A_ms = pyttn.ms_ttn(ms.nset, ms.topology.tree, dtype=np.complex128)
     vac = []
     for m in range(ms.system_modes.nmodes()):

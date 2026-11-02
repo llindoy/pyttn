@@ -64,6 +64,8 @@ class BuildResult:
     :type opdict: OperatorDictionary, optional
     :param opdict_labels: The primitive mode label of each mode index of an operator dictionary given to the build, used to re-key it onto site_map
     :type opdict_labels: dict[int, str], optional
+    :param method: The method object this build was made with, its bath options resolved, for builds made by a method builder
+    :type method: object, optional
     """
 
     generator: object
@@ -88,6 +90,7 @@ class BuildResult:
     local_state: Optional[Callable] = None
     opdict: object = None
     opdict_labels: Optional[Dict[int, str]] = None
+    method: object = None
 
     @property
     def state_kind(self) -> str:
