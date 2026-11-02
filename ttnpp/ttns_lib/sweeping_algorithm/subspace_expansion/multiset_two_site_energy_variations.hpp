@@ -149,7 +149,7 @@ namespace ttns
                     else{CALL_AND_HANDLE(AF[col] = T(src_amp[col]) * a, "Failed to apply the source-set scalar amplitude.");}
                 }
                 CALL_AND_RETHROW(single_set::template energy_terms<false>(buf, plans_at(plans, h.id(), row), size_type(-1), hinf(), h, A, row, hinds, &cis, hprim, &AF, res, nworkers));
-                if (apply_projector){CALL_AND_HANDLE(single_set::project_lower(ctx, A(row).as_matrix(), res, hinds.size(), nworkers), "Failed to project the multiset two site energy terms.");}
+                if (apply_projector){CALL_AND_HANDLE(single_set::project(ctx, A(row).as_matrix(), res, hinds.size(), nworkers), "Failed to project the multiset two site energy terms.");}
             }
             catch (const std::exception &ex)
             {
@@ -167,7 +167,7 @@ namespace ttns
                 auto &h_p = h.parent();
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
                 CALL_AND_RETHROW(single_set::template energy_terms<true>(buf, plans_at(plans, h.id(), row), mode, hinf(), h_p, A, row, hinds, &cis, hinf.parent()(), nullptr, res, nworkers));
-                if (apply_projector){CALL_AND_HANDLE(single_set::project_upper(ctx, A(row).as_rank_3(mode), res, hinds.size(), nworkers), "Failed to project the multiset two site energy terms.");}
+                if (apply_projector){CALL_AND_HANDLE(single_set::project(ctx, A(row).as_rank_3(mode), res, hinds.size(), nworkers), "Failed to project the multiset two site energy terms.");}
             }
             catch (const std::exception &ex)
             {

@@ -31,6 +31,7 @@
 #include <type_traits>
 
 #include <linalg/backends/compute_scope.hpp>
+#include <linalg/algebra/opexpr/scalar_sum.hpp>
 
 namespace ttns
 {
@@ -379,36 +380,22 @@ namespace ttns
             return std::real(product_set(psi, psi, {}, sparse, inds, s));
         }
 
-        inline T accum_root(const sttn_node_data<T, backend> &hr, T Eshift = T(0), bool use_identity = false){return accum_root(m_matel, hr, Eshift, use_identity);}
+        // The root coefficients and results of a SOP row, and the row of a (multiset) root operator node.
+        struct root_coeffs : linalg::opexpr::family<root_coeffs> { const sttn_node_data<T, backend> &h; T coeff(size_t r) const { return h.coeff_at(r); } };
+        struct root_values : linalg::opexpr::family<root_values> { const observable_node_data<T, backend> &d; const linalg::matrix<T, backend> &value(size_t r) const { return d[r]; } };
+        static const sttn_node_data<T, backend> &row_of(const sttn_node_data<T, backend> &h, size_t i, size_t c) { ASSERT(i == 0 && c == 0, "Index out of bounds."); return h; }
+        static const sttn_node_data<T, backend> &row_of(const multiset_sttn_node_data<T, backend> &h, size_t i, size_t c) { return h[i][c]; }
 
-        inline T accum_root(const tree<observable_node_data<T, backend>> &matel, const sttn_node_data<T, backend> &hr, T Eshift = T(0), bool use_identity = false)
+        // E += Eshift <1> + sum_r c_r <root term r>, or Eshift + sum_r c_r <root term r> where the identity is not computed
+        void accum_root(T &E, const observable_node_data<T, backend> &root, const sttn_node_data<T, backend> &hr, T Eshift, bool compute_identity)
         {
-            T retval = T(0.0) * 0.0;
-
-            if (use_identity)
-            {
-                retval = Eshift;
-            }
-            else if (!use_identity)
-            {
-                CALL_AND_HANDLE(retval = Eshift * gather_result(matel[0]().id()), "Failed to return result.");
-            }
-            for (size_t j = 0; j < hr.nterms(); ++j)
-            {
-                CALL_AND_HANDLE(retval += hr.coeff_at(j) * gather_result(matel[0]()[j]), "Failed to return result.");
-            }
-            return retval;
-        }
-
-        inline T accum_root(const tree<observable_node_data<T, backend>> &matel, const sttn_node_data<T, backend> &hr, size_t i, size_t c, T Eshift = T(0), bool use_identity = false)
-        {
-            ASSERT(i == 0 && c == 0, "Index out of bounds.");
-            return accum_root(matel, hr, Eshift, use_identity);
-        }
-
-        inline T accum_root(const tree<observable_node_data<T, backend>> &matel, const multiset_sttn_node_data<T, backend> &hr, size_t i, size_t c, T Eshift = T(0), bool use_identity = false)
-        {
-            return accum_root(matel, hr[i][c], Eshift, use_identity);
+            using namespace linalg::opexpr;
+            const root_coeffs c{{}, hr};
+            const root_values v{{}, root};
+            const scalar_terms R{hr.nterms()};
+            const auto r = R.index();
+            if (compute_identity){into(E) += Eshift * entry(root.id()) + sum(r, c[r] * v[r]) | scratch(m_hmat);}
+            else{into(E) += Eshift + sum(r, c[r] * v[r]) | scratch(m_hmat);}
         }
 
     public:
@@ -457,9 +444,8 @@ namespace ttns
 
                                 CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(sop, h(), psi[ind], psi[ind], matel[ind], m_buf, &m_sop_stores[block], {compute_identity, true, 1, nullptr, {{set_index, nr}}})), "Failed to compute expectation value.");
                             }
-                            const auto &hr = sop.contraction_info().root()();
                             side_scope _root(psi.node_side(0));
-                            CALL_AND_HANDLE(retval += accum_root(matel, hr, set_index, nr, Eweight, !compute_identity), "Failed to return result.");
+                            CALL_AND_HANDLE(accum_root(retval, matel[0](), row_of(sop.contraction_info().root()(), set_index, nr), Eweight, compute_identity), "Failed to return result.");
                         }
                     }
                 }
@@ -493,7 +479,6 @@ namespace ttns
                 CALL_AND_RETHROW(resize_to_fit(bra, ket, sop, matel));
                 CALL_AND_RETHROW(apply_policies(bra, ket));
 
-                bool compute_identity = true;
                 T retval = T(0.0) * 0.0;
 
                 size_type block = 0;
@@ -510,13 +495,11 @@ namespace ttns
                             side_scope _side(bra.pair_side(ind, ket));
                             const auto &h = sop.contraction_info()[ind];
                             CALL_AND_RETHROW(m_buf.resize(ket[ind](set_index).shape(0), ket[ind](set_index).shape(1)));
-                            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(sop, h(), bra[ind], ket[ind], matel[ind], m_buf, &m_sop_stores[block], {compute_identity, true, 1, nullptr, {{set_index, nr}}})), "Failed to compute expectation value.");
+                            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(sop, h(), bra[ind], ket[ind], matel[ind], m_buf, &m_sop_stores[block], {true, true, 1, nullptr, {{set_index, nr}}})), "Failed to compute expectation value.");
                         }
 
-                        const auto &hr = sop.contraction_info().root()();
-                        T Eshift = sop.Eshift_val(set_index, nr);
                         side_scope _root(bra.pair_side(0, ket));
-                        CALL_AND_HANDLE(retval += accum_root(matel, hr, set_index, nr, Eshift, !compute_identity), "Failed to return result.");
+                        CALL_AND_HANDLE(accum_root(retval, matel[0](), row_of(sop.contraction_info().root()(), set_index, nr), sop.Eshift_val(set_index, nr), true), "Failed to return result.");
                     }
                 }
                 return retval;
@@ -548,17 +531,6 @@ namespace ttns
         }
 
     protected:
-    protected:
-        inline size_t get_nterms(const sttn_node_data<T, backend> &hr, size_t i, size_t c)
-        {
-            ASSERT(i == 0 && c == 0, "Index out of bounds.");
-            return hr.nterms();
-        }
-
-        inline size_t get_nterms(const multiset_sttn_node_data<T, backend> &hr, size_t i, size_t c)
-        {
-            return hr[i][c].nterms();
-        }
 
         template <typename state_type>
         void resize_to_fit(const state_type &A, const state_type &B, const typename ttn_sop_type<state_type>::sop_type &sop, size_type numbuff = 1, bool use_capacity = false)
@@ -600,7 +572,7 @@ namespace ttns
                     {
                         for (size_t j = 0; j < sop.nrow(iset); ++j)
                         {
-                            size_t nt = get_nterms(h(), iset, j);
+                            size_t nt = row_of(h(), iset, j).nterms();
                             if (nt == 0)
                             {
                                 nt = 1;

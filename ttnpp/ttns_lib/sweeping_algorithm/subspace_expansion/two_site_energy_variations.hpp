@@ -25,7 +25,7 @@
 #include <common/work_dispatcher.hpp>
 #include "../../core/prepare_inputs.hpp"
 #include <linalg/backends/dispatch.hpp>
-#include <linalg/algebra/indexed/indexed.hpp>
+#include <linalg/algebra/opexpr/pair_sum.hpp>
 
 namespace ttns
 {
@@ -119,31 +119,17 @@ namespace ttns
             }
         }
 
-        // R_r -= a (a^dagger R_r): the lower terms projected onto the orthogonal complement of the ket matrix a (ctx null: a temporary context)
-        template <typename amat>
-        static void project_lower(context_type *ctx, const amat &a, triad &res, size_type nterms, size_type nworkers)
+        // R_r = (1 - a a^dagger) R_r over the first nterms terms: a the ket matrix (lower terms), or a rank 3 tensor open at the bond (upper
+        // terms).  ctx null: a temporary context.
+        template <typename atype, typename rtype>
+        static void project(context_type *ctx, const atype &a, rtype &res, size_type nterms, size_type nworkers)
         {
-            using namespace linalg::indexed;
-            const index_set r{nterms};
-            const auto R = family(r, res);
+            using namespace linalg::opexpr;
             context_type local;
             context_type &c = ctx != nullptr ? *ctx : local;
             c.set_nthreads(nworkers);
-            evaluate(c, into(res)[r] -= a * (linalg::adjoint(a) * R[r]));
-        }
-
-        // R_r -= A x (A^dagger R_r): the upper terms projected onto the orthogonal complement of the ket A, a rank 3 tensor open
-        // at the bond
-        template <typename atype>
-        static void project_upper(context_type *ctx, const atype &A3, rank_4 &res, size_type nterms, size_type nworkers)
-        {
-            using namespace linalg::indexed;
-            const index_set r{nterms};
-            const auto R = family(r, res);
-            context_type local;
-            context_type &c = ctx != nullptr ? *ctx : local;
-            c.set_nthreads(nworkers);
-            evaluate(c, into(res)[r] -= mode_product(tensordot(R[r], conj(A3), axes(0, 2), axes(0, 2)), A3, 1));
+            const auto R = items(res, nterms);
+            into(R) = perp(a) * R | with(c);
         }
 
         // The two site energy terms hinds (of the blocks cis of set row) of node A whose environment node is h, with the plans np (null:
@@ -154,12 +140,23 @@ namespace ttns
                                  const linalg::vector<size_type> *cis, const H &hprim, const triad *AF, std::vector<R> &res, size_type nworkers)
         {
             using namespace linalg::opexpr;
-            const auto S = sop<T, backend, upper>(cinf, h, A, sop_terms<T, backend>::selected_pairs(row, cis, buf.flat.pairs), hprim, {&hinds, cis, AF}, res, open, nworkers);
-            auto [a, b, t, r] = S.index();
-            auto [c, hs, M, W] = S.families();
-            [[maybe_unused]] auto [B, K] = S.blocks();
-            if constexpr (upper){CALL_AND_HANDLE(into(S.terms())(a, b)[t] = sum(r[t], c[r] * kron(hs[r], M[r]) * K[b]) + tucker(W, hs, M) * K[b] | with(buf, np), "Failed to construct the two site energy terms.");}
-            else{CALL_AND_HANDLE(into(S.terms())(a, b)[t] = sum(r[t], c[r] * kron(hs[r]) * K[b]) + tucker(W, hs) * K[b] | with(buf, np), "Failed to construct the two site energy terms.");}
+            const auto &pairs = sop_terms<T, backend>::selected_pairs(row, cis, buf.flat.pairs);
+            if constexpr (upper)
+            {
+                const auto S = sop<T, backend>(cinf, h, A, A, pairs, no_site_ops, {{}, nworkers, open, &hprim, &hinds, cis, AF}, &res);
+                auto [a, b, t, r] = S.index();
+                auto [c, hs, M, W] = S.families();
+                [[maybe_unused]] auto [B, K] = S.blocks();
+                CALL_AND_HANDLE(into(S.terms())(a, b)[t] = sum(r[t], c[r] * kron(hs[r], M[r]) * K[b]) + tucker(W, hs, M) * K[b] | with(buf, np), "Failed to construct the two site energy terms.");
+            }
+            else
+            {
+                const auto S = sop<T, backend>(cinf, h, A, A, pairs, hprim, {{}, nworkers, open, nullptr, &hinds, cis, AF}, &res);
+                auto [a, b, t, r] = S.index();
+                [[maybe_unused]] auto [c, hs, M, W] = S.families();
+                [[maybe_unused]] auto [B, K] = S.blocks();
+                CALL_AND_HANDLE(into(S.terms())(a, b)[t] = sum(r[t], c[r] * kron(hs[r]) * K[b]) + tucker(W, hs) * K[b] | with(buf, np), "Failed to construct the two site energy terms.");
+            }
         }
 
         // The terms hinds of the node A further from the root (environment node h), each times the bond matrix rmat, projected onto the
@@ -178,7 +175,7 @@ namespace ttns
                 CALL_AND_HANDLE(AF[0].resize(a.shape(0), rmat.shape(1)), "Failed to resize the product of a node and its bond matrix.");
                 CALL_AND_HANDLE(AF[0] = a * rmat, "Failed to apply the bond matrix.");
                 CALL_AND_RETHROW(energy_terms<false>(buf, plans_at(plans, h.id()), size_type(-1), hinf(), h, A(), 0, hinds, nullptr, hprim, &AF, res, nworkers));
-                if (apply_projector){CALL_AND_HANDLE(project_lower(ctx, a, res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
+                if (apply_projector){CALL_AND_HANDLE(project(ctx, a, res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
             }
             catch (const std::exception &ex)
             {
@@ -197,7 +194,7 @@ namespace ttns
                 const auto &h_p = h.parent();
                 CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
                 CALL_AND_RETHROW(energy_terms<true>(buf, plans_at(plans, h.id()), mode, hinf(), h_p, A(), 0, hinds, nullptr, hinf.parent()(), nullptr, res, nworkers));
-                if (apply_projector){CALL_AND_HANDLE(project_upper(ctx, A().as_rank_3(mode), res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
+                if (apply_projector){CALL_AND_HANDLE(project(ctx, A().as_rank_3(mode), res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
             }
             catch (const std::exception &ex)
             {
@@ -206,6 +203,7 @@ namespace ttns
             }
         }
 
+        // res = M = sum_r c_r h2s1_r (x) h2s2_r densely, temp the scratch
         static inline void construct_two_site_energy(const linalg::vector<T> &hcoeff, const triad &h2s1, const rank_4 &h2s2, mat &temp, mat &res)
         {
 #ifdef TRACE_LOG
@@ -213,23 +211,9 @@ namespace ttns
 #endif
             try
             {
-                ASSERT(h2s1.size() == h2s2.size(), "Incorrect site terms.");
-                ASSERT(h2s1.size() == hcoeff.size(), "Incorrect site terms.");
-                if (h2s1.size() == 0)
-                {
-                    CALL_AND_HANDLE(res.fill_zeros(), "Failed to fill the two site energy object with zeros.");
-                    return;
-                }
-
-                CALL_AND_HANDLE(temp.fill_zeros(), "Failed to fill the two site energy object with zeros.");
-                auto ttens = temp.reinterpret_shape(h2s2[0].size(0), h2s1[0].size(0), h2s2[0].size(2));
-                auto rtens = res.reinterpret_shape(h2s1[0].size(0), h2s2[0].size(0), h2s2[0].size(2));
-                for (size_type r = 0; r < h2s1.size(); ++r)
-                {
-                    auto contraction = contract_mode(hcoeff[r] * h2s1[r], h2s2[r]);
-                    CALL_AND_HANDLE(ttens += contraction, "Failed to contract element into res.");
-                }
-                rtens = linalg::transpose(ttens, {1, 0, 2});
+                using namespace linalg::opexpr;
+                ASSERT(h2s1.size() == h2s2.size() && h2s1.size() == hcoeff.size(), "Incorrect site terms.");
+                into(res) = pair_sum(hcoeff, h2s1, h2s2, h2s1.size()) | scratch(temp);
             }
             catch (const std::exception &ex)
             {
@@ -238,37 +222,16 @@ namespace ttns
             }
         }
 
-        // res = M^dagger M v (MconjM) or conj(M M^dagger) v, with M = sum_r c_r op1_r (x) op2_r: Eq. (M-apply).  M^dagger M v is
-        // accumulated as its conjugate M^T conj(t1) and conjugated at the end.
+        // res = M^dagger M v (MconjM) or conj(M M^dagger) v, with M = sum_r c_r op1_r (x) op2_r: Eq. (M-apply), through the scratch m_t1
         template <typename vtype, typename rtype>
         inline void operator()(const vtype &v, const linalg::vector<T> &hcoeff, triad &op1, rank_4 &op2, size_type nterms, bool MconjM, rtype &res) const
         {
-            using namespace linalg::indexed;
+            using namespace linalg::opexpr;
             try
             {
-                if (op2.size() == 0 || nterms == 0){res = T(0.0) * v; return;}
-
-                const index_set r{nterms};
-                const auto O1 = family(r, op1);
-                const auto O2 = family(r, op2);
-                const auto c = coefficients(r, hcoeff);
-                const size_type d0 = op2[0].shape(0), d2 = op2[0].shape(2);
-                if (MconjM)
-                {
-                    m_t1.resize(op1[0].shape(0), 1);
-                    auto t1 = m_t1.reinterpret_shape(m_t1.size());
-                    auto V = v.reinterpret_shape(d0, 1, d2);
-                    auto R = res.reinterpret_shape(d0, 1, d2);
-                    evaluate(m_context, into(t1) = sum(r, c[r] * O1[r] * as_vector(tensordot(O2[r], V, axes(0, 2), axes(0, 2)))),
-                                    into(R) = conj(sum(r, mode_product(O2[r], c[r] * (trans(O1[r]) * linalg::conj(t1)), 0))));
-                }
-                else
-                {
-                    m_t1.resize(d0 * d2, 1);
-                    auto t1 = m_t1.reinterpret_shape(d0, 1, d2);
-                    evaluate(m_context, into(t1) = sum(r, mode_product(O2[r], c[r] * trans(O1[r]) * v, 0)),
-                                    into(res) = sum(r, conj(c[r]) * (conj(O1[r]) * as_vector(tensordot(conj(O2[r]), t1, axes(0, 2), axes(0, 2))))));
-                }
+                const auto M = pair_sum(hcoeff, op1, op2, nterms);
+                if (MconjM){into(res) = dag(M) * (M * v) | scratch(m_t1) | with(m_context);}
+                else{into(res) = conj(M) * (trans(M) * v) | scratch(m_t1) | with(m_context);}
             }
             catch (const std::exception &ex)
             {
@@ -360,15 +323,10 @@ namespace ttns
         bool bound_rules_out_spawn(const linalg::vector<T> &hcoeff, const triad &op1, const rank_4 &op2, size_type nterms, linalg::tensor<T, 3, backend> &norms,
                                    linalg::tensor<T, 3, linalg::blas_backend> &norms_host, orthogonality::truncation_mode trunc_mode, real_type scale, real_type threshold) const
         {
-            using namespace linalg::indexed;
+            using namespace linalg::opexpr;
             CALL_AND_HANDLE(norms.resize(2, nterms, 1), "Failed to resize the term norm buffer.");
             norms.set_scratch();
-            auto N1 = norms[0];
-            auto N2 = norms[1];
-            const index_set r{nterms};
-            const auto O1 = family(r, op1);
-            const auto O2 = family(r, op2);
-            CALL_AND_HANDLE(evaluate(m_context, into(N1)[r] = dot(conj(O1[r]), O1[r]), into(N2)[r] = dot(conj(O2[r]), O2[r])), "Failed to evaluate the term norms.");
+            CALL_AND_HANDLE(into(norms) = factor_norm2(pair_sum(hcoeff, op1, op2, nterms)) | with(m_context), "Failed to evaluate the term norms.");
             CALL_AND_HANDLE(norms_host = norms, "Failed to copy the term norms to the host.");
             real_type bound = 0;
             for (size_type i = 0; i < nterms; ++i)

@@ -40,6 +40,8 @@ namespace linalg
         template <typename B> struct is_dag_type : std::false_type {};
         template <typename F, typename I> struct is_dag_type<bra<F, I, true>> : std::true_type {};
 
+        template <typename K, typename S, typename = void> struct binds : std::false_type {};
+        template <typename K, typename S> struct binds<K, S, std::void_t<decltype(std::declval<const K &>().f.bind(std::declval<const S &>()))>> : std::true_type {};
         template <typename X, typename = void> struct has_open : std::false_type {};
         template <typename X> struct has_open<X, std::void_t<decltype(std::declval<const X &>().open())>> : std::true_type {};
         template <typename X, typename I, typename = void> struct has_space_access : std::false_type {};
@@ -472,9 +474,17 @@ namespace linalg
         template <typename Stmt>
         struct generic_lowering
         {
+            // a ket family that asks to see the statement before it is read (bind(s)) is given it first
+            template <typename S, typename R>
+            static void bind(const S &s, const R &r)
+            {
+                if constexpr (!std::is_same<decltype(R::sum), none>::value){if constexpr (binds<decltype(r.sum.x.ket), S>::value){r.sum.x.ket.f.bind(s);}}
+                else if constexpr (binds<decltype(r.dense.ket), S>::value){r.dense.ket.f.bind(s);}
+            }
             template <typename S>
             static void run(S &s)
             {
+                bind(s, s.rhs);
                 using C = context_types<std::decay_t<decltype(context_of(s.ctx))>>;
                 using plan_type = generic_plan<typename C::value_type, typename C::backend_type, typename sum_general<decltype(s.rhs.sum)>::type>;
                 if constexpr (std::is_same<std::remove_pointer_t<decltype(s.plan)>, no_plan>::value){plan_type p; p.run(s);}

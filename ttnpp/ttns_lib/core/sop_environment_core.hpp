@@ -50,7 +50,7 @@ namespace ttns
                 const std::size_t row = pairs[p][0], ci = pairs[p][1];
                 CALL_AND_HANDLE(env_block(hspf, row, ci).resize_matrices(set_at<ms, false>(Bn, row).size(1), set_at<ms, false>(An, pair_col<ms>(cinf, row, ci)).size(1)), "Failed to resize the single-particle Hamiltonian operator matrices.");
             });
-            const auto S = sop<T, backend>(cinf, hspf, Bn, An, pairs, h, opt);
+            const auto S = sop<T, backend>(cinf, hspf, Bn, An, pairs, h, {{!same_object(An, Bn) || opt.compute_identity, !opt.update_all}, opt.nthreads});
             auto [a, b, t, r] = S.index();
             [[maybe_unused]] auto [c, hs, M, W] = S.families();
             auto [B, A] = S.blocks();
@@ -64,7 +64,7 @@ namespace ttns
         {
             using namespace linalg::opexpr;
             if (h.is_root()){return;}
-            const auto S = sop<T, backend>(hinf, hinf_p, h, Bn, An, update_pairs(hinf, opt, buffer.flat.pairs), opt);
+            const auto S = sop<T, backend>(hinf, h.parent(), Bn, An, update_pairs(hinf, opt, buffer.flat.pairs), no_site_ops, {{!same_object(An, Bn)}, opt.nthreads, h.child_id(), &hinf_p});
             auto [a, b, t, r] = S.index();
             auto [c, hs, M, W] = S.families();
             auto [B, A] = S.blocks();
@@ -82,7 +82,7 @@ namespace ttns
             const multiset_action_selection *sel = opt.selection;
             if constexpr (!std::is_same<C, sttn_node_data<T, backend>>::value){build_block_pairs(cinf, res.size(), [sel](std::size_t row, std::size_t col){return sel == nullptr || sel->all_active() || (sel->output_active(row) && sel->input_active(col));}, pairs);}
             else{pairs.assign(1, {{0, 0}});}
-            const auto S = sop<T, backend, bond>(cinf, h, v, res, pairs, hprim, opt, trial);
+            const auto S = sop<T, backend, bond>(cinf, h, trial != nullptr ? *trial : v, v, pairs, hprim, {{trial != nullptr}, opt.nthreads}, &res);
             auto [a, b, t, r] = S.index();
             auto [c, hs, M, W] = S.families();
             [[maybe_unused]] auto [B, A] = S.blocks();

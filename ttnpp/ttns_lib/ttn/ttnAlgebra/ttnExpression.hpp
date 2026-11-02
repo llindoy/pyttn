@@ -361,7 +361,7 @@ namespace ttns
                 if (ind >= op.nterms() || op[ind].is_identity_spf()){CALL_AND_HANDLE(terms[ind] = a.as_matrix(), "Failed to copy the leaf tensor for an identity term.");}
             }
             m_plans.resize(m_ttn_ref.size());
-            const auto S = sop<T, backend>(op, a, m_operator.mode_operators(), terms);
+            const auto S = sop<T, backend>(op, nullptr, a, a, update_pairs(op, {}, buf.flat.pairs), m_operator.mode_operators(), {}, &terms);
             auto [i, k, t, n] = S.index();
             [[maybe_unused]] auto [c, hs, M, W] = S.families();
             [[maybe_unused]] auto [B, A] = S.blocks();

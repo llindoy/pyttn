@@ -109,6 +109,9 @@ namespace ttns
     template <typename R> decltype(auto) row_of(R &res, std::size_t row) { if constexpr (is_vector<R>::value){return (res[row]);} else{(void)row; return (res);} }
     template <typename R> std::size_t nrows(const R &res) { if constexpr (is_vector<R>::value){return res.size();} else{(void)res; return 1;} }
 
+    // the operator of a statement with no site operators or energy shifts (a mean field or upper term)
+    struct no_site_ops_t {};
+    inline constexpr no_site_ops_t no_site_ops{};
     // The statements of a sum of product operator at a node over its set pairs, as opexpr term lists.
     template <typename T, typename backend>
     class sop_terms
@@ -145,7 +148,7 @@ namespace ttns
         template <typename H>
         static std::pair<const site_ops *, T> ops_at(const H *h, std::size_t row, std::size_t ci)
         {
-            if constexpr (std::is_void<H>::value){(void)h; (void)row; (void)ci; return {nullptr, T(0.0)};}
+            if constexpr (std::is_same<H, no_site_ops_t>::value){(void)h; (void)row; (void)ci; return {nullptr, T(0.0)};}
             else if constexpr (std::is_same<H, site_ops>::value){(void)row; (void)ci; return {h, T(0.0)};}
             else if constexpr (has_pair_operators<H>::value){return {&h->mode_operators(row, ci), T(h->Eshift(row, ci))};}
             else{(void)row; (void)ci; return {&h->mode_operators(), T(h->Eshift())};}
@@ -160,25 +163,26 @@ namespace ttns
             return scratch;
         }
 
-        // The statement of the provider u through plan p on nworkers threads, with ctx's scratch and the operand and key scratch x and k.
-        template <typename U>
+        // The statement of kind K (with_bra, with_dense: closed with a bra, with a dense core term) of the provider u through plan p on
+        // nworkers threads, with ctx's scratch and the operand and key scratch x and k.
+        template <plan_kind K, bool with_bra, bool with_dense, typename U>
         void evaluate(const U &u, linalg::indexed::context<T, backend> &ctx, plan_type &p, std::size_t nworkers, linalg::opexpr::operands<T, backend> &x, std::vector<std::size_t> &k)
         {
-            CALL_AND_RETHROW(gather(u));
+            CALL_AND_RETHROW((gather<K, with_bra, with_dense>(u)));
             binding(k);
             if (p.rebind(k)){CALL_AND_RETHROW(flatten(p)); CALL_AND_RETHROW(p.make());}
-            CALL_AND_RETHROW(operands(u, p, nworkers, x));
+            CALL_AND_RETHROW((operands<K>(u, p, nworkers, x)));
             ctx.set_nthreads(nworkers);
             CALL_AND_RETHROW(p.evaluate(ctx, x));
         }
 
         // The terms of u flattened into pl with their operands x, for the generic lowering.
-        template <typename U>
+        template <plan_kind K, bool with_bra, bool with_dense, typename U>
         void expand(const U &u, plan_type &pl, linalg::opexpr::operands<T, backend> &x)
         {
-            CALL_AND_RETHROW(gather(u));
+            CALL_AND_RETHROW((gather<K, with_bra, with_dense>(u)));
             CALL_AND_RETHROW(flatten(pl));
-            CALL_AND_RETHROW(operands(u, pl, 1, x));
+            CALL_AND_RETHROW((operands<K>(u, pl, 1, x)));
         }
         // the row, block and term (npos: the identity) of the environment matrix an update's output source s names (given: row s[1])
         std::array<std::size_t, 3> output_of(const source &s) const
@@ -199,21 +203,21 @@ namespace ttns
         enum coeff_kind : std::size_t { one, shift, spf_c, spf_all, mf_c, mf_identity, term_c, times_term = 16 };
 
         // The pairs of u with their sets, energy shifts and site operators, and its outputs and selection.
-        template <typename U>
+        template <plan_kind K, bool with_bra, bool with_dense, typename U>
         void gather(const U &u)
         {
-            constexpr bool ms = !std::is_same<typename U::cinf_type, op_node>::value;
-            m_kind = U::kind; m_open = u.m_open; m_opt = u.m_opt; m_nlegs = 0;
+            constexpr bool ms = !std::is_same<typename U::cinf_type, op_node>::value, acts = K == plan_kind::action || K == plan_kind::bond;
+            m_kind = K; m_bra = with_bra; m_dense = with_dense; m_open = u.m_o.open; m_opt = u.m_o.opt; m_nlegs = 0;
             m_pairs.clear(); m_sets.clear(); m_legs.clear(); m_slot.clear(); m_outs.clear(); m_out_shape.clear(); m_select.clear();
             const bool same = same_object(u.m_B, u.m_A);
             for (const auto &pr : u.m_pairs)
             {
                 const std::size_t row = pr[0], ci = pr[1], col = pair_col<ms>(u.m_cinf, row, ci);
                 const auto o = ops_at(u.m_h, row, ci);
-                const std::size_t ket = set(set_at<ms, U::acts>(u.m_A, col), col, u.m_leaf), bra = set(set_at<ms, U::acts>(u.m_B, row), same ? row : row + npos / 2, u.m_leaf);
-                m_pairs.push_back({row, ci, col, ket, bra, &pair_info<ms>(u.m_cinf, row, ci), u.m_cinf_p != nullptr ? &pair_info<ms>(*u.m_cinf_p, row, ci) : nullptr, u.m_leaf ? o.first : nullptr, T(o.second)});
+                const std::size_t ket = set(set_at<ms, acts>(u.m_A, col), col, u.m_leaf), bra = set(set_at<ms, acts>(u.m_B, row), same ? row : row + npos / 2, u.m_leaf);
+                m_pairs.push_back({row, ci, col, ket, bra, &pair_info<ms>(u.m_cinf, row, ci), u.m_o.parent != nullptr ? &pair_info<ms>(*u.m_o.parent, row, ci) : nullptr, u.m_leaf ? o.first : nullptr, T(o.second)});
             }
-            if constexpr (U::acts)
+            if constexpr (acts)
             {
                 // the output of each row the pairs write (a row outside them is left alone)
                 for (std::size_t row = 0, q = 0; row < nrows(*u.m_res); ++row)
@@ -224,12 +228,12 @@ namespace ttns
                     result(m, m.shape(0), m.shape(1));
                 }
             }
-            else if constexpr (U::kind == plan_kind::leaf){for (auto &x : *u.m_res){result(x, x.shape(0), x.shape(1));}}
-            else if constexpr (U::selects)
+            else if constexpr (K == plan_kind::leaf){for (auto &x : *u.m_res){result(x, x.shape(0), x.shape(1));}}
+            else if constexpr (K == plan_kind::lower || K == plan_kind::upper)
             {
                 // a lower node's kets are its sets times kets[col]
-                if (u.m_sel.kets != nullptr){for (const pair &p : m_pairs){m_sets[p.ket] = (*u.m_sel.kets)[p.col].storage(); m_legs[m_nlegs * (p.ket + 1) - 1] = (*u.m_sel.kets)[p.col].shape(1);}}
-                select(*u.m_sel.hinds, u.m_sel.cis, *u.m_res);
+                if (u.m_o.kets != nullptr){for (const pair &p : m_pairs){m_sets[p.ket] = (*u.m_o.kets)[p.col].storage(); m_legs[m_nlegs * (p.ket + 1) - 1] = (*u.m_o.kets)[p.col].shape(1);}}
+                select(*u.m_o.hinds, u.m_o.cis, *u.m_res);
             }
         }
 
@@ -282,7 +286,7 @@ namespace ttns
         // what the terms are made of: the statement, options, pairs, outputs and selection
         void binding(std::vector<std::size_t> &k) const
         {
-            k.assign({std::size_t(m_kind), m_open, m_opt.variant(), m_nlegs, m_pairs.size()});
+            k.assign({std::size_t(m_kind), std::size_t(m_bra), std::size_t(m_dense), m_open, m_opt.variant(), m_nlegs, m_pairs.size()});
             for (const pair &p : m_pairs)
             {
                 k.insert(k.end(), {p.row, p.ci, p.col, p.ket, p.bra, p.op->uid(), p.op_p != nullptr ? p.op_p->uid() : 0, std::size_t(p.site != nullptr), std::size_t(p.shift != T(0.0))});
@@ -303,7 +307,7 @@ namespace ttns
             const bool update = m_kind == plan_kind::spf || m_kind == plan_kind::mf || m_kind == plan_kind::leaf;
             t.nlegs = L;
             t.open = m_kind == plan_kind::mf || m_kind == plan_kind::upper ? m_open : (m_kind == plan_kind::action || m_kind == plan_kind::bond ? npos : L - 1);
-            t.bra = m_kind == plan_kind::mf || m_kind == plan_kind::spf;
+            t.bra = m_bra;
             t.accumulate = m_kind == plan_kind::action || m_kind == plan_kind::bond;
             if (m_kind == plan_kind::lower || m_kind == plan_kind::upper){selected(pl); return;}
             std::size_t row = npos, row_out = npos;
@@ -364,7 +368,7 @@ namespace ttns
                 // the dense section
                 const op_node &core_node = m_kind == plan_kind::mf ? *p.op_p : c;
                 const std::size_t width = m_kind == plan_kind::mf ? c.dense_mf_width() : c.dense_width();
-                if (width == 0 || m_opt.time_dependent_only || m_kind == plan_kind::bond || p.site != nullptr){continue;}
+                if (width == 0 || !m_dense || m_opt.time_dependent_only || m_kind == plan_kind::bond || p.site != nullptr){continue;}
                 std::vector<std::size_t> outs;
                 if (update){for (std::size_t w = 0; w < width; ++w){outs.push_back(update_out(w, false, false));}}
                 else{outs.push_back(row_out);}
@@ -390,6 +394,7 @@ namespace ttns
                 const std::size_t o = t.output({{given, r, 0, 0}}, m_out_shape[2 * r], m_out_shape[2 * r + 1], !is_dense);
                 if (is_dense)
                 {
+                    if (!m_dense){continue;}
                     if (t.dense.empty() || t.dense.back().key != q)
                     {
                         const op_node &core_node = upper ? *p.op_p : c;
@@ -524,8 +529,8 @@ namespace ttns
         }
 
         // ---------------------------------------------------------------- the operands of a call
-        // the operands of u, brought to the side the threads run on
-        template <typename U>
+        // the operands of u (its statement of kind K), brought to the side the threads run on
+        template <plan_kind K, typename U>
         void operands(const U &u, const plan_type &pl, std::size_t nworkers, linalg::opexpr::operands<T, backend> &x)
         {
             const linalg::opexpr::term_list &t = pl.terms;
@@ -545,7 +550,7 @@ namespace ttns
             for (const source &s : t.outs)
             {
                 if (s[0] == given){x.outs.push_back(m_outs[s[1]]); continue;}
-                if constexpr (U::kind == plan_kind::spf || U::kind == plan_kind::mf)
+                if constexpr (K == plan_kind::spf || K == plan_kind::mf)
                 {
                     const pair &p = m_pairs[s[1]];
                     if (s[0] == own_spf || s[0] == own_spf_id){x.outs.push_back(env_matrix(u.block(p.row, p.ci), false, s[0] == own_spf ? s[2] : npos).storage());}
@@ -602,6 +607,7 @@ namespace ttns
         }
 
         plan_kind m_kind = plan_kind::spf;
+        bool m_bra = false, m_dense = false;
         std::size_t m_open = npos, m_nlegs = 0;
         options m_opt;
         std::vector<pair> m_pairs;
@@ -686,37 +692,52 @@ namespace ttns
 
     };
 
-    // The terms hinds (of the blocks cis, null: block 0) that a two site energy term statement selects, and the kets of a lower node.
+    // What a statement has beyond its pairs, bra, ket and operator: how its pairs read and its threads, the leg left open (a mean field's
+    // child, an upper term's), the parent's operator node (a mean field or upper term) and the terms it selects (hinds of the blocks cis,
+    // null: block 0, and the kets of a lower node).
+    template <typename T, typename backend, typename C>
+    struct sop_options
+    {
+        typename sop_terms<T, backend>::options opt;
+        std::size_t nthreads = 1, open = std::size_t(-1);
+        const C *parent = nullptr;
+        const linalg::vector<std::size_t> *hinds = nullptr, *cis = nullptr;
+        const std::vector<linalg::matrix<T, backend>> *kets = nullptr;
+    };
+
+    // The shape of a statement over the SOP families: the legs its kron or tucker applies, what its target writes (the spfs (0) or mean
+    // fields (1) of an environment node, the rows of an action (2), or else a provider's selected terms (3)), and its dense core's parts.
     template <typename O> struct kron_arity : std::integral_constant<std::size_t, 0> {};
     template <typename... F> struct kron_arity<linalg::opexpr::kron_t<F...>> : std::integral_constant<std::size_t, sizeof...(F)> {};
+    template <typename W, typename... F> struct kron_arity<linalg::opexpr::tucker_t<W, F...>> : std::integral_constant<std::size_t, sizeof...(F)> {};
+    template <typename X> struct writes : std::integral_constant<int, 3> {};
+    template <typename E> struct writes<env_target<E, false>> : std::integral_constant<int, 0> {};
+    template <typename E> struct writes<env_target<E, true>> : std::integral_constant<int, 1> {};
+    template <typename R> struct writes<action_rows<R>> : std::integral_constant<int, 2> {};
+    template <typename D> struct dense_shape { using bra = linalg::opexpr::none; static constexpr std::size_t arity = 0; };
+    template <typename C, typename B, typename O, typename K> struct dense_shape<linalg::opexpr::term<C, B, O, K>> { using bra = B; static constexpr std::size_t arity = kron_arity<O>::value; };
+    struct statement_shape { plan_kind kind; bool bra, dense; };
 
-    template <typename T, typename backend>
-    struct term_selection { const linalg::vector<std::size_t> *hinds = nullptr, *cis = nullptr; const std::vector<linalg::matrix<T, backend>> *kets = nullptr; };
-
-    // An environment update, action or two site energy term of a sum of product operator over the set pairs of a node: the index and the
-    // coefficient, leg, set and core families of its statement.  K: a single particle update into env, a mean field update of child open
-    // below env (E: a reference to env, or env itself where it is a view), the action at env or on the bond above it into the rows res,
-    // the selected two site energy terms of a lower or upper node into res, or the site operators of a leaf (no env) applied to it into res.
-    template <typename T, typename backend, plan_kind K, typename C, typename E, typename BN, typename N, typename Op, typename R = int>
+    // The provider of a statement over the set pairs of the operator node cinf at environment node env (E: a reference, env itself where it
+    // is a view, or nullptr_t at a leaf with no environment), of bra B and ket A by the operator h (no_site_ops: none), into the outputs
+    // res where it has them: the index and the coefficient, leg, set and core families of its statement.  Which statement (an spf or mean
+    // field update, the action at env or (bond) on the bond above it, a lower or upper two site energy term or a leaf's site operators) is
+    // read off the statement itself.
+    template <typename T, typename backend, bool bond, typename C, typename E, typename BN, typename N, typename Op, typename R = int>
     class sop_update
     {
     public:
         using engine = sop_terms<T, backend>;
         using expansion_type = sop_expansion<T, backend>;
+        using options_type = sop_options<T, backend, C>;
         using cinf_type = C;
         using mat = linalg::matrix<T, backend>;
         static constexpr std::size_t npos = std::size_t(-1);
-        static constexpr plan_kind kind = K;
-        static constexpr bool has_env = !std::is_same<E, std::nullptr_t>::value;
-        static constexpr bool acts = K == plan_kind::action || K == plan_kind::bond;
-        static constexpr bool selects = K == plan_kind::lower || K == plan_kind::upper || K == plan_kind::leaf;
-        static constexpr std::size_t nleg_families = K == plan_kind::spf || K == plan_kind::lower || K == plan_kind::leaf ? 1 : 2;
-        static constexpr linalg::opexpr::assign op = acts ? linalg::opexpr::assign::add : linalg::opexpr::assign::set;
+        static constexpr bool has_env = !std::is_same<std::decay_t<E>, std::nullptr_t>::value;
 
-        sop_update(const C &cinf, const C *cinf_p, E env, const BN &B, const N &A, const typename engine::pair_list &pairs, bool leaf, const Op *h, typename engine::options opt, std::size_t open, std::size_t nthreads, R *res = nullptr, term_selection<T, backend> sel = {})
-            : m_cinf(cinf), m_cinf_p(cinf_p), m_env{env}, m_B(B), m_A(A), m_pairs(pairs), m_leaf(leaf), m_h(h), m_opt(opt), m_open(open), m_nthreads(nthreads), m_res(res), m_sel(sel) {}
+        sop_update(const C &cinf, E env, const BN &B, const N &A, const typename engine::pair_list &pairs, const Op *h, const options_type &o, R *res)
+            : m_cinf(cinf), m_env{std::forward<E>(env)}, m_B(B), m_A(A), m_pairs(pairs), m_h(h), m_leaf(!std::is_same<Op, no_site_ops_t>::value && at_leaf(m_env.x)), m_o(o), m_res(res) {}
         sop_update(const sop_update &) = delete;
-
         // the pairs p (a: their bras, b: their kets), the outputs t of a pair and the terms r of an output
         struct space
         {
@@ -769,6 +790,7 @@ namespace ttns
             block_ref block(std::size_t p) const { const auto &x = H->expansion(); return {x.ops.sets[bra ? x.pl.terms.bra_set[p] : x.pl.terms.ket[p]]}; }
             std::vector<std::size_t> legs(std::size_t p) const { const auto &t = H->expansion().pl.terms; const std::size_t *k = bra ? t.bra_legs(p) : t.ket_legs(p); return std::vector<std::size_t>(k, k + t.nlegs); }
             const sop_update &provider() const { return *H; }
+            template <typename S> void bind(const S &s) const { H->bind(s); }
         };
         struct cores
         {
@@ -794,90 +816,83 @@ namespace ttns
         auto families() const { return std::make_tuple(coeffs{{}, this}, legs{{}, this, false}, legs{{}, this, true}, cores{this}); }
         auto blocks() const { return std::make_tuple(sets<true>{{}, this}, sets<false>{{}, this}); }
 
+        // The kind of the statement S over these families, from its target, bra, kron arity and assignment, and whether it has a bra and
+        // a dense core; a pattern the families do not describe is a compile error.
+        template <typename S>
+        static constexpr statement_shape shape_of()
+        {
+            using namespace linalg::opexpr;
+            using X = std::decay_t<decltype(std::declval<S &>().target.x)>;
+            using Rhs = std::decay_t<decltype(std::declval<S &>().rhs)>;
+            static_assert(!std::is_same<decltype(Rhs::sum), none>::value, "A statement over the SOP families sums the terms of its pairs.");
+            using term = decltype(decltype(Rhs::sum)::x);
+            using D = dense_shape<decltype(Rhs::dense)>;
+            constexpr bool bra = !std::is_same<decltype(term::bra), none>::value, dense = !std::is_same<decltype(Rhs::dense), none>::value;
+            constexpr std::size_t n = kron_arity<decltype(term::op)>::value;
+            constexpr int w = writes<X>::value;
+            static_assert(w != 3 || std::is_same<X, selected>::value, "A statement over the SOP families writes spfs(env), mfs(env), rows_of(res) or S.terms().");
+            static_assert(!bra || is_dag_type<decltype(term::bra)>::value, "The bra of a statement over the SOP families is dag(B[a]).");
+            static_assert(bra == (w < 2), "An environment update closes with dag(B[a]); an action or two site energy term has no bra.");
+            static_assert(S::op == (w == 2 ? assign::add : assign::set), "An environment update or two site energy term assigns (=); an action adds (+=).");
+            static_assert(!dense || (D::arity == n && std::is_same<typename D::bra, decltype(term::bra)>::value), "The dense core term of a statement has the legs and bra of its sum.");
+            static_assert(w == 3 ? (n == 1 || n == 2) : n == (w == 0 ? 1 : 2), "An spf update or lower term applies kron(hs[r]); a mean field update, action or upper term kron(hs[r], M[r]).");
+            static_assert(has_env || (w == 3 && n == 1 && !dense), "A leaf's statement selects its kron(hs[r]) terms, with no dense core.");
+            constexpr plan_kind k = w == 0 ? plan_kind::spf : w == 1 ? plan_kind::mf : w == 2 ? (bond ? plan_kind::bond : plan_kind::action) : !has_env ? plan_kind::leaf : n == 2 ? plan_kind::upper : plan_kind::lower;
+            return {k, bra, dense};
+        }
+
         // The statement s through today's term lists and the opexpr plan among the node plans s.plan (null: a transient plan), with the
         // scratch of the buffer s.ctx.
         template <typename S>
         void run(S &s) const
         {
-            static_assert(S::op == op && kron_arity<decltype(s.rhs.sum.x.op)>::value == nleg_families, "A statement over the SOP families is the update or action its families describe.");
+            constexpr statement_shape sh = shape_of<S>();
+            constexpr bool acts = sh.kind == plan_kind::action || sh.kind == plan_kind::bond, update = sh.kind == plan_kind::spf || sh.kind == plan_kind::mf;
             static_assert(!std::is_same<std::remove_pointer_t<decltype(s.plan)>, linalg::opexpr::no_plan>::value, "A statement over the SOP families names its node plans (null: none kept).");
-            const std::size_t v = acts ? std::size_t(m_opt.overlaps) : selects ? 0 : m_opt.variant();
-            CALL_AND_RETHROW(s.ctx.terms.evaluate(*this, s.ctx.action_context, plan_of<K>(s.plan, v, s.ctx.transient_plan), total_worker_count(s.ctx.buf, m_nthreads), s.ctx.operands, s.ctx.key));
+            const std::size_t v = acts ? std::size_t(m_o.opt.overlaps) : update ? m_o.opt.variant() : 0;
+            CALL_AND_RETHROW((s.ctx.terms.template evaluate<sh.kind, sh.bra, sh.dense>(*this, s.ctx.action_context, plan_of<sh.kind>(s.plan, v, s.ctx.transient_plan), total_worker_count(s.ctx.buf, m_o.nthreads), s.ctx.operands, s.ctx.key)));
         }
 
-        // the terms as the generic lowering reads them, made on first use
-        const expansion_type &expansion() const
+        // The terms of the statement s as the generic lowering reads them, made before it reads the families.
+        template <typename S>
+        void bind(const S &) const
         {
-            if (!m_x)
-            {
-                m_x = std::make_unique<expansion_type>();
-                CALL_AND_RETHROW(m_x->e.expand(*this, m_x->pl, m_x->ops));
-                m_x->group();
-            }
-            return *m_x;
+            constexpr statement_shape sh = shape_of<S>();
+            m_x = std::make_unique<expansion_type>();
+            CALL_AND_RETHROW((m_x->e.template expand<sh.kind, sh.bra, sh.dense>(*this, m_x->pl, m_x->ops)));
+            m_x->group();
         }
+        const expansion_type &expansion() const { ASSERT(m_x != nullptr, "A statement over the SOP families binds its provider before reading its families."); return *m_x; }
 
         // the environment block of pair (r, k), and that of child j (on a bond: the block itself)
         decltype(auto) block(std::size_t r, std::size_t k) const { return env_block(m_env.x, r, k); }
-        decltype(auto) child(std::size_t j, std::size_t r, std::size_t k) const { if constexpr (K == plan_kind::bond){(void)j; return block(r, k);} else{return env_block(m_env.x[j], r, k);} }
+        decltype(auto) child(std::size_t j, std::size_t r, std::size_t k) const { if constexpr (bond){(void)j; return block(r, k);} else{return env_block(m_env.x[j], r, k);} }
 
     private:
         friend engine;
+        // whether the site operators apply at env: a leaf below the statement (no environment: a leaf's own)
+        template <typename X> static bool at_leaf(const X &e) { if constexpr (has_env){return !bond && e.is_leaf();} else{(void)e; return true;} }
         const C &m_cinf;
-        const C *m_cinf_p;
         template <typename X> struct held { X x; };
         mutable held<E> m_env;
         const BN &m_B;
         const N &m_A;
         const typename engine::pair_list &m_pairs;
-        bool m_leaf;
         const Op *m_h;
-        typename engine::options m_opt;
-        std::size_t m_open, m_nthreads;
+        bool m_leaf;
+        options_type m_o;
         R *m_res;
-        term_selection<T, backend> m_sel;
         space m_space{this};
         mutable std::unique_ptr<expansion_type> m_x;
     };
 
-    // The single particle update of node A (bra B) into its environment node env, by the operator h, over the set pairs.
-    template <typename T, typename backend, typename H, typename C, typename E, typename BN, typename N>
-    auto sop(const C &cinf, E &env, const BN &B, const N &A, const std::vector<std::array<std::size_t, 2>> &pairs, const H &h, const update_options &opt)
+    // The provider of the statement over the set pairs of the operator node cinf at environment node env (nullptr: none, a leaf's site
+    // operators), of bra B and ket A by the operator h (no_site_ops: none) with the options o, into res where the statement has outputs;
+    // bond: the action on the bond above env.
+    template <typename T, typename backend, bool bond = false, typename C, typename E, typename BN, typename N, typename H, typename R = int>
+    auto sop(const C &cinf, E &&env, const BN &B, const N &A, const std::vector<std::array<std::size_t, 2>> &pairs, const H &h, const sop_options<T, backend, C> &o, R *res = nullptr)
     {
-        return sop_update<T, backend, plan_kind::spf, C, E &, BN, N, H>(cinf, nullptr, env, B, A, pairs, env.is_leaf(), &h, {!same_object(A, B) || opt.compute_identity, !opt.update_all}, std::size_t(-1), opt.nthreads);
-    }
-
-    // The mean field update of the child environment node h of node A (bra B), over the set pairs of h's operator node hinf.
-    template <typename T, typename backend, typename C, typename E, typename BN, typename N>
-    auto sop(const C &hinf, const C &hinf_p, E &h, const BN &B, const N &A, const std::vector<std::array<std::size_t, 2>> &pairs, const update_options &opt)
-    {
-        return sop_update<T, backend, plan_kind::mf, C, decltype(h.parent()), BN, N, void>(hinf, &hinf_p, h.parent(), B, A, pairs, false, nullptr, {!same_object(A, B)}, h.child_id(), opt.nthreads);
-    }
-
-    // The action of the operator hprim (bond: on the bond above env) at environment node env on the sets v, added to the rows res over
-    // the set pairs; a bra b (the ALS trial node) only shapes the rows and makes the environments read as overlaps.
-    template <typename T, typename backend, bool bond, typename H, typename C, typename E, typename V, typename R>
-    auto sop(const C &cinf, E &env, const V &v, R &res, const std::vector<std::array<std::size_t, 2>> &pairs, const H &hprim, const update_options &opt, const V *b = nullptr)
-    {
-        return sop_update<T, backend, bond ? plan_kind::bond : plan_kind::action, C, E &, V, V, H, R>(cinf, nullptr, env, b != nullptr ? *b : v, v, pairs, !bond && env.is_leaf(), &hprim, {b != nullptr}, std::size_t(-1), opt.nthreads, &res);
-    }
-
-    // The two site energy terms sel of node A (the kets sel.kets) at environment node h into res: of the lower node by the operator hprim,
-    // or (upper) of the upper one with leg open free, cinf the operator node of the bond's child, hprim its parent's and h the parent's
-    // environment node.
-    template <typename T, typename backend, bool upper, typename C, typename E, typename N, typename H, typename R>
-    auto sop(const C &cinf, E &h, const N &A, const std::vector<std::array<std::size_t, 2>> &pairs, const H &hprim, term_selection<T, backend> sel, std::vector<R> &res, std::size_t open, std::size_t nthreads)
-    {
-        if constexpr (upper){return sop_update<T, backend, plan_kind::upper, C, E &, N, N, void, std::vector<R>>(cinf, &hprim, h, A, A, pairs, false, nullptr, {}, open, nthreads, &res, sel);}
-        else{return sop_update<T, backend, plan_kind::lower, C, E &, N, N, H, std::vector<R>>(cinf, nullptr, h, A, A, pairs, h.is_leaf(), &hprim, {}, open, nthreads, &res, sel);}
-    }
-
-    // The site operators h of a leaf (node data cinf) applied to its tensor A, term ind into res[ind].
-    template <typename T, typename backend, typename C, typename N, typename H, typename R>
-    auto sop(const C &cinf, const N &A, const H &h, std::vector<R> &res)
-    {
-        static const std::vector<std::array<std::size_t, 2>> one{{{0, 0}}};
-        return sop_update<T, backend, plan_kind::leaf, C, std::nullptr_t, N, N, H, std::vector<R>>(cinf, nullptr, nullptr, A, A, one, true, &h, {}, std::size_t(-1), 1, &res);
+        return sop_update<T, backend, bond, C, E, BN, N, H, R>(cinf, std::forward<E>(env), B, A, pairs, &h, o, res);
     }
 
     template <typename Stmt, typename = void> struct has_provider : std::false_type {};

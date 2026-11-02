@@ -234,6 +234,26 @@ namespace linalg
         template <typename X, typename Ctx, typename Plan, typename Policy, typename = std::enable_if_t<is_expression<X>::value>>
         bound<std::decay_t<decltype(as_rhs(std::declval<const X &>()))>, Ctx, Plan, Policy> operator|(const X &x, const with_t<Ctx, Plan, Policy> &w) { return {as_rhs(x), w.ctx, w.plan}; }
 
+        // x | scratch(t): t the working storage of the statement's lowering (an intermediate, a host readback matrix), before any with.
+        struct no_context {};
+        template <typename S> struct scratch_t { S &s; };
+        template <typename S> scratch_t<S> scratch(S &s) { return {s}; }
+        template <typename R, typename S> struct scratched { R x; S &s; };
+        template <typename R> const R &expr_of(const R &r) { return r; }
+        template <typename R, typename S> const R &expr_of(const scratched<R, S> &r) { return r.x; }
+        template <typename R> struct needs_scratch : std::false_type {};
+        template <typename R> void scratch_of(const R &) { static_assert(needs_scratch<R>::value, "This statement takes its working storage through | scratch(t)."); }
+        template <typename R, typename S> S &scratch_of(const scratched<R, S> &r) { return r.s; }
+
+        template <typename X, typename S, typename = std::enable_if_t<is_expression<X>::value>>
+        bound<scratched<std::decay_t<decltype(as_rhs(std::declval<const X &>()))>, S>, no_context, no_plan, default_lowering> operator|(const X &x, const scratch_t<S> &t)
+        {
+            static no_context none;
+            return {{as_rhs(x), t.s}, none, nullptr};
+        }
+        template <typename R, typename S, typename Ctx, typename Plan, typename Policy>
+        bound<scratched<R, S>, Ctx, Plan, Policy> operator|(const bound<scratched<R, S>, no_context, no_plan, default_lowering> &b, const with_t<Ctx, Plan, Policy> &w) { return {b.rhs, w.ctx, w.plan}; }
+
         // ---------------------------------------------------------------- targets and statements
         enum class assign { set, add, subtract };
 
