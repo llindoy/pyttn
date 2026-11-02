@@ -84,6 +84,11 @@ docs/source/__pycache__/
 !examples/holstein/*.py
 !examples/p3ht_pcbm_heterojunction/*.py
 !examples/pyrazine/*.py
+!examples/oqs/
+!examples/oqs/spin_boson/
+!examples/oqs/spin_boson/*.py
+!examples/oqs/spin_boson/METTS/
+!examples/oqs/spin_boson/METTS/*.py
 !examples/scaling/*.py
 !examples/scaling/spin_boson_model/
 !examples/scaling/spin_boson_model/*.py
@@ -104,6 +109,11 @@ docs/source/__pycache__/
 !examples/labelled_interface/spin_models/dissipative_xy/chain/*.py
 !examples/labelled_interface/pyrazine/
 !examples/labelled_interface/pyrazine/*.py
+!examples/labelled_interface/oqs/
+!examples/labelled_interface/oqs/spin_boson/
+!examples/labelled_interface/oqs/spin_boson/*.py
+!examples/labelled_interface/oqs/spin_boson/METTS/
+!examples/labelled_interface/oqs/spin_boson/METTS/*.py
 !examples/labelled_interface/scaling/
 !examples/labelled_interface/scaling/*.py
 !examples/labelled_interface/scaling/spin_boson_model/
@@ -144,6 +154,17 @@ docs/source/__pycache__/
 !pyttn/simulation
 !pyttn/simulation/*.py
 
+!pyttn/oqs
+!pyttn/oqs/*.py
+!pyttn/oqs/*/
+!pyttn/oqs/bath_fitting/*.py
+!pyttn/oqs/baths/*.py
+!pyttn/oqs/heom/*.py
+!pyttn/oqs/method_builder/*.py
+!pyttn/oqs/spectral_density/*.py
+!pyttn/oqs/tempo/*.py
+!pyttn/oqs/unitary/*.py
+
 #now we include the c++ src files
 !src
 !src/*.cpp
@@ -168,6 +189,7 @@ src/test/
 !tests/pyttn/linalg/*.py
 !tests/pyttn/topology/*.py
 !tests/pyttn/simulation/*.py
+!tests/pyttn/oqs/*.py
 !tests/pyttn/ttns/*.py
 # development-only python tests (golden, allocation, flat dispatch) are untracked
 tests/pyttn/local/
@@ -187,6 +209,8 @@ tests/pyttn/local/
 !tutorials/TDVP/*.ipynb
 !tutorials/multiset_ansatz/
 !tutorials/multiset_ansatz/*.ipynb
+!tutorials/open_quantum_systems/
+!tutorials/open_quantum_systems/*.ipynb
 
 #now we add the github actions workflows.  Without these the .github directory is
 #swallowed by the deny-everything rule at the top of this file.

@@ -63,27 +63,6 @@ Installation
 
    Installation </Installation/index>
 
-Add-on packages
----------------
-
-The open quantum system layer is developed in its own repository and plugs into
-pyTTN as an add-on.  It is importable as the ``pyttn.oqs`` subpackage, is
-bundled with pyTTN by default, is documented on its own site, and links back
-here.
-
-.. grid:: 1 1 2 2
-   :gutter: 3
-
-   .. grid-item-card:: pyTTN-oqs
-      :link: /pyttn-oqs/
-
-      ``pyttn.oqs`` - open quantum system dynamics: HEOM, pseudomodes, unitary
-      chain mappings, bath fitting and the :class:`~pyttn.oqs.MethodBuilder`
-      interface.  Installed with pyTTN by default.
-
-      +++
-      `GitHub <oqs-github_>`__
-
 Tutorials
 ---------
 .. toctree::
@@ -97,6 +76,13 @@ Examples
    :maxdepth: 2
 
    Examples </Tutorials/Examples/index>
+
+Open Quantum Systems
+--------------------
+.. toctree::
+   :maxdepth: 2
+
+   Open Quantum Systems </oqs/index>
 
 API
 ---

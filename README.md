@@ -143,23 +143,32 @@ Several other environment variables exist for altering the compilation of pyTTN.
  - `PYTTN_BUILD_SERIAL`: A boolean flag as to whether to build a serial or parallel version of pyTTN.  Setting this variable to `true` will disable OpenMP parallelisation.
  - `PYTTN_BUILD_CUDA`: A boolean flag enabling GPU support.  Setting this variable to `true` compiles the CUDA backend of the underlying C++ module (requires the CUDA toolkit, including `nvcc`); tensors and simulations can then be run on the GPU by selecting the `cuda` backend at runtime.
  - `PYTTN_CUDA_ARCH`: The CUDA architecture(s) to compile for when `PYTTN_BUILD_CUDA` is enabled, forwarded to CMake as `CMAKE_CUDA_ARCHITECTURES` (e.g. `80` for A100, `90` for H100, or a semicolon-separated list `"80;90"`).  If unset, the build defaults to `native` (the GPU detected on the build machine; CMake >= 3.24) or `75;80;86` for older CMake - set this explicitly when compiling on a machine different from the one the code will run on (e.g. a cluster login node).
- - `PYTTN_BUILD_OQS`: A boolean flag controlling whether the [pyTTN-oqs add-on](#add-on-packages) is bundled into the pyTTN build from the `addons/` submodules (default: `1`).
+
+## Open Quantum Systems
+The `pyttn.oqs` subpackage provides a convenient interface for setting up system-gaussian bath problems (`OQSModel`) and then applying multiple methods to model their dynamics, such as
+
+- discretised baths propagated unitarily
+    - as a star, with generic tree structures
+    - or a chain, via TEDOPA/T-TEDOPA,
+- the Hierarchical Equations of Motion,
+- the Generalised Pseudomode method,
+- the time-evolving matrix product operator (TEMPO) method.
+
+Changing between methods is as simple as changing the method object passed to `MethodBuilder`, e.g. `MethodBuilder(model, oqs.HEOM(...))`, which holds all of the method's numerical options.  It also provides the spectral density and bath correlation function fitting tools required for the different methods, including density based and orthogonal polynomial discretisation, AAA rational function fitting and ESPRIT correlation function fitting.
+
+```python
+from pyttn import oqs
+```
 
 ## Add-on Packages
-Some layers of pyTTN are developed in their own repositories.  These add-ons can either be bundled into the pyTTN build (clone with `git clone --recurse-submodules` and set the `PYTTN_BUILD_<NAME>` flag above) or installed standalone against an existing pyTTN installation - but never both at once.
-
-| Add-on | Import | Installed by default | Repository | Documentation |
-| --- | --- | --- | --- | --- |
-| pyTTN-oqs: open quantum system dynamics | `pyttn.oqs` | yes | <https://github.com/llindoy/pyttn-oqs> | <https://llindoy.github.io/pyttn-oqs> |
-
-Other add-ons can register aliases through the `pyttn.addons` entry point (see `pyttn/_addons.py`).
+Other add-ons can register `pyttn.<name>` aliases through the `pyttn.addons` entry point (see `pyttn/_addons.py`).
 
 
 ## Using the Software
 Example python scripts showing the use of pyTTN for a range of application are provided in the ${pyTTN_ROOT_DIR}/examples. pyTTN implements a range of numerically exact methods (methods that are systematically convergable to the exact results) for the dynamics of quantum system and provides several example applications to
 - [Non-adiabatic dynamics of 24-mode pyrazine](examples/pyrazine/)
 - [Exciton dynamics in a $n$-oligothiophene donor-C<sub>60</sub> fullerene acceptor system](examples/p3ht_pcbm_heterojunction/)
-- Dynamics of quantum systems coupled to a [bosonic](examples/spin_boson_model/) or [fermionic](examples/anderson_impurity_model) environment
+- Dynamics of quantum systems coupled to a [bosonic](examples/oqs/spin_boson/) or [fermionic](examples/anderson_impurity_model) environment
 - Interacting [chains](examples/dissipative_spin_models/chain/) and [trees](examples/dissipative_spin_models/cayley_tree/) of open quantum systems
 
 ## Tutorials

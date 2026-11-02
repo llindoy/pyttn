@@ -339,6 +339,8 @@ class lSOP:
             sop = copy.deepcopy(self._expr)
             sop *= other
             return lSOP(sop,self.index_to_label.copy())
+        elif isinstance(other, coeff):
+            return lSOP(self._expr * other, self.index_to_label.copy())
         elif isinstance(other, lSOP):
             return self@other
         return NotImplemented
@@ -351,7 +353,7 @@ class lSOP:
         :return: Scaled operator
         :rtype: lSOP
         """
-        if np.isscalar(other):
+        if np.isscalar(other) or isinstance(other, coeff):
             return self * other
         else:
             return other @ self

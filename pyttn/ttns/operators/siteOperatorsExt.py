@@ -119,7 +119,7 @@ class SiteOperator(metaclass=ABCMeta):
         dtype: Optional[
             Union[float, complex, np.float64, np.complex128]
         ] = np.complex128,
-        backend: str = "blas",
+        backend: Optional[str] = None,
         **kwargs,
     ) -> "SiteOperator":
         """Factory function for constructing a one site operator.
@@ -141,12 +141,14 @@ class SiteOperator(metaclass=ABCMeta):
         :type optype: {'identity', 'matrix', 'sparse_matrix', 'diagonal_matrix'} or None, optional
         :param dtype: The dtype to use for the site operator.  (Default: np.complex128)
         :type dtype: {np.float64, np.complex128}, optional
-        :param backend: The computational backend to use for the product operator  (Default: "blas")
+        :param backend: The computational backend to use for the product operator, otherwise that of an operator dictionary in the arguments, or "blas" if there is none
         :type backend: {"blas", "cuda"}, optional
         :param `**kwargs`: Additional keyword arguments. To construct the SiteOperator object.  Valid options:
             
             - use_sparse (bool)
         """
+        if backend is None:
+            backend = next((arg.backend() for arg in args if callable(getattr(arg, "backend", None))), "blas")
         if backend == "blas":
             return _site_operator_blas(
                 *args, mode=mode, optype=optype, dtype=dtype, **kwargs

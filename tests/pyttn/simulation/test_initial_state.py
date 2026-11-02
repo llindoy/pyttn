@@ -695,7 +695,7 @@ def test_the_initial_state_module_carries_no_open_system_concepts():
     source = inspect.getsource(module).lower()
     for word in ("bath", "heom", "pseudomode", "liouville_unitary", "thermofield", "oqs"):
         assert word not in source, word
-    assert all(not getattr(value, "__module__", "").startswith("pyttn_oqs") for value in vars(module).values())
+    assert all(not getattr(value, "__module__", "").startswith("pyttn.oqs") for value in vars(module).values())
 
 
 def test_the_core_classes_drive_a_closed_system_build_on_their_own():

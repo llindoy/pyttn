@@ -19,7 +19,6 @@ __version__ = "0.1.0"
 # Available ADD ONs
 # alias -> (env var, submodule directory, top-level package, default)
 ADDONS = {
-    "oqs":      ("PYTTN_BUILD_OQS",      "addons/pyttn-oqs",      "pyttn_oqs",      False),
     "circuit":  ("PYTTN_BUILD_CIRCUIT",  "addons/pyttn-circuit",  "pyttn_circuit",  False),
 }
 

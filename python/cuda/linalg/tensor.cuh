@@ -60,6 +60,8 @@ void init_matrix_gpu(py::module &m, const std::string &label)
     // expose the ttn node class.  This is our core tensor network object.
     auto cls = py::class_<ttype>(m, (label).c_str());
     bind_valid_on(cls);
+    cls.def("to_host", [](const ttype &o) { return tensor<T, 2, linalg::blas_backend>(o); }, "A copy of this matrix on the host.");
+    cls.def("__array__", [](const ttype &o, py::args, py::kwargs) { return py::module_::import("numpy").attr("array")(py::cast(tensor<T, 2, linalg::blas_backend>(o))); }, "A numpy copy of this matrix.");
     cls.def(py::init([](py::buffer &b)
                       {
                 ttype tens;

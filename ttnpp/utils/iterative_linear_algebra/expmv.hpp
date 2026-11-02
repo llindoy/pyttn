@@ -15,6 +15,8 @@
 #ifndef PYTTN_UTILS_ITERATIVE_LINEAR_ALGEBRA_EXPMV_HPP_
 #define PYTTN_UTILS_ITERATIVE_LINEAR_ALGEBRA_EXPMV_HPP_
 
+#include <atomic>
+#include <cstdio>
 #include <limits>
 #include <utility>
 #include <algorithm>
@@ -29,6 +31,24 @@
 
 namespace utils
 {
+
+    // Records a sub-step sized from the operator norm because its error estimate never passed: warns on the first, reports the total at exit.
+    inline void note_expmv_give_up()
+    {
+        struct counter
+        {
+            std::atomic<unsigned long long> n{0};
+            ~counter()
+            {
+                if (n.load() > 0){std::fprintf(stderr, "pyttn expmv: %llu sub-step(s) in this run were sized from the operator norm because the error estimate never passed.\n", n.load());}
+            }
+        };
+        static counter events;
+        if (events.n.fetch_add(1, std::memory_order_relaxed) == 0)
+        {
+            logging::warn("expmv: the error estimate stayed above its round-off floor at every step size; taking a sub-step sized from the operator norm instead. The total is reported at exit.");
+        }
+    }
 
     enum class propagator_method
     {
@@ -770,18 +790,24 @@ namespace utils
                     ASSERT(base_type::m_cur_order >= 1, "The iend value obtained is not allowed.");
 
                     bool estimator_unreliable = !std::isfinite(err);
-                    const real_type dt_entry = dt_trial;
-                    real_type err_prev = err;
+                    // a remainder below the floor is taken as it is, whatever its estimate
+                    const bool below_floor = std::abs(dt_trial) < dt_floor;
+                    const real_type hnorm = std::abs(coeff) * base_type::m_arnoldi.overflow_scale() / std::abs(scale_factor);
+                    // the estimate scales with |x| and cannot go below the round-off of the Hessenberg evaluation, so that counts as converged
+                    const real_type accept = std::max(base_type::m_eps, real_type(16) * std::numeric_limits<real_type>::epsilon() * hnorm * base_type::m_arnoldi.beta());
+                    // below this step the bound (|H| dt)^k / k! on the error is under accept, with |H| <= 2 hnorm and k! >= (k / e)^k, so a larger estimate is noise
+                    const real_type order = real_type(base_type::m_cur_order);
+                    const real_type dt_resolved = real_type(0.5) * (order / std::exp(real_type(1))) * std::pow(accept / (hnorm * base_type::m_arnoldi.beta()), real_type(1) / order) / hnorm;
+                    const real_type dt_give_up = std::min(std::abs(dt_trial), dt_resolved);
                     size_type reject_iters = 0;
-                    size_type non_improving = 0;
-                    while (!estimator_unreliable && err >= base_type::m_delta * base_type::m_eps)
+                    while (!estimator_unreliable && err >= base_type::m_delta * accept)
                     {
-                        if (++reject_iters > 10 || std::abs(dt_trial) < std::abs(dt) * real_type(1e-6))
+                        if (++reject_iters > 40 || std::abs(dt_trial) <= dt_give_up || std::abs(dt_trial) < dt_floor)
                         {
                             estimator_unreliable = true;
                             break;
                         }
-                        dt_trial_next = base_type::m_gamma * std::pow(base_type::m_eps / err, real_type(1.0) / real_type(base_type::m_cur_order)) * (dt_trial);
+                        dt_trial_next = base_type::m_gamma * std::pow(accept / err, real_type(1.0) / real_type(base_type::m_cur_order)) * (dt_trial);
                         if (!std::isfinite(dt_trial_next) || std::abs(dt_trial_next) < 0.1 * std::abs(dt_trial)){dt_trial_next = 0.1 * dt_trial;}
                         if (std::abs(dt_trial_next) > 10 * std::abs(dt_trial)){dt_trial_next = 10 * dt_trial;}
                         dt_trial = round_step(dt_trial_next);
@@ -793,23 +819,15 @@ namespace utils
                             estimator_unreliable = true;
                             break;
                         }
-                        // refinement must genuinely reduce the error rate
-                        if (err >= real_type(0.9) * err_prev)
-                        {
-                            if (++non_improving >= 2)
-                            {
-                                estimator_unreliable = true;
-                                break;
-                            }
-                        }
-                        else{non_improving = 0;}
-                        err_prev = err;
                     }
 
                     save_state(x);
                     if (estimator_unreliable)
                     {
-                        dt_trial = dt_entry;
+                        // the estimate says nothing, so take a step the subspace resolves whatever the estimate, not the entry step: that
+                        // one stays unitary in the Krylov space, so its error would show in neither norm nor energy
+                        if (!below_floor){note_expmv_give_up();}
+                        dt_trial = std::copysign(dt_give_up, dt_trial);
                         CALL_AND_HANDLE(base_type::integrate_step_pade(x, dt_trial, coeff / scale_factor), "Failed to perform the Pade fallback integration step.");
                     }
                     else{CALL_AND_HANDLE(base_type::integrate_step(x, dt_trial, coeff / scale_factor), "Failed to perform the integration step.");}
@@ -828,10 +846,11 @@ namespace utils
                     if (finished(before)){break;}
 
                     // next trial step from the accepted step's error rate.  An unreliable estimate says nothing about the
-                    // step size, so the step just taken is kept rather than shrunk from the error that was given up on.
-                    if (!estimator_unreliable)
+                    // step size, so the next one is the resolved step, which also regrows a step that had collapsed.
+                    if (estimator_unreliable){dt_trial = std::copysign(dt_resolved, dt_trial);}
+                    else
                     {
-                        dt_trial_next = base_type::m_gamma * std::pow(base_type::m_eps / (err > real_type(0) ? err : base_type::m_eps), real_type(1.0) / real_type(base_type::m_cur_order)) * (dt_trial);
+                        dt_trial_next = base_type::m_gamma * std::pow(accept / (err > real_type(0) ? err : accept), real_type(1.0) / real_type(base_type::m_cur_order)) * (dt_trial);
                         if (!std::isfinite(dt_trial_next) || std::abs(dt_trial_next) < 0.1 * std::abs(dt_trial)){dt_trial_next = 0.1 * dt_trial;}
                         if (std::abs(dt_trial_next) > 10 * std::abs(dt_trial)){dt_trial_next = 10 * dt_trial;}
                         dt_trial = round_step(dt_trial_next);

@@ -107,8 +107,12 @@ namespace python_bindings
                     :Return Type: :class:`OPBase` 
 
                     )mydelim");
-        c.def("__mul__", [](const CLS &a, py::object b)
-              { return a * linalg::extract_scalar<real_type, complex_type>(b); });
+        c.def("__mul__", [](const CLS &a, py::object b) -> py::object
+              {
+                  complex_type value;
+                  if (!linalg::try_extract_scalar<real_type, complex_type>(b, value)) { return py::reinterpret_borrow<py::object>(py::handle(Py_NotImplemented)); }
+                  return py::cast(a * value);
+              });
 
         bind_all<bind_rmul, CLS, real_type, complex_type, coeff<real_type>, coeff<complex_type>>(c, R"mydelim(
                     Functions for multiplying an OPBase by an OPBase.
@@ -121,8 +125,12 @@ namespace python_bindings
 
                     )mydelim");
 
-        c.def("__rmul__", [](const CLS &a, py::object b)
-              { return a * linalg::extract_scalar<real_type, complex_type>(b); });
+        c.def("__rmul__", [](const CLS &a, py::object b) -> py::object
+              {
+                  complex_type value;
+                  if (!linalg::try_extract_scalar<real_type, complex_type>(b, value)) { return py::reinterpret_borrow<py::object>(py::handle(Py_NotImplemented)); }
+                  return py::cast(a * value);
+              });
     }
 
     // Raise an OPBase-family object to a positive integer power via repeated multiplication.

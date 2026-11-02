@@ -80,9 +80,9 @@ class ProductOperator(metaclass=ABCMeta):
                 return product_operator_real(h, sysinf, *args, use_sparse=use_sparse)
         elif _cuda_import and backend == "cuda":
             if dtype == np.complex128 or not _real_ttn_import:
-                return product_operator_complex(h, sysinf, *args, use_sparse=use_sparse)
+                return product_operator_complex_cuda(h, sysinf, *args, use_sparse=use_sparse)
             else:
-                return product_operator_real(h, sysinf, *args, use_sparse=use_sparse)
+                return product_operator_real_cuda(h, sysinf, *args, use_sparse=use_sparse)
 
     @abstractmethod
     def initialise(self, op: Union[sOP, sPOP, sNBO], sysinf: system_modes, *args, use_sparse: bool = True):

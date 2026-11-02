@@ -59,7 +59,7 @@ class CorrelationMeasures:
 
         rdm_ij, rdm_i, rdm_j = self.__compute_rdms(A, i, j)
 
-    #def logNegativity(self, A : ttn, i : Optional[int] = None, j : Optional[int] = None) -> Union[float | np.ndarray]:
+    #def logNegativity(self, A : ttn, i : Optional[int] = None, j : Optional[int] = None) -> Union[float, np.ndarray]:
     #    """Compute the log negativity between two modes in a TTN or the matrix of log negativities between all modes
     #
     #    :param A: The tree tensor network object
@@ -69,7 +69,7 @@ class CorrelationMeasures:
     #    :param j: The second mode to consider.  If none we compute the full matrix of log Negativities, defaults to None
     #    :type j: int, optional
     #    :return: Either the log negativity between modes i and j or the matrix of log negativities between all modes
-    #    :rtype: Union[float | np.ndarray]
+    #    :rtype: Union[float, np.ndarray]
     #    """
     #    self.__init_rdm_engine(A)
     #    
@@ -121,7 +121,7 @@ class CorrelationMeasures:
         return Si + Sj - Sij
 
 
-    def mutualInformation(self, A : ttn, i : Optional[int] = None, j : Optional[int] = None) -> Union[float | np.ndarray]:
+    def mutualInformation(self, A : ttn, i : Optional[int] = None, j : Optional[int] = None) -> Union[float, np.ndarray]:
         """Compute the Mutual Information between two modes in a TTN or the matrix of Mutual Information between all modes
 
         :param A: The tree tensor network object
@@ -131,7 +131,7 @@ class CorrelationMeasures:
         :param j: The second mode to consider.  If none we compute the full matrix of Mutual Information, defaults to None
         :type j: int, optional
         :return: Either the Mutual Information between modes i and j or the matrix of Mutual Information between all modes
-        :rtype: Union[float | np.ndarray]
+        :rtype: Union[float, np.ndarray]
         """
         self.__init_rdm_engine(A)
         

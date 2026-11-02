@@ -90,6 +90,21 @@ namespace linalg
         throw std::runtime_error("Unsupported scalar type in multiplication.");
     }
 
+    // as extract_scalar, but reports an unsupported type rather than raising it, so a binary operator can return NotImplemented
+    template <typename real_type, typename complex_type>
+    inline bool try_extract_scalar(py::object obj, complex_type &value)
+    {
+        try
+        {
+            value = extract_scalar<real_type, complex_type>(obj);
+            return true;
+        }
+        catch (const std::runtime_error &)
+        {
+            return false;
+        }
+    }
+
     template <typename real_type>
     inline real_type extract_real_scalar(py::object obj)
     {

@@ -34,9 +34,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-oqs = [
-    "pyttn-oqs @ git+https://github.com/llindoy/pyttn-oqs.git",
-]
 #add ons to add in the future
 #circuit = [
 #    "pyttn-circuit @ git+https://github.com/pyttn/pyttn-circuit.git",

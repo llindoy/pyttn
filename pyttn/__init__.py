@@ -18,8 +18,8 @@ except PackageNotFoundError:  # running from a source tree with no install
     __version__ = "0.1.0"
 
 # The add-on alias finder must be in place before anything else is imported, so
-# that `pyttn.oqs` / `pyttn.circuit` resolve to the
-# pyttn_<name> distributions (see pyttn/_addons.py).
+# that `pyttn.circuit` etc. resolve to the pyttn_<name> distributions (see
+# pyttn/_addons.py).
 from . import _addons as _addons  # noqa: E402,I001
 
 _addons.install_finder()
@@ -192,13 +192,11 @@ from pyttn.ttnpp import (  # noqa: E402
     get_dense_core_block_bytes,
 )
 
-# pyttn.oqs ships with pyttn by default, so bind it eagerly: `from pyttn import
-# oqs` and `pyttn.oqs.X` keep working unchanged.  This must stay *below* the
-# `from .ttns import (...)` block: pyttn_oqs modules do `from pyttn import ntree,
-# sSOP, ttn, ...` at module scope, which resolves against this half-initialised
-# module, so every name they ask for has to be bound already.
-if _addons.available("oqs"):
-    from . import oqs  # noqa: F401,E402  (through the add-on alias finder)
+# This must stay *below* the `from .ttns import (...)` block: pyttn.oqs modules
+# do `from pyttn import ntree, sSOP, ttn, ...` at module scope, which resolves
+# against this half-initialised module, so every name they ask for has to be
+# bound already.
+from . import oqs  # noqa: F401,E402
 
 __all__: list[str] = [
     "set_dense_core_block_bytes",
@@ -223,6 +221,7 @@ __all__: list[str] = [
     "get_logger",
     "init_logger",
     "models",
+    "oqs",
     "linalg",
     "utils",
     "OneSiteDMRG",

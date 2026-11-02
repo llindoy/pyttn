@@ -18,10 +18,10 @@ import importlib.util
 import sys
 from importlib.machinery import ModuleSpec
 from types import ModuleType
+from typing import Optional
 
 #: alias to top-level package of the distribution that provides it.
 REGISTRY: dict[str, str] = {
-    "oqs": "pyttn_oqs",
     "circuit": "pyttn_circuit",
 }
 
@@ -29,11 +29,6 @@ _ENTRY_POINT_GROUP = "pyttn.addons"
 
 #: How to obtain each bundled add-on, quoted back at the user on failure.
 _HINT: dict[str, str] = {
-    "oqs": (
-        "pyttn.oqs normally ships with pyttn; this build was made with "
-        "PYTTN_BUILD_OQS=0.  Rebuild pyttn with PYTTN_BUILD_OQS=1, or "
-        "`pip install pyttn-oqs`."
-    ),
     "circuit": (
         "`pip install 'pyttn[circuit]'`, or `pip install pyttn-circuit`, or "
         "rebuild pyttn with PYTTN_BUILD_CIRCUIT=1."
@@ -41,7 +36,7 @@ _HINT: dict[str, str] = {
 }
 
 _PREFIX = __package__ + "."  # "pyttn."
-_extra: dict[str, str] | None = None
+_extra: Optional[dict[str, str]] = None
 
 
 def _entry_point_registry() -> dict[str, str]:
@@ -52,7 +47,11 @@ def _entry_point_registry() -> dict[str, str]:
         try:
             from importlib.metadata import entry_points
 
-            for ep in entry_points(group=_ENTRY_POINT_GROUP):
+            try:
+                eps = entry_points(group=_ENTRY_POINT_GROUP)
+            except TypeError:  # python < 3.10 has no selection interface
+                eps = entry_points().get(_ENTRY_POINT_GROUP, ())
+            for ep in eps:
                 if ep.name not in REGISTRY:
                     _extra[ep.name] = ep.value
         except Exception:  # metadata is best-effort only
@@ -72,7 +71,7 @@ def registry() -> dict[str, str]:
 class _AliasLoader:
     """Loader that installs an already-imported module under a second name."""
 
-    def __init__(self, target: ModuleType, original_spec: ModuleSpec | None):
+    def __init__(self, target: ModuleType, original_spec: Optional[ModuleSpec]):
         self._target = target
         self._original_spec = original_spec
 
@@ -96,7 +95,7 @@ class _AliasLoader:
 class AddonAliasFinder:
     """Resolves ``pyttn.<alias>[.<sub>...]`` to ``pyttn_<alias>[.<sub>...]``."""
 
-    def find_spec(self, fullname, path=None, target=None) -> ModuleSpec | None:
+    def find_spec(self, fullname, path=None, target=None) -> Optional[ModuleSpec]:
         if not fullname.startswith(_PREFIX):
             return None
         alias, _, tail = fullname[len(_PREFIX) :].partition(".")
@@ -152,7 +151,7 @@ class AddonAliasFinder:
         return "<pyttn add-on alias finder>"
 
 
-_FINDER: AddonAliasFinder | None = None
+_FINDER: Optional[AddonAliasFinder] = None
 
 
 def install_finder() -> AddonAliasFinder:
@@ -171,7 +170,7 @@ def install_finder() -> AddonAliasFinder:
 def available(alias: str) -> bool:
     """Whether the add-on providing ``pyttn.<alias>`` can be imported.
 
-    :param alias: The add-on name, e.g. ``"oqs"``.
+    :param alias: The add-on name, e.g. ``"circuit"``.
     :type alias: str
     :returns: True if the distribution is importable.
     :rtype: bool

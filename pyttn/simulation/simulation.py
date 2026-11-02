@@ -17,7 +17,7 @@ import time
 import numpy as np
 
 from pyttn import dmrg, matrix_element, sop_operator, tdvp, ttn
-from pyttn.ttnpp import krylov_initialise
+from pyttn import ttnpp
 from pyttn.ttns.sop import lCSOP, lSOP
 from pyttn.ttns.operators.build import build_operator
 
@@ -426,6 +426,17 @@ class IntegratorSimulation(Simulation):
         return self.A.maximum_bond_dimension()
 
 
+# the largest bond the Krylov fill builds on: its Taylor terms are compressed to the fill's bond dimension, so filling
+# up to a large fixed chi costs hours, while a small fill padded to the target gives the same dynamics
+_KRYLOV_FILL_CHI = 16
+
+
+def krylov_initialise(A, H, dt, order, tol, max_chi):
+    """Fill the unoccupied functions of A with the Krylov initialisation of the backend A lives on."""
+    module = ttnpp.cuda if A.backend() == "cuda" else ttnpp
+    module.krylov_initialise(A, H, dt, order, tol, max_chi)
+
+
 def _state_from_build(build: BuildResult, initial_state=None, dtype=np.complex128, **initial_state_kwargs):
     """Construct the initial state of a build's topology, from an InitialState, a list of basis indices over every leaf (which ignores the InitialState options), or the build's own default."""
     if build.state_kind == "multiset":
@@ -548,7 +559,7 @@ class TDVPSimulation(IntegratorSimulation):
         :type opdict: dict, optional
         :param krylov_init_order: The number of applications of the generator used to fill the unoccupied single-particle functions of a constructed ``A``, 0 disabling it, defaulting to 2 unless ``A`` was supplied
         :type krylov_init_order: int, optional
-        :param krylov_init_max_chi: The maximum bond dimension that initialisation grows a bond to, the build's own proposed initial bond dimensions when omitted and padding is on
+        :param krylov_init_max_chi: The maximum bond dimension that initialisation grows a bond to before the padding, at most 16 when omitted and padding is on
         :type krylov_init_max_chi: int, optional
         :param krylov_init_tol: The singular value tolerance used by that initialisation. (Default: 1e-14)
         :type krylov_init_tol: float, optional
@@ -584,7 +595,7 @@ class TDVPSimulation(IntegratorSimulation):
         if not supplied and krylov_init_order:
             # the fill compresses A to its exact rank first, so the padding is restored after it
             krylov_initialise(A, H, dt, krylov_init_order, krylov_init_tol,
-                              krylov_init_max_chi if krylov_init_max_chi is not None else (topology_max_bond(build.topology.tree, dtype=dtype) if krylov_init_pad else A.maximum_bond_dimension()))
+                              krylov_init_max_chi if krylov_init_max_chi is not None else (min(_KRYLOV_FILL_CHI, topology_max_bond(build.topology.tree, dtype=dtype)) if krylov_init_pad else A.maximum_bond_dimension()))
             if krylov_init_pad:
                 pad_to_topology(A, build)
 

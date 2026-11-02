@@ -116,10 +116,17 @@ namespace ttns
             using int_type = typename linalg::traits<backend>::int_type;
             using device_value_type = typename linalg::device_type<T, backend>::type;
             std::vector<T> candidate(m, T(0.0));
+            // the span only grows, so a candidate rejected or placed once is never acceptable again
+            size_type j = 0;
             for (size_type c = k; c < n; ++c)
             {
                 bool placed = false;
-                for (size_type j = 0; j < m && !placed; ++j)
+                if (c > 0)
+                {
+                    CALL_AND_HANDLE(pad_Q.resize(m, c), "Failed to resize the padding projector.");
+                    linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(m, c, M.read(), n, pad_Q.write(), c); });
+                }
+                for (; j < m && !placed; ++j)
                 {
                     CALL_AND_HANDLE(pad_v.resize(m, 1), "Failed to resize the padding vector.");
                     std::fill(candidate.begin(), candidate.end(), T(0.0));
@@ -128,8 +135,6 @@ namespace ttns
 
                     if (c > 0)
                     {
-                        CALL_AND_HANDLE(pad_Q.resize(m, c), "Failed to resize the padding projector.");
-                        linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(m, c, M.read(), n, pad_Q.write(), c); });
                         CALL_AND_HANDLE(pad_w = linalg::adjoint(pad_Q) * pad_v, "Failed to project a candidate padding column.");
                         CALL_AND_HANDLE(pad_p = pad_Q * pad_w, "Failed to project a candidate padding column.");
                         linalg::dispatch<backend>([&](auto ops){ ops.axpy(static_cast<int_type>(m), device_value_type(T(-1.0)), pad_p.read(), 1, pad_v.read_write(), 1); });

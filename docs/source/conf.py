@@ -28,7 +28,7 @@ version = ".".join(release.split(".")[:2])
 # The pyTTN repositories are mirrored between accounts (e.g. github.com/llindoy
 # and the pyttn organisation), with each mirror publishing its own GitHub Pages
 # site.  Links between the family's documentation sites are therefore written
-# as root-relative URLs (/pyttn-oqs/ etc.): every mirror's sites are siblings
+# as root-relative URLs (/pyttn-circuit/ etc.): every mirror's sites are siblings
 # under the same *.github.io host, so the same built HTML points at the right
 # family wherever it is served.  Links to the GitHub repositories themselves
 # cannot be relative (different host); they are derived here from the
@@ -55,13 +55,11 @@ def _detect_repository(default="llindoy/pyttn"):
 
 _repository = _detect_repository()
 _owner, _repo_name = _repository.split("/")
-_github_base = f"https://github.com/{_owner}"
 _pages_base = f"https://{_owner}.github.io"
 
 rst_epilog = f"""
 .. _pyttn-github: https://github.com/{_repository}
 .. _pyttn-docs: {_pages_base}/{_repo_name}
-.. _oqs-github: {_github_base}/pyttn-oqs
 """
 
 # -- General configuration ---------------------------------------------------
@@ -82,22 +80,9 @@ extensions = [
 
 autosummary_generate=True
 
-# Cross-references into the pyTTN-oqs add-on's documentation, which lives in
-# its own repository and documents itself under the public pyttn.oqs spelling,
-# so e.g. :class:`~pyttn.oqs.MethodBuilder` resolves through this inventory.
-# The link target is root-relative (see the mirror-aware URLs note above); the
-# inventory is fetched from the mirror being built, falling back to the
-# canonical site.
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
     "numpy": ("https://numpy.org/doc/stable", None),
-    "pyttn_oqs": (
-        "/pyttn-oqs/",
-        (
-            f"{_pages_base}/pyttn-oqs/objects.inv",
-            "https://llindoy.github.io/pyttn-oqs/objects.inv",
-        ),
-    ),
 }
 intersphinx_timeout = 10
 

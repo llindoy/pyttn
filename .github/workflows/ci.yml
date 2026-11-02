@@ -47,8 +47,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # addons/ holds the add-on submodules; pyttn-oqs is bundled by default
-          # and setup.py refuses to build without its source present.
+          # addons/ holds the optional add-on submodules (PYTTN_BUILD_<X>).
           submodules: recursive
 
       - uses: actions/setup-python@v5
