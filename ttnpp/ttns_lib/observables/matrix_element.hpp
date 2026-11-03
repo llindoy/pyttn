@@ -442,7 +442,7 @@ namespace ttns
                                 const auto &h = sop.contraction_info()[ind];
                                 CALL_AND_RETHROW(m_buf.resize(psi[ind](set_index).shape(0), psi[ind](set_index).shape(1)));
 
-                                CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(sop, h(), psi[ind], psi[ind], matel[ind], m_buf, &m_sop_stores[block], {compute_identity, true, 1, nullptr, {{set_index, nr}}})), "Failed to compute expectation value.");
+                                CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(sop, h(), psi[ind], psi[ind], matel[ind], m_buf, &m_sop_stores[block], {compute_identity, true, m_buf.buf, nullptr, {{set_index, nr}}})), "Failed to compute expectation value.");
                             }
                             side_scope _root(psi.node_side(0));
                             CALL_AND_HANDLE(accum_root(retval, matel[0](), row_of(sop.contraction_info().root()(), set_index, nr), Eweight, compute_identity), "Failed to return result.");
@@ -495,7 +495,7 @@ namespace ttns
                             side_scope _side(bra.pair_side(ind, ket));
                             const auto &h = sop.contraction_info()[ind];
                             CALL_AND_RETHROW(m_buf.resize(ket[ind](set_index).shape(0), ket[ind](set_index).shape(1)));
-                            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(sop, h(), bra[ind], ket[ind], matel[ind], m_buf, &m_sop_stores[block], {true, true, 1, nullptr, {{set_index, nr}}})), "Failed to compute expectation value.");
+                            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(sop, h(), bra[ind], ket[ind], matel[ind], m_buf, &m_sop_stores[block], {true, true, m_buf.buf, nullptr, {{set_index, nr}}})), "Failed to compute expectation value.");
                         }
 
                         side_scope _root(bra.pair_side(0, ket));
@@ -618,7 +618,7 @@ namespace ttns
 
                 if (numbuff > m_buf.buf || maxcapacity > m_buf.cap)
                 {
-                    m_buf.reallocate(maxcapacity, numbuff);
+                    m_buf.reallocate(maxcapacity, std::max<size_type>(numbuff, m_buf.buf));
                     m_buf.resize(1, maxcapacity);
                 }
             }
@@ -690,7 +690,7 @@ namespace ttns
 
                 if (numbuff > m_buf.buf || maxcapacity > m_buf.cap)
                 {
-                    m_buf.reallocate(maxcapacity, numbuff);
+                    m_buf.reallocate(maxcapacity, std::max<size_type>(numbuff, m_buf.buf));
                     m_buf.resize(1, maxcapacity);
                 }
             }

@@ -22,6 +22,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <cstdlib>
 #include <sstream>
 #include <cstdint>
 #include <stdexcept>
@@ -63,7 +64,14 @@ void initialise_blas_thread_control(py::module &m)
     using size_type = typename linalg::traits<blas_backend>::size_type;
 
 
-    blas_backend::initialise();
+    // BLAS runs on one thread, since pyttn's own threads nest with it, unless the linked library's thread variable asks for more
+    size_type blas_threads = 1;
+    for (const char *v : {"MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS"})
+    {
+        const char *s = std::getenv(v);
+        if (s != nullptr && std::atoi(s) > 0){blas_threads = static_cast<size_type>(std::atoi(s)); break;}
+    }
+    blas_backend::initialise(blas_threads, false);
 
     m.def("set_mkl_batched_gemm_min_work", [](long long work)
           { linalg::backend_algebra<blas_backend>::mkl_batched_gemm_min_work() = work < 0 ? size_t(0) : static_cast<size_t>(work); }, py::arg("work"), R"mydelim(
@@ -94,7 +102,7 @@ void initialise_blas_thread_control(py::module &m)
         Get the number of threads the linked BLAS library has been told to use
         internally.
 
-        :returns: The current BLAS internal thread count (Default: 1)
+        :returns: The current BLAS internal thread count (Default: 1, or the BLAS library's thread variable, e.g. MKL_NUM_THREADS, when set at import)
         :rtype: int
         )mydelim");
 

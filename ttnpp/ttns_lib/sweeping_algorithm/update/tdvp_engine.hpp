@@ -172,9 +172,7 @@ namespace ttns
         const expmv_type &expmv() const { return m_expmv; }
         expmv_type &expmv() { return m_expmv; }
 
-        // The flat multiset expmv orthogonalises on one thread between the set-parallel operator
-        // applications; hand it the set-parallel worker count so those passes are chunked too.
-        template <bool sets = has_selection, typename = std::enable_if_t<sets>>
+        // the expmv orthogonalises between the threaded operator applications, so its level-1 passes are chunked over the same threads
         void set_krylov_nthreads(size_type n) { m_expmv.set_nthreads(n); }
 
         const bool &use_time_dependent_hamiltonian() const { return m_use_time_dependent_hamiltonian; }

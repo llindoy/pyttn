@@ -45,6 +45,19 @@ namespace linalg
         backend::parallel_for(nitems, requested_nthreads, worker_group, chunk_hint, std::forward<Function>(function));
     }
 
+    // The work (complex multiply-adds) below which a statement runs on one thread, that worth one more thread, from which a statement
+    // one instance dominates gives the threads to BLAS instead, the cost of evaluating an instance at all, and the further cost of one
+    // reading its own pair of sets (an instance of a statement over several set pairs).
+    inline constexpr double serial_work = 2.5e4, thread_work = 5.0e3, inner_work = 2.0e6, instance_work = 1.0e3, pair_work = 5.0e3;
+
+    // The threads, out of nthreads, for n units of work summing to total, the largest being largest (no more than total / largest).
+    inline std::size_t choose_workers(double total, double largest, std::size_t n, std::size_t nthreads)
+    {
+        if (nthreads <= 1 || n <= 1 || total < serial_work){return 1;}
+        const double p = std::min({double(nthreads), double(n), total / thread_work, largest > 0 ? total / largest : double(n)});
+        return std::max<std::size_t>(std::size_t(p), 1);
+    }
+
     // out = slot(0) + slot(1) + ... + slot(nslots - 1) in ascending slot order, the first assigned
     template <typename Slot, typename Out>
     inline void reduce_slots(std::size_t nslots, Slot &&slot, Out &out)

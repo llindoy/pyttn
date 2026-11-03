@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <memory>
 #include <type_traits>
@@ -169,6 +170,75 @@ namespace linalg
             else{o += e;}
         }
 
+        // The work of each instance of a plan's statements (complex multiply-adds, from the bound shapes) and the split of the segmented
+        // statement's instances over threads, made for one thread count and kept until the work or the thread count changes.
+        struct statement_costs
+        {
+            // a whole segment g (part npos) or part of a split one, the instances [first, last), its work and whether it leads its segment
+            struct unit { std::size_t g, first, last, part; double work; bool lead; };
+            std::vector<double> instance, dense;
+            std::size_t nthreads = 0, workers = 1, nparts = 0;
+            bool inner = false;
+            std::vector<unit> units;
+            std::vector<std::array<std::size_t, 3>> split;   // a split segment: its index, first part and number of parts
+
+            void changed() { nthreads = 0; }
+
+            // Split the instances of seg, of work cost(r), over at most P threads: busy segments into parts of near equal work.
+            template <typename Seg, typename Cost>
+            void make(const Seg &seg, std::size_t P, bool weighed, Cost &&cost)
+            {
+                const std::size_t nseg = seg.size(), n = nseg == 0 ? 0 : seg.offset[nseg];
+                double total = 0, largest = 0;
+                for (std::size_t r = 0; r < n; ++r){total += cost(r); largest = std::max(largest, cost(r));}
+                workers = weighed ? choose_workers(total, largest, n, P) : std::max<std::size_t>(std::min(P, n), 1);
+                inner = weighed && workers == 1 && P > 1 && total >= inner_work && 2 * largest > total;
+                nthreads = P; nparts = 0; units.clear(); split.clear();
+                const double share = total / double(workers);
+                for (std::size_t g = 0; g < nseg; ++g)
+                {
+                    const std::size_t first = seg.offset[g], last = seg.offset[g + 1];
+                    double w = 0;
+                    for (std::size_t r = first; r < last; ++r){w += cost(r);}
+                    const std::size_t np = workers > 1 && w > share ? std::min<std::size_t>({last - first, workers, std::size_t(std::ceil(w / share))}) : 1;
+                    if (np == 1){units.push_back({g, first, last, npos, w, true}); continue;}
+                    // part k ends at the first instance where the running work passes (k + 1) w / np, leaving one instance for each part after it
+                    split.push_back({{g, nparts, np}});
+                    double run = 0;
+                    std::size_t at = first, k = 0;
+                    for (std::size_t r = first; r < last; ++r)
+                    {
+                        run += cost(r);
+                        if (k + 1 < np && (run >= double(k + 1) * w / double(np) || last - r - 1 == np - k - 1))
+                        {
+                            units.push_back({g, at, r + 1, nparts + k, 0.0, k == 0});
+                            at = r + 1; ++k;
+                        }
+                    }
+                    units.push_back({g, at, last, nparts + k, 0.0, k == 0});
+                    for (std::size_t u = units.size() - np; u < units.size(); ++u){for (std::size_t r = units[u].first; r < units[u].last; ++r){units[u].work += cost(r);}}
+                    nparts += np;
+                }
+                // the largest units first, so that the threads taking them in turn end together
+                std::sort(units.begin(), units.end(), [](const unit &a, const unit &b){ return a.work != b.work ? a.work > b.work : a.first != b.first ? a.first < b.first : a.g < b.g; });
+            }
+            static constexpr std::size_t npos = std::size_t(-1);
+        };
+
+        // Run the enclosing scope with BLAS on (at least) n threads.
+        template <typename backend>
+        struct scoped_blas_threads
+        {
+            std::size_t prev = 0;
+            explicit scoped_blas_threads(std::size_t n)
+            {
+                if constexpr (std::is_same<backend, blas_backend>::value){if (backend::get_blas_num_threads() < n){prev = backend::get_blas_num_threads(); backend::set_blas_num_threads(n);}}
+            }
+            ~scoped_blas_threads() { if constexpr (std::is_same<backend, blas_backend>::value){if (prev != 0){backend::set_blas_num_threads(prev);}} }
+            scoped_blas_threads(const scoped_blas_threads &) = delete;
+            scoped_blas_threads &operator=(const scoped_blas_threads &) = delete;
+        };
+
         // Owns the per-slot scratch and accumulators of indexed evaluations and runs them as one grouped gemm or statement by statement.
         template <typename T, typename backend>
         class context
@@ -176,7 +246,7 @@ namespace linalg
         public:
             context() = default;
             context(const context &o) : m_nthreads(o.m_nthreads), m_capacity(o.m_capacity) {}
-            context &operator=(const context &o) { m_nthreads = o.m_nthreads; m_capacity = o.m_capacity; m_slots.clear(); m_acc.clear(); m_dense.clear(); m_copies.clear(); return *this; }
+            context &operator=(const context &o) { m_nthreads = o.m_nthreads; m_capacity = o.m_capacity; m_slots.clear(); m_acc.clear(); m_dense.clear(); m_copies.clear(); m_parts.clear(); return *this; }
 
             void set_nthreads(std::size_t n) { m_nthreads = std::max<std::size_t>(n, 1); }
             std::size_t nthreads() const { return m_nthreads; }
@@ -186,8 +256,9 @@ namespace linalg
 
             // Evaluate the statements as one lowered program where the backend lowers them, otherwise statement by statement.
             template <typename Program, typename... Statements>
-            void run_all(Program *program, std::size_t key, Statements &&...statements)
+            void run_all(Program *program, std::size_t key, statement_costs *costs, Statements &&...statements)
             {
+                m_costs = costs;
                 // the chains kept by the slots belong to an earlier evaluation, whose data may since have changed
                 for (auto &slot : m_slots){slot.forget_chains();}
                 // the host side of a device backend runs the instances like the cpu does
@@ -242,48 +313,51 @@ namespace linalg
                 else{dispatch_work_items<backend>(st.I.n, nslots, 0, [&](std::size_t r, std::size_t w){ write_instance(st, r, m_slots[w]); });}
             }
 
-            // out[key[g]] (+)= sum over the instances of segment g (times f), with the work shared over the slots.
+            // out[key[g]] (+)= sum over the instances of segment g (times f), the segments and parts of the busy ones shared over the slots
+            // by their work, each part summed into its own accumulator (the first, where it can, into the output) and the parts then added in order.
             template <typename Out, typename A, typename F, typename Seg>
             void run(assignment_segmented<Out, A, F, Seg> &&st)
             {
-                const std::size_t nseg = st.seg.size();
-                plan_segments(st.seg);
-                ensure_slots(m_nslot_used);
-                if (m_nslot_used <= 1){for (std::size_t g = 0; g < nseg; ++g){write_segment(st, g, m_slots[0], m_acc[0]);}}
-                else
+                constexpr bool direct = std::is_same<F, no_factor>::value && !is_strided_block<std::decay_t<decltype(st.out[0])>>::value;
+                const std::size_t n = st.seg.size() == 0 ? 0 : st.seg.offset[st.seg.size()];
+                const bool weighed = m_costs != nullptr && m_costs->instance.size() == n;
+                statement_costs &sc = weighed ? *m_costs : m_uniform;
+                if (!weighed || sc.nthreads != m_nthreads){sc.make(st.seg, m_nthreads, weighed, [&](std::size_t r){ return weighed ? sc.instance[r] : 1.0; });}
+                ensure_slots(sc.workers);
+                if (sc.workers <= 1)
                 {
-                    backend::parallel_slots(m_nslot_used, m_nthreads, [&](std::size_t slot)
-                    {
-                        for (std::size_t g = 0; g < nseg; ++g)
-                        {
-                            if (m_split[g] == 1){if (m_base[g] == slot){write_segment(st, g, m_slots[slot], m_acc[slot]);} continue;}
-                            if (slot < m_base[g] || slot >= m_base[g] + m_split[g]){continue;}
-                            // instances k of the segment with k mod split == slot - base, summed into the slot's accumulator
-                            const std::size_t first = st.seg.offset[g], last = st.seg.offset[g + 1];
-                            bool started = false;
-                            for (std::size_t p = first + (slot - m_base[g]); p < last; p += m_split[g])
-                            {
-                                m_slots[slot].reset();
-                                st.s.a.eval(p, m_slots[slot], [&](auto &&e)
-                                {
-                                    if (!started){m_acc[slot].resize(e.shape()[0], e.shape()[1]); m_acc[slot].fill_zeros(); started = true;}
-                                    accumulate(m_acc[slot], e);
-                                });
-                            }
-                            if (!started){m_acc[slot].resize(0, 0);}
-                        }
-                    });
-                    for (std::size_t g = 0; g < nseg; ++g)
-                    {
-                        if (m_split[g] == 1){continue;}
-                        // the slots that summed nothing (fewer instances than slots) hold empty accumulators
-                        std::size_t nused = 0;
-                        while (nused < m_split[g] && m_acc[m_base[g] + nused].size() != 0){++nused;}
-                        auto &acc = m_acc[m_base[g]];
-                        for (std::size_t j = 1; j < nused; ++j){acc += m_acc[m_base[g] + j];}
-                        finish_segment(st, g, acc, m_slots[0]);
-                    }
+                    scoped_blas_threads<backend> blas(sc.inner ? m_nthreads : 1);
+                    for (std::size_t g = 0; g < st.seg.size(); ++g){write_segment(st, g, st.seg.offset[g], st.seg.offset[g + 1], m_slots[0], m_acc[0]);}
+                    return;
                 }
+                while (m_parts.size() < sc.nparts){m_parts.emplace_back(); if (m_capacity != 0){m_parts.back().reallocate(m_capacity);}}
+                dispatch_work_items<backend>(sc.units.size(), sc.workers, 0, [&](std::size_t u, std::size_t w)
+                {
+                    const auto &x = sc.units[u];
+                    if (x.part == statement_costs::npos || (direct && x.lead)){write_segment(st, x.g, x.first, x.last, m_slots[w], m_acc[w]);}
+                    else{sum_range(st, x.first, x.last, m_slots[w], m_parts[x.part]);}
+                });
+                // each split segment: its later parts added to the output a chunk at a time, or (with a factor or a block) all its parts summed and
+                // written, on one thread when the additions are too few to repay more
+                double adds = 0;
+                for (const auto &x : sc.split){adds += double(st.out[st.seg.key[x[0]]].size()) * double(x[2] - 1);}
+                const std::size_t nw = adds < serial_work ? 1 : sc.workers, nc = direct ? nw : 1;
+                dispatch_work_items<backend>(sc.split.size() * nc, nw, 0, [&](std::size_t i, std::size_t w)
+                {
+                    const auto &x = sc.split[i / nc];
+                    if constexpr (direct)
+                    {
+                        auto &&o = st.out[st.seg.key[x[0]]];
+                        const std::size_t c = i % nc, lo = o.size() * c / nc, hi = o.size() * (c + 1) / nc;
+                        for (std::size_t k = 1; k < x[2]; ++k){add_range(o, m_parts[x[1] + k], lo, hi);}
+                    }
+                    else
+                    {
+                        auto &acc = m_parts[x[1]];
+                        for (std::size_t k = 1; k < x[2]; ++k){acc += m_parts[x[1] + k];}
+                        finish_segment(st, x[0], acc, m_slots[w]);
+                    }
+                });
             }
 
             // out[r] (+)= instance r of a dense contraction for every r, each run of instances of one key on one slot
@@ -294,10 +368,19 @@ namespace linalg
                 m_runs.clear();
                 for (std::size_t r = 0; r < n; ++r){if (r == 0 || st.d.key(r) != st.d.key(r - 1)){m_runs.push_back(r);}}
                 m_runs.push_back(n);
-                const std::size_t nruns = m_runs.size() - 1, nslots = std::min(m_nthreads, nruns);
+                const std::size_t nruns = m_runs.size() - 1;
+                // the runs by their work, the largest first
+                const bool weighed = m_costs != nullptr && m_costs->dense.size() == n;
+                double total = 0, largest = 0;
+                m_run_work.assign(nruns, 0.0);
+                for (std::size_t g = 0; g < nruns && weighed; ++g){for (std::size_t r = m_runs[g]; r < m_runs[g + 1]; ++r){m_run_work[g] += m_costs->dense[r];} total += m_run_work[g]; largest = std::max(largest, m_run_work[g]);}
+                m_order.resize(nruns);
+                for (std::size_t g = 0; g < nruns; ++g){m_order[g] = g;}
+                std::sort(m_order.begin(), m_order.end(), [&](std::size_t a, std::size_t b){ return m_run_work[a] != m_run_work[b] ? m_run_work[a] > m_run_work[b] : a < b; });
+                const std::size_t nslots = weighed ? choose_workers(total, largest, nruns, m_nthreads) : std::min(m_nthreads, nruns);
                 ensure_slots(nslots);
-                auto run_of = [&](std::size_t g, std::size_t w){for (std::size_t r = m_runs[g]; r < m_runs[g + 1]; ++r){dense_core<T, backend>::evaluate(st.d, r, m_dense[w], st.out[r], st.accumulate);}};
-                if (nslots <= 1){for (std::size_t g = 0; g < nruns; ++g){run_of(g, 0);}}
+                auto run_of = [&](std::size_t q, std::size_t w){const std::size_t g = m_order[q]; for (std::size_t r = m_runs[g]; r < m_runs[g + 1]; ++r){dense_core<T, backend>::evaluate(st.d, r, m_dense[w], st.out[r], st.accumulate);}};
+                if (nslots <= 1){for (std::size_t q = 0; q < nruns; ++q){run_of(q, 0);}}
                 else{dispatch_work_items<backend>(nruns, nslots, 0, run_of);}
             }
 
@@ -326,7 +409,7 @@ namespace linalg
             void run_instances(assignment_segmented<Out, A, F, Seg> &st, const std::vector<std::size_t> &segments, bool)
             {
                 ensure_slots(1);
-                for (std::size_t g : segments){write_segment(st, g, m_slots[0], m_acc[0]);}
+                for (std::size_t g : segments){write_segment(st, g, st.seg.offset[g], st.seg.offset[g + 1], m_slots[0], m_acc[0]);}
             }
 
             template <typename Out, typename D>
@@ -337,11 +420,10 @@ namespace linalg
             }
 
         private:
-            // segment g summed into its output, or into acc and then multiplied by the factor
+            // the instances [first, last) of segment g summed into its output, or into acc and then multiplied by the factor
             template <typename Out, typename A, typename F, typename Seg>
-            static void write_segment(assignment_segmented<Out, A, F, Seg> &st, std::size_t g, slot_scratch<T, backend> &scratch, linalg::matrix<T, backend> &acc)
+            static void write_segment(assignment_segmented<Out, A, F, Seg> &st, std::size_t g, std::size_t first, std::size_t last, slot_scratch<T, backend> &scratch, linalg::matrix<T, backend> &acc)
             {
-                const std::size_t first = st.seg.offset[g], last = st.seg.offset[g + 1];
                 if constexpr (is_strided_block<std::decay_t<decltype(st.out[st.seg.key[g]])>>::value)
                 {
                     // each instance added into the block in turn
@@ -359,30 +441,53 @@ namespace linalg
                     // the first instance is assigned (zeros when there is none), the rest added
                     auto &&o = st.out[st.seg.key[g]];
                     if (!st.accumulate && first == last){o.fill_zeros();}
-                    for (std::size_t p = first; p < last; ++p)
-                    {
-                        scratch.reset();
-                        st.s.a.eval(p, scratch, [&](auto &&e)
-                        {
-                            if (p == first && !st.accumulate){o = e;}
-                            else{accumulate(o, e);}
-                        });
-                    }
+                    for (std::size_t p = first; p < last; ++p){add_instance(st.s.a, p, scratch, o, p != first || st.accumulate);}
                 }
                 else
                 {
-                    acc.resize(0, 0);
-                    for (std::size_t p = first; p < last; ++p)
-                    {
-                        scratch.reset();
-                        st.s.a.eval(p, scratch, [&](auto &&e)
-                        {
-                            if (p == first){acc.resize(e.shape()[0], e.shape()[1]); acc.fill_zeros();}
-                            accumulate(acc, e);
-                        });
-                    }
+                    sum_range(st, first, last, scratch, acc);
                     finish_segment(st, g, acc, scratch);
                 }
+            }
+
+            // acc = the sum of the instances [first, last) (none: empty)
+            template <typename Out, typename A, typename F, typename Seg>
+            static void sum_range(assignment_segmented<Out, A, F, Seg> &st, std::size_t first, std::size_t last, slot_scratch<T, backend> &scratch, linalg::matrix<T, backend> &acc)
+            {
+                acc.resize(0, 0);
+                for (std::size_t p = first; p < last; ++p)
+                {
+                    if (p != first){add_instance(st.s.a, p, scratch, acc, true); continue;}
+                    scratch.reset();
+                    st.s.a.eval(p, scratch, [&](auto &&e)
+                    {
+                        acc.resize(e.shape()[0], e.shape()[1]); acc.fill_zeros();
+                        accumulate(acc, e);
+                    });
+                }
+            }
+
+            // o += instance p of a (add) or o = it, written straight into o where a can (on the cpu)
+            template <typename A, typename O>
+            static void add_instance(const A &a, std::size_t p, slot_scratch<T, backend> &scratch, O &o, bool add)
+            {
+                scratch.reset();
+                if constexpr (writes_into_v<A> && std::is_same<backend, blas_backend>::value){if (a.into(p, scratch, o, T(1.0), add)){return;}}
+                a.eval(p, scratch, [&](auto &&e)
+                {
+                    if (add){accumulate(o, e);}
+                    else{o = e;}
+                });
+            }
+
+            // elements [lo, hi) of o += x
+            template <typename O>
+            static void add_range(O &o, const linalg::matrix<T, backend> &x, std::size_t lo, std::size_t hi)
+            {
+                using dvt = typename device_type<T, backend>::type;
+                ASSERT(x.size() == o.size(), "Failed to add the parts of a segment.  They do not have the size of its output.");
+                if (hi <= lo){return;}
+                dispatch<backend>([&](auto ops){ ops.axpy(hi - lo, dvt(T(1.0)), static_cast<const dvt *>(static_cast<const void *>(x.read())) + lo, 1, static_cast<dvt *>(static_cast<void *>(o.read_write())) + lo, 1); });
             }
 
             // the summed instances acc of segment g into its output: out (+)= acc (times f)
@@ -435,34 +540,6 @@ namespace linalg
                                 "Failed to add to a strided block.");
             }
 
-            // Assign slots to the segments of seg, giving busy segments several.
-            template <typename Seg>
-            void plan_segments(const Seg &seg)
-            {
-                const std::size_t nseg = seg.size(), nthreads = std::max<std::size_t>(m_nthreads, 1);
-                m_split.assign(nseg, 1);
-                m_base.assign(nseg, 0);
-                auto work = [&](std::size_t g){return seg.offset[g + 1] - seg.offset[g];};
-                if (nseg == 0){m_nslot_used = 1; return;}
-                if (nthreads >= nseg)
-                {
-                    for (std::size_t e = nseg; e < nthreads; ++e)
-                    {
-                        std::size_t best = 0;
-                        for (std::size_t g = 1; g < nseg; ++g){if (work(g) * m_split[best] > work(best) * m_split[g]){best = g;}}
-                        if (work(best) <= m_split[best]){break;}
-                        ++m_split[best];
-                    }
-                    m_nslot_used = 0;
-                    for (std::size_t g = 0; g < nseg; ++g){m_base[g] = m_nslot_used; m_nslot_used += m_split[g];}
-                }
-                else
-                {
-                    m_nslot_used = nthreads;
-                    for (std::size_t g = 0; g < nseg; ++g){m_base[g] = g % nthreads;}
-                }
-            }
-
             template <typename Out, typename A>
             static void write_instance(assignment_each<Out, A> &st, std::size_t r, slot_scratch<T, backend> &scratch)
             {
@@ -503,9 +580,11 @@ namespace linalg
             std::vector<slot_scratch<T, backend>> m_slots;
             std::vector<linalg::matrix<T, backend>> m_acc;
             std::vector<dense_workspace<T, backend>> m_dense;
-            std::vector<std::size_t> m_split, m_base;   // the slots of each segment of a segmented statement
-            std::vector<std::size_t> m_runs;            // the first instance of each run of a dense contraction
-            std::size_t m_nslot_used = 1;
+            std::vector<linalg::matrix<T, backend>> m_parts;   // the sums of the parts of split segments
+            std::vector<std::size_t> m_runs, m_order;           // the first instance of each run of a dense contraction, and the runs by work
+            std::vector<double> m_run_work;
+            statement_costs *m_costs = nullptr;                  // the work of the statements being run (null: unknown)
+            statement_costs m_uniform;                          // the split of a statement of unknown work, by instance count
             program_t<T, backend> m_transient;
             linalg::matrix<T, backend> m_arena;
             std::vector<linalg::matrix<T, backend>> m_copies;
@@ -517,11 +596,12 @@ namespace linalg
         {
         public:
             static constexpr std::size_t default_slots = 4;
+            statement_costs costs;   // the work of the instances, set by the caller whenever the shapes change
 
             plan() = default;
             explicit plan(std::size_t nslots) : m_nslots(std::max<std::size_t>(nslots, 1)) {}
             plan(const plan &o) : m_nslots(o.m_nslots) {}
-            plan &operator=(const plan &o) { m_nslots = o.m_nslots; m_slots.clear(); m_current = 0; m_bound = false; return *this; }
+            plan &operator=(const plan &o) { m_nslots = o.m_nslots; m_slots.clear(); m_current = 0; m_bound = false; costs = statement_costs(); return *this; }
 
             // Select the program of the statements that b describes, recording one afresh if none matches.
             template <typename Binding>
@@ -575,14 +655,14 @@ namespace linalg
         template <typename T, typename backend, typename... Statements>
         void evaluate(context<T, backend> &ctx, Statements &&...statements)
         {
-            ctx.run_all(static_cast<program_t<T, backend> *>(nullptr), 0, std::forward<Statements>(statements)...);
+            ctx.run_all(static_cast<program_t<T, backend> *>(nullptr), 0, nullptr, std::forward<Statements>(statements)...);
         }
 
         // Evaluate the statements in order through plan p (see plan).
         template <typename T, typename backend, typename... Statements>
         void evaluate(context<T, backend> &ctx, plan<T, backend> &p, Statements &&...statements)
         {
-            ctx.run_all(&p.program(), p.key(), std::forward<Statements>(statements)...);
+            ctx.run_all(&p.program(), p.key(), &p.costs, std::forward<Statements>(statements)...);
         }
     } // namespace indexed
 } // namespace linalg

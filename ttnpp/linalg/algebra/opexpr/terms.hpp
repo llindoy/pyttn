@@ -146,6 +146,7 @@ namespace linalg
                     for (std::size_t q = d.first; q < d.first + dense_size(d); ++q){m_structure.push_back(q < d.first + L ? t.data[q] : t.data[q] == npos);}
                 }
                 copies();
+                work();
                 m_program.select(m_structure);
             }
 
@@ -223,6 +224,35 @@ namespace linalg
                     for (std::size_t j = 0; j < L; ++j){if (j < f){pre *= kb[j];} else if (j > f){post *= kb[j];}}
                     m_shapes.push_back({{pre, ka[f], post}});
                 }
+            }
+
+            // The work of each term (its evaluation and set pair, steps, closing product and the output it adds to) and dense term, in complex multiply-adds.
+            void work()
+            {
+                const term_list &t = terms;
+                const std::size_t L = t.nlegs;
+                auto &c = m_program.costs;
+                c.instance.assign(t.nterms(), 0.0);
+                const double base = instance_work + (t.ket.size() > 1 ? pair_work : 0.0);
+                for (std::size_t r = 0; r < t.nterms(); ++r)
+                {
+                    double w = 0;
+                    for (const auto &st : m_chains.chain(r)){w += double(st.npre) * st.d_in * st.npost * (m_step[&st - m_chains.steps.data()].kind == factor::diagonal ? 1 : st.d_out);}
+                    const std::size_t *kb = t.bra_legs(t.group[r]), *ka = t.ket_legs(t.group[r]), o = t.out[r];
+                    double size = 1;
+                    for (std::size_t j = 0; j < L; ++j){size *= double(kb[j]);}
+                    const bool closes = t.bra || m_trailing[r] != npos;
+                    c.instance[r] = base + w + (closes ? size * double(ka[t.bra && t.open < L ? t.open : L - 1]) : 0.0) + double(t.shape[3 * o] * t.shape[3 * o + 1]);
+                }
+                c.dense.assign(t.dense.size(), 0.0);
+                for (std::size_t r = 0; r < t.dense.size(); ++r)
+                {
+                    const std::size_t *rd = t.data.data() + t.dense[r].first, *ka = t.ket_legs(t.dense[r].group);
+                    double w = 1;
+                    for (std::size_t j = 0; j < L; ++j){w *= double(rd[j]) * double(ka[j]);}
+                    c.dense[r] = w;
+                }
+                c.changed();
             }
 
             // the sets read through copies: every set of a cycled layout, the bras of an in place one (conjugated)

@@ -82,7 +82,9 @@ namespace linalg
             return false;
 #endif
         }
-        bool chunked() const { return chunked_blas1_available() && m_nthreads > 1; }
+        // shorter vectors are orthogonalised faster on one thread than a parallel region costs
+        static constexpr size_type chunked_min_dim = 4096;
+        bool chunked() const { return chunked_blas1_available() && m_nthreads > 1 && flat_dim() >= chunked_min_dim; }
         static constexpr bool on_device() { return !std::is_same<backend_type, blas_backend>::value; }
 
         template <typename F>

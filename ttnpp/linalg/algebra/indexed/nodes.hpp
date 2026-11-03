@@ -44,6 +44,15 @@ namespace linalg
         template <typename X>
         inline constexpr bool is_view = std::decay_t<X>::is_view;
 
+        // Whether a node can write an instance straight into an output with into(r, s, o, alpha, add), its last product closing with
+        // o (+)= alpha times its result (it returns false, having written nothing, for an instance it cannot).
+        template <typename X, typename = void>
+        struct writes_into_t : std::false_type {};
+        template <typename X>
+        struct writes_into_t<X, std::enable_if_t<std::decay_t<X>::writes_into>> : std::true_type {};
+        template <typename X>
+        inline constexpr bool writes_into_v = writes_into_t<X>::value;
+
         template <typename... I>
         constexpr std::array<int, sizeof...(I)> axes(I... i) { return {{static_cast<int>(i)...}}; }
 
@@ -178,6 +187,10 @@ namespace linalg
 
             template <typename S, typename K>
             PYTTN_FORCE_INLINE void eval(std::size_t r, S &s, K &&k) const { a.eval(r, s, [&](auto &&x){ k(c(r) * x); }); }
+
+            static constexpr bool writes_into = writes_into_v<A>;
+            template <typename S, typename O, typename C>
+            bool into(std::size_t r, S &s, O &o, const C &alpha, bool add) const { return a.into(r, s, o, alpha * c(r), add); }
         };
 
         template <typename V, typename A, typename = std::enable_if_t<is_node<A>>>
@@ -222,6 +235,11 @@ namespace linalg
                 else{k(*m);}
             }
         };
+
+        template <typename X>
+        struct is_optional_element : std::false_type {};
+        template <typename M, typename C>
+        struct is_optional_element<optional_element<M, C>> : std::true_type {};
 
         // The type of the general operators of a mode chain that has none.
         struct no_operator {};
@@ -327,6 +345,58 @@ namespace linalg
                     if (src == nullptr){k(a);}
                     else{k(*src);}
                 });
+            }
+
+            // instance r written into o (+)= alpha times it, its last step a matrix product into o rather than a temporary
+            static constexpr bool writes_into = !has_prefix<K>::value;
+            template <typename S, typename O, typename C>
+            bool into(std::size_t r, S &s, O &o, const C &alpha, bool add) const
+            {
+                const step_type *last = nullptr;
+                for (const step_type &st : chains.chain(r)){if (!st.identity()){last = &st;}}
+                if (last == nullptr || last->op == nullptr){return false;}
+                x.eval(r, s, [&](auto &&a)
+                {
+                    const std::size_t cols = a.shape(1);
+                    typename S::matrix_type *src = nullptr;
+                    for (const step_type &st : chains.chain(r))
+                    {
+                        if (st.identity()){continue;}
+                        if (&st == last)
+                        {
+                            if (src == nullptr){close(st, a, o, alpha, add);}
+                            else{close(st, *src, o, alpha, add);}
+                            break;
+                        }
+                        auto &dst = s.temporary(st.npre * st.d_out * st.npost / cols, cols);
+                        auto out = dst.reinterpret_shape(st.npre, st.d_out, st.npost);
+                        if (src == nullptr){apply(st, a, out, s);}
+                        else{apply(st, *src, out, s);}
+                        src = &dst;
+                    }
+                });
+                return true;
+            }
+
+            // o (+)= alpha times the matrix step st applied to in
+            template <typename In, typename O, typename C>
+            static void close(const step_type &st, const In &in, O &o, const C &alpha, bool add)
+            {
+                ASSERT(o.size() == st.npre * st.d_out * st.npost, "Failed to write a mode chain into its output.  They do not have the same size.");
+                if (st.npost == 1)
+                {
+                    auto v = o.reinterpret_shape(st.npre, st.d_out);
+                    const auto x = in.reinterpret_shape(st.npre, st.d_in);
+                    if (add){v += alpha * (x * linalg::trans(*st.op));}
+                    else{v = alpha * (x * linalg::trans(*st.op));}
+                }
+                else
+                {
+                    auto v = o.reinterpret_shape(st.npre, st.d_out, st.npost);
+                    const auto x = in.reinterpret_shape(st.npre, st.d_in, st.npost);
+                    if (add){v += linalg::contract_mode(alpha * (*st.op), x);}
+                    else{v = linalg::contract_mode(alpha * (*st.op), x);}
+                }
             }
 
             // a chain sharing its leading steps with the one before it, read from the slot's chain cache
@@ -501,6 +571,11 @@ namespace linalg
                 }
                 else{k(x * y);}
             }
+
+            // a times an absent (identity) optional element written by a
+            static constexpr bool writes_into = writes_into_v<A> && is_optional_element<B>::value;
+            template <typename S, typename O, typename C>
+            bool into(std::size_t r, S &s, O &o, const C &alpha, bool add) const { return b.items[r] == nullptr && a.into(r, s, o, alpha, add); }
         };
 
         template <typename A, typename B, typename = std::enable_if_t<(is_node<A> || is_node<B>) && !is_coefficient<std::decay_t<A>>::value>>
