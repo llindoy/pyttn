@@ -833,6 +833,8 @@ namespace linalg
         }
 
         const real_type &beta() const { return m_beta; }
+        // element (i, j), i <= j + 1, of the Hessenberg matrix of the vectors built so far
+        const value_type &h(size_type i, size_type j) const { return m_Hv(j, i); }
         real_type hk1k() const { return std::real(m_Hv(m_cur_krylov_dim - 1, m_cur_krylov_dim)); }
         // The breakdown criterion: absolute (for operators of order one or larger, relative to the largest overlap) unless a relative
         // threshold is set, which scales with the operator however small it is.  The smallest normal number keeps a zero operator a

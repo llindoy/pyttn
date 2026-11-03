@@ -174,6 +174,7 @@ namespace ttns
                 action.set_pointer(&(A()));
                 if constexpr (policy::has_selection){ASSERT(A().active_selection() == nullptr || A().active_selection()->all_active(), "The ground state optimisation updates every set.");}
                 decltype(auto) x = policy::solver_view(A());
+                m_eigensolver.set_hermitian(op.hermitian());
                 CALL_AND_HANDLE(ret = m_eigensolver(x, m_curr_E, guess, order_used, niters_used, action, h, op, env.buffer()), "Failed to evolve the coefficient matrix.");
                 action.unset_pointer();
             };

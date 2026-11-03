@@ -28,6 +28,7 @@
 #include <linalg/decompositions/sparse/arnoldi_iteration.hpp>
 #include <linalg/decompositions/eigensolvers/eigensolver.hpp>
 #include <linalg/decompositions/matrix_functions/matrix_exponential_pade.hpp>
+#include "hermitian_krylov_eigensolver.hpp"
 
 namespace utils
 {
@@ -73,6 +74,9 @@ namespace utils
 
         // we construct the eigenvalues of the upper hessenberg matrix obtained from arnoldi on the gpu
         linalg::eigensolver<linalg::upper_hessenberg_matrix<value_type, linalg::blas_backend>> m_eigensolver;
+        // the eigensolver of an operator declared Hermitian, which diagonalises the real tridiagonal part of the Hessenberg matrix
+        hermitian_krylov_eigensolver<real_type> m_hermitian_eigensolver;
+        bool m_hermitian = false;
         linalg::diagonal_matrix<value_type, linalg::blas_backend> m_vals;
         linalg::diagonal_matrix<value_type, linalg::blas_backend> m_expmat;
 
@@ -82,6 +86,8 @@ namespace utils
 
         std::vector<std::pair<value_type, size_type>> m_sorted_vals;
         std::vector<std::pair<value_type, size_type>> m_sorted_vals2;
+        // the orders the last order search built
+        std::vector<size_type> m_orders_tried;
 
         linalg::vector<value_type, linalg::blas_backend> m_e1;
         linalg::matrix<value_type, linalg::blas_backend> m_rvecs;
@@ -182,11 +188,32 @@ namespace utils
 
         const size_type &current_order() const { return m_cur_order; }
 
+        // whether the operator is Hermitian, which a change to true checks again on the next decomposition
+        const bool &hermitian() const { return m_hermitian; }
+        void set_hermitian(bool h)
+        {
+            if (h && !m_hermitian){m_hermitian_eigensolver.recheck();}
+            m_hermitian = h;
+        }
+        const real_type &hermitian_tolerance() const { return m_hermitian_eigensolver.tolerance(); }
+        real_type &hermitian_tolerance() { return m_hermitian_eigensolver.tolerance(); }
+
         // threads for the chunked level-1 passes over the Krylov vectors (see arnoldi_iteration; blas backend only)
         size_type nthreads() const { return m_arnoldi.nthreads(); }
         void set_nthreads(size_type n) { m_arnoldi.set_nthreads(n); }
 
     protected:
+        // the eigendecomposition of the current Hessenberg matrix
+        void diagonalise()
+        {
+            if (m_hermitian){CALL_AND_RETHROW(m_hermitian_eigensolver(m_arnoldi, m_arnoldi.current_krylov_dim(), m_vals, m_rvecs, m_lvecs));}
+            else
+            {
+                auto H = m_arnoldi.H();
+                m_eigensolver(H, m_vals, m_rvecs, m_lvecs, true);
+            }
+        }
+
         void sort_vecs_and_vals(linalg::diagonal_matrix<value_type, backend_type> &vals, linalg::matrix<value_type, backend_type> &vecs, real_type scalefactor)
         {
             try
@@ -254,7 +281,7 @@ namespace utils
                             {
                                 m_cur_order = m_arnoldi.current_krylov_dim();
                                 err_res = 0;
-                                if (iend == order_start && order_start > 2){m_cur_order = refine_order_downward(dt, coeff, scale_factor, m_cur_order, istride, err_res);}
+                                if (iend == order_start && order_start > 2){m_cur_order = refine_order_downward_pade(dt, m_cur_order, istride, err_res);}
                                 return;
                             }
                             using std::abs;
@@ -264,7 +291,7 @@ namespace utils
                             if (hk1k < m_delta * m_eps * hscale || keep_running == false)
                             {
                                 m_cur_order = iend;
-                                if (iend == order_start && order_start > 2){m_cur_order = refine_order_downward(dt, coeff, scale_factor, iend, istride, err_res);}
+                                if (iend == order_start && order_start > 2){m_cur_order = refine_order_downward_pade(dt, iend, istride, err_res);}
                                 return;
                             }
                             istart = iend + 1;
@@ -274,6 +301,7 @@ namespace utils
                                 keep_running = false;
                             }
                         }
+                        catch (const non_hermitian_operator &){throw;}
                         catch (const std::exception &ex)
                         {
                             // only a numerical failure of the iteration falls back to the subspace built so far
@@ -291,8 +319,13 @@ namespace utils
                 }
                 else
                 {
-                    std::vector<std::pair<real_type, size_type>> mdtres(m_krylov_dim);
-                    size_type counter = 0;
+                    const real_type adt = std::abs(dt);
+                    const value_type gcoeff = coeff / scale_factor;
+                    const real_type threshold = m_delta * m_eps;
+                    // the full estimate over the leading one at the last order both were evaluated at, which scales the leading
+                    // estimates of the orders after it
+                    real_type ratio = 1;
+                    m_orders_tried.clear();
 
                     for (iend = order_start; iend < m_krylov_dim + istride && keep_running; iend += istride)
                     {
@@ -301,23 +334,38 @@ namespace utils
                             iend = krylov_dim;
                             keep_running = false;
                         }
+                        real_type est = 0;
+                        size_type k = 0;
+                        bool full = false;
                         try
                         {
                             bool ended_early = false;
                             CALL_AND_HANDLE(ended_early = m_arnoldi.partial_krylov_step(x, scale_factor, istart, iend, std::forward<Args>(args)...), "Failed to construct the krylov subspace using a arnoldi iteration");
                             if (ended_early){keep_running = false;}
-                            auto H = m_arnoldi.H();
-                            m_eigensolver(H, m_vals, m_rvecs, m_lvecs, true);
-                            err_res = local_error_estimate(std::abs(dt), coeff / scale_factor);
-                            if (ended_early)
+                            k = m_arnoldi.current_krylov_dim();
+                            m_orders_tried.push_back(k);
+
+                            // the leading estimate screens the order, which the full estimate then confirms, as it does wherever the search ends anyway
+                            const real_type lead = leading_error_estimate(k, adt, gcoeff);
+                            est = ratio * lead;
+                            if (ended_early || !keep_running || k >= krylov_dim || est / adt < threshold)
                             {
-                                m_cur_order = m_arnoldi.current_krylov_dim();
-                                if (iend == order_start && order_start > 2){m_cur_order = refine_order_downward(dt, coeff, scale_factor, m_cur_order, istride, err_res);}
-                                return;
+                                full = true;
+                                diagonalise();
+                                err_res = local_error_estimate(adt, gcoeff);
+                                est = err_res;
+                                if (!ended_early && lead > real_type(0) && std::isfinite(err_res / lead)){ratio = err_res / lead;}
+                                if (ended_early || !keep_running || err_res / adt < threshold)
+                                {
+                                    m_cur_order = k;
+                                    // below the start the order has not been tried, above it only screened
+                                    const size_type lower = iend == order_start ? size_type(2) : order_start;
+                                    if (k > lower){m_cur_order = refine_order_downward(adt, gcoeff, k, lower, istride, std::min(ratio, real_type(1)), err_res);}
+                                    return;
+                                }
                             }
-                            mdtres[counter] = std::make_pair(std::abs(std::pow(m_eps / (err_res / std::abs(dt)), real_type(1.0 / m_arnoldi.current_krylov_dim())) * (std::abs(dt))), m_arnoldi.current_krylov_dim());
-                            ++counter;
                         }
+                        catch (const non_hermitian_operator &){throw;}
                         catch (const std::exception &ex)
                         {
                             // only a numerical failure of the iteration falls back to the subspace built so far
@@ -331,56 +379,62 @@ namespace utils
                             return;
                         }
 
-                        if (!nan_encountered)
+                        // only full estimates enter the stagnation test, as the leading one grows over the hump of a step too large for the order
+                        if (full && (emin < 0 || est < emin))
                         {
-                            if (err_res / std::abs(dt) < m_delta * m_eps || keep_running == false)
-                            {
-                                m_cur_order = iend;
-                                if (iend == order_start && order_start > 2){m_cur_order = refine_order_downward(dt, coeff, scale_factor, iend, istride, err_res);}
-                                return;
-                            }
-                            if (emin < 0 || err_res < emin)
-                            {
-                                emin = err_res;
-                                imin = m_arnoldi.current_krylov_dim();
-                            }
+                            emin = est;
+                            imin = k;
+                        }
 
-                            // if the current error is much larger than the previous smallest error then we stop attempting to adapt the order at this stage and attemp
-                            // to make the krylov subspace step with the previous smallest order
-                            if (emin > 0 && err_res > emin * 1e5)
-                            {
-                                m_cur_order = imin;
-                                m_arnoldi.finalise_krylov_rep(m_cur_order);
-                                auto H2 = m_arnoldi.H();
-                                CALL_AND_HANDLE(m_eigensolver(H2, m_vals, m_rvecs, m_lvecs, true), "Failed to diagonalise upper hessenberg matrix.");
-                                CALL_AND_HANDLE(err_res = local_error_estimate(std::abs(dt), coeff / scale_factor), "Failed to compute local error estimate.");
-                                return;
-                            }
-                            istart = iend + 1;
-                            if (istart > krylov_dim)
-                            {
-                                m_cur_order = krylov_dim;
-                                keep_running = false;
-                            }
+                        // if the current error is much larger than the previous smallest error then we stop attempting to adapt the order at this stage and attemp
+                        // to make the krylov subspace step with the previous smallest order
+                        if (full && emin > 0 && est > emin * 1e5)
+                        {
+                            m_cur_order = imin;
+                            m_arnoldi.finalise_krylov_rep(m_cur_order);
+                            CALL_AND_HANDLE(diagonalise(), "Failed to diagonalise upper hessenberg matrix.");
+                            CALL_AND_HANDLE(err_res = local_error_estimate(adt, gcoeff), "Failed to compute local error estimate.");
+                            return;
+                        }
+                        istart = iend + 1;
+                        if (istart > krylov_dim)
+                        {
+                            m_cur_order = krylov_dim;
+                            keep_running = false;
                         }
                     }
+
+                    // no order passed: take the one whose full estimate allows the largest step
                     real_type maxdt = 0;
                     size_type order = 0;
-                    for (size_type i = 0; i < counter; ++i)
+                    for (size_type k : m_orders_tried)
                     {
-                        if (std::abs(std::get<0>(mdtres[i])) > maxdt)
+                        try
                         {
-                            maxdt = std::abs(std::get<0>(mdtres[i]));
-                            order = std::get<1>(mdtres[i]);
+                            if (k != m_arnoldi.current_krylov_dim()){m_arnoldi.finalise_krylov_rep(k);}
+                            diagonalise();
+                            err_res = local_error_estimate(adt, gcoeff);
+                        }
+                        catch (const non_hermitian_operator &){throw;}
+                        catch (const std::exception &)
+                        {
+                            nan_encountered = true;
+                            m_cur_order = 0;
+                            return;
+                        }
+                        const real_type pdt = std::abs(std::pow(m_eps / (err_res / adt), real_type(1.0 / k)) * adt);
+                        if (pdt > maxdt)
+                        {
+                            maxdt = pdt;
+                            order = k;
                         }
                     }
                     m_cur_order = order;
-                    if (m_cur_order != m_arnoldi.current_krylov_dim())
+                    if (m_cur_order != 0 && m_cur_order != m_arnoldi.current_krylov_dim())
                     {
                         m_arnoldi.finalise_krylov_rep(m_cur_order);
-                        auto H2 = m_arnoldi.H();
-                        CALL_AND_HANDLE(m_eigensolver(H2, m_vals, m_rvecs, m_lvecs, true), "Failed to diagonalise upper hessenberg matrix.");
-                        CALL_AND_HANDLE(err_res = local_error_estimate(std::abs(dt), coeff / scale_factor), "Failed to compute local error estimate.");
+                        CALL_AND_HANDLE(diagonalise(), "Failed to diagonalise upper hessenberg matrix.");
+                        CALL_AND_HANDLE(err_res = local_error_estimate(adt, gcoeff), "Failed to compute local error estimate.");
                     }
                 }
             }
@@ -499,54 +553,101 @@ namespace utils
             return expfactor;
         }
 
-        size_type refine_order_downward(real_type dt, value_type coeff, real_type scale_factor, size_type accepted, size_type istride, real_type &err_res)
+        // Lowers an order accepted by the Pade search while the residual criterion still passes.
+        size_type refine_order_downward_pade(real_type dt, size_type accepted, size_type istride, real_type &err_res)
         {
+            using std::abs;
             size_type k = accepted;
-            if constexpr (method != propagator_method::pade)
-            {
-                m_vals_cache = m_vals;
-                m_rvecs_cache = m_rvecs;
-                m_lvecs_cache = m_lvecs;
-            }
             while (k > 2)
             {
                 size_type kt = k > istride + 2 ? k - istride : 2;
                 m_arnoldi.finalise_krylov_rep(kt);
-                real_type ek;
-                if constexpr (method == propagator_method::pade)
-                {
-                    using std::abs;
-                    real_type hk1k = abs(m_arnoldi.hk1k());
-                    real_type hscale = m_arnoldi.hscale() > real_type(1) ? m_arnoldi.hscale() : real_type(1);
-                    ek = hk1k * std::abs(dt);
-                    if (!(hk1k < m_delta * m_eps * hscale)){break;}
-                }
-                else
-                {
-                    auto Hk = m_arnoldi.H();
-                    CALL_AND_HANDLE(m_eigensolver(Hk, m_vals, m_rvecs, m_lvecs, true), "Failed to diagonalise upper hessenberg matrix.");
-                    CALL_AND_HANDLE(ek = local_error_estimate(std::abs(dt), coeff / scale_factor), "Failed to compute local error estimate.");
-                    if (!(ek / std::abs(dt) < m_delta * m_eps)){break;}
-                    m_vals_cache = m_vals;
-                    m_rvecs_cache = m_rvecs;
-                    m_lvecs_cache = m_lvecs;
-                }
+                real_type hk1k = abs(m_arnoldi.hk1k());
+                real_type hscale = m_arnoldi.hscale() > real_type(1) ? m_arnoldi.hscale() : real_type(1);
+                if (!(hk1k < m_delta * m_eps * hscale)){break;}
                 k = kt;
-                err_res = ek;
+                err_res = hk1k * std::abs(dt);
             }
             if (k != m_arnoldi.current_krylov_dim())
             {
                 m_arnoldi.finalise_krylov_rep(k);
-                if constexpr (method != propagator_method::pade)
-                {
-                    m_vals = m_vals_cache;
-                    m_rvecs = m_rvecs_cache;
-                    m_lvecs = m_lvecs_cache;
-                    CALL_AND_HANDLE(err_res = local_error_estimate(std::abs(dt), coeff / scale_factor), "Failed to compute local error estimate.");
-                }
-                else{err_res = std::abs(m_arnoldi.hk1k()) * std::abs(dt);}
+                err_res = std::abs(m_arnoldi.hk1k()) * std::abs(dt);
             }
             return k;
+        }
+
+        // Lowers an accepted order k towards lower while ratio times the leading estimate passes, then confirms the lowest such order
+        // with the full estimate, stepping back up while that fails.  dt is |dt| and coeff is the coefficient of the scaled operator.
+        size_type refine_order_downward(real_type dt, value_type coeff, size_type k, size_type lower, size_type istride, real_type ratio, real_type &err_res)
+        {
+            const real_type threshold = m_delta * m_eps;
+            size_type cand = k;
+            while (cand > lower)
+            {
+                const size_type kt = cand > lower + istride ? cand - istride : lower;
+                if (!(ratio * leading_error_estimate(kt, dt, coeff) / dt < threshold)){break;}
+                cand = kt;
+            }
+            if (cand == k){return k;}
+
+            m_vals_cache = m_vals;
+            m_rvecs_cache = m_rvecs;
+            m_lvecs_cache = m_lvecs;
+            for (; cand < k; cand += istride)
+            {
+                m_arnoldi.finalise_krylov_rep(cand);
+                CALL_AND_HANDLE(diagonalise(), "Failed to diagonalise upper hessenberg matrix.");
+                real_type ek;
+                CALL_AND_HANDLE(ek = local_error_estimate(dt, coeff), "Failed to compute local error estimate.");
+                if (ek / dt < threshold)
+                {
+                    err_res = ek;
+                    return cand;
+                }
+            }
+            m_arnoldi.finalise_krylov_rep(k);
+            m_vals = m_vals_cache;
+            m_rvecs = m_rvecs_cache;
+            m_lvecs = m_lvecs_cache;
+            return k;
+        }
+
+        // |k int_0^1 e^{zs} s^{k-1} ds|, which multiplies the leading term of the error estimate when the Hessenberg matrix is shifted by z / g.
+        static real_type shifted_leading_factor(size_type k, value_type z)
+        {
+            using std::abs;
+            const value_type ez = std::exp(z);
+            value_type J;
+            if (abs(z) >= real_type(k))
+            {
+                // J_j = (e^z - (j - 1) J_{j-1}) / z upwards from J_1 = (e^z - 1) / z, stable for |z| >= j
+                J = (ez - value_type(1)) / z;
+                for (size_type j = 2; j <= k; ++j){J = (ez - real_type(j - 1) * J) / z;}
+            }
+            else
+            {
+                // J_{j-1} = (e^z - z J_j) / (j - 1) downwards from J_K ~ e^z / (K - 1 + z), stable for |z| < j and converged 40 steps down
+                const size_type K = k + 40;
+                J = ez / (real_type(K - 1) + z);
+                for (size_type j = K; j > k; --j){J = (ez - z * J) / real_type(j - 1);}
+            }
+            return real_type(k) * abs(J);
+        }
+
+        // The leading term of local_error_estimate at order k, beta |g|^k prod_{i<=k} h_{i+1,i} / k! with g = coeff dt, times the factor
+        // of the mean of the diagonal of H_k, from the Hessenberg matrix alone.  It is exact as |g| times the spread of H_k goes to zero.
+        real_type leading_error_estimate(size_type k, real_type dt, value_type coeff) const
+        {
+            using std::abs;
+            const value_type g = coeff * dt;
+            real_type lead = m_arnoldi.beta();
+            value_type c(0);
+            for (size_type i = 0; i < k; ++i)
+            {
+                lead *= abs(g) * abs(m_arnoldi.h(i + 1, i)) / real_type(i + 1);
+                c += m_arnoldi.h(i, i);
+            }
+            return lead * shifted_leading_factor(k, g * c / real_type(k));
         }
 
         real_type local_error_estimate(real_type dt, value_type coeff)

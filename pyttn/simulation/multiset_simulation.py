@@ -237,7 +237,7 @@ class MultisetTDVPSimulation(_MultisetSimulationMixin, TDVPSimulation):
         kwargs["krylov_init_pad"] = krylov_init_pad
 
         # a build with custom operators carries their dictionary, keyed by its own mode ordering
-        H = ms_sop_operator(build.generator, A, build.system_modes, *_build_opdict(build))
+        H = ms_sop_operator(build.generator, A, build.system_modes, *_build_opdict(build), hermitian=getattr(build, "hermitian", False))
         trace_state = build.trace_state
         mel = matrix_element(A, trace_state) if trace_state is not None else matrix_element(A)
         return cls(A, H, dt=dt, build_result=build, opdict=opdict, mel=mel, observables=observables,
@@ -269,7 +269,7 @@ class MultisetDMRGSimulation(_MultisetSimulationMixin, DMRGSimulation):
             A = multiset_state_from_initial_state(build, initial_state=initial_state, dtype=dtype, normalise=normalise, options=initial_state_options, pad=pad)
 
         # a build with custom operators carries their dictionary, keyed by its own mode ordering
-        H = ms_sop_operator(build.generator, A, build.system_modes, *_build_opdict(build))
+        H = ms_sop_operator(build.generator, A, build.system_modes, *_build_opdict(build), hermitian=getattr(build, "hermitian", False))
         trace_state = build.trace_state
         mel = matrix_element(A, trace_state) if trace_state is not None else matrix_element(A)
         return cls(A, H, nsweep=nsweep, build_result=build, opdict=opdict, mel=mel, observables=observables,

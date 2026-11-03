@@ -161,6 +161,8 @@ namespace ttns
 #endif
             try
             {
+                // the variance operator M^dagger M is Hermitian whenever H is
+                eigensolver.set_hermitian(op.hermitian());
                 bool unoccupied_spawning = m_unoccupied_threshold > 0;
                 bool subspace_spawning = m_spawning_threshold > 0 && m_energy_variance_expansion_enabled;
 
@@ -339,6 +341,8 @@ namespace ttns
 #endif
             try
             {
+                // the variance operator M^dagger M is Hermitian whenever H is
+                eigensolver.set_hermitian(op.hermitian());
                 bool unoccupied_spawning = m_unoccupied_threshold > 0;
                 bool subspace_spawning = m_spawning_threshold > 0 && m_energy_variance_expansion_enabled;
 

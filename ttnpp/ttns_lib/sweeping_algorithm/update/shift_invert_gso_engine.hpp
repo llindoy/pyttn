@@ -311,6 +311,9 @@ namespace ttns
                 action.set_pointer(&(A()));
                 if constexpr (policy::has_selection){ASSERT(A().active_selection() == nullptr || A().active_selection()->all_active(), "The shift invert optimisation updates every set.");}
                 decltype(auto) x = policy::solver_view(A());
+                m_eigensolver.set_hermitian(op.hermitian());
+                // an inverse applied to a relative residual tol is Hermitian to about tol, so the check allows sqrt(tol)
+                m_eigensolver.hermitian_tolerance() = std::max(std::sqrt(std::numeric_limits<real_type>::epsilon()), std::sqrt(m_linsolver.tol()));
                 CALL_AND_HANDLE(ret = m_eigensolver(x, Einv, iact, h, op, env.buffer()), "Failed to update the coefficient matrix.");
                 action.unset_pointer();
             };

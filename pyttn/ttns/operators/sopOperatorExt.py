@@ -81,7 +81,7 @@ class SOPOperator(metaclass=ABCMeta):
     """A class for handling the sum-of-product operators."""
 
     def __new__( 
-        cls, h: SOP, A: ttn, sysinf: system_modes, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True,
+        cls, h: SOP, A: ttn, sysinf: system_modes, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True, hermitian: bool = False,
     ) -> "SOPOperator":
         """Function for constructing the hierarchical sum of product operator of a string operator
 
@@ -102,6 +102,8 @@ class SOPOperator(metaclass=ABCMeta):
         :type identity_opt: bool, optional
         :param use_sparse: Whether or not to use sparse matrix representations of operators, defaults to True
         :type use_sparse: bool, optional
+        :param hermitian: Whether the operator is Hermitian, which lets the Krylov solvers diagonalise real tridiagonal matrices, defaults to False
+        :type hermitian: bool, optional
         :return: The SOPOperator representation of the input SOP
         :rtype: SOPOperator
         """
@@ -112,15 +114,23 @@ class SOPOperator(metaclass=ABCMeta):
                     "Attempted to construct SOPOperator with opdict but opdict backend is not compatible with ttn backend."
                 )
         if A.backend() == "blas":
-            return _sop_operator_blas(
+            op = _sop_operator_blas(
                 h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,
             )
         elif _cuda_import and A.backend() == "cuda":
-            return _sop_operator_cuda(
+            op = _sop_operator_cuda(
                 h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,
             )
         else:
             raise RuntimeError("Invalid backend type for SOPOperator")
+        op.hermitian = hermitian
+        return op
+
+    @property
+    @abstractmethod
+    def hermitian(self) -> bool:
+        """Whether the operator is declared Hermitian, which lets the Krylov solvers diagonalise real tridiagonal matrices"""
+        pass
         
     @abstractmethod
     def initialise( 

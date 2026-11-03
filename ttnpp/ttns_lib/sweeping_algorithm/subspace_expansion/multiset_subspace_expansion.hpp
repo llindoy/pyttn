@@ -456,6 +456,8 @@ namespace ttns
         set_expansion_plan decide_one_set(bool down, size_type alpha, hnode &A1, hnode &A2, size_type mode, const dmat_type &pops, const bond_matrix_type &rset, env_node_type &h, const sop_node_type &hinf_node, const env_type &op, set_stream rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, real_type total_norm)
         {
             set_expansion_plan plan;
+            // the variance operator M^dagger M is Hermitian whenever H is
+            eigensolver.set_hermitian(op.hermitian());
             bool unoccupied_spawning = m_unoccupied_threshold > 0;
             bool subspace_spawning = m_spawning_threshold > 0 && m_energy_variance_expansion_enabled;
             auto &a1 = A1(alpha);

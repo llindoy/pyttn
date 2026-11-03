@@ -591,7 +591,7 @@ class TDVPSimulation(IntegratorSimulation):
             krylov_init_order = 0 if supplied else 2
 
         # a build with custom operators carries their dictionary, keyed by its own mode ordering
-        H = sop_operator(build.generator, A, build.system_modes, *_build_opdict(build))
+        H = sop_operator(build.generator, A, build.system_modes, *_build_opdict(build), hermitian=getattr(build, "hermitian", False))
         if not supplied and krylov_init_order:
             # the fill compresses A to its exact rank first, so the padding is restored after it
             krylov_initialise(A, H, dt, krylov_init_order, krylov_init_tol,
@@ -726,7 +726,7 @@ class DMRGSimulation(IntegratorSimulation):
             A = _state_from_build(build, initial_state=initial_state, dtype=dtype, normalise=normalise, options=initial_state_options, pad=pad)
 
         # a build with custom operators carries their dictionary, keyed by its own mode ordering
-        H = sop_operator(build.generator, A, build.system_modes, *_build_opdict(build))
+        H = sop_operator(build.generator, A, build.system_modes, *_build_opdict(build), hermitian=getattr(build, "hermitian", False))
         compiled = [Observable(obs.label, op=compile_operator(obs.op, build, A=A, opdict=opdict), mode=obs.mode) for obs in (observables or [])]
 
         trace_state = build.trace_state

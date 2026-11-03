@@ -302,6 +302,8 @@ namespace ttns
         T m_Eshift;
         bool m_time_dependent_operators = false;
         bool m_time_dependent_coefficients = false;
+        // declared by the user: the Krylov solvers of the engines then diagonalise real tridiagonal matrices
+        bool m_hermitian = false;
 
     public:
         sop_operator() : _m_Eshift(T(0.0)), m_Eshift(T(0.0)) {}
@@ -436,6 +438,10 @@ namespace ttns
     public:
         size_type nset() const { return 1; }
         bool is_time_dependent() const { return m_time_dependent_coefficients || m_time_dependent_operators; }
+
+        // whether the user declared the operator Hermitian
+        bool hermitian() const { return m_hermitian; }
+        void set_hermitian(bool h) { m_hermitian = h; }
         bool has_time_dependent_coefficients() const { return m_time_dependent_coefficients; }
         bool has_time_dependent_operators() const { return m_time_dependent_operators; }
 

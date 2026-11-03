@@ -288,6 +288,8 @@ namespace ttns
             const auto evolve = [&](auto &v)
             {
                 const size_type guess = m_order_est.guess(h.id(), size_type(2));
+                // the source a restricted action carries makes it not Hermitian
+                m_expmv.set_hermitian(op.hermitian() && !action.has_source());
                 CALL_AND_HANDLE(nevals = m_expmv(v, m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, action, h, op, env.buffer()), "Failed to evolve the coefficient matrix.");
             };
             if constexpr (!has_selection)
@@ -327,6 +329,7 @@ namespace ttns
                 {
                     size_type order_used, dtsteps_used;
                     size_type guess = m_bond_order_est.guess(h.id(), size_type(2));
+                    m_expmv.set_hermitian(op.hermitian() && !env.bond.has_source());
                     CALL_AND_HANDLE(m_expmv(x, -m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, env.bond, h, op, env.buffer()), "Failed to time evolve the r matrix backwards in time.");
                     m_bond_order_est.observe(h.id(), order_used);
                 };

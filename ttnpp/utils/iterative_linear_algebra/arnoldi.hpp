@@ -24,6 +24,7 @@
 #include <linalg/linalg.hpp>
 #include <linalg/decompositions/sparse/arnoldi_iteration.hpp>
 #include <linalg/decompositions/eigensolvers/eigensolver.hpp>
+#include "hermitian_krylov_eigensolver.hpp"
 
 namespace utils
 {
@@ -53,6 +54,9 @@ namespace utils
 
         // we construct the eigenvalues of the upper hessenberg matrix obtained from arnoldi on the gpu
         linalg::eigensolver<linalg::upper_hessenberg_matrix<value_type, linalg::blas_backend>> m_eigensolver;
+        // the eigensolver of an operator declared Hermitian, which diagonalises the real tridiagonal part of the Hessenberg matrix
+        hermitian_krylov_eigensolver<real_type> m_hermitian_eigensolver;
+        bool m_hermitian = false;
         linalg::diagonal_matrix<complex_type, linalg::blas_backend> m_vals;
 
         linalg::matrix<complex_type, linalg::blas_backend> m_rvecs;
@@ -128,6 +132,16 @@ namespace utils
                 RAISE_EXCEPTION("Failed to resize krylov integrator.");
             }
         }
+
+        // whether the operator is Hermitian, which a change to true checks again on the next decomposition
+        const bool &hermitian() const { return m_hermitian; }
+        void set_hermitian(bool h)
+        {
+            if (h && !m_hermitian){m_hermitian_eigensolver.recheck();}
+            m_hermitian = h;
+        }
+        const real_type &hermitian_tolerance() const { return m_hermitian_eigensolver.tolerance(); }
+        real_type &hermitian_tolerance() { return m_hermitian_eigensolver.tolerance(); }
 
         const bool &invert_mode() const { return m_invert_mode; }
         bool &invert_mode() { return m_invert_mode; }
@@ -245,9 +259,7 @@ namespace utils
                             if (iend > 1)
                             {
                                 if (ended_early){keep_running = false;}
-                                auto H = m_arnoldi.H();
-
-                                m_eigensolver(H, m_vals, m_rvecs, m_lvecs, false);
+                                CALL_AND_HANDLE(diagonalise(), "Failed to diagonalise the upper hessenberg matrix.");
                                 size_type n = get_eig_index();
                                 eigenvalue_index = n;
 
@@ -370,9 +382,7 @@ namespace utils
                             if (iend > 1)
                             {
                                 if (ended_early){keep_running = false;}
-                                auto H = m_arnoldi.H();
-
-                                m_eigensolver(H, m_vals, m_rvecs, m_lvecs, false);
+                                CALL_AND_HANDLE(diagonalise(), "Failed to diagonalise the upper hessenberg matrix.");
                                 eigenvalues_evaluated = eigenvalue_ordering(temp, eigorder);
 
                                 // get the last eigenvalue index
@@ -431,6 +441,17 @@ namespace utils
         }
 
     protected:
+        // the eigendecomposition of the current Hessenberg matrix
+        void diagonalise()
+        {
+            if (m_hermitian){CALL_AND_RETHROW(m_hermitian_eigensolver(m_arnoldi, m_arnoldi.current_krylov_dim(), m_vals, m_rvecs, m_lvecs));}
+            else
+            {
+                auto H = m_arnoldi.H();
+                m_eigensolver(H, m_vals, m_rvecs, m_lvecs, false);
+            }
+        }
+
         size_t get_eig_index()
         {
             size_type index = 0;

@@ -66,6 +66,8 @@ class BuildResult:
     :type opdict_labels: dict[int, str], optional
     :param method: The method object this build was made with, its bath options resolved, for builds made by a method builder
     :type method: object, optional
+    :param hermitian: Whether the generator is Hermitian, which lets the Krylov solvers of a simulation diagonalise real tridiagonal matrices
+    :type hermitian: bool, optional
     """
 
     generator: object
@@ -91,6 +93,7 @@ class BuildResult:
     opdict: object = None
     opdict_labels: Optional[Dict[int, str]] = None
     method: object = None
+    hermitian: bool = False
 
     @property
     def state_kind(self) -> str:
