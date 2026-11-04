@@ -15,6 +15,9 @@
 #ifndef PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_SHIFT_INVERT_GSO_ENGINE_HPP_
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_SHIFT_INVERT_GSO_ENGINE_HPP_
 
+#include <atomic>
+#include <cstdio>
+
 #include <common/omp.hpp>
 
 #include <utils/iterative_linear_algebra/arnoldi.hpp>
@@ -26,6 +29,24 @@
 
 namespace ttns
 {
+
+    // Records a shift-invert update rejected because the old node tensor was the better eigenpair: warns on the first, reports the total at exit.
+    inline void note_shift_invert_rejected_update()
+    {
+        struct counter
+        {
+            std::atomic<unsigned long long> n{0};
+            ~counter()
+            {
+                if (n.load() > 0){std::fprintf(stderr, "pyttn shift invert: %llu node update(s) in this run were rejected because the old tensor bounded an eigenvalue nearer the target.\n", n.load());}
+            }
+        };
+        static counter events;
+        if (events.n.fetch_add(1, std::memory_order_relaxed) == 0)
+        {
+            logging::warn("shift invert: a node update was rejected because the old tensor, by its true residual, bounded an eigenvalue nearer the target; the linear solves may be below their round-off floor.  The total is reported at exit.");
+        }
+    }
 
     template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
     class shift_invert_gso_engine;
@@ -110,19 +131,8 @@ namespace ttns
                 else{return w.reinterpret_shape(v.shape(0), v.shape(1));}
             };
 
-            if constexpr (policy::has_selection)
-            {
-                if (m_vt.size() != N)
-                {
-                    CALL_AND_HANDLE(m_vt.resize(N), "Failed to resize shifted action scratch.");
-                    CALL_AND_HANDLE(m_rt.resize(N), "Failed to resize shifted action scratch.");
-                }
-            }
-            else if (m_vt.shape(0) != v.shape(0) || m_vt.shape(1) != v.shape(1))
-            {
-                CALL_AND_HANDLE(m_vt.resize(v.shape(0), v.shape(1)), "Failed to resize shifted action scratch.");
-                CALL_AND_HANDLE(m_rt.resize(v.shape(0), v.shape(1)), "Failed to resize shifted action scratch.");
-            }
+            CALL_AND_RETHROW(resize_scratch(v, m_vt));
+            CALL_AND_RETHROW(resize_scratch(v, m_rt));
             if (m_b.size() != N)
             {
                 CALL_AND_HANDLE(m_b.resize(N), "Failed to resize linear solver rhs.");
@@ -149,16 +159,40 @@ namespace ttns
             real_type xnrm = std::sqrt(std::real(linalg::dot_product(linalg::conj(m_x), m_x)));
             if (!std::isfinite(xnrm))
             {
-                // Falling back to x = b turns the inverse into the identity, whose eigenvalue 1 would be
-                // reported as the energy 1 - shift.  The state is left as it was, but that energy is
-                // meaningless, so the update is flagged and does not record it (see update_site_tensor).
-                logging::error("A shift-invert linear solve returned a non-finite iterate and was discarded; the energy of this update is not recorded.  Loosen linear_solver_tol, increase linear_solver_max_iter, or increase the shift.");
-                m_discarded_solve = true;
+                // Falling back to x = b turns the inverse into the identity; the energy recorded is the Rayleigh quotient of the kept tensor (see update_site_tensor).
+                logging::error("A shift-invert linear solve returned a non-finite iterate and was discarded.  Loosen linear_solver_tol, increase linear_solver_max_iter, or increase the shift.");
                 CALL_AND_HANDLE(m_x = m_b, "Failed to restore the linear solver guess after a non-finite solve.");
             }
 
             auto xview = staged(m_x);
             CALL_AND_HANDLE(r = xview, "Failed to unstage the linear solver solution.");
+        }
+
+        // shape a scratch tensor like v
+        template <typename vtype>
+        static void resize_scratch(const vtype &v, scratch_type &w)
+        {
+            if constexpr (policy::has_selection)
+            {
+                if (w.size() != v.size()){CALL_AND_HANDLE(w.resize(v.size()), "Failed to resize shifted action scratch.");}
+            }
+            else if (w.shape(0) != v.shape(0) || w.shape(1) != v.shape(1))
+            {
+                CALL_AND_HANDLE(w.resize(v.shape(0), v.shape(1)), "Failed to resize shifted action scratch.");
+            }
+        }
+
+        // the true residual ||H v - theta v|| / ||v|| of v at its Rayleigh quotient theta, using m_rt
+        template <typename action_type, typename htype, typename optype, typename btype>
+        real_type true_residual(const action_type &act, const scratch_type &v, htype &h, optype &op, btype &buffer, T &theta)
+        {
+            CALL_AND_HANDLE(act(v, h, op, buffer, m_rt), "Failed to apply the effective operator.");
+            auto vf = v.reinterpret_shape(v.size());
+            auto rf = m_rt.reinterpret_shape(m_rt.size());
+            const real_type nv2 = std::real(linalg::dot_product(linalg::conj(vf), vf));
+            theta = linalg::dot_product(linalg::conj(vf), rf) / nv2;
+            CALL_AND_HANDLE(rf -= theta * vf, "Failed to form the residual.");
+            return std::sqrt(std::real(linalg::dot_product(linalg::conj(rf), rf)) / nv2);
         }
 
     protected:
@@ -167,14 +201,14 @@ namespace ttns
 
         scratch_type m_vt;
         scratch_type m_rt;
+        // the node tensor before the update, which is kept if it is the better eigenpair
+        scratch_type m_xold;
         vec_type m_b;
         vec_type m_x;
 
         T m_curr_E;
         T m_shift;
         bool m_require_converged_solves;
-        // set when a linear solve in the current update produced a non-finite iterate
-        bool m_discarded_solve = false;
 
         bool m_sizing_full = true;
         size_type m_reserved_capacity = 0;
@@ -253,6 +287,7 @@ namespace ttns
                 CALL_AND_HANDLE(m_linsolver.clear(), "Failed to clear the linear solver engine.");
                 m_vt.clear();
                 m_rt.clear();
+                m_xold.clear();
                 m_b.clear();
                 m_x.clear();
                 m_reserved_capacity = 0;
@@ -300,7 +335,6 @@ namespace ttns
 #endif
             size_type ret = 0;
             T Einv(0);
-            m_discarded_solve = false;
 
             // the eigensolver runs in place on the node tensor
             const auto solve = [&](const auto &action)
@@ -314,12 +348,32 @@ namespace ttns
                 m_eigensolver.set_hermitian(op.hermitian());
                 // an inverse applied to a relative residual tol is Hermitian to about tol, so the check allows sqrt(tol)
                 m_eigensolver.hermitian_tolerance() = std::max(std::sqrt(std::numeric_limits<real_type>::epsilon()), std::sqrt(m_linsolver.tol()));
+                CALL_AND_HANDLE(resize_scratch(x, m_xold), "Failed to resize the old node tensor.");
+                CALL_AND_HANDLE(resize_scratch(x, m_vt), "Failed to resize shifted action scratch.");
+                CALL_AND_HANDLE(resize_scratch(x, m_rt), "Failed to resize shifted action scratch.");
+                auto xf = x.reinterpret_shape(x.size());
+                auto xof = m_xold.reinterpret_shape(m_xold.size());
+                CALL_AND_HANDLE(xof = xf, "Failed to record the old node tensor.");
+
                 CALL_AND_HANDLE(ret = m_eigensolver(x, Einv, iact, h, op, env.buffer()), "Failed to update the coefficient matrix.");
+
+                // an eigenvalue lies within ||r|| of theta, so the tensor with the smaller |theta + shift| + ||r|| is kept
+                auto vtf = m_vt.reinterpret_shape(m_vt.size());
+                CALL_AND_HANDLE(vtf = xf, "Failed to stage the new node tensor.");
+                T Enew(0), Eold(0);
+                const real_type rnew = true_residual(action, m_vt, h, op, env.buffer(), Enew);
+                const real_type rold = true_residual(action, m_xold, h, op, env.buffer(), Eold);
+                // the energy is the Rayleigh quotient of the kept tensor, which inexact solves leave more accurate than the ritz value
+                m_curr_E = Enew;
+                if (std::abs(Eold + m_shift) + rold < std::abs(Enew + m_shift) + rnew || !std::isfinite(rnew))
+                {
+                    CALL_AND_HANDLE(xf = xof, "Failed to restore the old node tensor.");
+                    m_curr_E = Eold;
+                    note_shift_invert_rejected_update();
+                }
                 action.unset_pointer();
             };
             solve(env.site);
-            // a discarded solve's eigenvalue is not an energy
-            if (!m_discarded_solve){m_curr_E = Einv - m_shift;}
             return ret;
         }
 

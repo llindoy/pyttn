@@ -15,6 +15,8 @@
 #ifndef PYTTN_UTILS_ITERATIVE_LINEAR_ALGEBRA_ARNOLDI_HPP_
 #define PYTTN_UTILS_ITERATIVE_LINEAR_ALGEBRA_ARNOLDI_HPP_
 
+#include <atomic>
+#include <cstdio>
 #include <limits>
 #include <utility>
 #include <algorithm>
@@ -28,6 +30,24 @@
 
 namespace utils
 {
+
+    // Records a local eigensolve that used every restart without converging: warns on the first, reports the total at exit.
+    inline void note_arnoldi_unconverged()
+    {
+        struct counter
+        {
+            std::atomic<unsigned long long> n{0};
+            ~counter()
+            {
+                if (n.load() > 0){std::fprintf(stderr, "pyttn arnoldi: %llu local eigensolve(s) in this run ended unconverged after every restart.\n", n.load());}
+            }
+        };
+        static counter events;
+        if (events.n.fetch_add(1, std::memory_order_relaxed) == 0)
+        {
+            logging::warn("arnoldi: a local eigensolve used every restart without converging and kept its lowest residual ritz vector; increase krylov_dim or restarts.  The total is reported at exit.");
+        }
+    }
 
     template <typename T, typename backend = linalg::blas_backend>
     class arnoldi;
@@ -69,6 +89,8 @@ namespace utils
 
         linalg::matrix<real_type> m_residues;
         linalg::vector<bool> m_converged;
+        // the lowest residual ritz vector of an unconverged restarted solve
+        linalg::vector<value_type, backend> m_xbest;
 
         size_type m_krylov_dim;
         size_type m_dim;
@@ -124,6 +146,7 @@ namespace utils
                 m_dim = 0;
                 CALL_AND_HANDLE(m_arnoldi.clear(), "Failed to resize arnoldi iteration engine.");
                 CALL_AND_HANDLE(m_eigensolver.clear(), "Failed to resize upper_hessenberg_eigensolver.");
+                m_xbest.clear();
                 m_mode = eigenvalue_target::largest_magnitude;
             }
             catch (const std::exception &ex)
@@ -142,6 +165,9 @@ namespace utils
         }
         const real_type &hermitian_tolerance() const { return m_hermitian_eigensolver.tolerance(); }
         real_type &hermitian_tolerance() { return m_hermitian_eigensolver.tolerance(); }
+
+        // Whether the Hessenberg matrix of the last solve is Hermitian to within the hermitian tolerance.
+        bool krylov_hermitian() const { return hermitian_krylov_eigensolver<real_type>::anti_hermitian_part(m_arnoldi, m_arnoldi.current_krylov_dim()) <= hermitian_tolerance(); }
 
         const bool &invert_mode() const { return m_invert_mode; }
         bool &invert_mode() { return m_invert_mode; }
@@ -236,6 +262,8 @@ namespace utils
                 size_type iend_start = std::min(std::max(order_guess, size_type(2)), krylov_dim);
 
                 size_type last_order = iend_start;
+                real_type best_res = std::numeric_limits<real_type>::max();
+                complex_type Ebest(0);
                 for (iter = 0; iter < m_max_iter && do_restart; ++iter)
                 {
                     size_type istart = 0;
@@ -285,6 +313,23 @@ namespace utils
                     }
 
                     get_vecs_and_vals(E, x, eigenvalue_index);
+                    if (do_restart)
+                    {
+                        // each restart starts from the last ritz vector, but an unconverged solve returns the lowest residual one
+                        auto xv = x.reinterpret_shape(x.size());
+                        const real_type res = m_residues(0, iter);
+                        if (iter + 1 == m_max_iter)
+                        {
+                            if (best_res < res){CALL_AND_HANDLE(xv = m_xbest, "Failed to restore the best ritz vector."); E = Ebest;}
+                        }
+                        else if (res < best_res)
+                        {
+                            if (m_xbest.size() != size){CALL_AND_HANDLE(m_xbest.resize(size), "Failed to resize the best ritz vector.");}
+                            CALL_AND_HANDLE(m_xbest = xv, "Failed to record the best ritz vector.");
+                            best_res = res;
+                            Ebest = E;
+                        }
+                    }
                     if (max_iters < iter){max_iters = iter;}
                     if (do_restart && iend_start > 2){iend_start = 2;}
                 }

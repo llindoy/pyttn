@@ -181,6 +181,8 @@ namespace ttns
                 action.unset_pointer();
             };
             solve(env.site);
+            // an unconverged local solve is routine for a Hermitian operator, but can corrupt a non-Hermitian update
+            if (!ret && !m_eigensolver.krylov_hermitian()){utils::note_arnoldi_unconverged();}
             m_order_est.observe(h.id(), order_used);
             return ret;
         }

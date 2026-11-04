@@ -169,7 +169,7 @@ namespace utils
 
     public:
         // Solve A x = b to a RELATIVE residual ||b - A x|| <= tol ||b||, returning whether it
-        // converged and otherwise leaving the best finite iterate in x.
+        // converged and otherwise leaving whichever of the last and the best iterate has the lower true residual in x.
         template <typename vec_type, typename... Args>
         bool operator()(vec_type &x, const vec_type &b, Args &&...args)
         {
@@ -264,7 +264,17 @@ namespace utils
                 auto finish = [&](bool ok) -> bool
                 {
                     m_residues.resize(nres);
-                    if (!ok || !std::isfinite(rnorm)){CALL_AND_HANDLE(x = _xbest, "Failed to restore the best iterate.");}
+                    if (!ok || !std::isfinite(rnorm))
+                    {
+                        // the best iterate was chosen by the recursive residual, so the true residuals decide between it and x
+                        true_residual();
+                        const real_type rx = norm_of(_r[0]);
+                        CALL_AND_HANDLE(_xprev = x, "Failed to record the iterate.");
+                        CALL_AND_HANDLE(x = _xbest, "Failed to restore the best iterate.");
+                        true_residual();
+                        const real_type rb = norm_of(_r[0]);
+                        if (std::isfinite(rx) && !(rb <= rx)){CALL_AND_HANDLE(x = _xprev, "Failed to restore the iterate.");}
+                    }
                     return ok;
                 };
 
