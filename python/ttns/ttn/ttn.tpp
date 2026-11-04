@@ -401,14 +401,14 @@ void init_ttn(py::module &m, const std::string &label)
                     o.sample_product_state(state, x, random_internal); 
                     return state; }, py::arg(), py::arg("random_internal") = true, "For details see :meth:`pyttn.ttn_dtype.sample_product_state`")
 
-         .def("__imul__", [](_ttn &a, const real_type &b)
+         .def("__imul__", [](_ttn &a, const real_type &b) -> _ttn &
               { return a *= b; })
-         .def("__imul__", [](_ttn &a, const numpy_type &b)
+         .def("__imul__", [](_ttn &a, const numpy_type &b) -> _ttn &
               { return a *= T(b); }, "For details see :meth:`pyttn.ttn_dtype.__imul__`")
-         .def("__idiv__", [](_ttn &a, const real_type &b)
+         .def("__itruediv__", [](_ttn &a, const real_type &b) -> _ttn &
               { return a /= b; })
-         .def("__idiv__", [](_ttn &a, const numpy_type &b)
-              { return a /= T(b); }, "For details see :meth:`pyttn.ttn_dtype.__idiv__`")
+         .def("__itruediv__", [](_ttn &a, const numpy_type &b) -> _ttn &
+              { return a /= T(b); }, "For details see :meth:`pyttn.ttn_dtype.__itruediv__`")
 
          .def("__add__", [](const _ttn &a, const _ttn &b) -> py::object
               {

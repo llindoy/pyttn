@@ -32,7 +32,7 @@
 
 namespace py = pybind11;
 
-// The truncation_mode enum used by the adaptive engines, registered before any algorithm is bound.
+// The truncation_mode and eigenvalue_target enums used by the algorithm engines, registered before any algorithm is bound.
 void initialise_truncation_mode(py::module &m);
 
 // The bindings of each algorithm for one kind of state (ttns::ttn or ttns::ms_ttn) on one backend.  Every combination is

@@ -5,28 +5,28 @@ Low Rank Representations
 ------------------------
 .. autoclass:: pyttn.ttns.SiteOperator
    :members:
-   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__idiv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
+   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__itruediv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
    :exclude-members: __module__,__annotations__
    :undoc-members:
    :show-inheritance:
 
 .. autoclass:: pyttn.ttns.ProductOperator
    :members:
-   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__idiv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
+   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__itruediv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
    :exclude-members: __module__,__annotations__
    :undoc-members:
    :show-inheritance:
 
 .. autoclass:: pyttn.ttns.SOPOperator
    :members:
-   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__idiv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
+   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__itruediv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
    :exclude-members: __module__,__annotations__
    :undoc-members:
    :show-inheritance:
 
 .. autoclass:: pyttn.ttns.MultisetSOPOperator
    :members:
-   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__idiv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
+   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__itruediv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
    :exclude-members: __module__,__annotations__
    :undoc-members:
    :show-inheritance:
@@ -36,14 +36,14 @@ Multimode Dense Operators
 
 .. autoclass:: pyttn.ttns.Op
    :members:
-   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__idiv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
+   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__itruediv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
    :exclude-members: __module__,__annotations__
    :undoc-members:
    :show-inheritance:
 
 .. autoclass:: pyttn.ttns.lOp
    :members:
-   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__idiv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
+   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__itruediv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
    :exclude-members: __module__,__annotations__
    :undoc-members:
    :show-inheritance:
@@ -71,14 +71,14 @@ raises with an explanatory message when an unavailable combination is asked for.
 
 .. autoclass:: pyttn.ttns.OpLayer
    :members:
-   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__idiv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
+   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__itruediv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
    :exclude-members: __module__,__annotations__
    :undoc-members:
    :show-inheritance:
 
 .. autoclass:: pyttn.ttns.OpApplication
    :members:
-   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__idiv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
+   :special-members: __new__,__init__,__call__,__copy__,__deepcopy__,__radd__,__rsub__,__rdiv__,__rmul__,__add__,__sub__,__div__,__mul__,__iadd__,__isub__,__itruediv__,__imul__, __iter__,__len__,__setitem__,__getitem__,__str__
    :exclude-members: __module__,__annotations__
    :undoc-members:
    :show-inheritance:

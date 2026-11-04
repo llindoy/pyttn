@@ -68,9 +68,10 @@ namespace ttns
         size_type m_reserved_capacity = 0;
 
     public:
-        gso_engine() : m_curr_E(0) {}
+        gso_engine() : m_curr_E(0) {m_eigensolver.mode() = utils::eigenvalue_target::smallest_real;}
         gso_engine(const ttn_type &A, size_type krylov_dim = 4) : m_curr_E(0)
         {
+            m_eigensolver.mode() = utils::eigenvalue_target::smallest_real;
             CALL_AND_HANDLE(initialise(A, krylov_dim), "Failed to construct gso_engine.");
         }
         gso_engine(const gso_engine &o) = default;
@@ -101,8 +102,6 @@ namespace ttns
                 CALL_AND_HANDLE(m_eigensolver.resize(krylov_dim, maxcapacity), "Failed to initialise the krylov subspace engine object.");
                 m_reserved_capacity = maxcapacity;
                 m_order_est.resize(maxid);
-
-                m_eigensolver.mode() = utils::eigenvalue_target::smallest_real;
             }
             catch (const std::exception &ex)
             {
@@ -131,7 +130,10 @@ namespace ttns
 #endif
             try
             {
+                // the eigensolver's clear resets its target, which the engine keeps
+                const utils::eigenvalue_target target = m_eigensolver.mode();
                 CALL_AND_HANDLE(m_eigensolver.clear(), "Failed to clear the krylov subspace engine.");
+                m_eigensolver.mode() = target;
                 m_reserved_capacity = 0;
             }
             catch (const std::exception &ex)

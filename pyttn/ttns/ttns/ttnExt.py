@@ -836,7 +836,7 @@ class ttn(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def __idiv__(self, b : Union[float, complex, np.float64, np.complex128]) -> "ttn":
+    def __itruediv__(self, b : Union[float, complex, np.float64, np.complex128]) -> "ttn":
         """Inplace division of the ttn object by a scalar
 
         :param b: Scalar value to divide ttn by

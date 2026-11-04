@@ -302,7 +302,7 @@ namespace utils
                 E = std::get<0>(m_sorted_vals[0]);
 
                 // sort eigenvectors in krylov subspace
-                CALL_AND_HANDLE(m_lvecs = linalg::adjoint(m_rvecs),
+                CALL_AND_HANDLE(m_lvecs = linalg::trans(m_rvecs),
                                 "Failed to store rvecs in temporary.");
                 m_rvecsd[0] = m_lvecs[std::get<1>(m_sorted_vals[0])];
 

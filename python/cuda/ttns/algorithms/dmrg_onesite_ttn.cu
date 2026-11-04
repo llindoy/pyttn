@@ -18,6 +18,7 @@
 void initialise_truncation_mode(py::module &m)
 {
     python_bindings::initialise_truncation_mode_enum(m);
+    python_bindings::initialise_eigenvalue_target_enum(m);
 }
 
 template void initialise_dmrg_onesite<ttns::ttn, linalg::blas_backend>(py::module &m);

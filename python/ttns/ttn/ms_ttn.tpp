@@ -258,14 +258,14 @@ void init_msttn(py::module &m, const std::string &label)
                                 }
                                 self.set_product(coeff, _ps, random_internal); }, py::arg(), py::arg(), py::arg("random_internal") = true, "For details see :meth:`pyttn.ms_ttn_dtype.set_product`")
 
-        .def("__imul__", [](_msttn &a, const real_type &b)
-             { return a *= b; })
-        .def("__imul__", [](_msttn &a, const numpy_type &b)
-             { return a *= T(b); })
-        .def("__idiv__", [](_msttn &a, const real_type &b)
-             { return a *= b; })
-        .def("__idiv__", [](_msttn &a, const numpy_type &b)
-             { return a *= T(b); })
+        .def("__imul__", [](_msttn &a, const real_type &b) -> _msttn &
+             { a *= b; return a; })
+        .def("__imul__", [](_msttn &a, const numpy_type &b) -> _msttn &
+             { a *= T(b); return a; })
+        .def("__itruediv__", [](_msttn &a, const real_type &b) -> _msttn &
+             { a *= real_type(1) / b; return a; })
+        .def("__itruediv__", [](_msttn &a, const numpy_type &b) -> _msttn &
+             { a *= T(1) / T(b); return a; })
 
         .def("__add__", [](const _msttn &a, const _msttn &b) -> py::object
              {

@@ -128,13 +128,13 @@ void init_ttn_expression(py::module &m, const std::string &label)
         .def("__isub__", [](_msttnExpression &a, const _msttnExpression &b) -> _msttnExpression &
              { return a -= b; }, py::return_value_policy::reference)
 
-        .def("__imul__", [](_msttnExpression &a, const real_type &b)
+        .def("__imul__", [](_msttnExpression &a, const real_type &b) -> _msttnExpression &
              { return a *= T(b); })
-        .def("__imul__", [](_msttnExpression &a, const numpy_type &b)
+        .def("__imul__", [](_msttnExpression &a, const numpy_type &b) -> _msttnExpression &
              { return a *= T(b); })
-        .def("__itruediv__", [](_msttnExpression &a, const real_type &b)
+        .def("__itruediv__", [](_msttnExpression &a, const real_type &b) -> _msttnExpression &
              { return a /= T(b); })
-        .def("__itruediv__", [](_msttnExpression &a, const numpy_type &b)
+        .def("__itruediv__", [](_msttnExpression &a, const numpy_type &b) -> _msttnExpression &
              { return a /= T(b); })
 
         .def("__add__", [](const _msttnExpression &a, const _msttnExpression &b)
@@ -199,13 +199,13 @@ void init_ttn_expression(py::module &m, const std::string &label)
         .def("__isub__", [](_ttnExpression &a, const _ttnExpression &b) -> _ttnExpression &
              { return a -= b; }, py::return_value_policy::reference)
 
-        .def("__imul__", [](_ttnExpression &a, const real_type &b)
+        .def("__imul__", [](_ttnExpression &a, const real_type &b) -> _ttnExpression &
              { return a *= T(b); })
-        .def("__imul__", [](_ttnExpression &a, const numpy_type &b)
+        .def("__imul__", [](_ttnExpression &a, const numpy_type &b) -> _ttnExpression &
              { return a *= T(b); })
-        .def("__itruediv__", [](_ttnExpression &a, const real_type &b)
+        .def("__itruediv__", [](_ttnExpression &a, const real_type &b) -> _ttnExpression &
              { return a /= T(b); })
-        .def("__itruediv__", [](_ttnExpression &a, const numpy_type &b)
+        .def("__itruediv__", [](_ttnExpression &a, const numpy_type &b) -> _ttnExpression &
              { return a /= T(b); })
 
         .def("__add__", [](const _ttnExpression &a, const _ttnExpression &b)

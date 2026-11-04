@@ -533,7 +533,7 @@ class msttn(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def __idiv__(self, b : Union[float, complex, np.float64, np.complex128]) -> "msttn":
+    def __itruediv__(self, b : Union[float, complex, np.float64, np.complex128]) -> "msttn":
         """Inplace division of the multiset TTN object by a scalar
 
         :param b: Scalar value to divide multiset TTN by

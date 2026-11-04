@@ -52,9 +52,10 @@ namespace python_bindings
     {
         static constexpr const char* name = "__iadd__";
         template<typename A, typename B>
-        static auto apply(A& a, const B& b)
+        static A& apply(A& a, const B& b)
         {
-            return a+=b;
+            a += b;
+            return a;
         }
     };
     struct sub_op
@@ -79,9 +80,10 @@ namespace python_bindings
     {
         static constexpr const char* name = "__isub__";
         template<typename A, typename B>
-        static auto apply(A& a, const B& b)
+        static A& apply(A& a, const B& b)
         {
-            return a-=b;
+            a -= b;
+            return a;
         }
     };
     struct mul_op
@@ -106,9 +108,10 @@ namespace python_bindings
     {
         static constexpr const char* name = "__imul__";
         template<typename A, typename B>
-        static auto apply(A& a, const B& b)
+        static A& apply(A& a, const B& b)
         {
-            return a*=b;
+            a *= b;
+            return a;
         }
     };
     struct div_op
@@ -122,11 +125,12 @@ namespace python_bindings
     };
     struct idiv_op
     {
-        static constexpr const char* name = "__idiv__";
+        static constexpr const char* name = "__itruediv__";
         template<typename A, typename B>
-        static auto apply(A& a, const B& b)
+        static A& apply(A& a, const B& b)
         {
-            return a*=(1.0/b);
+            a *= (1.0/b);
+            return a;
         }
     };
 
@@ -138,12 +142,12 @@ namespace python_bindings
         {
             if (doc)
             {
-                c.def(op::name, [](CLS &a, const right_type &b)
+                c.def(op::name, [](CLS &a, const right_type &b) -> decltype(auto)
                       { return op::apply(a, b); }, doc);
             }
             else
             {
-                c.def(op::name, [](CLS &a, const right_type &b)
+                c.def(op::name, [](CLS &a, const right_type &b) -> decltype(auto)
                       { return op::apply(a, b); });
             }
         }

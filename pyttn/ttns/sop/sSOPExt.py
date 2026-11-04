@@ -629,7 +629,7 @@ class coeff(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def __idiv__(self, v: Union[float, complex, np.float64, np.complex128]) -> "coeff":
+    def __itruediv__(self, v: Union[float, complex, np.float64, np.complex128]) -> "coeff":
         """Functions for inplace division of a coeff by a scalar
 
         :param v: The object to divide the coeff by
@@ -1117,7 +1117,7 @@ class sSOP(OPBase):
         pass
 
     
-    def __idiv__(self, v: Union[float, complex, np.float64, np.complex128]) -> "sSOP":
+    def __itruediv__(self, v: Union[float, complex, np.float64, np.complex128]) -> "sSOP":
         """Functions in place division a sSOP by a scalar .
 
         :param v: The scalar to divide the sSOP by

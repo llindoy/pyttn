@@ -14,6 +14,7 @@ from abc import ABCMeta, abstractmethod
 from typing import Union, Optional
 
 from pyttn.ttnpp import (
+    eigenvalue_target,
     adaptive_one_site_dmrg_complex,
     adaptive_one_site_shift_invert_dmrg_complex,
     multiset_adaptive_one_site_dmrg_complex,
@@ -74,14 +75,20 @@ def _check_backends(A, H):
         raise RuntimeError("Invalid backend arguments.")
 
 
-def _one_site_dmrg(A, H, **kwargs):
+def _set_target(obj, target):
+    """Set the eigenvalue target of a DMRG engine from an eigenvalue_target or its name."""
+    obj.target = getattr(eigenvalue_target, target) if isinstance(target, str) else target
+    return obj
+
+
+def _one_site_dmrg(A, H, target="smallest_real", **kwargs):
     reject_subspace_expansion_kwargs(kwargs, "onesite")
     resolve_nthreads(A, kwargs)
     _check_backends(A, H)
-    return select_engine(_ONE_SITE_DMRG, A, H, "Invalid inputs for one site dmrg")(A, H, **kwargs)
+    return _set_target(select_engine(_ONE_SITE_DMRG, A, H, "Invalid inputs for one site dmrg")(A, H, **kwargs), target)
 
 
-def _subspace_dmrg(A, H, **kwargs):
+def _subspace_dmrg(A, H, target="smallest_real", **kwargs):
     resolve_nthreads(A, kwargs)
     if not (A.backend() == "blas" or (_cuda_import and A.backend() == "cuda")):
         raise RuntimeError("Backend not recognised.")
@@ -89,7 +96,7 @@ def _subspace_dmrg(A, H, **kwargs):
     obj = select_engine(_SUBSPACE_DMRG, A, H, "Invalid inputs for one site dmrg")(A, H, **kwargs)
     for name, value in subspace_kwargs.items():
         setattr(obj, name, value)
-    return obj
+    return _set_target(obj, target)
 
 
 def _shift_invert_dmrg(A, H, **kwargs):
@@ -133,6 +140,7 @@ class DMRG(metaclass=ABCMeta):
         :param `**kwargs`: Keyword arguments to pass to the tdvp engine constructor. The allowed values depend on the choice of expansion:
     
             - **krylov_dim** (int, optional): The krylov subspace dimension used for the eigensolver steps. (Default: 16)
+            - **target** (eigenvalue_target | str, optional): Which eigenvalue of the local effective operator each update targets: "smallest_real" (the ground state of a Hermitian operator), "largest_real" (e.g. the zero eigenvalue of a generator whose other eigenvalues decay) or "largest_magnitude". (Default: "smallest_real")
             - **nthreads** (int, optional): The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
             - **subspace_krylov_dim** (int, optional): Only when expansion="subspace". The subspace expansion based krylov subspace dimension. This is only used if expansion="subspace". (Default: 6)
             - **subspace_neigs** (int, optional): Only when expansion="subspace".The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
@@ -275,6 +283,7 @@ class OneSiteDMRG(DMRG):
         nthreads: Optional[int] = None,
         set_var_num_threads: Optional[int] = None,
         num_threads: Optional[int] = None,
+        target: Union[eigenvalue_target, str] = "smallest_real",
     ) -> "OneSiteDMRG":
         """A factory method for constructing an object used for performing single set DMRG calculations
 
@@ -290,6 +299,8 @@ class OneSiteDMRG(DMRG):
         :type set_var_num_threads: int, optional
         :param num_threads: Deprecated alias of nthreads. (Default: None)
         :type num_threads: int, optional
+        :param target: Which eigenvalue of the local effective operator each update targets: "smallest_real", "largest_real" or "largest_magnitude". (Default: "smallest_real")
+        :type target: eigenvalue_target | str, optional
         :returns: The DMRG evaluation object
         :rtype: OneSiteDMRG
         """
@@ -298,7 +309,7 @@ class OneSiteDMRG(DMRG):
                 "Hamiltonian and operator do not have compatible backends."
             )
 
-        return _one_site_dmrg(A, H, krylov_dim=krylov_dim, nthreads=nthreads, num_threads=num_threads, set_var_num_threads=set_var_num_threads)
+        return _one_site_dmrg(A, H, target=target, krylov_dim=krylov_dim, nthreads=nthreads, num_threads=num_threads, set_var_num_threads=set_var_num_threads)
 
     def initialise(
         A: Union[ttn, ms_ttn],
@@ -364,6 +375,7 @@ class SubspaceExpansionDMRG(DMRG):
         unoccupied_threshold: float = SUBSPACE_EXPANSION_DEFAULTS["unoccupied_threshold"],
         minimum_unoccupied: int = SUBSPACE_EXPANSION_DEFAULTS["minimum_unoccupied"],
         num_threads: Optional[int] = None,
+        target: Union[eigenvalue_target, str] = "smallest_real",
     ) -> "SubspaceExpansionDMRG":
         """A factory method for constructing an object used for performing single set DMRG calculations
 
@@ -385,6 +397,8 @@ class SubspaceExpansionDMRG(DMRG):
         :type unoccupied_threshold: float, optional
         :param minimum_unoccupied: The minimum number of unoccupied basis vectors required at each subspace expansion step. (Default: 1)
         :type minimum_unoccupied: int, optional
+        :param target: Which eigenvalue of the local effective operator each update targets: "smallest_real", "largest_real" or "largest_magnitude". (Default: "smallest_real")
+        :type target: eigenvalue_target | str, optional
 
         :returns: The DMRG evaluation object
         :rtype: SubspaceExpansionDMRG
@@ -405,6 +419,7 @@ class SubspaceExpansionDMRG(DMRG):
             spawning_threshold=spawning_threshold,
             unoccupied_threshold=unoccupied_threshold,
             minimum_unoccupied=minimum_unoccupied,
+            target=target,
         )
 
     def initialise(

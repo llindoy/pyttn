@@ -449,7 +449,7 @@ namespace utils
                                 "Failed to copy the eigenvalues.");
 
                 // sort eigenvectors in krylov subspace
-                CALL_AND_HANDLE(m_lvecs = linalg::adjoint(m_rvecs),
+                CALL_AND_HANDLE(m_lvecs = linalg::trans(m_rvecs),
                                 "Failed to store rvecs in temporary.");
                 for (size_type i = 0; i < m_sorted_vals2.size(); ++i)
                 {

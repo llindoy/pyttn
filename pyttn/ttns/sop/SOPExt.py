@@ -306,7 +306,7 @@ class SOP(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def __idiv__(self, v: Union[float, complex, np.float64, np.complex128]) -> "SOP":
+    def __itruediv__(self, v: Union[float, complex, np.float64, np.complex128]) -> "SOP":
         """Functions in place division a SOP by a scalar .
 
         :param v: The scalar to divide the SOP by

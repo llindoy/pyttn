@@ -525,7 +525,7 @@ namespace utils
                 E = m_invert_mode ? real_type(1.0) / m_vals(n, n) : m_vals(n, n);
 
                 // sort eigenvectors in krylov subspace
-                CALL_AND_HANDLE(m_lvecs = linalg::adjoint(m_rvecs), "Failed to store rvecs in temporary.");
+                CALL_AND_HANDLE(m_lvecs = linalg::trans(m_rvecs), "Failed to store rvecs in temporary.");
                 CALL_AND_HANDLE(m_rvecsd.resize(1, m_lvecs.size(1)), "Failed to resize rvecs array.");
                 if (n >= m_lvecs.size(0))
                 {
@@ -559,7 +559,7 @@ namespace utils
             const size_type n = Q.shape(1);
             ASSERT(m_rvecs.shape(0) == kd && x.shape(1) == n && nritz <= x.shape(0), "The ritz vectors and the krylov subspace have inconsistent shapes.");
 
-            CALL_AND_HANDLE(m_lvecs = linalg::adjoint(m_rvecs), "Failed to store rvecs in temporary.");
+            CALL_AND_HANDLE(m_lvecs = linalg::trans(m_rvecs), "Failed to store rvecs in temporary.");
             CALL_AND_HANDLE(m_ritz_coeff.resize(nritz, kd), "Failed to resize the ritz coefficient array.");
             for (size_type i = 0; i < nritz; ++i)
             {

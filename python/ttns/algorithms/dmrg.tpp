@@ -26,6 +26,21 @@ namespace py = pybind11;
 
 namespace python_bindings
 {
+    inline void initialise_eigenvalue_target_enum(py::module &m)
+    {
+        py::enum_<utils::eigenvalue_target>(m, "eigenvalue_target", "The eigenvalue of the local effective operator each DMRG update targets.")
+            .value("smallest_real", utils::eigenvalue_target::smallest_real, "The eigenvalue with the smallest real part, the ground state of a Hermitian operator (the default).")
+            .value("largest_real", utils::eigenvalue_target::largest_real, "The eigenvalue with the largest real part, such as the zero eigenvalue of a generator whose other eigenvalues decay.")
+            .value("largest_magnitude", utils::eigenvalue_target::largest_magnitude, "The eigenvalue of largest magnitude.");
+    }
+
+    template<typename Alg>
+    void bind_dmrg_target(py::class_<Alg>& cls)
+    {
+        bind_rw_property<utils::eigenvalue_target>(cls, "target", static_cast<const utils::eigenvalue_target&(Alg::*)() const>(&Alg::mode), static_cast<utils::eigenvalue_target&(Alg::*)()>(&Alg::mode),
+            "The eigenvalue_target of the local eigensolves (default: eigenvalue_target.smallest_real).");
+    }
+
     template<typename Alg>
     void bind_dmrg_fixed_chi(py::class_<Alg>& cls, const std::string& alg_name)
     {
@@ -84,8 +99,7 @@ void init_dmrg_onesite(py::module &m, const std::string &label)
     bind_dtype<T>(cls);
     bind_copyable(cls);
     bind_pickleable(cls);
-    // utils::eigenvalue_target& mode(){return m_eigensolver.mode();}
-    // const utils::eigenvalue_target& mode() const{return m_eigensolver.mode();}
+    bind_dmrg_target(cls);
 }
 
 template <typename T, template <typename, typename> class ttn_class, typename backend, template <typename, typename, template <typename, typename> class> class Alg_t>
@@ -130,6 +144,7 @@ void init_dmrg_adaptive_generic(py::module &m, const std::string &label)
     bind_dtype<T>(cls);
     bind_copyable(cls);
     bind_pickleable(cls);
+    bind_dmrg_target(cls);
 }
 
 template <typename T, template <typename, typename> class ttn_class, typename backend>

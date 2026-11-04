@@ -224,7 +224,7 @@ namespace utils
                 CALL_AND_HANDLE(vals = m_vals / scalefactor, "Failed to copy the eigenvalues.");
 
                 // sort eigenvectors in krylov subspace
-                CALL_AND_HANDLE(m_lvecs = linalg::adjoint(m_rvecs), "Failed to store rvecs in temporary.");
+                CALL_AND_HANDLE(m_lvecs = linalg::trans(m_rvecs), "Failed to store rvecs in temporary.");
                 for (size_type i = 0; i < m_sorted_vals2.size(); ++i){m_rvecs[i] = m_lvecs[std::get<1>(m_sorted_vals2[i])];}
                 CALL_AND_HANDLE(m_rvecsd = m_rvecs, "Failed to copy rvecs to device.");
 
