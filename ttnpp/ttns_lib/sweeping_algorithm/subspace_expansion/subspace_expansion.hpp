@@ -24,6 +24,15 @@
 
 namespace ttns
 {
+    // The subspace expansion of a single set state on the whole node.
+    //
+    // A node can hold at most the product of its other bond dimensions on a bond, so when the node on the other side of the bond holds
+    // no more (a node without a physical index whose bonds are all one, as in a product state), or the bond has dimension one, the two
+    // site variance cannot spawn on it.  The operator padding then adds one state to the receiving node: the leading left singular
+    // vector of P = [c_t T_t] over the two site terms t, T_t the projected lower term (A1 with the bond matrix) on the move up and the
+    // projected upper term times the transposed bond matrix on the move down, kept under the spawning threshold when the other node
+    // could hold the bond once its other bonds grow.  The other node is zero padded and holds the new state as its other bonds grow;
+    // if they have not when it is next decomposed across the bond, the decomposition narrows the bond again.
     template <typename T, typename backend>
     class subspace_expansion : public subspace_expansion_common<T, backend>
     {
@@ -45,8 +54,25 @@ namespace ttns
         using hdata = ttn_node_data<T, backend>;
 
         using bond_matrix_type = typename ttn<T, backend>::bond_matrix_type;
+        using engine_type = orthogonality::decomposition_engine<T, backend, std::is_same<backend, linalg::blas_backend>::value>;
 
     protected:
+        bool m_operator_padding = true;
+        size_type m_padding_expansions = 0;
+        // the engine of the SVD of the padding terms and the largest shape it is sized for, scratch that a copy leaves unsized
+        struct padding_svd
+        {
+            engine_type eng;
+            std::array<size_type, 2> shape{{0, 0}};
+            padding_svd() = default;
+            padding_svd(const padding_svd &) {}
+            padding_svd &operator=(const padding_svd &) { eng.clear(); shape = {{0, 0}}; return *this; }
+        };
+        // the stacked padding terms and their economy SVD
+        mat_type m_pad, m_pad_U, m_pad_Vh, m_pad_tmp;
+        dmat_type m_pad_S;
+        padding_svd m_pad_svd;
+
         using base_type::m_twosite; using base_type::m_rvec; using base_type::m_inds; using base_type::m_coeffs;
         using base_type::m_2s_1; using base_type::m_2s_2; using base_type::m_U; using base_type::m_V; using base_type::m_S;
         using base_type::m_max_two_site_energy_terms; using base_type::m_spawning_threshold; using base_type::m_unoccupied_threshold;
@@ -120,6 +146,7 @@ namespace ttns
 
                 m_onesite_expansions = 0;
                 m_twosite_expansions = 0;
+                m_padding_expansions = 0;
             }
             catch (const std::exception &ex)
             {
@@ -143,6 +170,9 @@ namespace ttns
             {
                 this->clear_common();
                 m_allocated_neigenvalues = 0;
+                m_padding_expansions = 0;
+                m_pad.clear(); m_pad_U.clear(); m_pad_Vh.clear(); m_pad_tmp.clear(); m_pad_S.clear();
+                m_pad_svd = padding_svd();
             }
             catch (const std::exception &ex)
             {
@@ -232,7 +262,10 @@ namespace ttns
 
                 size_type nadd = 0;
                 // if the other tensor is not square then we are in a regime where the two-site algorithm will provide a search direction so we should attempt it
-                if (A1().shape(1) < A1().shape(0) && A1().shape(1) != 1 && subspace_spawning)
+                const bool two_site = A1().shape(1) < A1().shape(0) && A1().shape(1) != 1;
+                // otherwise the operator padding adds a state when A1 could hold it once its other bonds grow
+                const bool padding = !two_site && m_operator_padding && bond_support(A1, A1.nmodes()) > A1().hrank();
+                if ((two_site || padding) && subspace_spawning)
                 {
 
                     const auto &hinf = op.contraction_info()[h.id()];
@@ -248,27 +281,31 @@ namespace ttns
                         twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                         // compute the one site objects that are used to compute the two site projected energy
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, this->m_kets, m_inds, r, buf, &this->m_plans, twosite_workers(buf), true, &this->m_projection_context),
-                                        "Failed to construct the component of the two site energy acting on the lower site.");
+                        if (two_site){CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, this->m_kets, m_inds, r, buf, &this->m_plans, twosite_workers(buf), true, &this->m_projection_context),
+                                        "Failed to construct the component of the two site energy acting on the lower site.");}
                         CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, m_inds, buf, &this->m_plans, twosite_workers(buf), true, &this->m_projection_context),
                                         "Failed to construct the component of the two site energy acting on the upper site.");
 
-                        // now we compute the singular value using the sparse functions
-
-                        mark_rvec_scratch();
-                        CALL_AND_HANDLE(A2().generate_random_orthogonal(mode, buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
-
-                        // now compute the eigenvectors using this
-                        bool mconjm = true;
-                        // the rows of m_V are the functions to append to the upper tensor (conjugated right singular vectors)
-                        bool skip = false;
-                        CALL_AND_RETHROW(skip = bound_rules_out_spawn(nterms, svd_scale));
-                        if (!skip)
+                        if (two_site)
                         {
-                            CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_V, m_neigenvalues, max_add, mconjm, nterms, eigensolver, buf, svd_scale), "Failed to compute the two site variance eigenpairs.");
-                        }
+                            // now we compute the singular value using the sparse functions
 
-                        nadd = twosite::limit_spawned_directions(nadd, max_add, A1().shape(0), A1().shape(1));
+                            mark_rvec_scratch();
+                            CALL_AND_HANDLE(A2().generate_random_orthogonal(mode, buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
+
+                            // now compute the eigenvectors using this
+                            bool mconjm = true;
+                            // the rows of m_V are the functions to append to the upper tensor (conjugated right singular vectors)
+                            bool skip = false;
+                            CALL_AND_RETHROW(skip = bound_rules_out_spawn(nterms, svd_scale));
+                            if (!skip)
+                            {
+                                CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_V, m_neigenvalues, max_add, mconjm, nterms, eigensolver, buf, svd_scale), "Failed to compute the two site variance eigenpairs.");
+                            }
+
+                            nadd = twosite::limit_spawned_directions(nadd, max_add, A1().shape(0), A1().shape(1));
+                        }
+                        else{CALL_AND_HANDLE(nadd = pad(r, nterms, svd_scale, true, m_V), "Failed to compute the operator padding.");}
 #ifdef ALLOW_EVAL_BUT_DONT_APPLY
                         if (nadd != 0 && !m_eval_but_dont_apply)
 #else
@@ -293,9 +330,10 @@ namespace ttns
                             CALL_AND_HANDLE(h().resize_matrices(r.shape(0), r.shape(1), root_bond), "Failed to resize Hamiltonian matrices.");
 
                             subspace_expanded = true;
+                            if (!two_site){++m_padding_expansions;}
                             }
                         }
-                        ++m_twosite_expansions;
+                        if (two_site){++m_twosite_expansions;}
                     }
                 }
 #ifdef ALLOW_EVAL_BUT_DONT_APPLY
@@ -407,7 +445,10 @@ namespace ttns
 
                 size_type nadd = 0;
                 // if the other tensor we are expanding is not a square tensor then the two-site algorithm will provide a sensible search direction
-                if (A2tens.shape(1) < A2tens.shape(0) * A2tens.shape(2) && A2tens.shape(1) != 1 && subspace_spawning)
+                const bool two_site = A2tens.shape(1) < A2tens.shape(0) * A2tens.shape(2) && A2tens.shape(1) != 1;
+                // otherwise the operator padding adds a state when A2 could hold it once its other bonds grow
+                const bool padding = !two_site && m_operator_padding && bond_support(A2, mode) > A2tens.shape(1);
+                if ((two_site || padding) && subspace_spawning)
                 {
                     const auto &hinf = op.contraction_info()[h.id()];
                     // now resize the onesite buffer objects used for evaluation of the two site (projected energy) so that everything is the correct size
@@ -423,23 +464,27 @@ namespace ttns
                         twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                         // compute the one site objects that are used to compute the two site projected energy
-                        CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, m_inds, buf, &this->m_plans, twosite_workers(buf), true, &this->m_projection_context),
-                                        "Failed to construct the component of the two site energy acting on the upper site.");
+                        if (two_site){CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, m_inds, buf, &this->m_plans, twosite_workers(buf), true, &this->m_projection_context),
+                                        "Failed to construct the component of the two site energy acting on the upper site.");}
                         CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, this->m_kets, m_inds, r, buf, &this->m_plans, twosite_workers(buf), true, &this->m_projection_context),
                                         "Failed to construct the component of the two site energy acting on the lower site.");
 
-                        // CALL_AND_HANDLE(m_twosite.generate_orthogonal_trial_vector(A1(), A1().nmodes(), rng, m_rvec), "Failed to generate othrogonal tensor.");
-                        mark_rvec_scratch();
-                        CALL_AND_HANDLE(A1().generate_random_orthogonal(A1().nmodes(), buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
+                        if (two_site)
+                        {
+                            // CALL_AND_HANDLE(m_twosite.generate_orthogonal_trial_vector(A1(), A1().nmodes(), rng, m_rvec), "Failed to generate othrogonal tensor.");
+                            mark_rvec_scratch();
+                            CALL_AND_HANDLE(A1().generate_random_orthogonal(A1().nmodes(), buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
 
-                        bool mconjm = false;
+                            bool mconjm = false;
 
-                        // the rows of m_U are the functions to append to the lower tensor (left singular vectors, U^T)
-                        bool skip = false;
-                        CALL_AND_RETHROW(skip = bound_rules_out_spawn(nterms, svd_scale));
-                        if (!skip){CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_U, m_neigenvalues, max_add, mconjm, nterms, eigensolver, buf, svd_scale), "Failed to compute the two site variance eigenpairs.");}
+                            // the rows of m_U are the functions to append to the lower tensor (left singular vectors, U^T)
+                            bool skip = false;
+                            CALL_AND_RETHROW(skip = bound_rules_out_spawn(nterms, svd_scale));
+                            if (!skip){CALL_AND_HANDLE(nadd = solve_variance_eigenpairs(m_U, m_neigenvalues, max_add, mconjm, nterms, eigensolver, buf, svd_scale), "Failed to compute the two site variance eigenpairs.");}
 
-                        nadd = twosite::limit_spawned_directions(nadd, max_add, A2tens.shape(0) * A2tens.shape(2), A2tens.shape(1));
+                            nadd = twosite::limit_spawned_directions(nadd, max_add, A2tens.shape(0) * A2tens.shape(2), A2tens.shape(1));
+                        }
+                        else{CALL_AND_HANDLE(nadd = pad(r, nterms, svd_scale, false, m_U), "Failed to compute the operator padding.");}
                         // here we need to compute the eigenstates of the
 #ifdef ALLOW_EVAL_BUT_DONT_APPLY
                         if (nadd != 0 && !m_eval_but_dont_apply)
@@ -464,7 +509,8 @@ namespace ttns
                             CALL_AND_HANDLE(h().resize_matrices(r.shape(0), r.shape(1)), "Failed to resize Hamiltonian matrices.");
 
                             subspace_expanded = true;
-                            ++m_twosite_expansions;
+                            if (two_site){++m_twosite_expansions;}
+                            else{++m_padding_expansions;}
                             }
                         }
                     }
@@ -507,7 +553,75 @@ namespace ttns
             }
         }
 
+        // whether the operator padding adds a state to a bond the two site variance cannot spawn on (on by default)
+        bool &operator_padding() { return m_operator_padding; }
+        const bool &operator_padding() const { return m_operator_padding; }
+        // the number of expansions the operator padding added a state to
+        const size_type &Npadding() const { return m_padding_expansions; }
+
     protected:
+        // The largest dimension node A could give its bond mode (its parent bond when mode == A.nmodes()) once its other bonds reach their caps.
+        static size_type bond_support(const hnode &A, size_type mode)
+        {
+            if (A.is_leaf()){return A().shape(0);}
+            size_type s = (mode == A.nmodes() || A.is_root()) ? 1 : std::min(A().max_hrank(), A.complement_true_dim());
+            for (size_type c = 0; c < A.size(); ++c){if (c != mode){s = hdata::saturating_dimension_product(s, std::min(A().max_dim(c), A[c].true_dim()));}}
+            return s;
+        }
+
+        // The operator padding state into the first row of vecs, from the projected upper terms with the bond matrix r on the move down and
+        // the projected lower terms on the move up (see the class comment); returns the number of states kept, at most one.
+        size_type pad(const bond_matrix_type &r, size_type nterms, real_type svd_scale, bool down, mat_type &vecs)
+        {
+            // the rows of B = P^T: c_t r U_t^T on the move down (U_t open at the bond, its other indices as columns), c_t L_t^T on the move up
+            const size_type k = down ? r.shape(0) : m_2s_1[0].shape(1);
+            const size_type n = down ? m_2s_2[0].shape(0) * m_2s_2[0].shape(2) : m_2s_1[0].shape(0);
+            if (k == 0 || n == 0){return 0;}
+            CALL_AND_HANDLE(m_pad.resize(nterms * k, n), "Failed to resize the padding terms.");
+            CALL_AND_HANDLE(m_pad.fill_zeros(), "Failed to zero the padding terms.");
+            for (size_type t = 0; t < nterms; ++t)
+            {
+                if (down)
+                {
+                    const auto &u = m_2s_2[t];
+                    CALL_AND_HANDLE(m_pad_tmp.resize(u.shape(1), n), "Failed to resize the padding scratch.");
+                    auto ut = m_pad_tmp.reinterpret_shape(u.shape(1), u.shape(0), u.shape(2));
+                    CALL_AND_HANDLE(ut = linalg::trans(u, {1, 0, 2}), "Failed to transpose an upper term.");
+                    CALL_AND_HANDLE(m_pad_U.resize(k, n), "Failed to resize the padding scratch.");
+                    CALL_AND_HANDLE(m_pad_U = r * m_pad_tmp, "Failed to apply the bond matrix to an upper term.");
+                }
+                else
+                {
+                    CALL_AND_HANDLE(m_pad_U.resize(k, n), "Failed to resize the padding scratch.");
+                    CALL_AND_HANDLE(m_pad_U = linalg::trans(m_2s_1[t]), "Failed to transpose a lower term.");
+                }
+                CALL_AND_HANDLE(m_pad_U *= T(m_coeffs[t]), "Failed to scale a padding term.");
+                linalg::dispatch<backend>([&](auto ops){ ops.copy(m_pad_U.read(), k * n, m_pad.read_write() + t * k * n); });
+            }
+
+            auto &sz = m_pad_svd.shape;
+            if (m_pad.shape(0) > sz[0] || m_pad.shape(1) > sz[1])
+            {
+                sz = {{std::max(m_pad.shape(0), sz[0]), std::max(m_pad.shape(1), sz[1])}};
+                mat_type shape(sz[0], sz[1]);
+                CALL_AND_HANDLE(m_pad_svd.eng.resize(shape), "Failed to size the decomposition engine of the operator padding.");
+            }
+            const typename engine_type::truncation trunc{real_type(0), 0, true, m_trunc_mode};
+            CALL_AND_RETHROW(m_pad_svd.eng.factorise_exact(m_pad, m_pad_U, m_pad_Vh, m_pad_S, trunc, false, orthogonality::decomposition_mode::qr_first, orthogonality::spectrum::values, false));
+
+            // the leading singular value under the transform and threshold of the two site spawn
+            linalg::diagonal_matrix<real_type> sh;
+            CALL_AND_HANDLE(sh = m_pad_S, "Failed to copy the padding spectrum to the host.");
+            const real_type s = sh(0, 0);
+            const real_type sv = m_trunc_mode == orthogonality::truncation_mode::singular_values_truncation ? s * svd_scale : s * s * svd_scale * svd_scale;
+            if (!(std::isfinite(sv) && sv > m_spawning_threshold)){return 0;}
+
+            // its right singular vector of B, the left one of P, is the new state
+            CALL_AND_HANDLE(vecs.resize(1, n), "Failed to resize the padding state.");
+            linalg::dispatch<backend>([&](auto ops){ ops.copy(m_pad_Vh.read(), n, vecs.write()); });
+            return 1;
+        }
+
         size_type get_nunoccupied(const dmat_type &pops, real_type &scale_factor)
         {
             scale_factor = std::sqrt(twosite::sum_of_squares(pops));
