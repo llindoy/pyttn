@@ -28,7 +28,9 @@
 
 namespace ttns
 {
-    // Multiset generalisation of subspace_expansion
+    // Multiset generalisation of subspace_expansion.  It has no operator padding: a bond the two site variance of a set cannot grow
+    // because the tensor on its other side holds no more states (a bond dimension one product state) grows only by the unoccupied
+    // (random) functions or a krylov_initialise of the state.
     template <typename T, typename backend>
     class ms_subspace_expansion : public subspace_expansion_common<T, backend>
     {

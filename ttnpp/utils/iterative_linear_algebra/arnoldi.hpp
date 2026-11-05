@@ -284,7 +284,8 @@ namespace utils
                             // perform partial arnoldi step
                             CALL_AND_HANDLE(ended_early = m_arnoldi.partial_krylov_step(x, scalefactor, istart, iend, std::forward<Args>(args)...), "Failed to construct the krylov subspace using a arnoldi iteration");
 
-                            if (iend > 1)
+                            // a one dimensional problem (a node whose bonds are all one) is solved by its first step
+                            if (iend > 1 || krylov_dim == 1)
                             {
                                 if (ended_early){keep_running = false;}
                                 CALL_AND_HANDLE(diagonalise(), "Failed to diagonalise the upper hessenberg matrix.");
@@ -424,7 +425,8 @@ namespace utils
                             // An overflowed krylov subspace exits
                             if (m_arnoldi.overflowed()){return 0;}
 
-                            if (iend > 1)
+                            // a one dimensional problem (a node whose bonds are all one) is solved by its first step
+                            if (iend > 1 || krylov_dim == 1)
                             {
                                 if (ended_early){keep_running = false;}
                                 CALL_AND_HANDLE(diagonalise(), "Failed to diagonalise the upper hessenberg matrix.");

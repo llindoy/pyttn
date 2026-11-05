@@ -249,6 +249,12 @@ namespace ttns
 
         const expander_type &subspace_expander() const { return m_ss_expand; }
 
+        // whether the operator padding adds a state to a bond the two site variance cannot spawn on (single set states, on by default)
+        template <bool sets = has_selection, typename = std::enable_if_t<!sets>>
+        bool &operator_padding() { return m_ss_expand.operator_padding(); }
+        template <bool sets = has_selection, typename = std::enable_if_t<!sets>>
+        const bool &operator_padding() const { return m_ss_expand.operator_padding(); }
+
     public:
         // perform the subspace expansion as we are moving down a tree.  This requires us to evaluate the optimal functions to add
         // into A2.  For A1 they will be overwriten by the r matrix in the next step so we just
@@ -283,6 +289,8 @@ namespace ttns
     public:
         const size_type &Nonesite() const { return m_ss_expand.Nonesite(); }
         const size_type &Ntwosite() const { return m_ss_expand.Ntwosite(); }
+        template <bool sets = has_selection, typename = std::enable_if_t<!sets>>
+        const size_type &Npadding() const { return m_ss_expand.Npadding(); }
 
 
 #ifdef CEREAL_LIBRARY_FOUND

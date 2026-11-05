@@ -48,7 +48,11 @@ namespace ttns
             dispatch_work_items<backend>(pairs.size(), total_worker_count(buffer.buf, opt.nthreads), std::size_t(0), [&](std::size_t p, std::size_t)
             {
                 const std::size_t row = pairs[p][0], ci = pairs[p][1];
-                CALL_AND_HANDLE(env_block(hspf, row, ci).resize_matrices(set_at<ms, false>(Bn, row).size(1), set_at<ms, false>(An, pair_col<ms>(cinf, row, ci)).size(1)), "Failed to resize the single-particle Hamiltonian operator matrices.");
+                auto &&blk = env_block(hspf, row, ci);
+                const std::size_t nb = set_at<ms, false>(Bn, row).size(1), na = set_at<ms, false>(An, pair_col<ms>(cinf, row, ci)).size(1);
+                // the mean field matrices of the bond keep the dimension of the parent's side (see mf)
+                if constexpr (has_mf<std::decay_t<decltype(blk)>>::value){CALL_AND_HANDLE(blk.spf_data().resize_matrices(nb, na), "Failed to resize the single-particle Hamiltonian operator matrices.");}
+                else{CALL_AND_HANDLE(blk.resize_matrices(nb, na), "Failed to resize the single-particle Hamiltonian operator matrices.");}
             });
             const auto S = sop<T, backend>(cinf, hspf, Bn, An, pairs, h, {{!same_object(An, Bn) || opt.compute_identity, !opt.update_all}, opt.nthreads});
             auto [a, b, t, r] = S.index();
@@ -63,8 +67,14 @@ namespace ttns
         static void mf(const C &hinf, const C &hinf_p, const BN &Bn, const N &An, E &h, const buffer_type &buffer, P *plans, const update_options &opt = {})
         {
             using namespace linalg::opexpr;
+            constexpr bool ms = !std::is_same<C, sttn_node_data<T, backend>>::value;
             if (h.is_root()){return;}
-            const auto S = sop<T, backend>(hinf, h.parent(), Bn, An, update_pairs(hinf, opt, buffer.flat.pairs), no_site_ops, {{!same_object(An, Bn)}, opt.nthreads, h.child_id(), &hinf_p});
+            // the mean field matrices take the dimension of the bond on the side of the node, which a decomposition of the node may have
+            // narrowed below that of the child (and its single particle matrices) until the child takes the bond matrix
+            const std::size_t mode = h.child_id();
+            const auto &pairs = update_pairs(hinf, opt, buffer.flat.pairs);
+            for (const auto &p : pairs){CALL_AND_HANDLE(env_block(h, p[0], p[1]).mf_data().resize_matrices(set_at<ms, false>(Bn, p[0]).dim(mode), set_at<ms, false>(An, pair_col<ms>(hinf, p[0], p[1])).dim(mode)), "Failed to resize the mean field operator matrices.");}
+            const auto S = sop<T, backend>(hinf, h.parent(), Bn, An, pairs, no_site_ops, {{!same_object(An, Bn)}, opt.nthreads, h.child_id(), &hinf_p});
             auto [a, b, t, r] = S.index();
             auto [c, hs, M, W] = S.families();
             auto [B, A] = S.blocks();
