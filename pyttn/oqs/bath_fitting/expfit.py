@@ -328,7 +328,7 @@ class AAADecomposition(SwExpFitDecomposition):
 
     :param tol: The tolerance used within the AAA algorithm. (Default: 1e-4)
     :type tol: float, optional
-    :param K: The maximum number of poles to fit. (default: None)
+    :param K: The maximum number of terms of the AAA rational approximation, of which only the poles giving decaying exponentials are kept, roughly half. (default: None, meaning 100)
     :type K: int or None, optional
     :param w: Either the support points or a key word used to generate the support points.  For details see the AAA_support_points function.  (Default: "linear")
     :type w: str or np.ndarray or list, optional
@@ -379,7 +379,8 @@ class AAADecomposition(SwExpFitDecomposition):
         """
         pp = coeff * p * 1.0j
         rr = -1.0j * r / (np.pi)
-        inds = pp.real > 0
+        # Froissart doublets AAA leaves on the real axis where the function is negligible would be undamped modes: keep only decaying exponentials
+        inds = pp.real > np.sqrt(np.finfo(float).eps) * np.max(np.abs(pp))
         pp = pp[inds]
         rr = rr[inds]
         return rr, pp
@@ -407,13 +408,14 @@ class AAADecomposition(SwExpFitDecomposition):
                 w=self.w, wmin=self.wmin, wmax=self.wmax, Naaa=self.Naaa
             )
 
+        K = 100 if self.K is None else self.K
         if self.use_scipy:
             # first compute the aaa decomposition of the spectral function
-            func1, p, r, _ = AAA_algorithm_scipy(S, self.Z1, tol=self.aaa_tol, K=self.K)
+            func1, p, r, _ = AAA_algorithm_scipy(S, self.Z1, tol=self.aaa_tol, K=K)
             r = r * 2 * np.pi
         else:
             # first compute the aaa decomposition of the spectral function
-            func1, p, r, _ = AAA_algorithm(S, self.Z1, tol=self.aaa_tol, K=self.K)
+            func1, p, r, _ = AAA_algorithm(S, self.Z1, tol=self.aaa_tol, K=K)
 
         # and convert that to the heom correlation function coefficients
         dk, zk = AAADecomposition.__AAA_to_HEOM(p, r, coeff=self.coeff)

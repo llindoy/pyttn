@@ -92,6 +92,18 @@ from .topology import (
     propose_system_topology,
     propose_topology,
 )
+from .impurity_orbitals import (
+    OrbitalBasis,
+    hartree_fock,
+    impurity_sop,
+    impurity_tree,
+    interaction_pairs,
+    natural_orbitals,
+    occupation_state,
+    one_body_density_matrix,
+    star_basis,
+    star_hamiltonian,
+)
 # imported after .method_builder so TempoBuild (and the TreeTempo it wraps) are already fully loaded,
 # which registers TEMPOSimulation as Simulation.from_build's handler for it
 from .simulation import TEMPOSimulation
@@ -170,4 +182,14 @@ __all__: list[str] = [
     "build_joint_interaction_graph",
     "default_bath_weight",
     "TEMPOSimulation",
+    "OrbitalBasis",
+    "star_hamiltonian",
+    "interaction_pairs",
+    "hartree_fock",
+    "natural_orbitals",
+    "star_basis",
+    "occupation_state",
+    "impurity_sop",
+    "one_body_density_matrix",
+    "impurity_tree",
 ]

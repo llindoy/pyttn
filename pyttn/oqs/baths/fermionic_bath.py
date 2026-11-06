@@ -289,14 +289,21 @@ class FermionicBath(Bath):
         zk = None
         if isinstance(fitting_engine, SwExpFitDecomposition):
             wmin, wmax = self.estimate_bounds(Ef=Ef, sigma=sigma)
-            wav = (wmax - wmin) / 2
-            if fitting_engine.wmin is None or fitting_engine.wmax is None:
-                fitting_engine = copy.copy(fitting_engine)
+            wav = (wmax + wmin) / 2
+            fitting_engine = copy.copy(fitting_engine)
             if fitting_engine.wmin is None:
                 fitting_engine.wmin = wav - 2 * (wav - wmin)
             if fitting_engine.wmax is None:
                 fitting_engine.wmax = wav + 2 * (wmax - wav)
-            dk, zk, _ = fitting_engine(lambda x: self.Sw(x, Ef=Ef, sigma=sigma))
+            if sigma == "+":
+                # the spectral decompositions assume C(t) = int S(w) e^{-iwt}, but C^+(t) = int S^+(w) e^{+iwt}, so fit S^+(-w) on the mirrored window
+                fitting_engine.wmin, fitting_engine.wmax = -fitting_engine.wmax, -fitting_engine.wmin
+                if isinstance(getattr(fitting_engine, "w", None), (list, np.ndarray)):
+                    fitting_engine.w = -np.asarray(fitting_engine.w)[::-1]
+                fitting_engine.Z1 = None
+                dk, zk, _ = fitting_engine(lambda x: self.Sw(-x, Ef=Ef, sigma=sigma))
+            else:
+                dk, zk, _ = fitting_engine(lambda x: self.Sw(x, Ef=Ef, sigma=sigma))
 
         elif isinstance(fitting_engine, CtExpFitDecomposition):
             dk, zk, _ = fitting_engine(lambda x: self.Ct(x, Ef=Ef, sigma=sigma))
