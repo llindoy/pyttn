@@ -1444,6 +1444,22 @@ namespace ttns
             m_euler_tour_initialised = true;
         }
     protected:
+        // Whether every set of a node is an isometry from its parent bond, to rounding.
+        template <typename N>
+        static bool is_isometry(const N &a)
+        {
+            for (size_type i = 0; i < a.nset(); ++i)
+            {
+                linalg::matrix<T, linalg::blas_backend> M(a.dataview(i).as_matrix()), G;
+                CALL_AND_HANDLE(G = linalg::adjoint(M) * M, "Failed to form the Gram matrix of a node.");
+                for (size_type r = 0; r < G.shape(0); ++r)
+                {
+                    for (size_type c = 0; c < G.shape(1); ++c){if (std::abs(G(r, c) - T(r == c ? 1 : 0)) > real_type(1e-10)){return false;}}
+                }
+            }
+            return true;
+        }
+
         void _orthogonalise()
         {
 #ifdef TRACE_LOG
@@ -1459,8 +1475,8 @@ namespace ttns
                     // A node with no side (a pure device run) runs on the device, and blas opens no scope.
                     linalg::side_scope<backend> _side(a.compute_side());
                     m_orthog.resize_data(a);
-                    // never decompose a frozen node 
-                    if (!a.is_root() && !a.is_frozen() && !a.parent().is_frozen()){CALL_AND_HANDLE(a.shift_orthogonality_up(m_orthog), "Failed to shift orthogonality up.");}
+                    // a frozen node is decomposed only when it is not an isometry, as after an operator acted on it
+                    if (!a.is_root() && ((!a.is_frozen() && !a.parent().is_frozen()) || !is_isometry(a))){CALL_AND_HANDLE(a.shift_orthogonality_up(m_orthog), "Failed to shift orthogonality up.");}
                 }
                 // the pass leaves the gauge centre at the root, so it is recorded there and then shifted down to the frozen boundary, which is a no-op whenever the root is itself unfrozen
                 this->force_set_orthogonality_centre(0);
