@@ -23,6 +23,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
 #include <cstring>
 #include <vector>
 
@@ -86,6 +87,12 @@ namespace linalg
                     return 3;
                 }
             }
+
+            // The JIT kernels alive in the process.  Each holds about two memory maps and the caches are per thread, so without a bound over
+            // all threads 32 threads exhaust the process's memory maps (vm.max_map_count, 65530 by default) and MKL crashes making the next
+            // kernel; past the bound a product without a kernel is left to the standard gemm.
+            inline std::atomic<std::size_t> &live_kernels() { static std::atomic<std::size_t> n{0}; return n; }
+            static constexpr std::size_t max_live_kernels = 16384;
 
             //A kernel cache for storing MKL JIT kernels for small matrix multiplication
             template <typename T>
@@ -172,7 +179,7 @@ namespace linalg
                 {
                     for (auto &e : m_table)
                     {
-                        if (e.jitter != nullptr){mkl_jit_destroy(e.jitter);}
+                        if (e.jitter != nullptr){mkl_jit_destroy(e.jitter); live_kernels().fetch_sub(1, std::memory_order_relaxed);}
                         e = entry();
                     }
                     m_last = nullptr;
@@ -196,6 +203,7 @@ namespace linalg
                                 clear();
                                 return find(key, ALPHA, BETA, opa, opb, M, N, K, LDA, LDB, LDC);
                             }
+                            if (live_kernels().load(std::memory_order_relaxed) >= max_live_kernels){return nullptr;}
                             static constexpr MKL_TRANSPOSE ops[3] = {MKL_NOTRANS, MKL_TRANS, MKL_CONJTRANS};
                             void *jitter = nullptr;
                             const mkl_jit_status_t status = jit_traits<T>::create(&jitter, ops[opa], ops[opb], M, N, K, ALPHA, LDA, LDB, BETA, LDC);
@@ -207,6 +215,7 @@ namespace linalg
                             {
                                 e.jitter = jitter;
                                 e.kernel = jit_traits<T>::get(jitter);
+                                live_kernels().fetch_add(1, std::memory_order_relaxed);
                             }
                             else
                             {

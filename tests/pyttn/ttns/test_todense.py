@@ -83,3 +83,17 @@ def test_ms_ttn_todense_matches_per_set_reference():
     for i, A in enumerate(sets):
         ref = _dense_state(A)
         np.testing.assert_allclose(mstate[i], ref, atol=1e-10)
+
+
+@pytest.mark.parametrize("node, hrank", [(1, 1), (1, 3), (2, 1), (4, 1), (4, 3)])
+def test_todense_raises_cleanly_on_mismatched_bond(node, hrank):
+    # a node whose rank no longer matches its parent's axis makes the child factor contraction throw; the unwinding must not corrupt memory
+    A = ttn(ntreeBuilder.mlmctdh_tree([2] * 8, 2, 4), dtype=np.complex128)
+    A.random()
+    dims = list(A[node].dims())
+    A[node].set_tensor(np.ones(dims + [hrank], dtype=np.complex128))
+    with pytest.raises(RuntimeError):
+        A.todense()
+    B = ttn(ntreeBuilder.mlmctdh_tree([2] * 8, 2, 4), dtype=np.complex128)
+    B.random()
+    assert np.isclose(np.linalg.norm(B.todense()), B.norm())

@@ -189,3 +189,28 @@ def test_matmul_sop_operator_no_longer_raises_on_norm():
     # should not raise
     n = B.norm()
     assert n > 0
+
+
+def _isometry_defect(A):
+    """The largest deviation from an isometry of the nodes other than the orthogonality centre."""
+    c = A.orthogonality_centre()
+    out = 0.0
+    for i in range(1, A.ntensors()):
+        if i != c:
+            M = np.array(A[i].as_matrix())
+            out = max(out, np.linalg.norm(M.conj().T @ M - np.eye(M.shape[1])))
+    return out
+
+
+@pytest.mark.parametrize("shift", [True, False])
+@pytest.mark.parametrize("method", ["orthogonalise", "orthogonalise_force", "truncate"])
+def test_orthogonalise_decomposes_saturated_leaf_an_operator_acted_on(shift, method):
+    # every leaf of the tree is saturated (frozen); a raising operator leaves the leaf it acts on non-isometric
+    A = _random_ttn(6)
+    A.orthogonalise()
+    A.apply_one_body_operator(np.array([[0.0, 0.0], [1.0, 0.0]], dtype=np.complex128), 3, shift)
+    ref = np.array(A.todense()).ravel()
+    {"orthogonalise": lambda: A.orthogonalise(), "orthogonalise_force": lambda: A.orthogonalise(True), "truncate": lambda: A.truncate()}[method]()
+    assert abs(A.norm() - np.linalg.norm(ref)) < 1e-12
+    np.testing.assert_allclose(np.array(A.todense()).ravel(), ref, atol=1e-12)
+    assert _isometry_defect(A) < 1e-12
