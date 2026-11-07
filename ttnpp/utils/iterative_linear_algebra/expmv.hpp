@@ -345,6 +345,16 @@ namespace utils
                             k = m_arnoldi.current_krylov_dim();
                             m_orders_tried.push_back(k);
 
+                            // a breakdown leaves an invariant subspace, in which the step is exact whatever its size; the estimate, from a
+                            // residual at the breakdown threshold, need not pass and at order one does not shrink with the step
+                            if (ended_early && !m_arnoldi.overflowed())
+                            {
+                                diagonalise();
+                                m_cur_order = k;
+                                err_res = 0;
+                                return;
+                            }
+
                             // the leading estimate screens the order, which the full estimate then confirms, as it does wherever the search ends anyway
                             const real_type lead = leading_error_estimate(k, adt, gcoeff);
                             est = ratio * lead;
@@ -814,6 +824,7 @@ namespace utils
                 // The smallest sub-step taken.  Below it the error estimate cannot be trusted (the rejection loop already
                 // gives up there) and the Krylov space of the scaled operator degenerates, so no trial step goes below it.
                 const real_type dt_floor = std::abs(dt) * real_type(1e-6);
+                const size_type max_substeps = 10000;
                 auto next_trial = [&](real_type t)
                 {
                     if (!(std::abs(t) >= dt_floor)){t = std::copysign(dt_floor, dt);}
@@ -831,6 +842,8 @@ namespace utils
 
                 while (dt_completed / dt < 1)
                 {
+                    // a step that needs this many sub-steps is not progressing: sub-steps sized from the operator norm can be far below the floor
+                    if (count >= max_substeps){RAISE_NUMERIC("expmv: the step did not complete within the largest number of sub-steps.");}
                     real_type scale_factor = dt_trial * stab_scale;
                     bool nan_encountered;
                     real_type err_res;
@@ -928,6 +941,8 @@ namespace utils
                         // the estimate says nothing, so take a step the subspace resolves whatever the estimate, not the entry step: that
                         // one stays unitary in the Krylov space, so its error would show in neither norm nor energy
                         if (!below_floor){note_expmv_give_up();}
+                        // a zero step would end the integration short of dt as if it were complete
+                        if (!(dt_give_up > real_type(0))){RAISE_NUMERIC("expmv: the error estimate never passed and the operator norm resolves no sub-step.");}
                         dt_trial = std::copysign(dt_give_up, dt_trial);
                         CALL_AND_HANDLE(base_type::integrate_step_pade(x, dt_trial, coeff / scale_factor), "Failed to perform the Pade fallback integration step.");
                     }
