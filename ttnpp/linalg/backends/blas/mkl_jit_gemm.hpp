@@ -94,7 +94,9 @@ namespace linalg
             inline std::atomic<std::size_t> &live_kernels() { static std::atomic<std::size_t> n{0}; return n; }
             static constexpr std::size_t max_live_kernels = 16384;
 
-            //A kernel cache for storing MKL JIT kernels for small matrix multiplication
+            // A kernel cache for storing MKL JIT kernels for small matrix multiplication, in two generations: a full current generation
+            // becomes the previous one, whose kernels a later product moves back to the current generation and which is otherwise
+            // released at the next turnover, so the kernels in use survive and only those of products no longer made are made again.
             template <typename T>
             class kernel_cache
             {
@@ -175,61 +177,97 @@ namespace linalg
                     kernel_type kernel = nullptr;
                 };
 
-                void clear()
+                // the entries of one generation, open addressed by key
+                struct generation
                 {
-                    for (auto &e : m_table)
-                    {
-                        if (e.jitter != nullptr){mkl_jit_destroy(e.jitter); live_kernels().fetch_sub(1, std::memory_order_relaxed);}
-                        e = entry();
-                    }
-                    m_last = nullptr;
-                    m_entries = m_scaled = 0;
-                }
+                    std::vector<entry> slots;
+                    std::size_t entries = 0, scaled = 0;
 
-                // The entry of a key, created on its first sighting.
-                entry *find(const key_type &key, const T &ALPHA, const T &BETA, unsigned opa, unsigned opb, MKL_INT M, MKL_INT N, MKL_INT K, MKL_INT LDA, MKL_INT LDB, MKL_INT LDC)
-                {
-                    if (m_table.empty()){m_table.resize(nslots);}
-                    std::size_t i = static_cast<std::size_t>(key.hash()) & (nslots - 1);
-                    for (;; i = (i + 1) & (nslots - 1))
+                    entry *lookup(const key_type &key)
                     {
-                        entry &e = m_table[i];
-                        if (e.used && e.key == key){return &e;}
-                        if (!e.used)
+                        if (slots.empty()){return nullptr;}
+                        for (std::size_t i = static_cast<std::size_t>(key.hash()) & (nslots - 1);; i = (i + 1) & (nslots - 1))
                         {
-                            const bool scaled = !(ALPHA == T(1));
-                            if (m_entries >= max_entries || (scaled && m_scaled >= max_scaled))
-                            {
-                                clear();
-                                return find(key, ALPHA, BETA, opa, opb, M, N, K, LDA, LDB, LDC);
-                            }
-                            if (live_kernels().load(std::memory_order_relaxed) >= max_live_kernels){return nullptr;}
-                            static constexpr MKL_TRANSPOSE ops[3] = {MKL_NOTRANS, MKL_TRANS, MKL_CONJTRANS};
-                            void *jitter = nullptr;
-                            const mkl_jit_status_t status = jit_traits<T>::create(&jitter, ops[opa], ops[opb], M, N, K, ALPHA, LDA, LDB, BETA, LDC);
-                            e.key = key;
-                            e.used = true;
-                            ++m_entries;
-                            m_scaled += (scaled ? 1 : 0);
-                            if (status == MKL_JIT_SUCCESS && jitter != nullptr)
-                            {
-                                e.jitter = jitter;
-                                e.kernel = jit_traits<T>::get(jitter);
-                                live_kernels().fetch_add(1, std::memory_order_relaxed);
-                            }
-                            else
-                            {
-                                // MKL_NO_JIT hands back a jitter wrapping the standard gemm, which is released
-                                if (status == MKL_NO_JIT && jitter != nullptr){mkl_jit_destroy(jitter);}
-                            }
-                            return &e;
+                            entry &e = slots[i];
+                            if (!e.used){return nullptr;}
+                            if (e.key == key){return &e;}
                         }
                     }
+                    entry &slot(const key_type &key)
+                    {
+                        if (slots.empty()){slots.resize(nslots);}
+                        std::size_t i = static_cast<std::size_t>(key.hash()) & (nslots - 1);
+                        while (slots[i].used){i = (i + 1) & (nslots - 1);}
+                        return slots[i];
+                    }
+                    void release()
+                    {
+                        for (auto &e : slots)
+                        {
+                            if (e.jitter != nullptr){mkl_jit_destroy(e.jitter); live_kernels().fetch_sub(1, std::memory_order_relaxed);}
+                            e = entry();
+                        }
+                        entries = scaled = 0;
+                    }
+                };
+
+                void clear()
+                {
+                    m_gen[0].release();
+                    m_gen[1].release();
+                    m_last = nullptr;
                 }
 
-                std::vector<entry> m_table;
+                // The entry of a key in the current generation: the previous generation's, moved, or one created on its first sighting.
+                entry *find(const key_type &key, const T &ALPHA, const T &BETA, unsigned opa, unsigned opb, MKL_INT M, MKL_INT N, MKL_INT K, MKL_INT LDA, MKL_INT LDB, MKL_INT LDC)
+                {
+                    generation &cur = m_gen[m_cur];
+                    if (entry *e = cur.lookup(key)){return e;}
+                    const bool scaled = !(ALPHA == T(1));
+                    if (cur.entries >= max_entries || (scaled && cur.scaled >= max_scaled))
+                    {
+                        // the previous generation's kernels not used since its turnover are released, and the current one takes its place
+                        m_gen[1 - m_cur].release();
+                        m_cur = 1 - m_cur;
+                        m_last = nullptr;
+                        return find(key, ALPHA, BETA, opa, opb, M, N, K, LDA, LDB, LDC);
+                    }
+                    entry *old = m_gen[1 - m_cur].lookup(key);
+                    entry &e = cur.slot(key);
+                    e.key = key;
+                    e.used = true;
+                    ++cur.entries;
+                    cur.scaled += (scaled ? 1 : 0);
+                    if (old != nullptr)
+                    {
+                        // the kernel moves, leaving the old entry in place (without a kernel) so that the probes past it still find theirs
+                        e.jitter = old->jitter;
+                        e.kernel = old->kernel;
+                        old->jitter = nullptr;
+                        old->kernel = nullptr;
+                        return &e;
+                    }
+                    if (live_kernels().load(std::memory_order_relaxed) >= max_live_kernels){return &e;}
+                    static constexpr MKL_TRANSPOSE ops[3] = {MKL_NOTRANS, MKL_TRANS, MKL_CONJTRANS};
+                    void *jitter = nullptr;
+                    const mkl_jit_status_t status = jit_traits<T>::create(&jitter, ops[opa], ops[opb], M, N, K, ALPHA, LDA, LDB, BETA, LDC);
+                    if (status == MKL_JIT_SUCCESS && jitter != nullptr)
+                    {
+                        e.jitter = jitter;
+                        e.kernel = jit_traits<T>::get(jitter);
+                        live_kernels().fetch_add(1, std::memory_order_relaxed);
+                    }
+                    else
+                    {
+                        // MKL_NO_JIT hands back a jitter wrapping the standard gemm, which is released
+                        if (status == MKL_NO_JIT && jitter != nullptr){mkl_jit_destroy(jitter);}
+                    }
+                    return &e;
+                }
+
+                generation m_gen[2];
+                std::size_t m_cur = 0;
                 entry *m_last = nullptr;
-                std::size_t m_entries = 0, m_scaled = 0;
             };
         } // namespace detail
 
