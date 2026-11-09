@@ -20,14 +20,7 @@ import pytest
 import pyttn.ttnpp as tp
 from pyttn import Op, ntreeBuilder, ttn
 
-# The one- and two-body application paths used whenever an Op acts on at most two modes and
-# force_ttno is off take a tolerance and a bond cap, a two-body operator being zipped up or
-# compressed on the subtree between its modes (eval_mode.exact ignores both).  An earlier zipup
-# variant truncated every bond of the path it walked except the last one it enlarged, so a gate
-# applied repeatedly multiplied that bond by the gate's own operator bond every step.
-#
-# The oracle is the gate embedded densely over every mode and applied to the state's own dense
-# amplitude vector, independent of the tensor network machinery.
+# Truncation of one- and two-body operator application, checked against the dense gate.
 
 N = 4
 D = 3

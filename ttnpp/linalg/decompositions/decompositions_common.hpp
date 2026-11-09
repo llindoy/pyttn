@@ -85,11 +85,7 @@ namespace linalg
             return static_cast<typename traits<blas_backend>::size_type>(a.real() + 0.5);
         }
 
-        // Zero the components of a host matrix that MKL's Householder and bidiagonal kernels (gelqf, geqrf, gesdd, gesvd) cannot take.
-        // They return NaN with info 0, or do not converge, when products of entries underflow or the entries span too many orders
-        // of magnitude; a subnormal entry is one instance.  A component goes when it is below eps^4 times the largest one or below
-        // LAPACK's safe minimum sqrt(min) / eps.  Both are far under the backward error of the decomposition, and the relative part
-        // is small enough to leave the rounding noise of ordinary matrices (and so how LAPACK rounds them) alone.
+        // Zero the components of a host matrix too small for the LAPACK kernels.
         template <typename T>
         static inline typename std::enable_if<!is_complex<T>::value, void>::type flush_negligible_components(T *A, std::size_t n)
         {

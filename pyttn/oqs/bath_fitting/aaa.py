@@ -134,8 +134,7 @@ def AAA_algorithm(
     np.ndarray,
     np.ndarray,
 ]:
-    """Implementation of the adaptive Antoulas-Anderson (AAA) algorithm for rational approximation
-    Y. Nakatsukasa, O. Sète, and L. N. Trefethen, SIAM Journal on Scientific Computing 40, A1494 (2018).
+    """Fit a rational approximation to F with the adaptive Antoulas-Anderson (AAA) algorithm of Y. Nakatsukasa, O. Sète and L. N. Trefethen, SIAM Journal on Scientific Computing 40, A1494 (2018).
 
     :param F: The function to be fit
     :type F: callable

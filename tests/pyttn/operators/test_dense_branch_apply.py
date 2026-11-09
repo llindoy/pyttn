@@ -40,13 +40,7 @@ from pyttn import (
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from backend_utils import identical_states, requires_cuda  # noqa: E402
 
-# A branch node of a ttno may carry a dense section: a numeric core over its children's operator indices.  ttnExpression applies
-# it by contracting the core directly with the node tensor and with the factors the zipup / cbc carry into the node, where the
-# sparse (sum of product) part of the node is scattered into the raw merged tensor.  These tests pin the dense contraction, on
-# its own, alongside sparse terms, and within one mixed operator.
-#
-# The oracle throughout is numpy: the gates embedded over every mode with the identity elsewhere, multiplied together in
-# application order, applied to the state's own dense amplitude vector.
+# Dense branch sections of a ttno applied by ttnExpression, checked against numpy.
 
 N = 6
 DIMS = [2] * N

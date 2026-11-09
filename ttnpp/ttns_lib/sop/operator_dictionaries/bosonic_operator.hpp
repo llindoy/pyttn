@@ -30,14 +30,11 @@ namespace ttns
     {
 
         /*
-         * Class for handling creation operators and displaced and squeezed creation operators
+         * Class for handling creation operators
          */
 
-        template <typename T, bool is_complex = linalg::is_complex<T>::value>
-        class creation;
-
         template <typename T>
-        class creation<T, false> : public single_site_operator<T>
+        class creation : public single_site_operator<T>
         {
         public:
             creation() {}
@@ -73,47 +70,17 @@ namespace ttns
 
                     size_t counter = 0;
 
-                    RT coeff_a = 1.0;
                     for (size_t i = 0; i < op->nstates(); ++i)
                     {
-                        // add in the creation operator contribution.  This is scaled by coeff_a which depends on the squeeze operator
                         if (op->contains_lowered_state(i, index))
                         {
                             size_t n = op->get_occupation(i, index);
-                            buffer[counter] = coeff_a * static_cast<RT>(std::sqrt((1.0 * n)));
+                            buffer[counter] = static_cast<RT>(std::sqrt((1.0 * n)));
                             colind[counter] = op->get_lowered_index(i, index);
                             ++counter;
                         }
 
                         rowptr[i + 1] = counter;
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct bosonic operator.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    using RT = typename linalg::get_real_type<T>::type;
-
-                    RT coeff_a = 1.0;
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        size_t n = op->get_occupation(i, index);
-                        if (op->contains_lowered_state(i, index))
-                        {
-                            mat(i, op->get_lowered_index(i, index)) = coeff_a *  static_cast<RT>(std::sqrt((1.0 * n)));
-                        }
                     }
                 }
                 catch (const std::exception &ex)
@@ -130,223 +97,13 @@ namespace ttns
             }
         };
 
-        template <typename RT>
-        class creation<std::complex<RT>, true> : public single_site_operator<std::complex<RT>>
-        {
-        public:
-            using T = std::complex<RT>;
-
-        public:
-            creation() {}
-
-            creation &displace(const T &disp)
-            {
-                ASSERT(!m_has_disp, "Cannot handle double displacement.");
-                m_disp = disp;
-                m_has_disp = true;
-                return *this;
-            }
-
-            creation &squeeze(const T &squeeze)
-            {
-                ASSERT(!m_has_squeeze, "Cannot handle double displacement.");
-                if (m_has_squeeze && !m_has_disp)
-                {
-                    m_squeeze_first = true;
-                }
-                m_squeeze = squeeze;
-                m_has_squeeze = true;
-                return *this;
-            }
-
-            virtual bool is_sparse() const { return true; }
-
-            virtual void as_diagonal(const std::shared_ptr<utils::occupation_number_basis> & /* op */, size_t /* index */, linalg::diagonal_matrix<T> & /* mat */) const
-            {
-                RAISE_EXCEPTION("Cannot form creation operator as diagonal operator.  It contains off-diagonal terms in the occupation number basis.");
-            }
-
-            virtual void as_csr(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::csr_matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-
-                    size_t nnz = 0;
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        if (op->contains_lowered_state(i, index))
-                        {
-                            ++nnz;
-                        }
-                        if (m_has_disp)
-                        {
-                            ++nnz;
-                        }
-                        if (m_has_squeeze)
-                        {
-                            if (op->contains_raised_state(i, index))
-                            {
-                                ++nnz;
-                            }
-                        }
-                    }
-
-                    mat.resize(nnz, op->nstates(), op->nstates());
-                    auto rowptr = mat.rowptr();
-                    rowptr[0] = 0;
-                    auto colind = mat.colind();
-                    auto buffer = mat.write();
-
-                    size_t counter = 0;
-
-                    RT coeff_a = 1.0;
-                    T coeff_b = 0.0;
-                    if (m_has_squeeze)
-                    {
-                        RT r = std::abs(m_squeeze);
-
-                        coeff_a = std::cosh(r);
-                        coeff_b = std::sinh(r);
-                        if (linalg::is_complex<T>::value)
-                        {
-                            RT theta = std::arg(m_squeeze);
-                            coeff_b *= std::exp(T(0, -1) * theta);
-                        }
-                    }
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        // add in the creation operator contribution.  This is scaled by coeff_a which depends on the squeeze operator
-                        if (op->contains_lowered_state(i, index))
-                        {
-                            size_t n = op->get_occupation(i, index);
-                            buffer[counter] = coeff_a *  static_cast<RT>(std::sqrt((1.0 * n)));
-                            colind[counter] = op->get_lowered_index(i, index);
-                            ++counter;
-                        }
-
-                        // next add on the diagonal term associated with the displacement.  The form of this changes if we have applied the
-                        // squeeze operator before the displacement operator.
-                        if (m_has_disp)
-                        {
-                            if (m_has_squeeze && m_squeeze_first)
-                            {
-                                buffer[counter] = (linalg::conj(m_disp) * coeff_a - m_disp * coeff_b);
-                            }
-                            else
-                            {
-                                buffer[counter] = linalg::conj(m_disp);
-                            }
-                            colind[counter] = i;
-                            ++counter;
-                        }
-
-                        // finally if we have applied a squeeze operator we also need to add the contribution from the annihilation operator.
-                        if (m_has_squeeze)
-                        {
-                            if (op->contains_raised_state(i, index))
-                            {
-                                size_t n = op->get_occupation(i, index);
-                                buffer[counter] = -coeff_b *  static_cast<RT>(std::sqrt((n + 1.0)));
-                                colind[counter] = op->get_raised_index(i, index);
-                                ++counter;
-                            }
-                        }
-                        rowptr[i + 1] = counter;
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct bosonic operator.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    RT coeff_a = 1.0;
-                    T coeff_b = 0.0;
-                    if (m_has_squeeze)
-                    {
-                        RT r = std::abs(m_squeeze);
-
-                        coeff_a = std::cosh(r);
-                        coeff_b = std::sinh(r);
-                        if (linalg::is_complex<T>::value)
-                        {
-                            RT theta = std::arg(m_squeeze);
-                            coeff_b *= std::exp(T(0, -1) * theta);
-                        }
-                    }
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        size_t n = op->get_occupation(i, index);
-                        if (op->contains_lowered_state(i, index))
-                        {
-                            mat(i, op->get_lowered_index(i, index)) = coeff_a *  static_cast<RT>(std::sqrt((1.0 * n)));
-                        }
-
-                        if (m_has_disp)
-                        {
-                            if (m_has_squeeze && m_squeeze_first)
-                            {
-                                mat(i, i) = (linalg::conj(m_disp) * coeff_a - m_disp * coeff_b);
-                            }
-                            else
-                            {
-                                mat(i, i) = linalg::conj(m_disp);
-                            }
-                        }
-
-                        if (m_has_squeeze)
-                        {
-                            if (op->contains_raised_state(i, index))
-                            {
-                                mat(i, op->get_raised_index(i, index)) = -coeff_b *  static_cast<RT>(std::sqrt((n + 1.0)));
-                            }
-                        }
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct bosonic operator.");
-                }
-            }
-
-            virtual std::pair<T, std::string> transpose() const
-            {
-                std::pair<T, std::string> ret = std::make_pair(T(1), std::string("a"));
-                return ret;
-            }
-
-        protected:
-            bool m_has_disp = false;
-            T m_disp = T(0);
-
-            bool m_has_squeeze = false;
-            T m_squeeze = T(0);
-
-            bool m_squeeze_first = false;
-        };
 
         /*
-         * Class for handling annihilation operators and displaced and squeezed annihilation operators
+         * Class for handling annihilation operators
          */
 
-        template <typename T, bool is_complex = linalg::is_complex<T>::value>
-        class annihilation;
-
         template <typename T>
-        class annihilation<T, false> : public single_site_operator<T>
+        class annihilation : public single_site_operator<T>
         {
         public:
             annihilation() {}
@@ -383,46 +140,16 @@ namespace ttns
 
                     size_t counter = 0;
 
-                    RT coeff_a = 1.0;
                     for (size_t i = 0; i < op->nstates(); ++i)
                     {
-                        // finally if we have applied a squeeze operator we also need to add the contribution from the annihilation operator.
                         if (op->contains_raised_state(i, index))
                         {
                             size_t n = op->get_occupation(i, index);
-                            buffer[counter] = coeff_a *  static_cast<RT>(std::sqrt((n + 1.0)));
+                            buffer[counter] = static_cast<RT>(std::sqrt((n + 1.0)));
                             colind[counter] = op->get_raised_index(i, index);
                             ++counter;
                         }
                         rowptr[i + 1] = counter;
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct bosonic operator.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    using RT = typename linalg::get_real_type<T>::type;
-
-                    RT coeff_a = 1.0;
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        if (op->contains_raised_state(i, index))
-                        {
-                            size_t n = op->get_occupation(i, index);
-                            mat(i, op->get_raised_index(i, index)) = coeff_a *  static_cast<RT>(std::sqrt((n + 1.0)));
-                        }
                     }
                 }
                 catch (const std::exception &ex)
@@ -438,213 +165,6 @@ namespace ttns
             }
         };
 
-        template <typename RT>
-        class annihilation<std::complex<RT>, true> : public single_site_operator<std::complex<RT>>
-        {
-        public:
-            using T = std::complex<RT>;
-
-        public:
-            annihilation() {}
-
-            annihilation &displace(const T &disp)
-            {
-                ASSERT(!m_has_disp, "Cannot handle double displacement.");
-                m_disp = disp;
-                m_has_disp = true;
-                return *this;
-            }
-
-            annihilation &squeeze(const T &squeeze)
-            {
-                ASSERT(!m_has_squeeze, "Cannot handle double displacement.");
-                if (m_has_squeeze && !m_has_disp)
-                {
-                    m_squeeze_first = true;
-                }
-                m_squeeze = squeeze;
-                m_has_squeeze = true;
-                return *this;
-            }
-
-            virtual bool is_sparse() const { return true; }
-
-            virtual void as_diagonal(const std::shared_ptr<utils::occupation_number_basis> & /* op */, size_t /* index */, linalg::diagonal_matrix<T> & /* mat */) const
-            {
-                RAISE_EXCEPTION("Cannot form creation operator as diagonal operator.  It contains off-diagonal terms in the occupation number basis.");
-            }
-
-            virtual void as_csr(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::csr_matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-
-                    size_t nnz = 0;
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        if (m_has_squeeze)
-                        {
-                            if (op->contains_lowered_state(i, index))
-                            {
-                                ++nnz;
-                            }
-                        }
-                        if (m_has_disp)
-                        {
-                            ++nnz;
-                        }
-                        if (op->contains_raised_state(i, index))
-                        {
-                            ++nnz;
-                        }
-                    }
-
-                    mat.resize(nnz, op->nstates(), op->nstates());
-                    auto rowptr = mat.rowptr();
-                    rowptr[0] = 0;
-                    auto colind = mat.colind();
-                    auto buffer = mat.write();
-
-                    size_t counter = 0;
-
-                    RT coeff_a = 1.0;
-                    T coeff_b = 0.0;
-                    if (m_has_squeeze)
-                    {
-                        RT r = std::abs(m_squeeze);
-
-                        coeff_a = std::cosh(r);
-                        coeff_b = std::sinh(r);
-                        if (linalg::is_complex<T>::value)
-                        {
-                            RT theta = std::arg(m_squeeze);
-                            coeff_b *= std::exp(T(0, 1) * theta);
-                        }
-                    }
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        // add in the annihilation operator contribution.  This is scaled by coeff_a which depends on the squeeze operator
-                        if (m_has_squeeze)
-                        {
-                            if (op->contains_lowered_state(i, index))
-                            {
-                                size_t n = op->get_occupation(i, index);
-                                buffer[counter] = -coeff_b *  static_cast<RT>(std::sqrt((1.0 * n)));
-                                colind[counter] = op->get_lowered_index(i, index);
-                                ++counter;
-                            }
-                        }
-
-                        // next add on the diagonal term associated with the displacement.  The form of this changes if we have applied the
-                        // squeeze operator before the displacement operator.
-                        if (m_has_disp)
-                        {
-                            if (m_has_squeeze && m_squeeze_first)
-                            {
-                                buffer[counter] = (m_disp * coeff_a - linalg::conj(m_disp) * coeff_b);
-                            }
-                            else
-                            {
-                                buffer[counter] = m_disp;
-                            }
-                            colind[counter] = i;
-                            ++counter;
-                        }
-
-                        // finally if we have applied a squeeze operator we also need to add the contribution from the annihilation operator.
-                        if (op->contains_raised_state(i, index))
-                        {
-                            size_t n = op->get_occupation(i, index);
-                            buffer[counter] = coeff_a *  static_cast<RT>(std::sqrt((n + 1.0)));
-                            colind[counter] = op->get_raised_index(i, index);
-                            ++counter;
-                        }
-                        rowptr[i + 1] = counter;
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct bosonic operator.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    RT coeff_a = 1.0;
-                    T coeff_b = 0.0;
-                    if (m_has_squeeze)
-                    {
-                        RT r = std::abs(m_squeeze);
-
-                        coeff_a = std::cosh(r);
-                        coeff_b = std::sinh(r);
-                        if (linalg::is_complex<T>::value)
-                        {
-                            RT theta = std::arg(m_squeeze);
-                            coeff_b *= std::exp(T(0, -1) * theta);
-                        }
-                    }
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        size_t n = op->get_occupation(i, index);
-                        if (m_has_squeeze)
-                        {
-                            if (op->contains_lowered_state(i, index))
-                            {
-                                mat(i, op->get_lowered_index(i, index)) = -coeff_b *  static_cast<RT>(std::sqrt((1.0 * n)));
-                            }
-                        }
-
-                        if (m_has_disp)
-                        {
-                            if (m_has_squeeze && m_squeeze_first)
-                            {
-                                mat(i, i) = (m_disp * coeff_a - linalg::conj(m_disp) * coeff_b);
-                            }
-                            else
-                            {
-                                mat(i, i) = m_disp;
-                            }
-                        }
-
-                        if (op->contains_raised_state(i, index))
-                        {
-                            mat(i, op->get_raised_index(i, index)) = coeff_a * static_cast<RT>( std::sqrt((n + 1.0)));
-                        }
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct bosonic operator.");
-                }
-            }
-
-            virtual std::pair<T, std::string> transpose() const
-            {
-                std::pair<T, std::string> ret = std::make_pair(T(1), std::string("adag"));
-                return ret;
-            }
-
-        protected:
-            bool m_has_disp = false;
-            T m_disp = T(0);
-
-            bool m_has_squeeze = false;
-            T m_squeeze = T(0);
-
-            bool m_squeeze_first = false;
-        };
 
         template <typename T>
         class number : public single_site_operator<T>
@@ -708,27 +228,6 @@ namespace ttns
                             ++counter;
                         }
                         rowptr[i + 1] = counter;
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct bosonic operator.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        size_t n = op->get_occupation(i, index);
-                        mat(i, i) = n;
                     }
                 }
                 catch (const std::exception &ex)
@@ -977,13 +476,6 @@ namespace ttns
         {
         public:
             position() {}
-            position &displace(const T &disp)
-            {
-                ASSERT(!m_has_disp, "Cannot handle double displacement.");
-                m_disp = disp;
-                m_has_disp = true;
-                return *this;
-            }
 
             virtual bool is_sparse() const { return true; }
 
@@ -1003,10 +495,6 @@ namespace ttns
                     for (size_t i = 0; i < op->nstates(); ++i)
                     {
                         if (op->contains_lowered_state(i, index))
-                        {
-                            ++nnz;
-                        }
-                        if (m_has_disp)
                         {
                             ++nnz;
                         }
@@ -1036,13 +524,6 @@ namespace ttns
                             ++counter;
                         }
 
-                        if (m_has_disp)
-                        {
-                            buffer[counter] = linalg::conj(m_disp);
-                            colind[counter] = i;
-                            ++counter;
-                        }
-
                         if (op->contains_raised_state(i, index))
                         {
                             size_t n = op->get_occupation(i, index);
@@ -1060,53 +541,11 @@ namespace ttns
                 }
             }
 
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    using RT = typename linalg::get_real_type<T>::type;
-
-                    RT coeff_a = 1.0 / std::sqrt(2.0);
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        size_t n = op->get_occupation(i, index);
-                        if (op->contains_lowered_state(i, index))
-                        {
-                            mat(i, op->get_lowered_index(i, index)) = coeff_a * static_cast<RT>(std::sqrt((1.0 * n)));
-                        }
-
-                        if (m_has_disp)
-                        {
-                            mat(i, i) = linalg::conj(m_disp);
-                        }
-
-                        if (op->contains_raised_state(i, index))
-                        {
-                            mat(i, op->get_raised_index(i, index)) = coeff_a * static_cast<RT>(std::sqrt((n + 1.0)));
-                        }
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct bosonic operator.");
-                }
-            }
-
             virtual std::pair<T, std::string> transpose() const
             {
                 std::pair<T, std::string> ret = std::make_pair(T(1), std::string("q"));
                 return ret;
             }
-
-        protected:
-            bool m_has_disp = false;
-            T m_disp = T(0);
         };
 
         /*
@@ -1129,11 +568,6 @@ namespace ttns
             }
 
             virtual void as_csr(const std::shared_ptr<utils::occupation_number_basis> & /* op */, size_t /* index */, linalg::csr_matrix<T> & /* mat */) const
-            {
-                RAISE_EXCEPTION("Cannot form momentum as a real valued operator.");
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> & /* op */, size_t /* index */, linalg::matrix<T> & /* mat */) const
             {
                 RAISE_EXCEPTION("Cannot form momentum as a real valued operator.");
             }
@@ -1206,35 +640,6 @@ namespace ttns
                             ++counter;
                         }
                         rowptr[i + 1] = counter;
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct bosonic operator.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        size_t n = op->get_occupation(i, index);
-                        if (op->contains_lowered_state(i, index))
-                        {
-                            mat(i, op->get_lowered_index(i, index)) = T(0, 1.0) * static_cast<RT>(std::sqrt(n / 2.0));
-                        }
-
-                        if (op->contains_raised_state(i, index))
-                        {
-                            mat(i, op->get_raised_index(i, index)) = T(0, -1.0) * static_cast<RT>(std::sqrt((n + 1.0) / 2.0));
-                        }
                     }
                 }
                 catch (const std::exception &ex)
@@ -1489,8 +894,6 @@ namespace ttns
 
             virtual std::pair<T, std::string> transpose() const
             {
-                //using RT = typename linalg::get_real_type<T>::type;
-
                 std::pair<T, std::string> opt = m_op->transpose();
                 std::pair<T, std::string> ret = std::make_pair(static_cast<T>(std::pow(std::get<0>(opt), m_n)), std::get<1>(opt)+std::string("^")+std::to_string(m_n));
                 return ret;

@@ -14,20 +14,13 @@ import inspect
 from abc import ABCMeta, abstractmethod
 from typing import Callable, Dict, List, Union
 
-from pyttn.ttnpp import (
-    ms_tci_complex,
-    ms_ttn_matrix_complex,
-    pivot_strategy,
-    tci_complex,
-    tci_options_complex,
-)
+from pyttn._bound_classes import bound_classes, of_dtype, register
+from pyttn.ttnpp import pivot_strategy
 
-try:
-    from pyttn.ttnpp import ms_tci_real, ms_ttn_matrix_real, tci_options_real, tci_real
-
-    _real_import = True
-except ImportError:
-    _real_import = False
+_TCI = bound_classes("tci")
+_MS_TCI = bound_classes("ms_tci")
+_TCI_OPTIONS = bound_classes("tci_options")
+_MS_TTN_MATRIX = bound_classes("ms_ttn_matrix")
 
 from pyttn.ttns.ttns.ttnExt import ttn
 
@@ -64,12 +57,8 @@ def _make_options(options_cls, **kwargs):
 
 
 def _tci_blas(prototype, f, **kwargs):
-    if prototype.complex_dtype() or not _real_import:
-        opts = _make_options(tci_options_complex, **kwargs)
-        return tci_complex(prototype, f, opts)
-    else:
-        opts = _make_options(tci_options_real, **kwargs)
-        return tci_real(prototype, f, opts)
+    is_complex = prototype.complex_dtype()
+    return of_dtype(_TCI, "blas", is_complex)(prototype, f, _make_options(of_dtype(_TCI_OPTIONS, "blas", is_complex), **kwargs))
 
 
 class TCI(metaclass=ABCMeta):
@@ -229,9 +218,7 @@ class TCI(metaclass=ABCMeta):
         """The backend type of this object."""
 
 
-TCI.register(tci_complex)
-if _real_import:
-    TCI.register(tci_real)
+register(TCI, _TCI)
 
 tci = TCI
 
@@ -248,12 +235,9 @@ def ms_ttn_matrix(nset: int, topology: str, dtype=complex):
     :returns: An nset x nset matrix of independent, freshly constructed ttns.
     :rtype: ms_ttn_matrix_complex | ms_ttn_matrix_real
     """
-    if dtype is complex or not _real_import:
-        return ms_ttn_matrix_complex(nset, topology)
-    elif dtype is float:
-        return ms_ttn_matrix_real(nset, topology)
-    else:
+    if dtype is not complex and dtype is not float:
         raise RuntimeError("Invalid dtype for ms_ttn_matrix.")
+    return of_dtype(_MS_TTN_MATRIX, "blas", dtype is complex)(nset, topology)
 
 
 def _ms_tci_dtype(f) -> "type":
@@ -350,14 +334,14 @@ class MSTCI(metaclass=ABCMeta):
         if resolved_mode not in ("vector", "matrix"):
             raise ValueError("mode must be 'vector' or 'matrix' (or None to auto-detect).")
 
-        opts = _make_options(tci_options_complex if (dtype is complex or not _real_import) else tci_options_real,
+        opts = _make_options(of_dtype(_TCI_OPTIONS, "blas", dtype is complex),
                               tol=tol, nbond=nbond, max_sweeps=max_sweeps, n_random_pivots=n_random_pivots,
                               clean_sweeps=clean_sweeps, nesting_sweeps=nesting_sweeps, search=search, max_superblock_size=max_superblock_size,
                               cache=cache, seed=seed, normalize_error=normalize_error,
                               n_global_starts=n_global_starts, global_search_rounds=global_search_rounds,
                               max_global_pivots=max_global_pivots, pool_size=pool_size)
 
-        obj = ms_tci_complex() if (dtype is complex or not _real_import) else ms_tci_real()
+        obj = of_dtype(_MS_TCI, "blas", dtype is complex)()
         if resolved_mode == "vector":
             obj.initialise_vector(nset, topology, f, opts)
         else:
@@ -417,8 +401,6 @@ class MSTCI(metaclass=ABCMeta):
         """The backend type of this object."""
 
 
-MSTCI.register(ms_tci_complex)
-if _real_import:
-    MSTCI.register(ms_tci_real)
+register(MSTCI, _MS_TCI)
 
 ms_tci = MSTCI

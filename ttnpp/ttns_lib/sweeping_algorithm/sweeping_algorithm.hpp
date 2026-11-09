@@ -529,11 +529,7 @@ namespace ttns
                         bool subspace_expanded_f = false;
                         CALL_AND_HANDLE(subspace_expanded_f = forward_loop_step(A, op, node_noop, r_noop, subspace_down, env_down, env_up), "Failed to perform backward branch of expansion step.");
 
-                        // now perform the backwards loop step but without any evolution of nodes.  Here we apply the subspace expansion in order to
-                        // construct optimal unoccupied SPFs used for the first step of the evolution.  This loop always expands on the move up
-                        // (expand_down = false): without an evolution nothing populates the parent-side functions a down
-                        // expansion appends, and the child's leaf to root decomposition that follows drops them again within the same loop,
-                        // whereas the child-side functions of an up expansion are still held when the first step starts.
+                        // Backwards loop without evolution, expanding on the move up.
                         bool subspace_expanded_b = false;
                         CALL_AND_HANDLE(subspace_expanded_b = backward_loop_step(A, op, node_noop, r_noop, subspace_down, subspace_up, env_down, env_up, false) ,"Failed to perform subspace expansion step.");
 
@@ -622,7 +618,6 @@ namespace ttns
 #endif
             if (m_validate_inputs)
             {
-                // ASSERT(has_same_structure(A, op), "Incompatible tensor and environment object.");
                 ASSERT(A.is_orthogonalised(), "The input hierarchical tucker tensor must be in the orthogonalised form.");
             }
 
@@ -816,10 +811,7 @@ namespace ttns
                     // get the index of the child we will be performing the decomposition for
                     size_type mode = A.nmodes() - (times_visited + 1);
 
-                    // now if this is the first time we have accessed this node we firt need to apply its parent's decomposition,
-                    // which is first backwards time evolved.  Following which we can time evolve this nodes coefficient matrix.
-                    // if this node is itself frozen its parent never decomposed down into it (below), so there is nothing
-                    // to time evolve/apply here either - see the freeze optimisation.
+                    // On the first visit apply the parent's decomposition and evolve the node.
                     if (psi.euler_tour().first_visit(id) && !is_node_frozen(A))
                     {
                         // we only have a parent node if we aren't at the root node.  If the parent is frozen,

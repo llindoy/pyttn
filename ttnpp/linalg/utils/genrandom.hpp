@@ -98,13 +98,7 @@ namespace linalg
     public:
         // constructors for random number generation
         random_engine() {}
-        // The enable_if excludes random_engine itself from matching this
-        // constructor - without it, a non-const random_engine& binds here
-        // exactly (no qualification conversion needed) and beats the copy
-        // constructor (which needs to add const), so any context that
-        // copy-constructs from a mutable random_engine lvalue (e.g. a
-        // std::vector<random_engine> growing via resize()) would pick this
-        // seed-sequence constructor instead and fail inside m_rng.seed(...).
+        // The enable_if keeps a non-const random_engine lvalue on the copy constructor.
         template <typename sseq, typename = typename std::enable_if<!std::is_same<typename std::decay<sseq>::type, random_engine>::value>::type>
         random_engine(sseq &seed) { m_rng.seed(seed); }
         random_engine(const random_engine &o) = default;

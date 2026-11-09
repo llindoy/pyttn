@@ -1059,91 +1059,45 @@ namespace ttns
         typename std::enable_if<std::is_integral<Itype>::value, void>::type
         setup_data_from_topology_node(const ntree_node<ntree<Itype, Atype>> &tree_iter, const ntree_node<ntree<Itype, Atype>> &capacity_iter, size_type ndims, bool purification = false, bool allocate_full = false)
         {
-            this->m_policy.allocate_full = allocate_full;
-            this->m_mode_dims.resize(ndims);
-            this->m_mode_capacity.resize(ndims);
-
-            // first we need to go ahead and determine the size of the transfer or basis matrix corresponding to the current node.
-            size_type size1 = tree_iter.value();
-            size_type size2 = 1;
-
-            // iterate over both the children of the node and the array storing the node info and set the
-            // number of primitive functions in the node info array
-            size_type index2 = 0;
-            for (auto &topology_child : tree_iter)
-            {
-                size2 *= topology_child.value();
-                this->m_mode_dims[index2] = topology_child.value();
-                ++index2;
-            }
-
-            size_type capacity1 = capacity_iter.value();
-            size_type capacity2 = 1;
-            index2 = 0;
-            for (auto &capacity_child : capacity_iter)
-            {
-                capacity2 *= capacity_child.value();
-                this->m_mode_capacity[index2] = capacity_child.value();
-                ++index2;
-            }
-
-            // if we are at a leaf node and are a purification square the local hilbert space
-            if (ndims == 1 && purification)
-            {
-                size_type mdim = this->m_mode_dims[0];
-                size2 *= mdim;
-                this->m_mode_dims[0] *= mdim;
-
-                size_t cdim = this->m_mode_capacity[0];
-                capacity2 *= cdim;
-                this->m_mode_capacity[0] *= cdim;
-            }
-
-            this->m_max_hrank = capacity1;
-            this->m_max_dimen = capacity2;
-
-            ASSERT(size1 <= size2, "Failed to construct the ttn.  No single subtensor in the ttn can have a larger hierarchical rank than it has basis functions.");
-
-            // allocate_full allocates maximum size
-            reset_storage(allocate_full ? capacity2 * capacity1 : size2 * size1);
-            m_tensor.resize(make_mode_shape(this->m_mode_dims, size1));
-            refresh_views();
-            this->fill_zeros();
+            setup_data_from_topology(tree_iter, capacity_iter, ndims, [](const auto &n) -> size_type { return n.value(); }, purification, allocate_full);
         }
 
         template <typename Itype, typename Atype>
         typename std::enable_if<std::is_integral<Itype>::value, void>::type
         setup_data_from_topology_node(const ntree_node<ntree<std::vector<Itype>, Atype>> &tree_iter, const ntree_node<ntree<std::vector<Itype>, Atype>> &capacity_iter, size_type ndims, size_type ind, bool purification = false, bool allocate_full = false)
         {
+            setup_data_from_topology(tree_iter, capacity_iter, ndims, [ind](const auto &n) -> size_type { return n.value()[ind]; }, purification, allocate_full);
+        }
+
+        // Sizes the node from a topology node and a capacity node, reading each node's dimension through dim.
+        template <typename node_type, typename F>
+        void setup_data_from_topology(const node_type &tree_iter, const node_type &capacity_iter, size_type ndims, F &&dim, bool purification, bool allocate_full)
+        {
             this->m_policy.allocate_full = allocate_full;
             this->m_mode_dims.resize(ndims);
             this->m_mode_capacity.resize(ndims);
 
-            // first we need to go ahead and determine the size of the transfer or basis matrix corresponding to the current node.
-            size_type size1 = tree_iter.value()[ind];
+            size_type size1 = dim(tree_iter);
             size_type size2 = 1;
-
-            // iterate over both the children of the node and the array storing the node info and set the
-            // number of primitive functions in the node info array
             size_type index2 = 0;
             for (auto &topology_child : tree_iter)
             {
-                size2 *= topology_child.value()[ind];
-                this->m_mode_dims[index2] = topology_child.value()[ind];
+                size2 *= dim(topology_child);
+                this->m_mode_dims[index2] = dim(topology_child);
                 ++index2;
             }
 
-            size_type capacity1 = capacity_iter.value()[ind];
+            size_type capacity1 = dim(capacity_iter);
             size_type capacity2 = 1;
             index2 = 0;
             for (auto &capacity_child : capacity_iter)
             {
-                capacity2 *= capacity_child.value()[ind];
-                this->m_mode_capacity[index2] = capacity_child.value()[ind];
+                capacity2 *= dim(capacity_child);
+                this->m_mode_capacity[index2] = dim(capacity_child);
                 ++index2;
             }
 
-            // if we are at a leaf node and are a purification square the local hildbert space
+            // if we are at a leaf node and are a purification square the local hilbert space
             if (ndims == 1 && purification)
             {
                 size_type mdim = this->m_mode_dims[0];
@@ -1682,10 +1636,7 @@ namespace ttns
             const auto &d = A.dataview(i);
             return d.hrank() >= d.max_hrank();
         }
-        // A decomposition is a QR when its caller reads at most the norm of the spectrum: a caller that asks for norm_only (a pure
-        // shift of the orthogonality centre: nothing is truncated and no singular value or population is read), or any caller at a
-        // bond at capacity (it cannot be expanded, so nothing reads its values).  A caller that reads nothing (unused) keeps the SVD
-        // below capacity: QR and SVD complete a rank deficient factor differently, and the fixed-bond sweeps keep their completion.
+        // A decomposition is a QR when its caller reads at most the norm of the spectrum.
         static orthogonality::spectrum spectrum_needed(orthogonality::spectrum needs, bool at_capacity)
         {
             if (needs == orthogonality::spectrum::norm_only){return orthogonality::spectrum::norm_only;}
@@ -1704,11 +1655,7 @@ namespace ttns
             return spectrum_needed(*needs, at_capacity) != orthogonality::spectrum::values;
         }
 
-        // The side a decomposition step of a node runs on: the decompositions of its sets, their truncation and the application of
-        // the factors to the node.  A device node measured by a placement profile follows it.  Otherwise a QR stays on the device
-        // unless its largest set is small (node_host_qr_elements), and an SVD unless its largest set is small (node_host_elements)
-        // or the host decomposition cost model has the host faster for the matrices of the step.  The decision is made once for the node, from its largest set, so that all of its
-        // sets cross to the host in one transfer of its buffer.  A step already inside a host scope stays on the host.
+        // The side a decomposition step of a node runs on, decided once from its largest set.
         struct decomposition_scope
         {
             placement_timer<backend> timer;

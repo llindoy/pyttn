@@ -8,23 +8,6 @@
 
 
 
-//a structure for storing a bipartite graph that allows for information to be stored at each edge
-/*
-class bipartite_matching
-    bipartite_matching() : _nU(0), _nV(0) {}
-    template <typename T, typename V>
-    bipartite_matching(const bipartite_graph<T, V>& o)
-
-    template <typename T, typename V>
-    size_t compute_maximal_matching(const bipartite_graph<T, V>& o)
-
-    std::vector<std::pair<size_t, size_t>> edges() const
-
-    template <typename T, typename Val>
-    std::pair<std::vector<size_t>, std::vector<size_t>> minimum_vertex_cover(const bipartite_graph<T, Val>& o) const
-*/
-
-
 TEST_CASE("bipartite_matching", "[utils]")
 {
     using namespace utils;

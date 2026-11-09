@@ -30,11 +30,6 @@
 /**
  *  This file provides declarations of various types.
 // */
-//#ifdef 
-//#define  __restrict__
-//#else
-//#define 
-//#endif
 
 namespace linalg
 {

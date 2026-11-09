@@ -240,3 +240,14 @@ def test_to_device_gpu_threshold(make):
     assert D.to_device(gpu_threshold=0).gpu_threshold == 0
     assert D.to_host().gpu_threshold == 0
     assert abs(_step(D) - e_host) < 1e-9
+
+
+@requires_cuda
+@pytest.mark.parametrize("make, factory", [(_ttn_state, ttn), (_ms_state, ms_ttn)])
+def test_factory_copy_keeps_the_backend_of_the_copied_state(make, factory):
+    A = make()
+    D = A.to_device()
+    C = factory(D)
+    assert C.backend() == "cuda"
+    assert type(C) is type(D)
+    _assert_same(_describe(A), _describe(C.to_host()))

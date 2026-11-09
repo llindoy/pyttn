@@ -175,10 +175,8 @@ void initialise_tdvp_onesite(py::module &m)
 {
     using complex_type = std::complex<pyttn_real_type>;
     const std::string name = python_bindings::state_binding_prefix<ttn_class<complex_type, backend>>() + "one_site_tdvp_";
+    // the krylov exponential (expmv) is complex only, so real states have no tdvp
     init_tdvp_onesite<complex_type, ttn_class, backend>(m, name + "complex");
-#ifdef BUILD_REAL_TTN
-    init_tdvp_onesite<pyttn_real_type, ttn_class, backend>(m, name + "real");
-#endif
 }
 
 template <template <typename, typename> class ttn_class, typename backend>
@@ -186,10 +184,8 @@ void initialise_tdvp_adaptive(py::module &m)
 {
     using complex_type = std::complex<pyttn_real_type>;
     const std::string name = python_bindings::state_binding_prefix<ttn_class<complex_type, backend>>() + "adaptive_one_site_tdvp_";
+    // the krylov exponential (expmv) is complex only, so real states have no tdvp
     init_tdvp_adaptive<complex_type, ttn_class, backend>(m, name + "complex");
-#ifdef BUILD_REAL_TTN
-    init_tdvp_adaptive<pyttn_real_type, ttn_class, backend>(m, name + "real");
-#endif
 }
 
 template <typename T, template <typename, typename> class ttn_class, typename backend>

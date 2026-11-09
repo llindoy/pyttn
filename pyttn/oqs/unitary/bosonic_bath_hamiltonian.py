@@ -14,7 +14,7 @@ import copy
 
 import numpy as np
 
-from pyttn import coeff, sOP
+from pyttn.ttns import coeff, sOP
 
 from .chain_map import chain_map
 
@@ -189,18 +189,5 @@ def add_correlated_bosonic_bath_hamiltonian(
                 add_correlated_star_bath_hamiltonian(H, Sp, g, w, Sm=Sm, binds=binds, bskip=bskip),
                 w,
             )
-    #elif geom == "chain":
-    #    t, e = chain_map(g, w)
-    #    if not return_frequencies:
-    #        return add_chain_bath_hamiltonian(
-    #            H, Sp, t, e, Sm=Sm, binds=binds, bskip=bskip
-    #        )
-    #    else:
-    #        return (
-    #            add_chain_bath_hamiltonian(
-    #                H, Sp, t, e, Sm=Sm, binds=binds, bskip=bskip
-    #            ),
-    #            e,
-    #        )
     else:
         raise RuntimeError("Cannot add bath Hamiltonian geometry not recognised.")

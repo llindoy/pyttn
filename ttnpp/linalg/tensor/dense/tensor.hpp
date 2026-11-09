@@ -857,12 +857,6 @@ namespace linalg
         inline const_reference operator[](size_t i) const;
         inline reference operator[](size_t i);
     };
-
-    ///////////////////////////////////////////////////////
-    //            ostream operators interface            //
-    ///////////////////////////////////////////////////////
-    //template <typename T, size_t D, typename backend>
-    //std::ostream& operator<<(std::ostream &os, const tensor<T,D,backend> &t);
 }
 
 #endif // PYTTN_LINALG_TENSOR_DENSE_TENSOR_HPP_//

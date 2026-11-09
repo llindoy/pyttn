@@ -15,12 +15,14 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from pyttn import lazy, ttn
+from pyttn.lazy import lazy
+from pyttn.ttns import ms_ttn, ttn
 from pyttn.ttnpp import eval_mode
 
 from ..ttns.topology import collapse_bond_dimensions
+from .build_result import BuildResult
 
-__all__ = ["InitialState", "MixedState", "OuterTerm", "ProductTerm", "assemble_sum_of_products", "initial_state_terms", "local_density_matrix", "mixed_product_terms", "mixed_state_from_entries", "mixed_state_trace", "outer", "pad_bond_dimensions", "pad_to_topology", "resolve_terms", "state_from_initial_state", "topology_max_bond", "validate_initial_state"]
+__all__ = ["InitialState", "MixedState", "OuterTerm", "ProductTerm", "assemble_sum_of_products", "initial_state_terms", "local_density_matrix", "mixed_product_terms", "mixed_state_from_entries", "mixed_state_trace", "outer", "pad_bond_dimensions", "pad_to_topology", "resolve_terms", "state_from_build", "state_from_initial_state", "multiset_state_from_initial_state", "topology_max_bond", "validate_initial_state"]
 
 Entry = Union[int, Sequence[float], np.ndarray]
 # the evaluation options an assembled sum uses unless the caller overrides them, "nbond" being added from the capacity tree
@@ -32,7 +34,7 @@ Term = Tuple[complex, Dict[str, Entry]]
 
 
 class InitialState:
-    """A pure state. A sum of products of local basis indices and state vectors over the system's mode labels, every other leaf of the tree being filled in by the build that owns it.
+    """A pure state, as a sum of products of local basis indices and state vectors over the system's mode labels, the build filling in every other leaf of the tree.
 
     :param terms: The (coefficient, {label: entry}) terms of the sum, where an entry is a basis index or a state vector
     :type terms: list[tuple[complex, dict]], optional
@@ -209,7 +211,7 @@ def outer(ket, bra=None) -> "MixedState":
 
 
 class MixedState:
-    """A density operator. A sum of outer products of pure states and of products of local density operators over the system's mode labels, every other leaf of the tree being filled in by the build that owns it.
+    """A density operator, as a sum of outer products of pure states and of products of local density operators over the system's mode labels, the build filling in every other leaf of the tree.
 
     :param terms: The terms of the sum
     :type terms: list[OuterTerm or ProductTerm], optional
@@ -570,7 +572,7 @@ def _is_basis_vector(vector: np.ndarray) -> Optional[int]:
 
 
 def _normalised_state(state: Union[InitialState, MixedState], liouville: bool = False) -> Union[InitialState, MixedState]:
-    """A copy of a pure or mixed state with every local entry scaled to unit norm or unit trace, except a Liouville build's rank-one terms, which are left for the state's own global trace correction so every equivalent input form takes the same arithmetic path to its density matrix.
+    """Return a copy of a state with every local entry scaled to unit norm or unit trace, leaving a Liouville build's rank-one terms to the state's global trace correction.
 
     :param state: The state to normalise
     :type state: InitialState or MixedState
@@ -732,3 +734,147 @@ def _check_representable(state, exact_norm: float) -> None:
     defect = 1.0 - min(state.norm() / exact_norm, 1.0) ** 2
     if defect > _WEIGHT_TOLERANCE:
         raise ValueError(f"The initial state could not be represented on this build's tree: assembling it lost a relative weight of {np.sqrt(abs(defect)):.3e} at the bond dimensions {state.bond_dimensions()}, whose capacities are {state.bond_capacities()}. Rebuild with a larger max_chi, or give a state of lower rank.")
+
+
+def _set_mode_local_dim(build: BuildResult, set_label: str, liouville: bool) -> int:
+    """The Hilbert-space dimension a set-mode entry is validated/vectorised against: sqrt(nset) on a Liouville build (paired grouping), nset otherwise."""
+    if not liouville:
+        return build.nset
+    dim = int(round(build.nset ** 0.5))
+    if dim * dim != build.nset:
+        raise NotImplementedError(f"The promoted set mode '{set_label}' has nset={build.nset}, which is not a perfect square, so it cannot be a paired Liouville-space composite (label, label~); an InitialState/MixedState cannot be routed to its slices in this build's convention.")
+    return dim
+
+
+def _check_set_mode_not_fermionic(build: BuildResult, set_label: str) -> None:
+    """Raise if the promoted set mode has fermionic primitive content, whose vectorisation this module does not implement."""
+    primitives = (build.set_mode_info or (None, {}))[1]
+    if any(mode.fermionic() for mode in primitives.values()):
+        raise NotImplementedError(f"The promoted set mode '{set_label}' is fermionic, and a fermionic local state is vectorised in the phased superfermion convention rather than as a plain vec(rho); give the initial state as a ready made A=, instead.")
+
+
+def _set_mode_amplitudes(build: BuildResult, set_label: str, entry: Entry, liouville: bool, dim: int) -> np.ndarray:
+    """The length-nset vector of slice amplitudes a set-mode entry (index/vector, or a density matrix on a Liouville build) expands to."""
+    if liouville:
+        return local_density_matrix(entry, dim, set_label).reshape(-1)
+    return _as_vector(entry, dim, set_label)
+
+
+def multiset_state_from_initial_state(build: BuildResult, initial_state=None, dtype=np.complex128, normalise: bool = True, options: Optional[dict] = None, pad: bool = True):
+    """Assemble a multiset initial state on a build's topology, routing each product term to the slice its set-mode entry names.
+
+    :param build: The multiset build (``build.nset`` set) whose topology, capacity and initial-state hooks the state is assembled against
+    :type build: BuildResult
+    :param initial_state: The pure or mixed state over the build's system modes (the promoted set mode included), the build's own default when omitted
+    :type initial_state: InitialState or MixedState or dict, optional
+    :param dtype: The dtype of the assembled state. (Default: np.complex128)
+    :type dtype: type, optional
+    :param normalise: Whether to scale the state to unit norm, or to unit trace on a Liouville-family build. (Default: True)
+    :type normalise: bool, optional
+    :param options: Attributes to set on the ttnExpression assembling any slice that needs a genuine sum of terms
+    :type options: dict, optional
+    :param pad: Whether a slice assembled from a sum is padded up to the build's proposed bond dimensions, so that every slice starts on the same manifold. (Default: True)
+    :type pad: bool, optional
+    :return: The assembled multiset state
+    :rtype: ms_ttn
+
+    :raises NotImplementedError: If this build has no set_mode_info, or if the set mode's local state cannot be vectorised in this build's convention
+    :raises ValueError: If a term names a mode that is not a system mode of this build
+    """
+    if initial_state is None:
+        initial_state = build.initial_state
+    if isinstance(initial_state, dict):
+        initial_state = mixed_state_from_entries(initial_state)
+    if initial_state is None and build.local_state is not None:
+        initial_state = InitialState.product()
+    if not isinstance(initial_state, (InitialState, MixedState)):
+        raise NotImplementedError("A multiset initial state is assembled from an InitialState, a MixedState or a dict of local states; a list of basis indices over every leaf has no single meaning across slices for a multiset build - pass one of those, or a ready made A=.")
+    if build.set_mode_info is None:
+        raise NotImplementedError("This multiset build carries no set_mode_info (the promoted set-mode label is unknown), so an initial state cannot be routed to its slices; pass a ready made A= instead.")
+
+    if normalise:
+        initial_state = _normalised_state(initial_state)
+
+    set_label = build.set_mode_info[0]
+    liouville = build.trace_state is not None
+    _check_set_mode_not_fermionic(build, set_label)
+    dim = _set_mode_local_dim(build, set_label, liouville)
+
+    system_labels = [set_label] + list(build.system_state_labels or [])
+    local_dims = dict(build.system_state_dims or {})
+    local_dims[set_label] = dim
+    validate_initial_state(initial_state, system_labels, local_dims, liouville=liouville)
+
+    raw_terms = mixed_product_terms(initial_state) if liouville else (initial_state.terms or [(1.0, {})])
+
+    by_slice: Dict[int, List[Tuple[complex, Dict[str, Entry]]]] = {}
+    for coefficient, entries in raw_terms:
+        remaining = {label: entry for label, entry in entries.items() if label != set_label}
+        amplitudes = _set_mode_amplitudes(build, set_label, entries.get(set_label, 0), liouville, dim)
+        for k, amplitude in enumerate(amplitudes):
+            if amplitude == 0.0:
+                continue
+            by_slice.setdefault(k, []).append((complex(coefficient) * complex(amplitude), remaining))
+
+    return _assemble_slices(build, by_slice, dtype=dtype, options=options, pad=pad)
+
+
+def _assemble_slices(build: BuildResult, by_slice: Dict[int, List[Tuple[complex, Dict[str, Entry]]]], dtype, options: Optional[dict], pad: bool = True):
+    """Build every slice of a multiset state: single-term (and unpopulated) slices batched through ms_ttn.set_product, multi-term slices overwritten one at a time via assign_slice."""
+    nset = build.nset
+    leaf_order = build.topology.leaf_order()
+
+    coefficients: List[complex] = [0.0 + 0.0j] * nset
+    products: List[Optional[List[np.ndarray]]] = [None] * nset
+    summed: Dict[int, List[Tuple[complex, Dict[str, np.ndarray]]]] = {}
+
+    for k in range(nset):
+        terms_k = by_slice.get(k) or [(0.0 + 0.0j, {})]
+        resolved = resolve_terms(build, terms_k) if len(terms_k) == 1 else None
+        if resolved is not None and len(resolved) == 1:
+            coefficient, vectors = resolved[0]
+            missing = [leaf for leaf in leaf_order if leaf not in vectors]
+            if missing:
+                raise ValueError(f"No initial state was resolved for the leaves {missing} of slice {k}; the builder's method_leaf_state hook must cover every leaf of the topology that is not a system mode.")
+            coefficients[k] = coefficient
+            products[k] = [np.ascontiguousarray(vectors[leaf]) for leaf in leaf_order]
+        else:
+            summed[k] = resolve_terms(build, terms_k)
+
+    placeholder = None
+    for k in summed:
+        if placeholder is None:
+            placeholder = resolve_terms(build, [(1.0, {})])[0][1]
+            placeholder = [np.ascontiguousarray(placeholder[leaf]) for leaf in leaf_order]
+        products[k] = placeholder
+
+    A = ms_ttn(nset, build.topology.tree, build.capacity.tree, dtype=dtype, backend=build.backend)
+    A.set_product(np.array(coefficients, dtype=dtype), products, random_internal=False)
+
+    for k, terms_k in summed.items():
+        slice_state = assemble_sum_of_products(build.topology.tree, leaf_order, terms_k, dtype=dtype, backend=build.backend, capacity=build.capacity.tree, options=options)
+        A.assign_slice(k, slice_state)
+
+    # only a slice assembled from a sum comes out below the proposed bond dimensions
+    if pad and summed:
+        pad_to_topology(A, build)
+
+    return A
+
+
+def state_from_build(build, initial_state=None, dtype=np.complex128, normalise: bool = True, options: Optional[dict] = None, pad: bool = True):
+    """Construct the initial state of a build's topology, from an InitialState, a list of basis indices over every leaf (dense builds only, ignoring the other options), or the build's own default."""
+    if build.state_kind == "multiset":
+        return multiset_state_from_initial_state(build, initial_state=initial_state, dtype=dtype, normalise=normalise, options=options, pad=pad)
+    if initial_state is None:
+        initial_state = build.initial_state
+    if isinstance(initial_state, dict):
+        initial_state = mixed_state_from_entries(initial_state)
+    if initial_state is None and build.local_state is not None:
+        initial_state = InitialState.product()
+    if isinstance(initial_state, (InitialState, MixedState)):
+        return state_from_initial_state(build, initial_state, dtype=dtype, normalise=normalise, options=options, pad=pad)
+
+    A = ttn(build.topology.tree, build.capacity.tree, dtype=dtype, backend=build.backend)
+    A.set_state(list(initial_state) if initial_state is not None else [0 for _ in range(build.system_modes.nmodes())], random_internal=False)
+    return A

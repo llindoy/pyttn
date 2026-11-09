@@ -13,16 +13,8 @@
 from abc import ABCMeta, abstractmethod
 from typing import Union, Optional
 
-from pyttn.ttnpp import (
-    eigenvalue_target,
-    adaptive_one_site_dmrg_complex,
-    adaptive_one_site_shift_invert_dmrg_complex,
-    multiset_adaptive_one_site_dmrg_complex,
-    multiset_one_site_dmrg_complex,
-    multiset_one_site_shift_invert_dmrg_complex,
-    one_site_dmrg_complex,
-    one_site_shift_invert_dmrg_complex,
-)
+from pyttn.ttnpp import eigenvalue_target
+from pyttn._bound_classes import engine_table, register
 from pyttn.ttns.algorithms._state_kind import select_engine
 from pyttn.ttns.algorithms._subspace_expansion_kwargs import (
     SUBSPACE_EXPANSION_DEFAULTS,
@@ -35,38 +27,11 @@ from pyttn.ttns.operators.sopOperatorExt import sop_operator
 from pyttn.ttns.ttns.msttnExt import ms_ttn
 from pyttn.ttns.ttns.ttnExt import ttn
 
-# and attempt to import the cuda backend
-try:
-    from pyttn.ttnpp.cuda import multiset_one_site_dmrg_complex as multiset_one_site_dmrg_complex_cuda
-    from pyttn.ttnpp.cuda import one_site_dmrg_complex as one_site_dmrg_complex_cuda
-    from pyttn.ttnpp.cuda import adaptive_one_site_dmrg_complex as adaptive_one_site_dmrg_complex_cuda
-    from pyttn.ttnpp.cuda import (
-        multiset_adaptive_one_site_dmrg_complex as multiset_adaptive_one_site_dmrg_complex_cuda,
-    )
-
-    from pyttn.ttnpp.cuda import one_site_shift_invert_dmrg_complex as one_site_shift_invert_dmrg_complex_cuda
-    from pyttn.ttnpp.cuda import (
-        adaptive_one_site_shift_invert_dmrg_complex as adaptive_one_site_shift_invert_dmrg_complex_cuda,
-    )
-    from pyttn.ttnpp.cuda import (
-        multiset_one_site_shift_invert_dmrg_complex as multiset_one_site_shift_invert_dmrg_complex_cuda,
-    )
-
-    _cuda_import = True
-
-except ImportError:
-    _cuda_import = False
-
-
-_ONE_SITE_DMRG = {("dense", "blas"): one_site_dmrg_complex, ("multiset", "blas"): multiset_one_site_dmrg_complex}
-_SUBSPACE_DMRG = {("dense", "blas"): adaptive_one_site_dmrg_complex, ("multiset", "blas"): multiset_adaptive_one_site_dmrg_complex}
-_SHIFT_INVERT_DMRG = {("dense", "blas"): one_site_shift_invert_dmrg_complex, ("multiset", "blas"): multiset_one_site_shift_invert_dmrg_complex}
-_SUBSPACE_SHIFT_INVERT_DMRG = {("dense", "blas"): adaptive_one_site_shift_invert_dmrg_complex}
-if _cuda_import:
-    _ONE_SITE_DMRG.update({("dense", "cuda"): one_site_dmrg_complex_cuda, ("multiset", "cuda"): multiset_one_site_dmrg_complex_cuda})
-    _SUBSPACE_DMRG.update({("dense", "cuda"): adaptive_one_site_dmrg_complex_cuda, ("multiset", "cuda"): multiset_adaptive_one_site_dmrg_complex_cuda})
-    _SHIFT_INVERT_DMRG.update({("dense", "cuda"): one_site_shift_invert_dmrg_complex_cuda, ("multiset", "cuda"): multiset_one_site_shift_invert_dmrg_complex_cuda})
-    _SUBSPACE_SHIFT_INVERT_DMRG[("dense", "cuda")] = adaptive_one_site_shift_invert_dmrg_complex_cuda
+_ONE_SITE_DMRG = engine_table("one_site_dmrg")
+_SUBSPACE_DMRG = engine_table("adaptive_one_site_dmrg")
+_SHIFT_INVERT_DMRG = engine_table("one_site_shift_invert_dmrg")
+_SUBSPACE_SHIFT_INVERT_DMRG = engine_table("adaptive_one_site_shift_invert_dmrg")
+_cuda_import = ("dense", "cuda") in _ONE_SITE_DMRG
 
 
 def _check_backends(A, H):
@@ -128,8 +93,7 @@ class DMRG(metaclass=ABCMeta):
         expansion: str = "onesite",
         **kwargs,
     ) -> "DMRG":
-        """A factory method for constructing an object used for performing either single or multi set DMRG calculations.
-        Which type to construct is determined by the types of the input A and h matrices.
+        """Construct a single or multiset DMRG engine, chosen by the types of A and H.
 
         :param A: Tree Tensor Network that the DMRG algorithm will act on
         :type A: ttn | ms_ttn
@@ -149,13 +113,13 @@ class DMRG(metaclass=ABCMeta):
             - **minimum_unoccupied** (int, optional): Only when expansion="subspace". The minimum number of unoccupied basis vectors required at each subspace expansion step; raises ValueError if given with any other expansion. (Default: 1)
             - **subspace_eigensolver_tol**, **subspace_eigensolver_reltol**, **subspace_weighting_factor**, **only_apply_when_no_unoccupied**, **eval_but_dont_apply**, **maximum_bond_dimension**, **truncation_mode**: Only when expansion="subspace". Further subspace-expansion engine properties, forwarded unchanged and left at the engine's own default when omitted; raises ValueError if given with any other expansion.
             - **num_threads**, **set_var_num_threads** (int, optional): Deprecated aliases of nthreads; raise a DeprecationWarning.
-            - **allocate_full** (bool, optional): Which capacity the environment/Krylov/subspace-expansion/orthogonality scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events, so an adaptive run starting well below its cap does not pay full-capacity memory from step 0; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)
+            - **allocate_full** (bool, optional): Whether the scratch buffers this object owns are sized at the maximum bond dimension up front (True) or from A's current bond dimension, growing at expansion events (False); None follows A's own allocate_full. (Default: None)
 
         .. note::
-           On the cuda backend, where each node's work runs is a property of the state, not of this engine: a node with at least `A.gpu_threshold` tensor elements is placed on the device and one with fewer than `A.gpu_return_threshold` on the host (an unset `gpu_threshold` takes the calibrated `default_gpu_threshold` of `pyttn.get_host_svd_costs`, and `gpu_threshold = 0` places every node on the device), and each node update runs on its node's side.  The decompositions of a device node run on the host when the node is small (`node_host_elements` of `pyttn.set_host_svd_costs`), the small SVD of a tall matrix's R factor when R is (`host_svd_size`), or when the host decomposition cost model enabled by `pyttn.set_host_svd` predicts the host is faster.  Set the thresholds on the ttn/ms_ttn before constructing the engine; passing them here raises `TypeError`.
+           On the cuda backend each node runs on the host or the device by the `gpu_threshold`/`gpu_return_threshold` set on the ttn/ms_ttn before the engine is constructed; passing them here raises `TypeError`.
 
         .. note::
-           A numpy array obtained from a node's `as_matrix()` accessor is a zero-copy view over that node's buffer.  Any bond growth - an ordinary resize or a lazy-allocation grow-to-fit event - may reallocate the underlying buffer, invalidating a previously obtained array.  Re-fetch the view after any operation that can grow the tree.
+           A numpy view from a node's `as_matrix()` is invalidated by any bond growth, so re-fetch it after any operation that can grow the tree.
 
         :returns: The DMRG evaluation object
         :rtype: DMRG
@@ -339,28 +303,17 @@ class OneSiteDMRG(DMRG):
         return _one_site_dmrg(A, H, krylov_dim=krylov_dim, nthreads=nthreads)
 
 
-OneSiteDMRG.register(one_site_dmrg_complex)
-OneSiteDMRG.register(multiset_one_site_dmrg_complex)
-if _cuda_import:
-    OneSiteDMRG.register(one_site_dmrg_complex_cuda)
-    OneSiteDMRG.register(multiset_one_site_dmrg_complex_cuda)
+register(OneSiteDMRG, _ONE_SITE_DMRG)
 
 
 class SubspaceExpansionDMRG(DMRG):
-    """The base class for all subspace expansion based DMRG implementations.  This set of implementations
-    allows for adaptive growth of the bond dimensions used throughout the tensor network throughout the
-    optimisation process.  In order to do this, the code uses two metrics:
+    """The base class of the subspace expansion DMRG engines, which grow the bond dimensions adaptively using two metrics.
 
     :Two-site Energy Variance:
-        This criteria expands the basis based on the use of the variance of the two-site energy.  In particular,
-        this finds the dominant contribution to the two-site energy variance that does not lay in the current
-        one-site manifold and expands the one-site tensors in these directions, if the weighting of these through
-        an update step is larger than some user defined tolerance.
+        Expand the one-site tensors along the dominant directions of the two-site energy variance outside the current one-site manifold whose weight exceeds a tolerance.
 
     :One-site Natural Population:
-        This criteria expands the basis based on the occupancy of the one-site energy density matrix.  This spawns
-        new random basis functions if there are not sufficiently many (a parameter controllued by the user)
-        unoccupied basis functions, with the threshold for unoccupied being set by the user.
+        Spawn new random basis functions when fewer than a set number of basis functions are unoccupied.
     """
 
     def __new__(
@@ -481,15 +434,13 @@ class SubspaceExpansionDMRG(DMRG):
         pass
 
     @property 
-    def eval_but_dont_aply(self) -> bool:
-        """A flag to set whether to evaluate the metric for subspace expansion but not to apply the 
-        results. This should only be used for timing executation of the subspace expansion scheme."""
+    def eval_but_dont_apply(self) -> bool:
+        """A flag to evaluate the subspace expansion metric without applying it, only for timing the subspace expansion scheme."""
         pass
 
     @property
     def minimum_unoccupied(self) -> int:
-        """The minimum number of unoccupied variables required at each subspace expansion step.  
-        If fewer are detected, additional vectors will be added to reach this limit."""
+        """The minimum number of unoccupied vectors at each subspace expansion step, vectors being added when fewer are found."""
         pass
 
     @property
@@ -497,11 +448,7 @@ class SubspaceExpansionDMRG(DMRG):
         """The maximum bond dimension we can expand to through a subspace expansion step."""
         pass
 
-SubspaceExpansionDMRG.register(adaptive_one_site_dmrg_complex)
-SubspaceExpansionDMRG.register(multiset_adaptive_one_site_dmrg_complex)
-if _cuda_import:
-    SubspaceExpansionDMRG.register(adaptive_one_site_dmrg_complex_cuda)
-    SubspaceExpansionDMRG.register(multiset_adaptive_one_site_dmrg_complex_cuda)
+register(SubspaceExpansionDMRG, _SUBSPACE_DMRG)
 
 
 class ShiftInvertDMRG(DMRG):
@@ -547,11 +494,7 @@ class ShiftInvertDMRG(DMRG):
         return _shift_invert_dmrg(A, H, krylov_dim=krylov_dim, nthreads=nthreads, num_threads=num_threads, set_var_num_threads=set_var_num_threads, **kwargs)
 
 
-ShiftInvertDMRG.register(one_site_shift_invert_dmrg_complex)
-ShiftInvertDMRG.register(multiset_one_site_shift_invert_dmrg_complex)
-if _cuda_import:
-    ShiftInvertDMRG.register(one_site_shift_invert_dmrg_complex_cuda)
-    ShiftInvertDMRG.register(multiset_one_site_shift_invert_dmrg_complex_cuda)
+register(ShiftInvertDMRG, _SHIFT_INVERT_DMRG)
 
 
 class SubspaceExpansionShiftInvertDMRG(DMRG):
@@ -617,9 +560,7 @@ class SubspaceExpansionShiftInvertDMRG(DMRG):
         )
 
 
-SubspaceExpansionShiftInvertDMRG.register(adaptive_one_site_shift_invert_dmrg_complex)
-if _cuda_import:
-    SubspaceExpansionShiftInvertDMRG.register(adaptive_one_site_shift_invert_dmrg_complex_cuda)
+register(SubspaceExpansionShiftInvertDMRG, _SUBSPACE_SHIFT_INVERT_DMRG)
 
 dmrg = DMRG
 shift_invert_dmrg = ShiftInvertDMRG

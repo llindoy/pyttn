@@ -398,7 +398,7 @@ namespace utils
 
                 size_type eigenvalues_evaluated = 0;
                 std::vector<size_type> eigorder(krylov_dim);
-                std::vector<std::pair<T, size_type>> temp(krylov_dim);
+                std::vector<std::pair<complex_type, size_type>> temp(krylov_dim);
                 bool do_restart = true;
 
                 for (iter = 0; iter < m_max_iter && do_restart; ++iter)
@@ -539,7 +539,7 @@ namespace utils
             return index;
         }
 
-        size_type eigenvalue_ordering(std::vector<std::pair<T, size_type>> &eigs, std::vector<size_type> &inds) const
+        size_type eigenvalue_ordering(std::vector<std::pair<complex_type, size_type>> &eigs, std::vector<size_type> &inds) const
         {
             //only the eigenvalues of the current subspace are ordered: eigs may hold entries of an earlier, larger subspace
             const size_type nvals = m_vals.size(0);
@@ -548,43 +548,63 @@ namespace utils
 
             if (m_mode == eigenvalue_target::largest_magnitude)
             {
-                std::sort(eigs.begin(), last, [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b){ return std::abs(a.first) > std::abs(b.first); });
+                std::sort(eigs.begin(), last, [](const std::pair<complex_type, size_type> &a, const std::pair<complex_type, size_type> &b){ return std::abs(a.first) > std::abs(b.first); });
             }
             else if (m_mode == eigenvalue_target::smallest_real)
             {
-                std::sort(eigs.begin(), last, [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b){ return std::real(a.first) < std::real(b.first); });
+                std::sort(eigs.begin(), last, [](const std::pair<complex_type, size_type> &a, const std::pair<complex_type, size_type> &b){ return std::real(a.first) < std::real(b.first); });
             }
             else if (m_mode == eigenvalue_target::largest_real)
             {
-                std::sort(eigs.begin(), last, [](const std::pair<T, size_type> &a, const std::pair<T, size_type> &b){ return std::real(a.first) > std::real(b.first); });
+                std::sort(eigs.begin(), last, [](const std::pair<complex_type, size_type> &a, const std::pair<complex_type, size_type> &b){ return std::real(a.first) > std::real(b.first); });
             }
 
             for (size_type i = 0; i < nvals; ++i){inds[i] = eigs[i].second;}
             return m_vals.size(0);
         }
 
-        template <typename vectype>
-        void get_vecs_and_vals(value_type &E, vectype &x, size_t n)
+        template <typename E_type, typename vectype>
+        void get_vecs_and_vals(E_type &E, vectype &x, size_t n)
         {
             try
             {
-                // sort and scale eigenvalues
-                E = m_invert_mode ? real_type(1.0) / m_vals(n, n) : m_vals(n, n);
+                // sort and scale eigenvalues, keeping the real part for a real eigenvalue type
+                const complex_type En = m_invert_mode ? real_type(1.0) / m_vals(n, n) : m_vals(n, n);
+                if constexpr (std::is_same<E_type, complex_type>::value){E = En;}
+                else{E = std::real(En);}
 
                 // sort eigenvectors in krylov subspace
                 CALL_AND_HANDLE(m_lvecs = linalg::trans(m_rvecs), "Failed to store rvecs in temporary.");
-                CALL_AND_HANDLE(m_rvecsd.resize(1, m_lvecs.size(1)), "Failed to resize rvecs array.");
                 if (n >= m_lvecs.size(0))
                 {
                     RAISE_EXCEPTION_STR("Eigenvector index " + std::to_string(n) + " is out of range for " + std::to_string(m_lvecs.size(0)) + "x" + std::to_string(m_lvecs.size(1)) + " ritz vectors (rvecs " + std::to_string(m_rvecs.size(0)) + "x" + std::to_string(m_rvecs.size(1)) + ", vals " + std::to_string(m_vals.size(0)) + ").");
                 }
-                m_rvecsd[0] = m_lvecs[n];
 
                 // and transform to original space
                 auto xm = x.reinterpret_shape(1, x.size());
                 auto xv = x.reinterpret_shape(x.size());
-                CALL_AND_HANDLE(xm = m_rvecsd * m_arnoldi.Q(), "Failed to compute eigenvectors.");
-                real_type norm = std::sqrt(std::real(linalg::dot_product(linalg::conj(xv), xv)));
+                if constexpr (std::is_same<value_type, complex_type>::value)
+                {
+                    CALL_AND_HANDLE(m_rvecsd.resize(1, m_lvecs.size(1)), "Failed to resize rvecs array.");
+                    m_rvecsd[0] = m_lvecs[n];
+                    CALL_AND_HANDLE(xm = m_rvecsd * m_arnoldi.Q(), "Failed to compute eigenvectors.");
+                }
+                else
+                {
+                    // the ritz vector of a real eigenvalue of a real operator is real up to a phase, removed at its largest element
+                    size_type imax = 0;
+                    for (size_type k = 1; k < m_lvecs.size(1); ++k){if (std::abs(m_lvecs(n, k)) > std::abs(m_lvecs(n, imax))){imax = k;}}
+                    const complex_type phase = std::abs(m_lvecs(n, imax)) > 0 ? std::conj(m_lvecs(n, imax)) / std::abs(m_lvecs(n, imax)) : complex_type(1);
+                    linalg::matrix<value_type, linalg::blas_backend> r(1, m_lvecs.size(1));
+                    for (size_type k = 0; k < m_lvecs.size(1); ++k){r(0, k) = std::real(m_lvecs(n, k) * phase);}
+                    linalg::matrix<value_type, backend> rd(r);
+                    CALL_AND_HANDLE(xm = rd * m_arnoldi.Q(), "Failed to compute eigenvectors.");
+                }
+                // the norm of a real ritz vector by the product that normalises the first krylov vector, which reads x where the
+                // product above wrote it on a device
+                real_type norm;
+                if constexpr (std::is_same<value_type, complex_type>::value){norm = std::sqrt(std::real(linalg::dot_product(linalg::conj(xv), xv)));}
+                else{norm = std::sqrt(std::abs(m_arnoldi.squared_norm(xv)));}
                 x /= norm;
             }
             catch (const std::exception &ex)

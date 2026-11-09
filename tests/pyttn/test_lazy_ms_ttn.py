@@ -159,11 +159,7 @@ def test_lazy_decorator_applies_nbond_for_lossy_compression(AB, tfim_msop):
 
 
 def test_matmul_outside_lazy_scope_is_eager(AB, tfim_msop):
-    # ms_ttn has no separate C++-bound __imatmul__ (unlike plain ttn, which does and keeps `@=`
-    # eager unconditionally even inside a lazy scope) - `@=` here falls back to Python's own
-    # __matmul__ protocol, so it is eager only when no lazy scope is active. This mirrors plain
-    # ttn's own `+=`/`-=`, which have no separate C++ binding either and are lazy-scope-aware for
-    # the same reason.
+    # ms_ttn `@=` falls back to __matmul__, so it is eager only outside a lazy scope.
     A, _ = AB
     A_copy = type(A)(A)
     A_copy @= tfim_msop

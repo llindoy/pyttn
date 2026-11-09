@@ -100,12 +100,7 @@ def sisyphus_build(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonator_
         decomp = oqs.ESPRITDecomposition(K=Nk, tmax=nstep * dt, Nt=nstep)
         options = oqs.ExpFitOptions(decomp, Ef=0.0, attachment="branch", degree=degree, chi=(chi0, chi))
 
-    # One independent lead per island orbital, each coupling only to its own orbital.  The
-    # hybridisation density V is unchanged, so each orbital keeps the coupling strength it
-    # had through the collective operator and the total hybridisation budget is the same -
-    # what changes is that the leads no longer share a bath, so the orbitals are no longer
-    # coupled to one another through it.  Note the mode count: this is Nimp independent
-    # baths, so the unitary path carries Nimp * 2 * Nb discretised lead orbitals in total.
+    # One independent lead per island orbital, each coupling only to its own orbital.
     for i in range(Nimp):
         @pyttn.operator
         def cdag_i(i=i):
@@ -117,19 +112,7 @@ def sisyphus_build(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj, chi, resonator_
 
         model.add_bath(bath, oqs.BathCoupling(cdag_i(), c_i()), tag=f"env_{i}")
 
-    # The proposed system topology is a spanning tree of the interaction graph, and the
-    # island's graph is *complete* - the charging term couples every pair of orbitals, and
-    # the resonator sees all of them - so it spans to a star: every orbital, and hence every
-    # bath hanging off it, becomes a direct child of the root.  Correlations between any two
-    # orbitals then have to squeeze through the single root tensor, which is why that
-    # topology converges so poorly in the bond dimension.  max_children caps the degree by
-    # inserting logical nodes, which groups the orbitals hierarchically (by interaction
-    # weight) and leaves only O(log Nimp) bonds between the most distant pair.
-    #
-    # Each orbital now also sits with its own bath beneath the node it was grouped onto, so
-    # deriving the Jordan-Wigner ordering from that tree keeps every orbital adjacent to its
-    # own lead and the hybridisation terms carry short strings; it also avoids naming the
-    # Liouville auxiliary modes, which the builder generates and which are not known here.
+    # Cap the system tree degree and take the Jordan-Wigner ordering from the tree.
     result = oqs.MethodBuilder(model, oqs.methods()[method](options)).build(chi=(chi0, chi), jordan_wigner_ordering="tree", topology_options={"max_children": max_children})
     return result, {"n": n, "q": q, "p": p, "nres": nres, "cdag": cdag, "c": c}
 

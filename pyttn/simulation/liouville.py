@@ -15,7 +15,7 @@ from typing import Dict, Optional
 
 import numpy as np
 
-from pyttn import ntree, ttn
+from pyttn.ttns import ntree, ttn
 
 from ..ttns.sop.labelled_SOP import lCSOP
 from ..ttns.sop.super_operator import SuperOp

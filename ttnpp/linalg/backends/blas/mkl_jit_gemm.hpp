@@ -102,9 +102,9 @@ namespace linalg
             {
             public:
                 using kernel_type = typename jit_traits<T>::kernel_type;
-                static constexpr std::size_t nslots = 8192;     // power of two
-                static constexpr std::size_t max_entries = 4096;
-                static constexpr std::size_t max_scaled = 2048; // entries with alpha != 1
+                static constexpr std::size_t nslots = 16384;    // power of two
+                static constexpr std::size_t max_entries = 8192;
+                static constexpr std::size_t max_scaled = 4096; // entries with alpha != 1
                 static constexpr MKL_INT max_extent = MKL_INT(1) << 16;  // the largest m, n and k this cache takes (exclusive)
                 static constexpr MKL_INT max_leading = MKL_INT(1) << 21; // the largest leading dimension it takes (exclusive)
 

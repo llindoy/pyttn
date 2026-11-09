@@ -278,13 +278,7 @@ def hamiltonian():
 
     b = OperatorBuilder()
 
-    # NOTE: the electronic |i><j| projectors, "sz" and "sx" here are custom matrix
-    # operators, not built-in sOP labels. The labelled interface's OperatorBuilder has
-    # no end-to-end way to register a custom-matrix operator under a site *label* and
-    # have it flow through lSOP/lCSOP compilation, so we keep these three as raw sOP
-    # calls on the OperatorBuilder placeholder index for "el" (via b.op, so the index
-    # is still tracked/relabelled normally) and register the matching raw
-    # operator_dictionary entries in pyrazine.py once the physical site_map is known.
+    # The electronic projectors, sz and sx are raw sOP calls on the el placeholder, registered in pyrazine.py.
     H = -delta * b.op("sz", "el")
 
     # add on the vibrational mode terms

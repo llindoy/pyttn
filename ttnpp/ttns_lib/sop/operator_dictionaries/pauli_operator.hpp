@@ -78,30 +78,6 @@ namespace ttns
                     RAISE_EXCEPTION("Failed to construct sigma_+ as csr.");
                 }
             }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                ASSERT(op->dim(index) == 2, "Unable to create pauli matrix for mode with dimension greater than 2.");
-                ASSERT(index < op->nmodes(), "Index out of bounds.");
-                mat.resize(op->nstates(), op->nstates());
-                mat.fill_zeros();
-
-                try
-                {
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        if (op->contains_raised_state(i, index))
-                        {
-                            mat(i, op->get_raised_index(i, index)) = 1.0;
-                        }
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct sigma_+ as dense.");
-                }
-            }
             virtual std::pair<T, std::string> transpose() const
             {
                 std::pair<T, std::string> ret = std::make_pair(T(1), std::string("s-"));
@@ -161,30 +137,6 @@ namespace ttns
                 {
                     logging::error(ex.what());
                     RAISE_EXCEPTION("Failed to construct sigma_- as csr.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(op->dim(index) == 2, "Unable to create pauli matrix for mode with dimension greater than 2.");
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        if (op->contains_lowered_state(i, index))
-                        {
-                            mat(i, op->get_lowered_index(i, index)) = 1.0;
-                        }
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct sigma_- as dense.");
                 }
             }
             virtual std::pair<T, std::string> transpose() const
@@ -258,34 +210,6 @@ namespace ttns
                     RAISE_EXCEPTION("Failed to construct sigma_x as csr.");
                 }
             }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(op->dim(index) == 2, "Unable to create pauli matrix for mode with dimension greater than 2.");
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        if (op->contains_lowered_state(i, index))
-                        {
-                            mat(i, op->get_lowered_index(i, index)) = 1.0;
-                        }
-                        if (op->contains_raised_state(i, index))
-                        {
-                            mat(i, op->get_raised_index(i, index)) = 1.0;
-                        }
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct sigma_x as dense.");
-                }
-            }
             virtual std::pair<T, std::string> transpose() const
             {
                 std::pair<T, std::string> ret = std::make_pair(T(1), std::string("sx"));
@@ -310,11 +234,6 @@ namespace ttns
             }
 
             virtual void as_csr(const std::shared_ptr<utils::occupation_number_basis> & /* op */, size_t /* index */, linalg::csr_matrix<T> & /* mat */) const
-            {
-                RAISE_EXCEPTION("Cannot form sigma_y as a real valued operator.");
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> & /* op */, size_t /* index */, linalg::matrix<T> & /* mat */) const
             {
                 RAISE_EXCEPTION("Cannot form sigma_y as a real valued operator.");
             }
@@ -393,34 +312,6 @@ namespace ttns
                     RAISE_EXCEPTION("Failed to construct sigma_y as csr.");
                 }
             }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(op->dim(index) == 2, "Unable to create pauli matrix for mode with dimension greater than 2.");
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        if (op->contains_lowered_state(i, index))
-                        {
-                            mat(i, op->get_lowered_index(i, index)) = T(0, 1);
-                        }
-                        if (op->contains_raised_state(i, index))
-                        {
-                            mat(i, op->get_raised_index(i, index)) = T(0, -1);
-                        }
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct sigma_y as dense.");
-                }
-            }
             virtual std::pair<T, std::string> transpose() const
             {
                 std::pair<T, std::string> ret = std::make_pair(T(-1), std::string("sy"));
@@ -486,28 +377,6 @@ namespace ttns
                 {
                     logging::error(ex.what());
                     RAISE_EXCEPTION("Failed to construct sigma_z as csr.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(op->dim(index) == 2, "Unable to create pauli matrix for mode with dimension greater than 2.");
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        size_t n = op->get_occupation(i, index);
-                        mat(i, i) = (n == 0 ? 1.0 : -1.0);
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct sigma_z as dense.");
                 }
             }
             virtual std::pair<T, std::string> transpose() const

@@ -92,12 +92,7 @@ def test_holstein_short_run_with_and_without_set_freezing_agree():
 
 
 def test_site_and_set_freezing_interact_correctly():
-    # freeze_saturated_nodes is documented as exact (a gauge-only basis
-    # transform skip, not an approximation) - with nbose small relative to
-    # chi_max, leaf nodes saturate quickly, so this should agree with the
-    # fully-unfrozen reference to floating point tolerance on its own, and
-    # combining it with set freezing should not change set freezing's own
-    # (looser, approximate) tolerance either.
+    # freeze_saturated_nodes is exact, alone and together with set freezing.
     reference = _run(freeze_sets=False, freeze_saturated_nodes=False)
     site_only = _run(freeze_sets=False, freeze_saturated_nodes=True)
     np.testing.assert_allclose(site_only, reference, atol=1e-9)

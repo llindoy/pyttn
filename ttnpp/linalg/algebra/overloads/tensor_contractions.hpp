@@ -113,13 +113,7 @@ namespace linalg
         CALL_AND_RETHROW(return rettype(static_cast<value_type>(l.left() * r.left()), l.right(), r.right(), il, ir));
     }
 
-    /*
-     *  contract_mode(M, X, mode): the n-mode product X x_mode M (Kolda-Bader notation) --
-     *  contracts index 1 of the matrix/operator M against index `mode` of the rank 3 tensor
-     *  X.  This is a named alias for contract(M, 1, X, mode), kept on the same
-     *  tensor_contraction_1_mt expression machinery as contract -- it introduces no new
-     *  numerics, it simply forwards.
-     */
+    // contract_mode(M, X, mode): the n-mode product X x_mode M, forwarding to contract(M, 1, X, mode).
 
     // contract_mode rank 3 - rank 2
     template <typename T1, typename T2>
@@ -135,6 +129,7 @@ namespace linalg
         CALL_AND_RETHROW(return contract(m, 1, x, mode));
     }
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
     // contraction of rank 3 tensor with rank 3 tensor to form a rank 2 tensor
     template <typename T1, typename T2, typename I1, typename I2, typename I3, typename I4>
     ttc2_return_type<T1, T2> contract(const T1 &l, I1 il, I2 jl, const T2 &r, I3 ir, I4 jr)
@@ -327,7 +322,7 @@ namespace linalg
             throw;
         }
     }
-
+#endif
 
     namespace internal
     {
@@ -344,7 +339,6 @@ namespace linalg
     typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const T1 &A, const T2 &B, const strict_array<int, D> &Ainds, const strict_array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
         std::array<int, D> _Ainds(Ainds);
         std::array<int, D> _Binds(Binds);
         return internal::tensordot_expr_type<T1, T2, D>(A, B, _Ainds, _Binds);
@@ -361,7 +355,6 @@ namespace linalg
     typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const  conj_type<T1> &A, const T2 &B, const strict_array<int, D> &Ainds, const strict_array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
         std::array<int, D> _Ainds(Ainds);
         std::array<int, D> _Binds(Binds);
         return internal::tensordot_expr_type<T1, T2, D>(A.obj(), B, _Ainds, _Binds, true);
@@ -371,7 +364,6 @@ namespace linalg
     typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const  conj_type<T1> &A, const T2 &B, const std::array<int, D> &Ainds, const std::array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
         return internal::tensordot_expr_type<T1, T2, D>(A.obj(), B, Ainds, Binds, true);
     }
 
@@ -379,7 +371,6 @@ namespace linalg
     typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const T1 &A, const conj_type<T2> &B, const strict_array<int, D> &Ainds, const strict_array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
         std::array<int, D> _Ainds(Ainds);
         std::array<int, D> _Binds(Binds);
         return internal::tensordot_expr_type<T1, T2, D>(A, B.obj(), _Ainds, _Binds, false, true);
@@ -389,7 +380,6 @@ namespace linalg
     typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const T1 &A, const conj_type<T2> &B, const std::array<int, D> &Ainds, const std::array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
         return internal::tensordot_expr_type<T1, T2, D>(A, B.obj(), Ainds, Binds, false, true);
     }
 
@@ -397,7 +387,6 @@ namespace linalg
     typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const conj_type<T1> &A, const conj_type<T2> &B, const strict_array<int, D> &Ainds, const strict_array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
         std::array<int, D> _Ainds(Ainds);
         std::array<int, D> _Binds(Binds);
         return internal::tensordot_expr_type<T1, T2, D>(A.obj(), B.obj(), _Ainds, _Binds, true, true);
@@ -407,7 +396,6 @@ namespace linalg
     typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const conj_type<T1> &A, const conj_type<T2> &B, const std::array<int, D> &Ainds, const std::array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
         return internal::tensordot_expr_type<T1, T2, D>(A.obj(), B.obj(), Ainds, Binds, true, true);
     }
 

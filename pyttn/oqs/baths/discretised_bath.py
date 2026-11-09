@@ -17,7 +17,7 @@ import abc
 
 from pyttn.utils.truncate import DepthTruncation, TruncationBase
 from pyttn.utils.mode_combination import ModeCombination
-from pyttn import (
+from pyttn.ttns import (
     system_modes,
     boson_mode,
     fermion_mode,
@@ -29,6 +29,7 @@ from pyttn import (
 )
 
 from ..unitary import add_fermionic_bath_hamiltonian, add_bosonic_bath_hamiltonian
+from .split_fermionic import _SplitFermionicChannels
 
 class DiscreteBath(metaclass=abc.ABCMeta):
     """The base class for handling a generic bath representing a discrete fit to a bath correlation function."""
@@ -439,20 +440,8 @@ class DiscreteFermionicBath(DiscreteOQSBath):
         return H
 
 
-class SplitDiscreteFermionicBath:
-    """A fermionic bath split into two independently discretised channels - occupied
-    ("filled") and unoccupied ("empty") orbitals, typically produced via
-    ``FermionicBath.discretise(decomposition, Ef=..., sigma="+")`` and
-    ``sigma="-"`` respectively - attached to the tree as a single unit under one
-    attachment node.
-
-    The two channels can be laid out in the tree in one of two ways:
-
-    - ``attachment="branch"`` (the physically-motivated default, matching a
-      hand-built occupied/empty tree): two independent subtrees are inserted as
-      children of the attachment node, one per channel.
-    - ``attachment="merge"``: both channels' modes are combined into a single
-      subtree, in an order controlled by ``ordering``.
+class SplitDiscreteFermionicBath(_SplitFermionicChannels):
+    """A fermionic bath split into independently discretised filled and empty channels, attached to the tree under one node.
 
     :param gf: Coupling coefficients for the filled (occupied) channel
     :type gf: np.ndarray
@@ -462,7 +451,7 @@ class SplitDiscreteFermionicBath:
     :type ge: np.ndarray
     :param we: Frequencies for the empty (unoccupied) channel
     :type we: np.ndarray
-    :param attachment: How to attach the two channels to the tree. (Default "branch")
+    :param attachment: How to attach the two channels to the tree: "branch" gives each channel its own subtree, "merge" combines them into one subtree ordered by ``ordering``. (Default "branch")
     :type attachment: {"branch", "merge"}, optional
     :param ordering: Only used when ``attachment="merge"``: ``"filled_first"``
         concatenates all filled modes then all empty modes; ``"interleaved"``
@@ -473,69 +462,20 @@ class SplitDiscreteFermionicBath:
     """
 
     def __init__(self, gf: np.ndarray, wf: np.ndarray, ge: np.ndarray, we: np.ndarray, attachment: str = "branch", ordering: Union[str, list] = "filled_first"):
-        if attachment not in ("branch", "merge"):
-            raise ValueError(f"Unknown attachment '{attachment}'; expected 'branch' or 'merge'.")
-        self._filled = DiscreteFermionicBath(gf, wf)
-        self._empty = DiscreteFermionicBath(ge, we)
-        self._attachment = attachment
-        self._ordering = ordering
-        self._leaf_source: Optional[list] = None
+        super().__init__(DiscreteFermionicBath(gf, wf), DiscreteFermionicBath(ge, we), attachment, ordering)
 
-    def is_fermionic(self) -> bool:
-        """Returns True: a split bath is always fermionic."""
-        return True
+    @staticmethod
+    def _nleaves(channel) -> int:
+        """Return the number of modes of a channel, one per leaf."""
+        return len(channel.primitive_mode_dims)
 
-    def truncate_modes(self, truncation: Optional[TruncationBase] = None):
-        """Apply the same truncation rule to both channels.
-
-        :param truncation: The truncation rule, forwarded to both channels' own
-            ``truncate_modes``. (Default DepthTruncation(2), per channel)
-        :type truncation: TruncationBase, optional
-        """
-        self._filled.truncate_modes(truncation)
-        self._empty.truncate_modes(truncation)
-
-    def system_information(self, mode_comb=None, force_evaluate=False):
-        """Force both channels to evaluate their own internal system_modes objects; see :meth:`DiscreteFermionicBath.system_information`."""
-        self._filled.system_information(mode_comb=mode_comb, force_evaluate=force_evaluate)
-        self._empty.system_information(mode_comb=mode_comb, force_evaluate=force_evaluate)
-
-    def _resolve_merge_order(self) -> list:
-        nf, ne = len(self._filled.primitive_mode_dims), len(self._empty.primitive_mode_dims)
-        full = [("filled", i) for i in range(nf)] + [("empty", i) for i in range(ne)]
-        if self._ordering == "filled_first":
-            return full
-        if self._ordering == "interleaved":
-            order = []
-            for i in range(max(nf, ne)):
-                if i < nf:
-                    order.append(("filled", i))
-                if i < ne:
-                    order.append(("empty", i))
-            return order
-        if isinstance(self._ordering, list):
-            if sorted(self._ordering) != sorted(full):
-                raise ValueError(f"Custom ordering must contain each of {full} exactly once.")
-            return list(self._ordering)
-        raise ValueError(f"Unknown ordering '{self._ordering}'; expected 'filled_first', 'interleaved', or an explicit list of ('filled'|'empty', index) tuples.")
-
-    def add_bath_tree(self, node: ntreeNode, degree: int, chi, lhd=None) -> list:
-        """Attach both channels under ``node``, per ``attachment``/``ordering``; see the class docstring. Return value mirrors :meth:`DiscreteBath.add_bath_tree` but is not used by callers (they re-derive leaf information from ``node`` itself, exactly as for a plain single-channel bath)."""
-        if self._attachment == "branch":
-            # each call appends its own subtree as a new child of node - DFS leaf
-            # order therefore visits every filled leaf before any empty leaf.
-            self._filled.add_bath_tree(node, degree, chi, lhd)
-            self._empty.add_bath_tree(node, degree, chi, lhd)
-            self._leaf_source = [("filled", i) for i in range(len(self._filled.primitive_mode_dims))] + [("empty", i) for i in range(len(self._empty.primitive_mode_dims))]
-        else:
-            order = self._resolve_merge_order()
-            g = np.array([self._filled.gk[i] if ch == "filled" else self._empty.gk[i] for ch, i in order])
-            w = np.array([self._filled.wk[i] if ch == "filled" else self._empty.wk[i] for ch, i in order])
-            self._merged = DiscreteFermionicBath(g, w)
-            self._merged.system_information()
-            self._merged.add_bath_tree(node, degree, chi, lhd)
-            self._leaf_source = order
-        return []
+    def _merge(self, order: list):
+        """Return one discretised bath holding both channels' modes in order."""
+        g = np.array([self._filled.gk[i] if ch == "filled" else self._empty.gk[i] for ch, i in order])
+        w = np.array([self._filled.wk[i] if ch == "filled" else self._empty.wk[i] for ch, i in order])
+        merged = DiscreteFermionicBath(g, w)
+        merged.system_information()
+        return merged
 
     @property
     def primitive_mode_dims(self):
@@ -545,21 +485,7 @@ class SplitDiscreteFermionicBath:
         return [self._filled.primitive_mode_dims[i] if ch == "filled" else self._empty.primitive_mode_dims[i] for ch, i in self._leaf_source]
 
     def initial_product_state(self, method: str = "liouville_unitary") -> list[np.ndarray]:
-        """Per-leaf initial-state vectors for a split discretised fermionic bath: the zero
-        temperature Fermi sea, with every orbital of the filled channel occupied and every orbital
-        of the empty channel unoccupied, in whichever representation ``method`` propagates.
-
-        For the Hilbert-space methods (``"unitary"``, ``"tedopa"``) each leaf is a single fermionic
-        mode, so the vectors are the length-2 basis states ``(1, 0)`` and ``(0, 1)``.  For
-        ``"liouville_unitary"`` each leaf holds a mode together with its tilde partner, so the
-        vectors are the length-4 vectorised density matrices ``vec(|0><0|) = (1, 0, 0, 0)`` and
-        ``vec(|1><1|) = (0, 0, 0, 1)``.  Note that these are deliberately *unphased*, unlike the
-        superfermion vectors :meth:`SplitExpFitFermionicBath.initial_product_state` returns: a
-        discretised bath is promoted to Liouville space with the plain vectorisation, whose trace
-        vector is the flattened identity ``(1, 0, 0, 1)`` rather than the phased ``(1, 0, 0, -i)``.
-
-        A chain geometry needs no special treatment, since a completely filled (or completely
-        empty) channel is invariant under the star-to-chain orbital rotation.
+        """Return each leaf's initial vector of the zero temperature Fermi sea, the filled channel occupied and the empty channel unoccupied, as a length-2 basis state for "unitary" and "tedopa" and an unphased vectorised density matrix for "liouville_unitary".
 
         :param method: The method used to represent the bath.
         :type method: {"unitary", "tedopa", "liouville_unitary"}
@@ -584,7 +510,7 @@ class SplitDiscreteFermionicBath:
         return [filled.copy() if ch == "filled" else empty.copy() for ch, _ in self._leaf_source]
 
     def add_system_bath_hamiltonian(self, H, Sp, Sm, geom="star", binds=None, bskip=1):
-        """Add both channels' system-bath coupling Hamiltonians to ``H``, splitting ``binds`` between channels according to the tree layout chosen by :meth:`add_bath_tree` (which must be called first). See :meth:`DiscreteFermionicBath.add_system_bath_hamiltonian` for parameter meanings - identical here, just applied once per channel."""
+        """Add both channels' system-bath Hamiltonians to ``H``, splitting ``binds`` by the tree layout of :meth:`add_bath_tree` (called first), with the parameters of :meth:`DiscreteFermionicBath.add_system_bath_hamiltonian`."""
         if self._leaf_source is None:
             raise RuntimeError("add_bath_tree must be called before add_system_bath_hamiltonian.")
         if binds is None:

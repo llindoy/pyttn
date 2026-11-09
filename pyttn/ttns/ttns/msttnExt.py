@@ -16,31 +16,11 @@ from typing import Iterator, Optional, Union
 import numpy as np
 
 from pyttn.linalg import Matrix
-from pyttn.ttnpp import ms_ttn_complex, ms_ttn_node_complex
+from pyttn._bound_classes import bound_classes, construct, is_instance, register
 from .ttnExt import ttnNodeData
 
-# and attempt to import the real ttns
-try:
-    from pyttn.ttnpp import ms_ttn_real, ms_ttn_node_real
-
-    _real_ttn_import = True
-except ImportError:
-    _real_ttn_import = False
-
-# and attempt to import the cuda backend
-try:
-    from pyttn.ttnpp.cuda import ms_ttn_complex as ms_ttn_complex_cuda
-    from pyttn.ttnpp.cuda import ms_ttn_node_complex as ms_ttn_node_complex_cuda
-
-    _cuda_import = True
-    # and if we have imported real ttns we import the cuda versions
-    if _real_ttn_import:
-        from pyttn.ttnpp.cuda import ms_ttn_real as ms_ttn_real_cuda
-        from pyttn.ttnpp.cuda import ms_ttn_node_real as ms_ttn_node_real_cuda
-
-except ImportError:
-    _cuda_import = False
-
+_MS_TTN_NODE = bound_classes("ms_ttn_node")
+_MS_TTN = bound_classes("ms_ttn")
 
 
 def is_ms_ttn_node(A) -> bool:
@@ -49,35 +29,7 @@ def is_ms_ttn_node(A) -> bool:
     :return: Whether or not the object is a ttnNode
     :rtype: bool
     """
-    ret = isinstance(A, ms_ttn_node_complex)
-    if _real_ttn_import:
-        ret = ret or isinstance(A, ms_ttn_node_real)
-
-    if _cuda_import:
-        ret = ret or isinstance(A, ms_ttn_node_complex_cuda)
-
-        if _real_ttn_import:
-            ret = ret or isinstance(A, ms_ttn_node_real_cuda)
-
-    return ret
-
-def _ms_ttn_node_blas(dtype=np.complex128):
-    if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-        return ms_ttn_node_complex()
-    elif dtype == np.float64 or dtype is float:
-        return ms_ttn_node_real()
-    else:
-        raise RuntimeError("Invalid dtype for msttnNode")
-
-
-
-def _ms_ttn_node_cuda(dtype=np.complex128):
-    if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-        return ms_ttn_node_complex_cuda()
-    elif dtype == np.float64 or dtype is float:
-        return ms_ttn_node_real_cuda()
-    else:
-        raise RuntimeError("Invalid dtype for msttnNode")
+    return is_instance(A, _MS_TTN_NODE)
 
 
 class msttnNode(metaclass=ABCMeta):
@@ -98,12 +50,7 @@ class msttnNode(metaclass=ABCMeta):
         :return: The Tree Tensor Network Node object
         :rtype: msttnNode
         """
-        if backend == "blas":
-            return _ms_ttn_node_blas(dtype=dtype)
-        elif _cuda_import and backend == "cuda":
-            return _ms_ttn_node_cuda(dtype=dtype)
-        else:
-            raise RuntimeError("Invalid backend type for msttnNode")
+        return construct(_MS_TTN_NODE, backend, (), {}, dtype, "msttnNode")
         
     @abstractmethod
     def data(self) -> list[ttnNodeData]:
@@ -172,7 +119,7 @@ class msttnNode(metaclass=ABCMeta):
     @abstractmethod
     def nmodes(self) -> int:
         """
-        :return: The number of modes stored at this node.  That is the number of children of the node.
+        :return: The number of modes stored at this node, that is its number of children
         :rtype: int
         """
         pass
@@ -180,7 +127,7 @@ class msttnNode(metaclass=ABCMeta):
     @abstractmethod
     def __len__(self) -> int:
         """
-        :return: The number of modes stored at this node.  That is the number of children of the node.
+        :return: The number of modes stored at this node, that is its number of children
         :rtype: int
         """
         pass
@@ -232,13 +179,7 @@ class msttnNode(metaclass=ABCMeta):
         """
         pass
 
-msttnNode.register(ms_ttn_node_complex)
-if _real_ttn_import:
-    msttnNode.register(ms_ttn_node_real)
-if _cuda_import:
-    msttnNode.register(ms_ttn_node_complex_cuda)
-    if _real_ttn_import:
-        msttnNode.register(ms_ttn_node_real_cuda)
+register(msttnNode, _MS_TTN_NODE)
 
 ms_ttn_node = msttnNode
 multiset_ttn_node = msttnNode
@@ -248,17 +189,7 @@ def is_ms_ttn(A) -> bool:
     :return: Whether or not the object is a ms_ttn
     :rtype: bool
     """
-    ret = isinstance(A, ms_ttn_complex)
-    if _real_ttn_import:
-        ret = ret or isinstance(A, ms_ttn_real)
-
-    if _cuda_import:
-        ret = ret or isinstance(A, ms_ttn_complex_cuda)
-
-        if _real_ttn_import:
-            ret = ret or isinstance(A, ms_ttn_real_cuda)
-
-    return ret
+    return is_instance(A, _MS_TTN)
 
 
 def is_multiset_ttn(A) -> bool:
@@ -270,65 +201,12 @@ def is_multiset_ttn(A) -> bool:
     return is_ms_ttn(A)
 
 
-def _ms_ttn_blas(*args, dtype=np.complex128, **kwargs):
-    if args:
-        if isinstance(args[0], ms_ttn_complex):
-            return ms_ttn_complex(*args, **kwargs)
-        elif _real_ttn_import and isinstance(args[0], ms_ttn_real):
-            if dtype == np.complex128 or dtype is complex:
-                return ms_ttn_complex(*args, **kwargs)
-            else:
-                return ms_ttn_real(*args, **kwargs)
-        else:
-            if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-                return ms_ttn_complex(*args, **kwargs)
-            elif dtype == np.float64 or dtype is float:
-                return ms_ttn_real(*args, **kwargs)
-            else:
-                raise RuntimeError("Invalid dtype for ms_ttn")
-    else:
-        if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-            return ms_ttn_complex(*args, **kwargs)
-        elif dtype == np.float64 or dtype is float:
-            return ms_ttn_real(*args, **kwargs)
-        else:
-            raise RuntimeError("Invalid dtype for ms_ttn")
-
-
-def _ms_ttn_cuda(*args, dtype=np.complex128, **kwargs):
-    if args:
-        if isinstance(args[0], ms_ttn_complex_cuda):
-            return ms_ttn_complex_cuda(*args, **kwargs)
-        elif _real_ttn_import and isinstance(args[0], ms_ttn_real):
-            if dtype == np.complex128 or dtype is complex:
-                return ms_ttn_complex_cuda(*args, **kwargs)
-            else:
-                return ms_ttn_real_cuda(*args, **kwargs)
-        else:
-            if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-                return ms_ttn_complex_cuda(*args, **kwargs)
-            elif dtype == np.float64 or dtype is float:
-                return ms_ttn_real_cuda(*args, **kwargs)
-            else:
-                raise RuntimeError("Invalid dtype for ms_ttn")
-    else:
-        if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-            return ms_ttn_complex_cuda(*args, **kwargs)
-        elif dtype == np.float64 or dtype is float:
-            return ms_ttn_real_cuda(*args, **kwargs)
-        else:
-            raise RuntimeError("Invalid dtype for ms_ttn")
-
-
-
-
-
 class msttn(metaclass=ABCMeta):
     """Class for handling multiset tree tensor network state operator
     """   
     def __new__(cls, *args,
         dtype: Optional[Union[float, complex, np.float64, np.complex128]] = np.complex128,
-        backend: str = "blas",
+        backend: Optional[str] = None,
         **kwargs,
     ) -> 'msttn':
         """Factory function for constructing a multiset tree tensor network state operator
@@ -342,18 +220,13 @@ class msttn(metaclass=ABCMeta):
 
         :param dtype: The dtype to use for the ttn.  (Default: np.complex128)
         :type dtype: {np.float64, np.complex128}, optional
-        :param backend: The computational backend to use for the ttn.  (Default: "blas")
+        :param backend: The computational backend to use for the ttn, that of the first argument with a backend when omitted and "blas" otherwise.  (Default: None)
         :type backend: {"blas", "cuda"}, optional
         :param `**kwargs`: Additional keyword arguments that are based to the ttn object constructor
         :return: The Multiset Tree Tensor Network State object
         :rtype: msttn 
         """   
-        if backend == "blas":
-            return _ms_ttn_blas(*args, dtype=dtype, **kwargs)
-        elif _cuda_import and backend == "cuda":
-            return _ms_ttn_cuda(*args, dtype=dtype, **kwargs)
-        else:
-            raise RuntimeError("Invalid backend type for msttn")
+        return construct(_MS_TTN, backend, args, kwargs, dtype, "ms_ttn")
 
 
     @abstractmethod
@@ -388,12 +261,12 @@ class msttn(metaclass=ABCMeta):
         """
         pass
 
+    @property
     @abstractmethod
     def nthreads(self) -> int:
-        """Stores the number of threads that can be used to attempt to parallelise updates over the set variables
+        """The number of threads that can be used to attempt to parallelise updates over the set variables
 
-        :return: dtype
-        :rtype: {np.complex128 or np.float64}
+        :rtype: int
         """
         pass
 
@@ -419,15 +292,6 @@ class msttn(metaclass=ABCMeta):
         """
 
     @abstractmethod
-    def bond(self):
-        """Return a list of all bonds in the network
-
-        :return: All bonds in the network
-        :rtype: list[int, int]
-        """
-        pass
-
-    @abstractmethod
     def bond_dimensions(self) -> dict[tuple[int,int], list[int]]:
         """Return a dictionary containing the bond (the two sites forming the bond) and bond dimension of all bonds in the network
 
@@ -451,18 +315,22 @@ class msttn(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def resize(self, *args, nset, purification=False) -> None:
+    def resize(self, *args, collapse_bond_matrices: bool = True, purification: bool = False, ttndo: bool = False, allocate_full: bool = False) -> None:
         """Resize the multiset TTN object given a new set of topology information. This optionally takes a flag allowing for the state to automatically represent a purification of a wavefunction
 
         :param `*args`: A variable length list of arguments. Valid options are
 
-            - **topology** (:class:`ntree` or str) - Construct a multiset ttn from a ntree object defining the topology and bond dimensions of the ttn
-            - **topology** (:class:`ntree` or str), **capacity** (ntree or str ) - Construct a multiset ttn from an ntree object defining the topology and a capacity defining the maximum bond dimensions
+            - **topology** (:class:`ntree` or str), **nset** (int) - Construct a multiset ttn with nset set variables from a ntree object defining the topology and bond dimensions of the ttn
+            - **topology** (:class:`ntree` or str), **capacity** (ntree or str ), **nset** (int) - Construct a multiset ttn with nset set variables from an ntree object defining the topology and a capacity defining the maximum bond dimensions
         :type `*args`: [Arguments (variable number and type)]
-        :param nset: The number of set variables to use for the msttn
-        :type nset: int
+        :param collapse_bond_matrices: Whether to collapse the bond matrices into the node tensors. (Default: True)
+        :type collapse_bond_matrices: bool, optional
         :param purification: Whether or not the buffers should be resized to store a purification of the requested state size.  (Default: False)
         :type purification: bool, optional
+        :param ttndo: Whether to size the buffers for a tree tensor network density operator. (Default: False)
+        :type ttndo: bool, optional
+        :param allocate_full: Whether to allocate every node at its maximum capacity up front. (Default: False)
+        :type allocate_full: bool, optional
         """
         pass
 
@@ -476,7 +344,7 @@ class msttn(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def set_state(self, *args, random_unoccupied_initialisation=False) -> None:
+    def set_state(self, *args, random_primitive: bool = False, random_internal: bool = True) -> None:
         """Set the coefficients in the multiset TTN so that it represents a user specified product state
 
         :param `*args`: A variable length list of arguments. Valid options are
@@ -484,8 +352,10 @@ class msttn(metaclass=ABCMeta):
             - **set_index** (int), **state** (list[int]) - For setting the state to be a product state vector acting on a specific set index
             - **coeff** (list[dtype]), **state** (list[list[int]]) - For setting the system to be the state :math:`\\sum_i c_i \\|i\\rangle \\bigotimes \\mathrm{state}_i`
 
-        :param random_unoccupied_initialisation: Whether or not to set all other elements of the multiset TTN not determining the product state to random values or not. (Default: False)
-        :type random_unoccupied_initialisation: bool, optional
+        :param random_primitive: Whether to set the elements of the leaf tensors not determining the product state to random values. (Default: False)
+        :type random_primitive: bool, optional
+        :param random_internal: Whether to set the elements of the internal tensors not determining the product state to random values. (Default: True)
+        :type random_internal: bool, optional
         """
         pass
 
@@ -507,19 +377,6 @@ class msttn(metaclass=ABCMeta):
         :type random_internal: bool, optional
         """
         pass
-
-    # def set_identity_purification(self):
-    #    """Sets the state of the multiset TTN to a purification state representing the identity
-    #    """
-    #    pass
-
-    # def sample_product(self, dist):
-    #    """Sample a direct product of occupation states from a set of probabilities of observing each mode in a given state
-
-    #    :param state: A list containing a set of vectors corresponding to the probabilities of observing each occupation state
-    #    :type state: list[list[dtype]]
-    #    """
-    #    pass
 
     @abstractmethod
     def __imul__(self, b : Union[float, complex, np.float64, np.complex128]) -> "msttn":
@@ -647,34 +504,35 @@ class msttn(metaclass=ABCMeta):
         """
         pass
 
-    # def compute_maximum_bond_entropy(self):
-    #    """Computes the maximum SvN across any bond in the tensor network and returns the results
+    @abstractmethod
+    def compute_maximum_bond_entropy(self) -> float:
+        """Computes the largest bond entropy (see bond_entropy) across any bond of the multiset TTN, leaving it unchanged.
 
-    #    :return: The maximum bond entropy in the tensor network
-    #    :rtype: float
+        :return: The maximum bond entropy
+        :rtype: float
+        """
+        pass
 
-    #    """
-    #    pass
+    @abstractmethod
+    def maximum_bond_entropy(self) -> float:
+        """Returns the value the last call to compute_maximum_bond_entropy returned (0 after truncate).
 
-    # def maximum_bond_entropy(self):
-    #    """Returns the previously computed maximum SvN across any bond in the tensor network
+        :return: The maximum bond entropy
+        :rtype: float
+        """
+        pass
 
-    #    :return: The maximum bond entropy in the tensor network
-    #    :rtype: float
+    @abstractmethod
+    def bond_entropy(self, i: int) -> float:
+        """Returns the von Neumann entropy -sum_k p_k ln p_k across bond i of the orthogonality centre, with p_k the squared singular values of every set at that bond normalised together, leaving the state unchanged.
+        For all nodes but the root 0 is the bond to the parent of the orthogonality centre and 1 to nchild its child bonds; for the root i indexes the children.
 
-    #    """
-    #    pass
-
-    # def bond_entropy(self, i):
-    #    """Returns the SvN across the ith bond of the current orthogonality centre.
-    #    Where for all nodes but the root 0 corresponds to the parent of the current orthogonality centre and its children are then 1-nchild,
-    #    For the root i just indexes the children
-
-    #    :return: The bond entropy
-    #    :rtype: float
-
-    #    """
-    #    pass
+        :param i: The bond index
+        :type i: int
+        :return: The bond entropy
+        :rtype: float
+        """
+        pass
 
     @abstractmethod
     def maximum_bond_dimension(self) -> int:
@@ -684,14 +542,6 @@ class msttn(metaclass=ABCMeta):
 
         """
         pass
-
-    # def minimum_bond_dimension(self):
-    #    """
-    #    :return: The minimum bond dimension
-    #    :rtype: int
-
-    #    """
-    #    pass
 
     @abstractmethod
     def has_orthogonality_centre(self) -> bool:
@@ -733,9 +583,7 @@ class msttn(metaclass=ABCMeta):
 
     @abstractmethod   
     def shift_orthogonality_centre(self, i : int, tol : float = 0, nchi : int =0) -> None:
-        """Shift the orthogonality centre down the ith bond of the current orthogonality centre with possible truncation. 
-        Where for all nodes but the root 0 corresponds to the parent of the current orthogonality centre and its children are then 1-nchild
-        For the root i just indexes the children
+        """Shift the orthogonality centre across bond i of the current centre with possible truncation, bond 0 of a non-root node being its parent and bonds 1 to nchild its children, and the bonds of the root indexing its children.
 
         :param i: The index of the bond of the current node that we will shift the orthogonality centre across
         :type i: int
@@ -851,105 +699,6 @@ class msttn(metaclass=ABCMeta):
         """
         pass
 
-    # def measure_without_collapse(self, i):
-    #    """Evaluate the probablity of observing each state following a projective measurement applied to mode i without performing the collapse
-
-    #    :param i: The physical mode to perform the projective measurement on
-    #    :type i: int
-
-    #    :return: The probability of observing each basis state following the projective measurement
-    #    :rtype: list[float]
-    #    """
-    #    pass
-
-    # def collapse_basis(self, U, truncate=True, tol=0, nchi=0):
-    #    """Perform a projective measurement across all modes in the multiset TTN applying a basis transformation U_i to each mode i before doing so
-
-    #    :param U: A list of basis transformations to apply to the state before performing the projective measurement
-    #    :type U: list[np.ndarray] or list[linalg.matrix]
-    #    :param truncate: Whether or not to truncate the state following collapse as it is a product state. (Default: True)
-    #    :type truncate: bool, optional
-    #    :param tol: A truncation tolerance for the singular values to discard weight.  (Default: 0)
-    #    :type tol: float, optional
-    #    :param nchi: A maximum bond dimension to truncate to.  This is ignored if nchi=0.  (Default: 0)
-    #    :type nchi: int, optional
-
-    #    :return: The probability of this collapse event occurint
-    #    :rtype: float
-    #    """
-    #    pass
-
-    # def collapse(self, truncate=True, tol=0, nchi=0):
-    #    """Perform a projective measurement across all modes in the multiset TTN
-
-    #    :param truncate: Whether or not to truncate the state following collapse as it is a product state. (Default: True)
-    #    :type truncate: bool, optional
-    #    :param tol: A truncation tolerance for the singular values to discard weight.  (Default: 0)
-    #    :type tol: float, optional
-    #    :param nchi: A maximum bond dimension to truncate to.  This is ignored if nchi=0.  (Default: 0)
-    #    :type nchi: int, optional
-
-    #    :return: The probability of this collapse event occurint
-    #    :rtype: float
-    #    """
-    #    pass
-
-    # def apply_one_body_operator(self, *args, shift_orthogonality=True):
-    #    """Apply a one-body operator to the multiset TTN updating its value
-
-    #    :param `*args`: A variable length list of arguments. Valid options are
-    #
-    #        - **op** (linalg.matrix or np.ndarray or site_operator), **mode** (int) -  Apply the operator op to mode mode
-    #        - **op** (site_operator) - Apply the operator op to the mode specified by op
-    #    :type `*args`: [Arguments (variable number and type)]
-    #    :param shift_orthogonality: Whether or not to shift the orthogonality centre of the multiset TTN to the leaf node that will be updated by this one-body operator.  (Default: True)
-    #    :type shift_orthogonality: bool, optional
-    #    """
-    #    pass
-
-    # def apply_product_operator(self, op, shift_orthogonality=True):
-    #    """Apply a product of one-body operator to the multiset TTN updating its value
-
-    #    :param op: The product operator to apply to the system
-    #    :type op: product_operator
-    #    :param shift_orthogonality: Whether or not to shift the orthogonality centre of the multiset TTN to the leaf node that will be updated by this one-body operator.  (Default: True)
-    #    :type shift_orthogonality: bool, optional
-    #    """
-    #    pass
-
-    # def apply_operator(self, op, shift_orthogonality=True):
-    #    """Apply a product of one-body operator to the multiset TTN updating its value
-
-    #    :param op: The product operator to apply to the system
-    #    :type op: site_operator or product_operator
-    #    :param shift_orthogonality: Whether or not to shift the orthogonality centre of the multiset TTN to the leaf node that will be updated by this one-body operator.  (Default: True)
-    #    :type shift_orthogonality: bool, optional
-    #    """
-    #    pass
-
-    # def __imatmul__(self, op):
-    #    """Apply an operator to the multiset TTN updating its value.  Shifting the orthogonality centre to the leaf nodes that will be updated by this operator
-
-    #    :param op: The product operator to apply to the system
-    #    :type op: site_operator or product_operator or sop_opertor
-
-    #    """
-    #    pass
-
-    # def __rmatmul__(A,  op):
-    #    """Apply an operator to the multiset TTN updating its value, returning the result as a new multiset TTN
-
-    #    :param A: The multiset ttn to apply the operator to
-    #    :type A: msttn
-    #    :param op: The product operator to apply to the system
-    #    :type op: site_operator or product_operator or sop_opertor
-
-    #    :return: The result of op@A
-    #    :rtype: msttn
-
-    #    """
-    #    pass
-
     @abstractmethod
     def save(self, fname : str, as_binary: bool = True):
         """Serialise the msTTN object to a file fname.  
@@ -974,13 +723,7 @@ class msttn(metaclass=ABCMeta):
         """
         pass
 
-msttn.register(ms_ttn_complex)
-if _real_ttn_import:
-    msttn.register(ms_ttn_real)
-if _cuda_import:
-    msttn.register(ms_ttn_complex_cuda)
-    if _real_ttn_import:
-       msttn.register(ms_ttn_real_cuda)
+register(msttn, _MS_TTN)
 
 ms_ttn = msttn
 multiset_ttn = msttn

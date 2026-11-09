@@ -9,7 +9,6 @@ else()
         set(CMAKE_CXX_FLAGS "-O3 -Wall -g -Wextra -Wshadow -pedantic -Wold-style-cast ${CMAKE_CXX_FLAGS}")
         option(WITH_WERROR "Compile with '-Werror' C++ compiler flag" ON)
         if(WITH_WERROR)
-            #set(CMAKE_CXX_FLAGS "-Werror ${CMAKE_CXX_FLAGS}")
         endif(WITH_WERROR)
 
         #additional compilation flags for GNU compilers
@@ -83,11 +82,7 @@ if(NOT EXISTS ${CATCH2_ROOT_DIR})
         SOURCE_DIR ${CATCH2_ROOT_DIR}
         GIT_TAG devel
     )
-    # FetchContent_MakeAvailable already populates *and* add_subdirectory's Catch2 in one step -
-    # doing an additional unconditional add_subdirectory(${CATCH2_ROOT_DIR}) below (as this file
-    # used to) both double-adds the target on this first-run path and fails outright on an
-    # already-fetched run (external/Catch2 is not a subdirectory of tests/, so add_subdirectory
-    # requires an explicit binary dir for it - see the else() branch below).
+    # FetchContent_MakeAvailable fetches and adds Catch2 in one step.
     FetchContent_MakeAvailable(Catch2)
 else()
     add_subdirectory(${CATCH2_ROOT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/catch2_build)
@@ -111,10 +106,7 @@ add_subdirectory(utils)
 get_property(dirs DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY INCLUDE_DIRECTORIES)
 
 target_link_libraries(tests PRIVATE Catch2::Catch2WithMain)
-# TTNS_INCLUDE_DIRECTORIES is never actually set anywhere in this project (confirmed by grep) - the
-# real ttnpp library root was simply missing from this target's include path entirely (matching the
-# pattern src/CMakeLists.txt already uses for operator_test.x/ttn_algebra_test.x, which both add
-# ${CMAKE_SOURCE_DIR}/ttnpp explicitly rather than relying on that empty variable).
+# Add the ttnpp library root to the include path of the tests target.
 target_include_directories(tests PRIVATE ${CMAKE_SOURCE_DIR}/ttnpp ${CEREAL_INCLUDE_DIRS} $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
 target_include_directories(tests SYSTEM PRIVATE ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
 target_link_libraries(tests PRIVATE ${LINALG_LIBS} ${LIBS})

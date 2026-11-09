@@ -51,12 +51,12 @@ namespace linalg
         std::size_t m_size = 0;
         std::size_t m_capacity = 0;
 
-        host_memory_policy m_host_policy = host_memory_policy::pinned;
+        host_memory_policy m_host_policy = host_memory_policy::pageable;
         coherence_mode m_coherence = coherence_mode::mirrored;
         mutable validity m_validity = validity::none;
 
     public:
-        explicit buffer(coherence_mode mode = coherence_mode::mirrored, host_memory_policy host_policy = host_memory_policy::pinned) noexcept
+        explicit buffer(coherence_mode mode = coherence_mode::mirrored, host_memory_policy host_policy = host_memory_policy::pageable) noexcept
             : m_host_policy(host_policy), m_coherence(mode) {}
 
         buffer(buffer const &other) : m_size(other.m_size), m_capacity(other.m_capacity), m_host_policy(other.m_host_policy), m_coherence(other.m_coherence)

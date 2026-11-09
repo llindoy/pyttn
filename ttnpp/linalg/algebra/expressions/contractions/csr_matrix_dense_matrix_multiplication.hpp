@@ -171,8 +171,6 @@ namespace linalg
                     else
                     {
                         RAISE_EXCEPTION("The requested contraction is currently not supported.");
-                        // ttype opA = (m_opA == backend_type::op_h) ? backend_type::op_c : backend_type::op_n;
-                        // CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.cscmm(m_transpose_result, m_opA, m_opB, m_n, m_m, coeff, m_Astorage.read(), m_rowptr.read(), m_colind.read(), m_Bstorage.read(), m_ldB, beta, res.read_write(), ldc); }), "csrmm call failed.");
                     }
                 }
                 catch (const std::exception &ex)

@@ -15,22 +15,10 @@ from typing import Union
 
 import numpy as np
 
-from pyttn.ttnpp import operator_dictionary_complex
+from pyttn._bound_classes import bound_classes, construct, register
 from pyttn.ttns.operators.siteOperatorsExt import site_operator
 
-try:
-    from pyttn.ttnpp import operator_dictionary_real
-
-    _real_opdict = True
-except ImportError:
-    _real_opdict = False
-
-try:
-    from pyttn.ttnpp import cuda as _cuda
-
-    _cuda_import = True
-except ImportError:
-    _cuda_import = False
+_OPERATOR_DICTIONARY = bound_classes("operator_dictionary")
 
 
 class OperatorDictionary(metaclass=ABCMeta):
@@ -51,31 +39,7 @@ class OperatorDictionary(metaclass=ABCMeta):
         :rtype: OperatorDictionary
         """
 
-        if backend == "cuda":
-            if not _cuda_import:
-                raise RuntimeError("Invalid backend type for OperatorDictionary")
-            if dtype == np.complex128 or dtype is complex:
-                return _cuda.operator_dictionary_complex(*args)
-            elif (dtype == np.float64 or dtype is float) and hasattr(_cuda, "operator_dictionary_real"):
-                return _cuda.operator_dictionary_real(*args)
-            else:
-                raise RuntimeError("Invalid dtype for OperatorDictionary")
-        elif backend != "blas":
-            raise RuntimeError("Invalid backend type for OperatorDictionary")
-
-        if _real_opdict:
-            if dtype == np.complex128 or dtype is complex:
-                return operator_dictionary_complex(*args)
-            elif dtype == np.float64 or dtype is float:
-                return operator_dictionary_real(*args)
-            else:
-                raise RuntimeError("Invalid dtype for OperatorDictionary")
-
-        else:
-            if dtype == np.complex128 or dtype is complex:
-                return operator_dictionary_complex(*args)
-            else:
-                raise RuntimeError("Invalid dtype for OperatorDictionary")
+        return construct(_OPERATOR_DICTIONARY, backend, args, {}, dtype, "OperatorDictionary")
 
     @abstractmethod
     def assign(self, o: "OperatorDictionary"):
@@ -209,13 +173,7 @@ class OperatorDictionary(metaclass=ABCMeta):
         pass
 
 
-OperatorDictionary.register(operator_dictionary_complex)
-if _cuda_import:
-    OperatorDictionary.register(_cuda.operator_dictionary_complex)
-    if hasattr(_cuda, "operator_dictionary_real"):
-        OperatorDictionary.register(_cuda.operator_dictionary_real)
-if _real_opdict:
-    OperatorDictionary.register(operator_dictionary_real)
+register(OperatorDictionary, _OPERATOR_DICTIONARY)
 
 
 operator_dictionary = OperatorDictionary

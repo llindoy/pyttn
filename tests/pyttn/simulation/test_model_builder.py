@@ -133,6 +133,29 @@ def test_model_builder_build_generator_reuses_topology():
     assert result1.generator.nmodes() == result0.generator.nmodes()
 
 
+def test_model_builder_build_generator_records_the_operator_dictionary():
+    from pyttn import generic_mode, site_operator
+    from pyttn.ttns.sop import LabelledOperatorDictionary, OperatorDictionary
+
+    sysinfo = SystemInfo()
+    sysinfo["s"] = pyttn.tls_mode()
+    sysinfo["q"] = generic_mode(3)
+    h = np.array([[0.0, 1.0j, 0.0], [-1.0j, 0.5, 2.0], [0.0, 2.0, 1.0]], dtype=complex)
+    raw = OperatorDictionary(2)
+    raw.insert(1, "h", site_operator(np.ascontiguousarray(h), optype="matrix", mode=1))
+    opdict = LabelledOperatorDictionary(raw)
+    b = OperatorBuilder()
+    H = b.wrap(b.op("h", "q") + 0.3 * b.op("sz", "s") * b.op("h", "q")).to_lCSOP()
+
+    builder = ModelBuilder(sysinfo, H)
+    result0 = builder.build(chi=4, opdict=opdict)
+    assert builder.build_generator(result0).opdict is None
+    result1 = builder.build_generator(result0, opdict=opdict)
+
+    index = result1.site_map["q"]
+    assert np.allclose(np.array(result1.opdict.site_dictionary(index)["h"].todense()), np.array(result0.opdict.site_dictionary(index)["h"].todense()))
+
+
 # =============================================================================
 # Multiset builds
 # =============================================================================

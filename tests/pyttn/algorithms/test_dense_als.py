@@ -9,24 +9,7 @@ from pyttn import SOP, boson_mode, sOP, sop_operator, system_modes, ttn
 from pyttn.ttnpp import combine, to_sparse_ttno, ttn_to_sop
 from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 
-# ALS (alternating least squares) driven by a sop_operator carrying a dense
-# section.
-#
-# ALS is the one consumer that calls the bra != ket overloads of
-# mean_field_operator.hpp and sop_environment_traits.hpp - its trial tensor and
-# the target expression's own reference tensor are different objects at every
-# node - so these tests exercise the dense generalisation of those two
-# functions, which no other single-set algorithm reaches (DMRG/TDVP only ever
-# use the bra == ket overloads).
-#
-# Oracle: the same fit driven by to_sparse_ttno() of the same operator,
-# which goes entirely through the long-standing sparse path.
-#
-# The truncated variants are the load-bearing ones: with a trial big enough to
-# represent H|psi> exactly, ALS converges to that exact answer regardless of
-# small environment errors, so agreement would be nearly vacuous.  Fitting into
-# a deliberately too-small trial makes the result a genuine function of the
-# environments ALS builds, and therefore of the dense bra != ket paths.
+# ALS driven by a sop_operator with a dense section, checked against the same fit on to_sparse_ttno().
 
 TOPO = "(1(2(3))(2(2(3))(2(3)))(2(2)))"
 # H|psi> has bond dimensions equal to the PRODUCT of H's and psi's at every

@@ -657,7 +657,6 @@ namespace utils
     template <typename size_type>
     std::ostream &operator<<(std::ostream &os, const term_indexing_array<size_type> &op)
     {
-        // for(const size_type& i : op){os << i << " ";}
         if (!op.m_store_complement)
         {
             for (auto &i : op.m_r)

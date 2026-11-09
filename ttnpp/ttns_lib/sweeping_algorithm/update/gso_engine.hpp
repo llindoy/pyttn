@@ -177,7 +177,11 @@ namespace ttns
                 if constexpr (policy::has_selection){ASSERT(A().active_selection() == nullptr || A().active_selection()->all_active(), "The ground state optimisation updates every set.");}
                 decltype(auto) x = policy::solver_view(A());
                 m_eigensolver.set_hermitian(op.hermitian());
-                CALL_AND_HANDLE(ret = m_eigensolver(x, m_curr_E, guess, order_used, niters_used, action, h, op, env.buffer()), "Failed to evolve the coefficient matrix.");
+                // the eigensolver returns a complex eigenvalue, which is real for a real state
+                std::complex<real_type> E(m_curr_E);
+                CALL_AND_HANDLE(ret = m_eigensolver(x, E, guess, order_used, niters_used, action, h, op, env.buffer()), "Failed to evolve the coefficient matrix.");
+                if constexpr (std::is_same<T, real_type>::value){m_curr_E = std::real(E);}
+                else{m_curr_E = E;}
                 action.unset_pointer();
             };
             solve(env.site);

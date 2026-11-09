@@ -15,42 +15,13 @@ from typing import Optional, Union
 
 import numpy as np
 
-from pyttn.ttnpp import rdm_complex
+from pyttn._bound_classes import bound_classes, register
 from pyttn.ttns.algorithms._state_kind import state_kind
 
-try:
-    from pyttn.ttnpp import rdm_real
-
-    _use_real_matel = True
-
-except ImportError:
-    _use_real_matel = False
-
-try:
-    from pyttn.ttnpp.cuda import rdm_complex as rdm_complex_cuda
-
-    _cuda_import = True
-
-    # and if we have imported real ttns we import the cuda versions
-    if _use_real_matel:
-        from pyttn.ttnpp.cuda import rdm_real as rdm_real_cuda
-except ImportError:
-    _cuda_import = False
-
-# the rdm class for each (backend, complex dtype)
-_RDMS = {("blas", True): rdm_complex}
-if _use_real_matel:
-    _RDMS[("blas", False)] = rdm_real
-if _cuda_import:
-    _RDMS[("cuda", True)] = rdm_complex_cuda
-    if _use_real_matel:
-        _RDMS[("cuda", False)] = rdm_real_cuda
-_RDM_BACKENDS = ("blas", "cuda") if _cuda_import else ("blas",)
+_RDMS = bound_classes("rdm")
 
 class RDM(metaclass=ABCMeta):
-    """A class defining the general interface for the pybind11 wrappers generated for the RDM object.  These wrapper classes are
-    :class:`rdm_complex` and :class:`rdm_real` (with the real variant only present if the pybind11 wrapper has been built with support
-    for real valued TTNs."""
+    """The interface of the bound reduced density matrix classes :class:`rdm_complex` and :class:`rdm_real`, the latter only in builds with real valued TTNs."""
 
     def __new__(
         cls,
@@ -58,9 +29,7 @@ class RDM(metaclass=ABCMeta):
         dtype: Optional[Union[float, complex, np.float64, np.complex128]] = np.complex128,
         **kwargs,
     ) -> "RDM":
-        """A factory method for constructing an object used for evaluating rdm objects from a TTN. If this function is passed a TTN object it uses
-        this to construct a RDM suitable for evaluating rdm objects of this class.  Otherwise this will construct an empty RDM
-        object with the required dtype.
+        """Construct an RDM with buffers sized for the given TTN, or an empty one of the given dtype when there is none.
 
         :param A: A variable length list of arguments. Valid options are
 
@@ -85,7 +54,7 @@ class RDM(metaclass=ABCMeta):
         if 'backend' not in kwargs:
             raise Exception("No backend defined when creating RDM object")
         backend = kwargs['backend']
-        if backend not in _RDM_BACKENDS:
+        if (backend, True) not in _RDMS:
             raise RuntimeError("Invalid backend for RDM")
         is_complex = bool(dtype == np.complex128 or dtype is complex)
         rdm_type = _RDMS.get((backend, is_complex)) if is_complex or dtype == np.float64 or dtype is float else None
@@ -132,14 +101,6 @@ class RDM(metaclass=ABCMeta):
         """
         pass
 
-RDM.register(rdm_complex)
-if _use_real_matel:
-    RDM.register(rdm_real)
-
-
-if _cuda_import:
-    RDM.register(rdm_complex_cuda)
-    if _use_real_matel:
-        RDM.register(rdm_real_cuda)
+register(RDM, _RDMS)
 
 rdm = RDM

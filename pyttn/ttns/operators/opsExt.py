@@ -13,192 +13,30 @@
 
 from abc import ABCMeta, abstractmethod
 
-import pyttn.ttnpp.ops as ops
-import pyttn.linalg as la
-
-if hasattr(ops, "identity_real"):
-    _real_ops=True
-else:
-    _real_ops = False
-
-try:
-    import pyttn.ttnpp.cuda.ops as cuops
-
-    _cuda_import = True
-except ImportError:
-    _cuda_import = False
 import numpy as np
 import scipy as sp
 
+import pyttn.linalg as la
+from pyttn._bound_classes import bound_classes, construct, register
 
-def _identity_blas(*args, dtype=np.complex128):
-    if dtype == np.complex128 or dtype is complex:
-        return ops.identity_complex(*args)
-    elif (dtype == np.float64 or dtype is float) and _real_ops:
-        return ops.identity_real(*args)
-    else:
-        raise RuntimeError("Invalid dtype for identity operator")
+_OPS = {name: bound_classes(name, "ops") for name in ("identity", "matrix", "sparse_matrix", "diagonal_matrix")}
 
 
-def _identity_cuda(*args, dtype=np.complex128):
-    if dtype == np.complex128 or dtype is complex:
-        return cuops.identity_complex(*args)
-    elif (dtype == np.float64 or dtype is float) and _real_ops:
-        return cuops.identity_real(*args)
-    else:
-        raise RuntimeError("Invalid dtype for identity operator")
-
-
-def _identity(*args, dtype=np.complex128, backend="blas"):
-    if backend == "blas":
-        return _identity_blas(*args, dtype=dtype)
-    elif _cuda_import and backend == "cuda":
-        return _identity_cuda(*args, dtype=dtype)
-    else:
-        raise RuntimeError("Invalid backend type for ops.identity")
-
-
-def _matrix_blas(*args, dtype=np.complex128):
-    if dtype == np.complex128 or dtype is complex:
-        return ops.matrix_complex(*args)
-    elif (dtype == np.float64 or dtype is float) and _real_ops:
-        return ops.matrix_real(*args)
-    else:
-        raise RuntimeError("Invalid dtype for matrix operator")
-
-
-def _matrix_cuda(*args, dtype=np.complex128):
-    if dtype == np.complex128 or dtype is complex:
-        return cuops.matrix_complex(*args)
-    elif (dtype == np.float64 or dtype is float) and _real_ops:
-        return cuops.matrix_real(*args)
-    else:
-        raise RuntimeError("Invalid dtype for matrix operator")
-
-
-def _matrix(*args, dtype=np.complex128, backend="blas"):
-    if backend == "blas":
-        return _matrix_blas(*args, dtype=dtype)
-    elif _cuda_import and backend == "cuda":
-        return _matrix_cuda(*args, dtype=dtype)
-    else:
-        raise RuntimeError("Invalid backend type for ops.matrix")
-
-
-def _sparse_matrix_default_blas(*args, dtype=np.complex128):
-    if dtype == np.complex128 or dtype is complex:
-        return ops.sparse_matrix_complex(*args)
-    elif (dtype == np.float64 or dtype is float) and _real_ops:
-        return ops.sparse_matrix_real(*args)
-    else:
-        raise RuntimeError("Invalid dtype for sparse_matrix operator")
-
-
-def _sparse_matrix_blas(*args, dtype=np.complex128):
-    if len(args) == 1:
-        if isinstance(args[0], sp.sparse.csr_matrix) or isinstance(
-            args[0], sp.sparse.coo_matrix
-        ):
-            m2 = None
-            if isinstance(args[0], sp.sparse.csr_matrix):
-                m2 = args[0]
-            else:
-                m2 = args[0].tocsr()
-
-            if m2.dtype == np.complex128 or m2.dtype is complex or dtype is complex or dtype == np.complex128:
-                return ops.sparse_matrix_complex(
-                    m2.data, m2.indices, m2.indptr, ncols=m2.shape[1]
-                )
-            else:
-                return ops.sparse_matrix_real(
-                    m2.data, m2.indices, m2.indptr, ncols=m2.shape[1]
-                )
-        else:
-            _sparse_matrix_default_blas(*args, dtype=dtype)
-    else:
-        _sparse_matrix_default_blas(*args, dtype=dtype)
-
-
-def _sparse_matrix_default_cuda(*args, dtype=np.complex128):
-    if dtype == np.complex128 or dtype is complex:
-        return cuops.sparse_matrix_complex(*args)
-    elif (dtype == np.float64 or dtype is float) and _real_ops:
-        return cuops.sparse_matrix_real(*args)
-    else:
-        raise RuntimeError("Invalid dtype for sparse_matrix operator")
-
-
-def _sparse_matrix_cuda(*args, dtype=np.complex128):
-    if len(args) == 1:
-        if isinstance(args[0], sp.sparse.csr_matrix) or isinstance(
-            args[0], sp.sparse.coo_matrix
-        ):
-            m2 = None
-            if isinstance(args[0], sp.sparse.csr_matrix):
-                m2 = args[0]
-            else:
-                m2 = args[0].tocsr()
-
-            if m2.dtype == np.complex128 or m2.dtype is complex or dtype is complex or dtype == np.complex128:
-                return cuops.sparse_matrix_complex(
-                    m2.data, m2.indices, m2.indptr, ncols=m2.shape[1]
-                )
-            else:
-                return cuops.sparse_matrix_real(
-                    m2.data, m2.indices, m2.indptr, ncols=m2.shape[1]
-                )
-        else:
-            _sparse_matrix_default_cuda(*args, dtype=dtype)
-    else:
-        _sparse_matrix_default_cuda(*args, dtype=dtype)
-
-
-def _sparse_matrix(*args, dtype=np.complex128, backend="blas"):
-    if backend == "blas":
-        return _sparse_matrix_blas(*args, dtype=dtype)
-    elif _cuda_import and backend == "cuda":
-        return _sparse_matrix_cuda(*args, dtype=dtype)
-    else:
-        raise RuntimeError("Invalid backend type for ops.sparse_matrix")
-
-
-def _diagonal_matrix_blas(*args, dtype=np.complex128):
-    if dtype == np.complex128 or dtype is complex:
-        return ops.diagonal_matrix_complex(*args)
-    elif (dtype == np.float64 or dtype is float) and _real_ops:
-        return ops.diagonal_matrix_real(*args)
-    else:
-        raise RuntimeError("Invalid dtype for diagonal_matrix operator")
-
-
-def _diagonal_matrix_cuda(*args, dtype=np.complex128):
-    if dtype == np.complex128 or dtype is complex:
-        return cuops.diagonal_matrix_complex(*args)
-    elif (dtype == np.float64 or dtype is float) and _real_ops:
-        return cuops.diagonal_matrix_real(*args)
-    else:
-        raise RuntimeError("Invalid dtype for diagonal_matrix operator")
-
-
-def _diagonal_matrix(*args, dtype=np.complex128, backend="blas"):
-    if backend == "blas":
-        return _diagonal_matrix_blas(*args, dtype=dtype)
-    elif _cuda_import and backend == "cuda":
-        return _diagonal_matrix_cuda(*args, dtype=dtype)
-    else:
-        raise RuntimeError("Invalid backend type for ops.diagonal_matrix")
+def _site_op(name, args, dtype, backend):
+    """Construct the ops class of a name, backend and dtype, converting a scipy sparse matrix argument to csr arrays."""
+    kwargs = {}
+    if name == "sparse_matrix" and len(args) == 1 and isinstance(args[0], (sp.sparse.csr_matrix, sp.sparse.coo_matrix)):
+        m = args[0].tocsr()
+        dtype = np.complex128 if m.dtype == np.complex128 or dtype is complex or dtype == np.complex128 else np.float64
+        args, kwargs = (m.data, m.indices, m.indptr), {"ncols": m.shape[1]}
+    return construct(_OPS[name], backend, args, kwargs, dtype, "ops." + name)
 
 
 class SiteOp(metaclass=ABCMeta):
     def __new__(cls, *args, type=None, dtype=np.complex128, backend="blas"):
-        if type == "identity":
-            return _identity(*args, dtype=dtype, backend=backend)
-        elif type == "matrix":
-            return _matrix(*args, dtype=dtype, backend=backend)
-        elif type == "sparse_matrix" or type == "sparse matrix":
-            return _sparse_matrix(*args, dtype=dtype, backend=backend)
-        elif type == "diagonal_matrix" or type == "diagonal matrix":
-            return _diagonal_matrix(*args, dtype=dtype, backend=backend)
+        name = {"sparse matrix": "sparse_matrix", "diagonal matrix": "diagonal_matrix"}.get(type, type)
+        if name in _OPS:
+            return _site_op(name, args, dtype, backend)
 
     @abstractmethod
     def size(self) -> int:
@@ -314,18 +152,10 @@ class Identity(SiteOp):
         :returns: identity operator
         :rtype: ops.identity_complex or ops.identity_real
         """
-        return _identity(*args, dtype=dtype, backend=backend)
+        return _site_op("identity", args, dtype, backend)
 
 
-Identity.register(ops.identity_complex)
-
-if _real_ops:
-    Identity.register(ops.identity_real)
-
-if _cuda_import:
-    Identity.register(cuops.identity_complex)
-    if _real_ops:
-        Identity.register(cuops.identity_real)
+register(Identity, _OPS["identity"])
 
 identity = Identity
 class Matrix(SiteOp):
@@ -343,7 +173,7 @@ class Matrix(SiteOp):
         :returns: matrix operator
         :rtype: ops.matrix_complex or ops.matrix_real
         """
-        return _matrix(*args, dtype=dtype, backend=backend)
+        return _site_op("matrix", args, dtype, backend)
 
     def Matrix(self) -> la.Matrix:
         """Return the Matrix object defining this operator
@@ -354,15 +184,7 @@ class Matrix(SiteOp):
         pass
 
 
-Matrix.register(ops.matrix_complex)
-if _real_ops:
-    Matrix.register(ops.matrix_real)
-
-if _cuda_import:
-    Matrix.register(cuops.matrix_complex)
-
-    if _real_ops:
-        Matrix.register(cuops.matrix_real)
+register(Matrix, _OPS["matrix"])
 
 matrix=Matrix
 class SparseMatrix(SiteOp):
@@ -380,7 +202,7 @@ class SparseMatrix(SiteOp):
         :returns: sparse operator
         :rtype: ops.sparse_complex or ops.sparse_real
         """
-        return _sparse_matrix(*args, dtype=dtype, backend=backend)
+        return _site_op("sparse_matrix", args, dtype, backend)
 
     def matrix(self) -> la.SparseMatrix:
         """Return the SparseMatrix object defining this operator
@@ -391,16 +213,7 @@ class SparseMatrix(SiteOp):
         pass
 
 
-SparseMatrix.register(ops.sparse_matrix_complex)
-
-if _real_ops:
-    SparseMatrix.register(ops.sparse_matrix_real)
-
-if _cuda_import:
-    SparseMatrix.register(cuops.sparse_matrix_complex)
-
-    if _real_ops:
-        SparseMatrix.register(cuops.sparse_matrix_real)
+register(SparseMatrix, _OPS["sparse_matrix"])
 
 sparse_matrix = SparseMatrix
 
@@ -419,7 +232,7 @@ class DiagonalMatrix(SiteOp):
         :returns: diagonal operator
         :rtype: ops.diagonal_complex or ops.diagonal_real
         """
-        return _diagonal_matrix(*args, dtype=dtype, backend=backend)
+        return _site_op("diagonal_matrix", args, dtype, backend)
 
     def matrix(self) -> la.DiagonalMatrix:
         """Return the DiagonalMatrix object defining this operator
@@ -430,15 +243,6 @@ class DiagonalMatrix(SiteOp):
         pass
 
 
-DiagonalMatrix.register(ops.diagonal_matrix_complex)
-
-if _real_ops:
-    DiagonalMatrix.register(ops.diagonal_matrix_real)
-
-if _cuda_import:
-    DiagonalMatrix.register(cuops.diagonal_matrix_complex)
-
-    if _real_ops:
-        DiagonalMatrix.register(cuops.diagonal_matrix_real)
+register(DiagonalMatrix, _OPS["diagonal_matrix"])
 
 diagonal_matrix = DiagonalMatrix

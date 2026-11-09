@@ -35,9 +35,4 @@
 #include "operators/site_operators/site_operator.hpp"
 #include "operators/site_operators/site_product_operator.hpp"
 
-// actual integrator
-// #include "algorithms/one_site_gso_engine.hpp"
-// #include "algorithms/adaptive_one_site_gso_engine.hpp"
-// #include "algorithms/tdvp_integrator.hpp"
-
 #endif // PYTTN_TTNS_LIB_TTNS_HPP_//

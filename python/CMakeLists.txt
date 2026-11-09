@@ -1,10 +1,6 @@
 include(CheckIPOSupported)
 
-# Default CUDA architecture if not set - see the top-level CMakeLists.txt's identical comment:
-# "native" (CMake >=3.24) auto-detects the locally present GPU rather than building device code
-# for a hardcoded multi-arch list (which takes nvcc roughly N times as long). Pass an explicit
-# -DCMAKE_CUDA_ARCHITECTURES=75;80;86 (or any subset) to build a portable wheel for multiple/absent
-# GPUs instead.
+# Default the CUDA architecture to native if not set.
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
     if(CMAKE_VERSION VERSION_LESS 3.24)
         set(CMAKE_CUDA_ARCHITECTURES 75 80 86 CACHE STRING "CUDA architectures to build for" FORCE)

@@ -50,75 +50,55 @@ namespace ttns
         using rank_4 = std::vector<linalg::tensor<value_type, 3, backend>>;
 
     public:
-        // Total number of two-site-variance terms contributing to set index `row`.  A source set flagged in `src_in_transit` contributes
-        // no cross-set term: the decomposition that precedes the expansion narrowed its bond (a rank deficient matricisation), so its
-        // bond matrix is rectangular while the child tensor and the child's environment blocks keep the old dimension until the child
-        // absorbs the bond matrix.
-        static inline size_type get_nterms(const multiset_sttn_node_data<T, backend> &h, size_type row, const ms_env_type &hprim, const multiset_action_selection *selection = nullptr, const std::vector<uint8_t> *src_in_transit = nullptr)
+        // Calls f(ind, ci, coeff) for each two-site-variance term contributing to set index `row`.
+        template <typename F>
+        static inline void for_each_term(const multiset_sttn_node_data<T, backend> &h, size_type row, const ms_env_type &hprim, const multiset_action_selection *selection, const std::vector<uint8_t> *src_in_transit, F &&f)
         {
-            size_type nterms = 0;
             for (size_type ci = 0; ci < h[row].size(); ++ci)
             {
-                size_type col = h[row][ci].col();
-                if (col == row)
-                {
-                    nterms += single_set::get_nterms(h[row][ci]);
-                }
-                else
+                const auto &hb = h[row][ci];
+                size_type col = hb.col();
+                if (col != row)
                 {
                     if (selection != nullptr && !selection->input_active(col)) continue;
                     if (src_in_transit != nullptr && (*src_in_transit)[col]) continue;
-                    nterms += h[row][ci].nterms();
-                    if (hprim.Eshift(row, ci) != T(0))
+                }
+                for (size_type ind = 0; ind < hb.nterms(); ++ind)
+                {
+                    if (col != row || (!hb.is_identity_mf_at(ind) && !hb.is_identity_spf_at(ind)))
                     {
-                        ++nterms;
+                        f(ind, ci, hb.coeff_at(ind));
+                    }
+                }
+                if (col != row)
+                {
+                    T eshift = hprim.Eshift(row, ci);
+                    if (eshift != T(0))
+                    {
+                        f(hb.nterms(), ci, eshift);
                     }
                 }
             }
+        }
+
+        // Total number of two-site-variance terms contributing to set index `row`.
+        static inline size_type get_nterms(const multiset_sttn_node_data<T, backend> &h, size_type row, const ms_env_type &hprim, const multiset_action_selection *selection = nullptr, const std::vector<uint8_t> *src_in_transit = nullptr)
+        {
+            size_type nterms = 0;
+            for_each_term(h, row, hprim, selection, src_in_transit, [&nterms](size_type, size_type, const T &) { ++nterms; });
             return nterms;
         }
 
         static inline void set_indices(const multiset_sttn_node_data<T, backend> &h, size_type row, linalg::vector<size_type> &hinds, linalg::vector<size_type> &cis, linalg::vector<T> &coeffs, const ms_env_type &hprim, const multiset_action_selection *selection = nullptr, const std::vector<uint8_t> *src_in_transit = nullptr)
         {
             size_type off = 0;
-            for (size_type ci = 0; ci < h[row].size(); ++ci)
+            for_each_term(h, row, hprim, selection, src_in_transit, [&](size_type ind, size_type ci, const T &coeff)
             {
-                const auto &hb = h[row][ci];
-                size_type col = hb.col();
-                if (col == row)
-                {
-                    for (size_type ind = 0; ind < hb.nterms(); ++ind)
-                    {
-                        if (!hb.is_identity_mf_at(ind) && !hb.is_identity_spf_at(ind))
-                        {
-                            hinds[off] = ind;
-                            cis[off] = ci;
-                            coeffs[off] = hb.coeff_at(ind);
-                            ++off;
-                        }
-                    }
-                }
-                else 
-                {
-                    if (selection != nullptr && !selection->input_active(col)) continue;
-                    if (src_in_transit != nullptr && (*src_in_transit)[col]) continue;
-                    for (size_type ind = 0; ind < hb.nterms(); ++ind)
-                    {
-                        hinds[off] = ind;
-                        cis[off] = ci;
-                        coeffs[off] = hb.coeff_at(ind);
-                        ++off;
-                    }
-                    T eshift = hprim.Eshift(row, ci);
-                    if (eshift != T(0))
-                    {
-                        hinds[off] = hb.nterms();
-                        cis[off] = ci;
-                        coeffs[off] = eshift;
-                        ++off;
-                    }
-                }
-            }
+                hinds[off] = ind;
+                cis[off] = ci;
+                coeffs[off] = coeff;
+                ++off;
+            });
         }
 
         // The terms hinds (of the blocks cis) of set row of the node A further from the root, each times the bond matrix of its source

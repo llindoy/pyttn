@@ -10,18 +10,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-from .sSOPExt import sOP, sNBO, coeff
+from .sSOPExt import sOP, sNBO
 from .SOPExt import SOP
 from .system_information import SystemInfo
-from .labelled_sSOP import lSOP, _merge_labels
+from .labelled_sSOP import lSOP, _merge_labels, _LabelledAlgebra, _is_scalar
 
-from typing import Dict, Optional, Union, Set
+from typing import Dict, Optional, Union
 
-import copy
-
-import numpy as np
-
-class lCSOP:
+class lCSOP(_LabelledAlgebra):
     """Container for compiled labelled SOP operators."""
 
     def __init__(self, sop: SOP, index_to_label: Dict[int, str]):
@@ -34,14 +30,6 @@ class lCSOP:
         """
         self._expr = sop
         self.index_to_label = index_to_label
-
-    def sites(self) -> Set[str]:
-        """Return the set of site labels in the operator.
-
-        :return: The set of site labels
-        :rtype: set[str]
-        """
-        return set(self.index_to_label.values())
 
     def nmodes(self) -> int:
         """Return the number of modes.
@@ -58,13 +46,6 @@ class lCSOP:
         :rtype: int
         """
         return self._expr.nterms()
-
-    @property
-    def dtype(self) -> np.dtype:
-        return self._expr.dtype
-
-    def complex_dtype(self) -> bool:
-        return self._expr.complex_dtype()
 
     def backend(self) -> str:
         return self._expr.backend()
@@ -173,34 +154,14 @@ class lCSOP:
             return self.to_SOP(site_map, len(site_map))
         return self.to_SOP(site_map, nmodes)
 
-    @property
-    def expr(self) -> SOP:
-        """Return the underlying SOP.
-
-        :return: SOP object
-        :rtype: SOP
-        """
-        return self._expr
-
     def __repr__(self):
         return f"LabelledCSOP(nmodes={self.nmodes()}, nterms={self.nterms()}, sites={self.sites()})"
 
     def __str__(self):
         return str(self._expr)
 
-    def __add__(self, other : Union["lCSOP", int, float, complex, "coeff"]) -> "lCSOP":
-        """Add two labelled operator expressions
-
-        :param other: Operator, scalar, or coeff to add
-        :type other: lCSOP, int, float, complex, or coeff
-        :return: Sum of the two labelled operators
-        :rtype: lCSOP
-        """
-        if np.isscalar(other) or isinstance(other, coeff):
-            expr = copy.deepcopy(self._expr)
-            expr += other
-            return lCSOP(expr, self.index_to_label.copy())
-
+    def _add_operator(self, other : "lCSOP") -> "lCSOP":
+        """Add a labelled compact operator over the union of both label sets."""
         if not isinstance(other, lCSOP):
             return NotImplemented
 
@@ -213,94 +174,6 @@ class lCSOP:
 
         return lCSOP(expr, idx_to_label)
 
-    def __radd__(self, other : Union[int, float, complex, "coeff"]) -> "lCSOP":
-        """Add this labelled operator to a scalar/coeff
-
-        :param other: Scalar or coeff to add
-        :type other: int, float, complex, or coeff
-        :return: Sum of the scalar/coeff and this operator
-        :rtype: lCSOP
-        """
-        if np.isscalar(other) or isinstance(other, coeff):
-            return self + other
-        return NotImplemented
-
-    def __iadd__(self, other : "lCSOP") -> "lCSOP":
-        """Add another labelled operator in-place.
-
-        :param other: Operator to add
-        :type other: lCSOP
-        :return: Updated operator
-        :rtype: lCSOP
-        """
-        tmp = self + other
-        self._expr = tmp._expr
-        self.index_to_label = tmp.index_to_label
-        return self
-
-    def __sub__(self, other : Union["lCSOP", int, float, complex, "coeff"]) -> "lCSOP":
-        """Subtract another labelled operator, or a scalar/coeff, from this operator.
-
-        :param other: Operator, scalar, or coeff to subtract
-        :type other: lCSOP, int, float, complex, or coeff
-        :return: Difference of the two operators
-        :rtype: lCSOP
-        """
-        if np.isscalar(other) or isinstance(other, coeff):
-            expr = copy.deepcopy(self._expr)
-            expr -= other
-            return lCSOP(expr, self.index_to_label.copy())
-        return self + (-other)
-
-    def __rsub__(self, other : Union[int, float, complex, "coeff"]) -> "lCSOP":
-        """Subtract this labelled operator from a scalar/coeff 
-
-        :param other: Scalar or coeff to subtract this operator from
-        :type other: int, float, complex, or coeff
-        :return: Difference of the scalar/coeff and this operator
-        :rtype: lCSOP
-        """
-        if np.isscalar(other) or isinstance(other, coeff):
-            return (-self) + other
-        return NotImplemented
-
-    def __isub__(self, other : "lCSOP") -> "lCSOP":
-        """Subtract another labelled operator in place.
-
-        :param other: Operator to add
-        :type other: lCSOP
-        :return: Updated operator
-        :rtype: lCSOP
-        """
-        return self.__iadd__(-other)
-
-    def __neg__(self) -> "lCSOP":
-        """Return (-1)*this operator.
-
-        :return: Negated operator
-        :rtype: lCSOP
-        """
-        return self * (-1)
-
-    def __mul__(self, other : Union[int, float, complex, "lSOP", "lCSOP"]) -> "lCSOP":
-        """ Multiply the operator by a scalar or operator
-
-        :param other: Scalar or other operator multiplier
-        :type other: int, float, complex, numpy scalar, lSOP or lCSOP
-        :return: Scaled operator
-        :rtype: lSOP
-        """
-        if np.isscalar(other):
-            sop = copy.deepcopy(self._expr)
-            sop *= other
-            return lCSOP(sop,self.index_to_label.copy())
-        elif isinstance(other, coeff):
-            return lCSOP(self._expr * other, self.index_to_label.copy())
-        elif isinstance(other, (lSOP, lCSOP)):
-            return self @ other
-
-        return NotImplemented
-
     def __rmul__(self, other : "lCSOP") -> "lCSOP":
         """ Multiply the operator by a scalar or operator from the left
 
@@ -309,42 +182,12 @@ class lCSOP:
         :return: Scaled operator
         :rtype: lSOP
         """
-        if np.isscalar(other) or isinstance(other, coeff):
+        if _is_scalar(other):
             return self * other
         elif isinstance(other, (lSOP, lCSOP)):
             return other @ self
 
         return NotImplemented
-
-    def __truediv__(self, other : Union[int, float, complex]) -> "lCSOP":
-        """Divide the operator by a scalar
-
-        :param other: Scalar multiplier
-        :type other: int, float, complex, or numpy scalar
-        :return: Scaled operator
-        :rtype: lSOP
-        """
-        if not np.isscalar(other):
-            return NotImplemented
-        return self * (1.0 / other)
-
-    def __pow__(self, n: int) -> "lCSOP":
-        """Raise this operator to a positive integer power.
-
-        :param n: The (positive integer) power
-        :type n: int
-        :return: This operator raised to the n-th power
-        :rtype: lCSOP
-        """
-        if not isinstance(n, (int, np.integer)) or isinstance(n, bool):
-            return NotImplemented
-        if n < 1:
-            raise ValueError(f"Integer power must be a positive integer, got {n}.")
-        result = self
-        for _ in range(n - 1):
-            result = result @ self
-        return result
-
 
     def __matmul__(self, other : Union["lSOP", "lCSOP"]) -> "lCSOP":
         """Multiply two operators

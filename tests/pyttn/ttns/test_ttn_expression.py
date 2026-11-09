@@ -22,15 +22,7 @@ from pyttn import (
 )
 from pyttn import ttnpp as tp
 
-# Regression/verification tests for the ttnAlgebra lazy-evaluation Python bindings
-# (ttn_scal_op_*, sop_ttn_contraction_*, ttnExpression_*, eval_mode) - mirrors
-# src/ttn_algebra_test.cpp's C++ coverage (exact mode, zipup mode, addition operators).
-#
-# Ground truth is a from-scratch, independent bottom-up contraction of the TTN into its full
-# 2**N amplitude vector (_dense_state, below - a direct port of the C++ test's dense_subtree
-# helper), and the dense Hamiltonian matrix built via SOP.todense() - deliberately NOT
-# matrix_element, which lives in the same TTN-contraction machinery this feature depends on and
-# would make the check partly circular (per the same rationale as the C++ test file).
+# ttnAlgebra lazy evaluation bindings checked against an independent dense contraction and SOP.todense().
 
 N = 4
 CHI = 4
@@ -305,15 +297,7 @@ def test_four_term_composed_sum(AB):
 
 
 def test_cuda_sop_ttn_contraction_four_term_composed_sum():
-    # GPU counterpart of test_four_term_composed_sum, exercising
-    # pyttn.ttnpp.cuda.sop_ttn_contraction_complex end-to-end (the newly-ported CUDA
-    # sop_ttn_contraction_branch/scatter_accumulate_block kernel), gated the same way
-    # tests/pyttn/algorithms/test_dmrg_cuda.py gates its own GPU-only tests.  Verified via
-    # matrix_element (genuinely independent of ttnExpression) rather than dense-state extraction,
-    # since there is no established way to pull a cuda_backend ttn's raw tensor data into a numpy
-    # array from Python (the existing GPU test suite only ever compares scalar observables) -
-    # dense-state extraction is already covered thoroughly by the CPU Python tests above and by
-    # cuda_test/ttn_algebra_test.cu's C++ GPU tests.
+    # GPU counterpart of test_four_term_composed_sum, checked through matrix_element.
     if "cuda" not in available_backends():
         pytest.skip("cuda backend not available")
 
@@ -359,12 +343,7 @@ def test_cuda_sop_ttn_contraction_four_term_composed_sum():
         assert abs(lhs - rhs) < 1e-8
 
 
-# ---------------------------------------------------------------------------------------------
-# eval_mode.als - Python port of src/ttn_algebra_test.cpp's Test 12a-e (the standalone als class
-# and ttnExpression's own als evaluation mode, both entry paths). ALS only ever fixes a state up
-# to a global phase (it maximises |<trial|target>|, not <trial|target> directly), so exact-recovery
-# comparisons here use fidelity rather than a direct amplitude difference.
-# ---------------------------------------------------------------------------------------------
+# eval_mode.als, compared by fidelity since ALS fixes a state only up to a global phase.
 
 
 def _fidelity(a, b):
@@ -515,11 +494,7 @@ def test_als_eval_mode_preserves_caller_bond_dimension(AB):
 
 
 def test_als_truncation_matches_direct_truncate():
-    # ALS used purely to compress a single already-built state to a smaller bond dimension - not
-    # covered by Test12a (trial bond dimension already >= target's, a degenerate exact-recovery
-    # case) or Test12e (target is H*A, not a plain state, and only checked against a weak
-    # fid > 0.5 / beats-random bound). Ground-truthed here against ttn.truncate()'s independent
-    # single-shot SVD bond-truncation (an unrelated code path to ttnAlgebra/ALS entirely).
+    # ALS compressing a single state to a smaller bond dimension, checked against ttn.truncate().
     n_sites = 6
     large_chi = 8
     small_chi = 2
@@ -529,10 +504,7 @@ def test_als_truncation_matches_direct_truncate():
     D.set_seed(606)
     D.random()
 
-    # take the copy used for the independent truncate() ground truth *before* D is ever touched
-    # by any node()/child() traversal - such traversal is known to silently poison a ttn's
-    # orthogonality-centre bookkeeping (see feedback_ttn_traversal_breaks_norm memory), which
-    # truncate()'s internal euler-tour orthogonalisation sweep depends on being consistent.
+    # Copy for the truncate() ground truth before D is traversed by node() or child().
     D_trunc = ttn(D)
     D_trunc.truncate(0.0, small_chi)
 
@@ -562,28 +534,13 @@ def test_als_truncation_matches_direct_truncate():
     fid_trunc = _fidelity(psi_trunc, psiD)
     fid_als = _fidelity(psi_als, psiD)
 
-    # ALS's per-site update is an exact convex sub-problem, but the joint fit across all sites is
-    # non-convex - from a random initial trial, ALS is only guaranteed to reach *a* stationary
-    # point of whatever basin it starts in, with no guarantee of matching or beating
-    # ttn.truncate()'s single deterministic two-pass sweep (confirmed empirically: random-init and
-    # zipup-warm-started ALS both converge stably to the same fixed point here, well below
-    # fid_trunc, while ALS warm-started directly from truncate()'s own result stays there rather
-    # than degrading - i.e. both are genuine local optima). This non-convexity/local-minima
-    # behaviour is also why arXiv:2601.19650 (Milbradt, Sun, Mendl, Gray, Chan) excludes full
-    # iterative ALS/DMRG-style fitting from its own benchmark. So only check ALS reaches a
-    # reasonable fidelity, not that it matches truncate().
+    # ALS only has to reach a reasonable fidelity, not match truncate().
     assert fid_als > 0.5
     assert fid_trunc > 0.9
 
 
 def test_cbc_lossless_matches_exact_and_is_deterministic():
-    # eval_mode.cbc (Cholesky-Based Compression, arXiv:2601.19650): a deterministic, non-iterative
-    # alternative to eval_mode.als that reaches a fixed compressed shape in one pass, with no
-    # sweep-count/local-minima risk. Ground-truthed against a lossless (nbond not actually
-    # restrictive) case, where CBC should reproduce the target to machine precision - the sharpest,
-    # always-true check (see feedback in test_als_truncation_matches_direct_truncate above: CBC is
-    # not variationally optimal under *aggressive* truncation, so a strict fid_cbc >= fid_trunc bound
-    # is not safe there - but at generous nbond it must be exact).
+    # eval_mode.cbc reproduces the target to machine precision at a lossless nbond.
     n_sites = 6
     chi = 8
     topo = ntreeBuilder.mps_tree([2] * n_sites, chi)
@@ -710,12 +667,7 @@ def test_cbc_evaluate_into_ms_ttn_slice(AB):
     assert M.nset() == 2
 
 
-# ---------------------------------------------------------------------------------------------
-# ttnExpression evaluated directly into one set of an ms_ttn via multiset_ttn_slice - the
-# "straightforward" (no cross-set operator coupling) multiset generalisation. Plain
-# ttn_scal_op_complex/sop_ttn_contraction_complex terms (bound to plain ttn objects, not templated
-# on multiset_ttn_slice at all) evaluate directly into ms_ttn.slice(i), exact and zipup mode alike.
-# ---------------------------------------------------------------------------------------------
+# ttnExpression evaluated directly into one set of an ms_ttn via multiset_ttn_slice.
 
 
 def test_ttn_expression_evaluate_into_ms_ttn_slice(AB):
@@ -757,14 +709,7 @@ def test_ttn_expression_evaluate_into_ms_ttn_slice(AB):
     assert np.max(np.abs(mstate[2] - expected2)) < 1e-8
 
 
-# ---------------------------------------------------------------------------------------------
-# ms_sop_ttn_contraction - genuine cross-set (row != col) operator coupling, unlike the
-# per-slice evaluation above (which never mixes different sets' inputs together). Mirrors
-# src/ttn_algebra_test.cpp's Test15: H(0,0) = H(1,1) = the tfim Hamiltonian (a real-term,
-# no-Eshift diagonal block); H(0,1) = H(1,0) = -h (a pure Eshift-only, zero-real-term cross-set
-# block) - mixing a real-term block with an Eshift-only block in the same row is exactly the
-# shape that surfaced a genuine (now-fixed) bug in the underlying sop_ttn_contraction machinery.
-# ---------------------------------------------------------------------------------------------
+# ms_sop_ttn_contraction with cross-set coupling, mirroring Test15 of src/ttn_algebra_test.cpp.
 
 
 def test_ms_sop_ttn_contraction_cross_set_coupling():

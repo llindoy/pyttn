@@ -14,24 +14,12 @@ from typing import Optional, Union
 
 import numpy as np
 
-from pyttn import SOP, OPBase, fOP, sSOP
+from pyttn.ttns import SOP, OPBase, fOP, sSOP
 
 from .ado_scaling import ado_scaling_factors
 from .utils import generate_binds
 
-# Both fermionic generators below vectorise the joint (system + auxiliary)
-# Fock space in the superfermion (Dzhioev-Kosov) convention: every fermionic
-# mode carries a tilde partner, all modes share one global Jordan-Wigner
-# ordering, and right multiplication by a single fermionic operator maps as
-# rho X -> -i (-1)^{|rho|} X~' (dagger-swapped tilde operator).  With this
-# convention every generator term is a plain product of fermionic operators
-# with a constant coefficient - no parity strings - at the price of phased
-# trace/initial states: the per-pair trace vector is (1, 0, 0, -i) rather than
-# the flattened identity, and an initially occupied mode is vec'd to
-# (0, 0, 0, -i).  All coefficients below were pinned by machine-precision
-# generator-matrix comparison against dense reference implementations
-# (component-form fermionic HEOM and the pseudofermion Lindblad model) on the
-# even-parity (physical) sector, which the dynamics preserves.
+# Both generators use the superfermion convention, with pair trace vector (1, 0, 0, -i).
 
 
 def _validate_fermionic_coupling(Sp: OPBase, Sm: OPBase, name: str):

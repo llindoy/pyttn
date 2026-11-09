@@ -75,13 +75,7 @@ namespace ttns
         unsigned int seed = 0;
     };
 
-    // Tree generalisation of maxvol-based tensor cross interpolation (TCI).
-    //
-    // Given a black-box function f(i_1,...,i_d) -> value (one integer index per
-    // leaf of a TTN topology), adaptively constructs a ttn<T,backend> that
-    // interpolates the corresponding tensor, by selecting "pivot" multi-indices
-    // per bond via rank-revealing LU (prrLU, ttnpp/linalg/decompositions/maxvol).  Sweeps only recombine the neighbours' pivots, so
-    // after each one a global search for large |f - f~| inserts new points as nested pivot pairs at every edge.
+    // Tree tensor cross interpolation of a black-box function from maxvol pivots per bond.
     template <typename T, typename backend = linalg::blas_backend>
     class tree_cross_interpolation
     {

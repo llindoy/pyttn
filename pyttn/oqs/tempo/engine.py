@@ -21,7 +21,7 @@ from typing import Optional, Sequence, Union
 
 import numpy as np
 
-from pyttn import (
+from pyttn.ttns import (
     SOP,
     matrix_element,
     generic_mode,
@@ -34,11 +34,11 @@ from pyttn import (
     ttn,
 )
 from pyttn import ttnpp as tp
-from pyttn import get_host_svd, set_host_svd
+from pyttn.ttnpp import get_host_svd, set_host_svd
 
 from pyttn.simulation.initial_state import local_density_matrix
 from .chain import advance_chain, chain_nodes, chain_topology, host_matrix, raw_product
-from pyttn import ntree
+from pyttn.ttns import ntree
 
 __all__ = ["Tempo"]
 

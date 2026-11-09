@@ -414,7 +414,7 @@ namespace linalg
             void compute(mat_type &mat, vals_type &eigs, rvecs_type &vecs_r, lvecs_type &vecs_l)
             {
                 size_type worksize;
-                CALL_AND_HANDLE(worksize = query_work_space(m_mat, vecs_r), "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed to determine optimal work space.");
+                CALL_AND_HANDLE(worksize = query_work_space(mat, vecs_r), "Failed to compute eigendecomposition of upper_hessenberg matrix.  Failed to determine optimal work space.");
                 CALL_AND_HANDLE(resize_workspace(worksize), "Failed to compute eigendecomposition of upper hessenberg matrix. Failed to resize the optimal workspace array.");
 
                 value_type *rvecsr = reinterpret_cast<value_type *>(vecs_r.read_write());

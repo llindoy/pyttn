@@ -56,9 +56,6 @@ namespace linalg
     {
         using type = T;
     };
-    
-    //extern template class backend_algebra<cuda_backend>;
-
 } // namespace linalg
 
 #endif

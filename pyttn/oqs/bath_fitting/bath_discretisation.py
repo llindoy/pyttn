@@ -269,12 +269,7 @@ class OrthopolDiscretisation:
         self.nquad = nquad
         self.alpha = alpha
         self.beta = beta
-        # Locations of integrable algebraic divergences of S(w).  The exponent
-        # at each is measured from the integrand, so only the position is
-        # needed.  Required for finite-temperature baths, where
-        # S(w) = J(w)(coth(bw/2)+1)/2 diverges as w^(s-1) at the origin: without
-        # it the adaptive quadrature exhausts its subdivision budget and the
-        # discretisation fails outright for small s.
+        # Locations of integrable algebraic divergences of S(w), needed for finite temperature baths.
         self.singular_points = [] if singular_points is None else list(singular_points)
 
     def find_moment_scaling_factor(
@@ -292,12 +287,7 @@ class OrthopolDiscretisation:
         beta: float = 0,
         singular_points: Optional[list] = None,
     ) -> float:
-        """Finds a constant to scale the frequency axis by in order to ensure well defined scaling of the modified moments as we go to very high moments.
-        here this is done by computing the modified moments up to varying orders (with early termination if the values leave some min and max bounds)
-        and fitting the resultant decay or growth to an exponential function.  Based on this fitting we extract a constant that aims to minimise the
-        decay or growth, and repeats this process with growing orders (up to the maximum order we need for the discretisation) until it reaches a
-        point that the moment decay does not leave the early termination bounds.  This may not always be optimal if the Nsteps variable is too large
-        and in this case either try reducing Nsteps.
+        """Find a scaling of the frequency axis that keeps the modified moments well scaled up to the highest order the discretisation needs, reducing Nsteps if it does not converge.
 
         :param S: The spectral density function to be decomposed.
         :type S: callable

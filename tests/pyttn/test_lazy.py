@@ -9,11 +9,7 @@ import pyttn
 from pyttn import SOP, ntreeBuilder, sOP, sop_operator, system_modes, tls_mode, ttn
 from pyttn import ttnpp as tp
 
-# Regression tests for pyttn.lazy (see pyttn/lazy.py): +, -, *, @ on a plain ttn are eager by
-# default (matching ordinary Python/numpy semantics - no equivalent of C++'s operator= exists in
-# Python to serve as a natural "materialise now" trigger), with pyttn.lazy(...) as the explicit
-# opt-in (usable as either a decorator or a context manager, mirroring torch.no_grad()) for
-# composing a lazy ttnExpression instead.
+# pyttn.lazy: ttn arithmetic is eager by default and lazy inside pyttn.lazy(...).
 
 N = 4
 CHI = 4

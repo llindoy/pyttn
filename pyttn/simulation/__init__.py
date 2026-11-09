@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-from pyttn import ttndo_trace
+from pyttn.ttns import ttndo_trace
 
 from .build_result import BuildResult
 from .ensemble import Ensemble

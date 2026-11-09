@@ -329,7 +329,7 @@ class SystemInfo:
         return new_sys
 
     def extract_mode(self, label: str) -> "SystemInfo":
-        """Remove a composite mode, returning a new SystemInfo.  Used for building multiset operators.
+        """Return a new SystemInfo with a composite mode removed, as used for building multiset operators.
 
         :param label: Composite label to remove
         :type label: str

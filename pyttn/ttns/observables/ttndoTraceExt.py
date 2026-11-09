@@ -15,15 +15,10 @@ from typing import Optional, Union
 
 import numpy as np
 
-from pyttn.ttnpp import ttndo_trace_complex, ttn_complex
+from pyttn._bound_classes import bound_classes, register
+from pyttn.ttns.algorithms._state_kind import state_kind
 
-try:
-    from pyttn.ttnpp import ttndo_trace_real, ttn_real
-
-    _use_real_ttndo_trace = True
-
-except ImportError:
-    _use_real_ttndo_trace = False
+_TTNDO_TRACES = bound_classes("ttndo_trace")
 
 
 class TTNDOTrace(metaclass=ABCMeta):
@@ -49,22 +44,17 @@ class TTNDOTrace(metaclass=ABCMeta):
         """
 
         if args:
-            if isinstance(args[0], ttn_complex):
-                return ttndo_trace_complex(*args, **kwargs)
-            elif _use_real_ttndo_trace and isinstance(args[0], ttn_real):
-                return ttndo_trace_real(*args, **kwargs)
-            else:
+            trace = _TTNDO_TRACES.get((args[0].backend(), args[0].complex_dtype())) if state_kind(args[0]) == "dense" else None
+            if trace is None:
                 raise RuntimeError("Invalid dtype for TTNDOTrace")
-        else:
-            if backend == 'blas':
-                if dtype == np.complex128 or dtype is complex:
-                    return ttndo_trace_complex(**kwargs)
-                elif _use_real_ttndo_trace and (dtype == np.float64 or dtype is float):
-                    return ttndo_trace_real(**kwargs)
-                else:
-                    raise RuntimeError("Invalid dtype for TTNDOTrace")
-            else:
-                raise RuntimeError("Invalid backend for TTNDOTrace")
+            return trace(*args, **kwargs)
+        if (backend, True) not in _TTNDO_TRACES:
+            raise RuntimeError("Invalid backend for TTNDOTrace")
+        is_complex = bool(dtype == np.complex128 or dtype is complex)
+        trace = _TTNDO_TRACES.get((backend, is_complex)) if is_complex or dtype == np.float64 or dtype is float else None
+        if trace is None:
+            raise RuntimeError("Invalid dtype for TTNDOTrace")
+        return trace(**kwargs)
 
     @abstractmethod
     def assign(self, o):
@@ -96,8 +86,6 @@ class TTNDOTrace(metaclass=ABCMeta):
         pass
 
 
-TTNDOTrace.register(ttndo_trace_complex)
-if _use_real_ttndo_trace:
-    TTNDOTrace.register(ttndo_trace_real)
+register(TTNDOTrace, _TTNDO_TRACES)
 
 ttndo_trace = TTNDOTrace

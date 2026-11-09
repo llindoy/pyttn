@@ -17,96 +17,13 @@ import numpy as np
 
 from pyttn.linalg import Matrix, Vector
 from pyttn.ttnpp import system_modes
-from pyttn.ttnpp.ops import site_operator_complex
+from pyttn._bound_classes import bound_classes, construct, infer_backend, of_dtype, register
 
 from ..sop.sSOPExt import sOP
 from .opsExt import siteOp
 
-try:
-    from pyttn.ttnpp.ops import site_operator_real
+_SITE_OPERATOR = bound_classes("site_operator", "ops")
 
-    _real_ttn_import = True
-
-except ImportError:
-    _real_ttn_import = False
-
-
-# and attempt to import the cuda backend
-try:
-    from pyttn.ttnpp.cuda.ops import site_operator_complex as site_operator_complex_cuda
-
-    _cuda_import = True
-
-    # and if we have imported real ttns we import the cuda versions
-    if _real_ttn_import:
-        from pyttn.ttnpp.cuda.ops import site_operator_real as site_operator_real_cuda
-
-except ImportError:
-    _cuda_import = False
-
-
-def _site_operator_blas(*args, mode=None, optype=None, dtype=np.complex128, **kwargs):
-    ret = None
-    if optype is None:
-        if args and len(args) == 1:
-            if args[0].complex_dtype() or not _real_ttn_import:
-                ret = site_operator_complex(args[0])
-            else:
-                ret = site_operator_real(args[0])
-        elif (args and len(args) <= 3) or (not args):
-            if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-                ret = site_operator_complex(*args, **kwargs)
-            else:
-                ret = site_operator_real(*args, **kwargs)
-        else:
-            raise RuntimeError(
-                "Failed to construct SiteOperator object invalid arguments."
-            )
-    else:
-        try:
-            M = siteOp(*args, type=optype, dtype=dtype, backend="blas", **kwargs)
-            if M.complex_dtype() or not _real_ttn_import:
-                ret = site_operator_complex(M)
-            else:
-                ret = site_operator_real(M)
-        except RuntimeError:
-            message = "Failed to construct SiteOperator object.  optype not recognized."
-            raise RuntimeError(message) from None
-    if mode is not None:
-        ret.mode = mode
-    return ret
-
-
-def _site_operator_cuda(*args, mode=None, optype=None, dtype=np.complex128, **kwargs):
-    ret = None
-    if optype is None:
-        if args and len(args) == 1:
-            if args[0].complex_dtype() or not _real_ttn_import:
-                ret = site_operator_complex_cuda(args[0])
-            else:
-                ret = site_operator_real_cuda(args[0])
-        elif args and len(args) <= 3:
-            if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-                ret = site_operator_complex_cuda(*args, **kwargs)
-            else:
-                ret = site_operator_real_cuda(*args, **kwargs)
-        else:
-            raise RuntimeError(
-                "Failed to construct SiteOperator object invalid arguments."
-            )
-    else:
-        try:
-            M = siteOp(*args, type=optype, dtype=dtype, backend="cuda", **kwargs)
-            if M.complex_dtype() or not _real_ttn_import:
-                ret = site_operator_complex_cuda(M)
-            else:
-                ret = site_operator_real_cuda(M)
-        except RuntimeError:
-            message = "Failed to construct SiteOperator object.  optype not recognized."
-            raise RuntimeError(message) from None
-    if mode is not None:
-        ret.mode = mode
-    return ret
 
 class SiteOperator(metaclass=ABCMeta):
     """A class for handling a single site operator acting on"""
@@ -147,18 +64,24 @@ class SiteOperator(metaclass=ABCMeta):
             
             - use_sparse (bool)
         """
-        if backend is None:
-            backend = next((arg.backend() for arg in args if callable(getattr(arg, "backend", None))), "blas")
-        if backend == "blas":
-            return _site_operator_blas(
-                *args, mode=mode, optype=optype, dtype=dtype, **kwargs
-            )
-        elif _cuda_import and backend == "cuda":
-            return _site_operator_cuda(
-                *args, mode=mode, optype=optype, dtype=dtype, **kwargs
-            )
-        else:
+        backend = infer_backend(args, backend)
+        if (backend, True) not in _SITE_OPERATOR:
             raise RuntimeError("Invalid backend type for SiteOperator")
+        if optype is not None:
+            try:
+                M = siteOp(*args, type=optype, dtype=dtype, backend=backend, **kwargs)
+                ret = of_dtype(_SITE_OPERATOR, backend, M.complex_dtype())(M)
+            except RuntimeError:
+                raise RuntimeError("Failed to construct SiteOperator object.  optype not recognized.") from None
+        elif len(args) == 1:
+            ret = of_dtype(_SITE_OPERATOR, backend, args[0].complex_dtype())(args[0])
+        elif len(args) <= 3:
+            ret = construct(_SITE_OPERATOR, backend, args, kwargs, dtype, "SiteOperator")
+        else:
+            raise RuntimeError("Failed to construct SiteOperator object invalid arguments.")
+        if mode is not None:
+            ret.mode = mode
+        return ret
 
     @abstractmethod
     def initialise(self, op: sOP, sysinf: system_modes, *args, use_sparse: bool = True):
@@ -324,13 +247,6 @@ class SiteOperator(metaclass=ABCMeta):
         """
         pass
 
-SiteOperator.register(site_operator_complex)
-if _real_ttn_import:
-    SiteOperator.register(site_operator_real)
-
-if _cuda_import:
-    SiteOperator.register(site_operator_complex_cuda)
-    if _real_ttn_import:
-        SiteOperator.register(site_operator_real_cuda)
+register(SiteOperator, _SITE_OPERATOR)
 
 site_operator = SiteOperator

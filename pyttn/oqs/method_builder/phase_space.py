@@ -16,7 +16,7 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
-from pyttn import boson_mode, fermion_mode, ntree, sSOP, ttn
+from pyttn.ttns import boson_mode, fermion_mode, ntree, sSOP, ttn
 from pyttn.simulation.initial_state import hilbert_leaf_vectors, validate_initial_state
 from pyttn.simulation.model_builder import jordan_wigner_generator, resolve_chi, system_opdict
 from pyttn.simulation.multiset_build import finalise_multiset_build, resolve_and_promote
@@ -29,7 +29,7 @@ from pyttn.ttns.ttns.topology_tree import TopoTree
 from ..baths.bath import BathSpec
 from ..baths.discretised_bath import SplitDiscreteFermionicBath
 from ..baths.exponential_fit_bath import SplitExpFitFermionicBath
-from ..topology import attach_bath_placeholders, build_joint_interaction_graph, propose_joint_topology, propose_system_topology
+from ..topology import propose_system_topology, propose_topology
 from .base import BuildResult, MethodBuilder, _is_fermionic, _model_is_fermionic
 
 
@@ -129,8 +129,7 @@ class BathPhaseSpaceMethodBuilder(MethodBuilder, metaclass=abc.ABCMeta):
         H = self._compile_generator_with_baths(effective_generator, site_map, method, raw_baths, labels, opdict, effective_system_info, promoted)
         jw = previous.jordan_wigner_ordering
         if _model_is_fermionic(model):
-            jw = resolve_jordan_wigner_ordering(jordan_wigner_ordering if jordan_wigner_ordering is not None else jw, ordering, previous.system_info)
-            H = jordan_wigner_generator(H, site_map, previous.system_info, jw, jordan_wigner_tol)
+            H, jw = jordan_wigner_generator(H, site_map, previous.system_info, jordan_wigner_ordering if jordan_wigner_ordering is not None else jw, ordering, jordan_wigner_tol)
 
         result = BuildResult(generator=H, system_modes=raw["system_modes"], topology=previous.topology, capacity=previous.capacity, site_map=site_map, baths=raw_baths, trace_state=previous.trace_state, jordan_wigner_ordering=jw,
                              system_info=previous.system_info, backend=previous.backend, bath_leaf_labels=labels, opdict=self._result_opdict(opdict, site_map), opdict_labels=self._opdict_labels(), method=method)
@@ -153,18 +152,13 @@ class BathPhaseSpaceMethodBuilder(MethodBuilder, metaclass=abc.ABCMeta):
 
         if method.bath_placement == "full":
             return self._assemble_full(method, topology, opdict, options, raw_baths, promoted, effective_system_info, effective_generator)
-        if topology is not None:
-            full_topology = attach_bath_placeholders(model, topology)
-        elif method.bath_placement == "attach":
-            full_topology = attach_bath_placeholders(model, propose_system_topology(model, system_info=effective_system_info, system_generator=effective_generator, **options))
-        elif method.bath_placement == "joint":
-            graph = build_joint_interaction_graph(model, sysinfo=effective_system_info, system_generator=effective_generator, bath_weight=bath_weight)
-            full_topology = propose_joint_topology(model, system_info=effective_system_info, system_generator=effective_generator, graph=graph, **options)
-        else:
+        if topology is None and method.bath_placement not in ("attach", "joint"):
             raise ValueError(f"Unknown bath_placement '{method.bath_placement}'; expected 'attach', 'joint' or 'full'.")
+        # the joint interaction graph is built over the unclustered system modes
+        tree_options = {k: v for k, v in options.items() if k != "cluster_max_lhd"} if method.bath_placement == "joint" else options
+        full_topology = propose_topology(model, system_topology=topology, bath_placement=method.bath_placement, bath_weight=bath_weight, system_info=effective_system_info, system_generator=effective_generator, **tree_options)
 
-        topo_min = TopoTree(ntree(full_topology.tree), list(full_topology.leaf_labels))
-        topo_max = TopoTree(ntree(full_topology.tree), list(full_topology.leaf_labels))
+        topo_min, topo_max = full_topology.copy(), full_topology.copy()
         labels: Dict[str, List[str]] = {}
         pinned_min, pinned_max = set(), set()
         for spec in model.baths:
@@ -205,8 +199,7 @@ class BathPhaseSpaceMethodBuilder(MethodBuilder, metaclass=abc.ABCMeta):
         sysinfo = self._merged_system_info(effective_system_info, model.baths, raw_baths, labels)
         generator = full.to_lCSOP()
         tree = topology if topology is not None else propose_system_topology(model, system_info=sysinfo, system_generator=generator, **options)
-        topo_min = TopoTree(ntree(tree.tree), list(tree.leaf_labels))
-        topo_max = TopoTree(ntree(tree.tree), list(tree.leaf_labels))
+        topo_min, topo_max = tree.copy(), tree.copy()
         raw = sysinfo.build_system_modes(topo_min.leaf_order())
         site_map = raw["primitive_label_to_index"]
         return SimpleNamespace(topo_min=topo_min, topo_max=topo_max, H=generator.compile(site_map, len(site_map)), sysinfo=sysinfo, site_map=site_map, system_modes=raw["system_modes"], raw_baths=raw_baths, labels=labels,
@@ -218,8 +211,7 @@ class BathPhaseSpaceMethodBuilder(MethodBuilder, metaclass=abc.ABCMeta):
         trace_state = self._build_trace_state(ns.topo_min, ns.raw_baths, ns.labels, backend)
         H, jw = ns.H, None
         if _model_is_fermionic(self.model):
-            jw = resolve_jordan_wigner_ordering(jordan_wigner_ordering, ns.topo_min.leaf_order(), ns.sysinfo)
-            H = jordan_wigner_generator(H, ns.site_map, ns.sysinfo, jw, jordan_wigner_tol)
+            H, jw = jordan_wigner_generator(H, ns.site_map, ns.sysinfo, jordan_wigner_ordering, ns.topo_min.leaf_order(), jordan_wigner_tol)
         return BuildResult(generator=H, system_modes=ns.system_modes, topology=ns.topo_min, capacity=ns.topo_max, site_map=ns.site_map, baths=ns.raw_baths, trace_state=trace_state, jordan_wigner_ordering=jw,
                            system_info=ns.sysinfo, backend=backend, bath_leaf_labels=ns.labels, opdict=self._result_opdict(opdict, ns.site_map), opdict_labels=self._opdict_labels())
 

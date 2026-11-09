@@ -56,8 +56,7 @@ class CorrelatedSpectralDensity:
     def __getitem__(
         self, key: tuple[int, int]
     ) -> Callable[[Union[np.ndarray, float]], Union[np.ndarray, float]]:
-        """Get the element of the correlated spectral density matrix.  If no index has been set this
-        returns the zero function.
+        """Return element key of the spectral density matrix, the zero function if it has not been set.
 
         :param key: The index of the spectral density matrix to be set
         :type key: tuple[int, int]

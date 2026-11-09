@@ -99,14 +99,6 @@ namespace linalg
     template <typename T1, typename T2, bool conjugate>
     scal_trans_return_type<T2, T1, conjugate> operator*(const trans_type<T1, conjugate> &l, const T2 &r) { return trans_type<T1, conjugate>(l.matrix(), r * l.coeff()); }
 
-    // scalar - permute_dims(tensor)
-    template <typename T1, typename T2, bool conjugate>
-    scal_perm3_return_type<T2, T1, conjugate> operator*(const T2 &l, const perm3_type<T1, conjugate> &r) { return perm3_type<T1, conjugate>(r.tensor(), r.permutation_index(), l * r.coeff()); }
-
-    // permute_dims(tensor) - scalar
-    template <typename T1, typename T2, bool conjugate>
-    scal_perm3_return_type<T2, T1, conjugate> operator*(const perm3_type<T1, conjugate> &l, const T2 &r) { return perm3_type<T1, conjugate>(l.tensor(), l.permutation_index(), r * l.coeff()); }
-
     // TODO fix these up later -  also maybe make all matrix-matrix product and such routines derive from a contraction class - and implement this solely for contraction objects rather than
     // for each individual contraction object.
     // matrix product * scalar
@@ -126,6 +118,15 @@ namespace linalg
     template <typename T1, typename T2, typename T3>
     scal_mtc1_return_type<T1, T2, T3> operator*(const T1 &l, const mtc1_type<T2, T3> &r) { return mtc1_type<T2, T3>(r, static_cast<typename mtc1_type<T2, T3>::value_type>(l)); }
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
+    // scalar - permute_dims(tensor)
+    template <typename T1, typename T2, bool conjugate>
+    scal_perm3_return_type<T2, T1, conjugate> operator*(const T2 &l, const perm3_type<T1, conjugate> &r) { return perm3_type<T1, conjugate>(r.tensor(), r.permutation_index(), l * r.coeff()); }
+
+    // permute_dims(tensor) - scalar
+    template <typename T1, typename T2, bool conjugate>
+    scal_perm3_return_type<T2, T1, conjugate> operator*(const perm3_type<T1, conjugate> &l, const T2 &r) { return perm3_type<T1, conjugate>(l.tensor(), l.permutation_index(), r * l.coeff()); }
+
     template <typename T1, typename T2, typename T3>
     scal_ttc2_return_type<T1, T2, T3>
     operator*(const ttc2_type<T2, T3> &l, const T1 &r) { return ttc2_type<T2, T3>(l, static_cast<typename ttc2_type<T2, T3>::value_type>(r)); }
@@ -133,12 +134,9 @@ namespace linalg
     template <typename T1, typename T2, typename T3>
     scal_ttc2_return_type<T1, T2, T3>
     operator*(const T1 &l, const ttc2_type<T2, T3> &r) { return ttc2_type<T2, T3>(r, static_cast<typename ttc2_type<T2, T3>::value_type>(l)); }
+#endif
 
-    // tensordot expression - scalar, and scalar - tensordot expression.  A tensordot
-    // expression maps onto a single gemm, and that gemm already carries a scalar prefactor,
-    // so a scaled tensordot is folded into the expression itself rather than wrapped in an
-    // elementwise product.  The scaled expression therefore still evaluates in one pass and
-    // still needs no temporary for the contracted result.
+    // tensordot expression - scalar, folded into the gemm prefactor of the expression.
     template <typename T1, typename format>
     typename std::enable_if<
         is_number<T1>::value &&

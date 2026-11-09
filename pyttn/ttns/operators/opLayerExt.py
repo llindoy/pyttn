@@ -15,53 +15,12 @@ from typing import Union
 
 import numpy as np
 
-from pyttn.ttnpp import op_application_complex, op_layer_complex
-
-try:
-    from pyttn.ttnpp import op_application_real, op_layer_real
-
-    _real_ttn_import = True
-except ImportError:
-    _real_ttn_import = False
-
-try:
-    from pyttn.ttnpp.cuda import op_application_complex as op_application_complex_cuda
-    from pyttn.ttnpp.cuda import op_layer_complex as op_layer_complex_cuda
-
-    _cuda_import = True
-except ImportError:
-    _cuda_import = False
-
-try:
-    from pyttn.ttnpp.cuda import op_application_real as op_application_real_cuda
-    from pyttn.ttnpp.cuda import op_layer_real as op_layer_real_cuda
-
-    _cuda_real_import = True
-except ImportError:
-    _cuda_real_import = False
+from pyttn._bound_classes import bound_classes, construct, register
 
 __all__ = ["op_layer", "OpLayer", "op_application", "OpApplication"]
 
-
-def _dispatch(name, blas_c, blas_r, cuda_c, cuda_r, *args, dtype, backend):
-    if backend == "blas":
-        table = (blas_c, blas_r if _real_ttn_import else None)
-    elif backend == "cuda":
-        if not _cuda_import:
-            raise RuntimeError(f"Cannot construct a {name} with backend 'cuda' - this build has no cuda backend.")
-        table = (cuda_c, cuda_r if _cuda_real_import else None)
-    else:
-        raise RuntimeError(f"Invalid backend '{backend}' for the {name} class.")
-
-    if dtype is np.complex128 or dtype is complex:
-        return table[0](*args)
-    if dtype is np.float64 or dtype is float:
-        if table[1] is None:
-            raise RuntimeError(
-                f"Cannot construct a real {name} - this build was configured without BUILD_REAL_TTN."
-            )
-        return table[1](*args)
-    raise RuntimeError(f"Invalid dtype for the {name} class.")
+_OP_LAYER = bound_classes("op_layer")
+_OP_APPLICATION = bound_classes("op_application")
 
 
 class OpLayer(metaclass=ABCMeta):
@@ -82,16 +41,7 @@ class OpLayer(metaclass=ABCMeta):
         :returns: A pybind11 wrapped op_layer object
         :rtype: OpLayer
         """
-        return _dispatch(
-            "op_layer",
-            op_layer_complex,
-            op_layer_real if _real_ttn_import else None,
-            op_layer_complex_cuda if _cuda_import else None,
-            op_layer_real_cuda if _cuda_real_import else None,
-            *args,
-            dtype=dtype,
-            backend=backend,
-        )
+        return construct(_OP_LAYER, backend, args, {}, dtype, "op_layer")
 
     @abstractmethod
     def append(self, op) -> "OpLayer":
@@ -193,16 +143,7 @@ class OpApplication(metaclass=ABCMeta):
         :type backend: str, optional
         :rtype: OpApplication
         """
-        return _dispatch(
-            "op_application",
-            op_application_complex,
-            op_application_real if _real_ttn_import else None,
-            op_application_complex_cuda if _cuda_import else None,
-            op_application_real_cuda if _cuda_real_import else None,
-            *args,
-            dtype=dtype,
-            backend=backend,
-        )
+        return construct(_OP_APPLICATION, backend, args, {}, dtype, "op_application")
 
     @abstractmethod
     def append(self, op) -> "OpApplication":
@@ -242,17 +183,8 @@ class OpApplication(metaclass=ABCMeta):
         pass
 
 
-OpLayer.register(op_layer_complex)
-OpApplication.register(op_application_complex)
-if _real_ttn_import:
-    OpLayer.register(op_layer_real)
-    OpApplication.register(op_application_real)
-if _cuda_import:
-    OpLayer.register(op_layer_complex_cuda)
-    OpApplication.register(op_application_complex_cuda)
-if _cuda_real_import:
-    OpLayer.register(op_layer_real_cuda)
-    OpApplication.register(op_application_real_cuda)
+register(OpLayer, _OP_LAYER)
+register(OpApplication, _OP_APPLICATION)
 
 op_layer = OpLayer
 op_application = OpApplication

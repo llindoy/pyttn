@@ -21,7 +21,6 @@ else()
         set(CMAKE_CXX_FLAGS "-O3 -g -Wall -Wextra -Wshadow -pedantic -Wold-style-cast")
         option(WITH_WERROR "Compile with '-Werror' C++ compiler flag" ON)
         if(WITH_WERROR)
-            #set(CMAKE_CXX_FLAGS "-Werror ${CMAKE_CXX_FLAGS}")
         endif(WITH_WERROR)
 
         #additional compilation flags for GNU compilers

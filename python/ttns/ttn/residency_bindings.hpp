@@ -29,22 +29,7 @@
 
 namespace py = pybind11;
 
-/*
- * The heterogeneous residency placement policy, as seen from python.
- *
- * The policy lives on the state (ttn/ms_ttn), not on the algorithm that
- * sweeps it: a node with at least gpu_threshold tensor elements is placed on
- * the device, one with fewer than gpu_return_threshold on the host, and every
- * engine that touches the state opens that node's scope around the work it
- * does there.  A threshold of zero stamps no placement at all, so every node
- * runs on the device; an unset one takes the calibrated default.
- *
- * These are bound for both backends rather than for cuda alone so that user
- * code and tests do not have to branch on the backend to read them: on blas
- * every getter answers the single-memory-space value (0 / "none") and the only
- * thing that is refused is asking for an actual split, i.e. setting a nonzero
- * gpu_threshold.
- */
+// Binds the residency placement policy of a state for both backends.
 template <typename Cls>
 void bind_residency_policy(Cls &cls)
 {

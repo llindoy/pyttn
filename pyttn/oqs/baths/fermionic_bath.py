@@ -27,10 +27,7 @@ from .bath import Bath
 
 
 class FermionicBath(Bath):
-    """A class for managing a continuous fermionic gaussian bath.  This provides
-    functions for computing non-interacting bath correlation functions, as well as
-    decomposing the correlation function into a linear combination of
-    complex valued exponentials (expfit) or oscillator terms (discretise)
+    """A continuous fermionic Gaussian bath, with its correlation function and its decompositions into exponentials (expfit) or oscillators (discretise).
 
     :param Jw: The bath spectral function defining the non-interacting correlation function
     :type Jw: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float]] 

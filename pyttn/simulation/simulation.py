@@ -17,13 +17,14 @@ import time
 
 import numpy as np
 
-from pyttn import dmrg, matrix_element, sop_operator, tdvp, ttn
+from pyttn.ttns import dmrg, matrix_element, sop_operator, tdvp
 from pyttn import ttnpp
+from pyttn._renamed import renamed_keywords, renamed_property
 from pyttn.ttns.sop import lCSOP, lSOP
 from pyttn.ttns.operators.build import build_operator
 
 from .build_result import BuildResult
-from .initial_state import InitialState, MixedState, mixed_state_from_entries, pad_to_topology, state_from_initial_state, topology_max_bond
+from .initial_state import pad_to_topology, state_from_build, topology_max_bond
 from .observable import Observable
 from .operators import compile_operator
 from .results import ResultsBuffer
@@ -92,8 +93,8 @@ class Simulation(ABC):
     :type dtype: type, optional
     :param stride: Measurement interval, in steps. (Default: 1)
     :type stride: int, optional
-    :param nsteps: The number of steps this simulation runs for, or None if it is open ended
-    :type nsteps: int, optional
+    :param nstep: The number of steps this simulation runs for, or None if it is open ended
+    :type nstep: int, optional
     :param output_file: Optional intermediate results file
     :type output_file: str, optional
     :param output_stride: Results flush interval, in records. (Default: 10)
@@ -107,9 +108,10 @@ class Simulation(ABC):
     handled_builds: ClassVar[Tuple[type, ...]] = ()
     _build_registry: ClassVar[Dict[type, type]] = {}
 
+    @renamed_keywords(nsteps="nstep")
     def __init__(self, observables: Optional[Sequence[Observable]] = None, reference_states: Optional[Sequence] = None,
                  extra_labels: Optional[Sequence[str]] = None, nrecords: int = 1, dtype=np.complex128, stride: int = 1,
-                 nsteps: Optional[int] = None, output_file: Optional[str] = None, output_stride: int = 10,
+                 nstep: Optional[int] = None, output_file: Optional[str] = None, output_stride: int = 10,
                  checkpoint_file: Optional[str] = None, checkpoint_stride: Optional[int] = None,
     ):
         self.observables: List[Observable] = [self._compile_observable(obs) for obs in (observables or [])]
@@ -124,7 +126,7 @@ class Simulation(ABC):
         self.checkpoint_file = checkpoint_file
         self.checkpoint_stride = checkpoint_stride
 
-        self._nsteps = nsteps
+        self.nstep = nstep
         self._t_start = 0
         self._position = 0.0
         self._steps_taken = 0
@@ -169,9 +171,8 @@ class Simulation(ABC):
         self._t_start = time.perf_counter()
 
     def elapsed(self) -> float:
-        """Wall-clock seconds since :meth:`start_timer` was last called, or 0.0 if
-        it has never been called."""
-        return 0.0 if self._t_start is None else time.perf_counter() - self._t_start
+        """Return the wall-clock seconds since :meth:`start_timer` was last called."""
+        return time.perf_counter() - self._t_start
 
     @property
     @abstractmethod
@@ -188,15 +189,12 @@ class Simulation(ABC):
         """The number of steps taken so far."""
         return self._steps_taken
 
-    @property
-    def nsteps(self) -> Optional[int]:
-        """The number of steps this simulation runs for, or None if it is open ended."""
-        return self._nsteps
+    nsteps = renamed_property("nsteps", "nstep")
 
     @property
     def finished(self) -> bool:
         """Whether this simulation has reached its final step or converged."""
-        return self.nsteps is not None and self._steps_taken >= self.nsteps
+        return self.nstep is not None and self._steps_taken >= self.nstep
 
     def initialise(self) -> None:
         """Start the timer and record the initial point, doing nothing if this has already happened."""
@@ -253,10 +251,10 @@ class Simulation(ABC):
 
         :raises ValueError: If this simulation is open ended, and so has no completion to run to
         """
-        if self.nsteps is None:
-            raise ValueError(f"{type(self).__name__}.run() needs a step count to run to, but this simulation is open ended (nsteps is None) - drive it with initialise()/step()/finalise() instead.")
+        if self.nstep is None:
+            raise ValueError(f"{type(self).__name__}.run() needs a step count to run to, but this simulation is open ended (nstep is None) - drive it with initialise()/step()/finalise() instead.")
         self.initialise()
-        self.step(self.nsteps - self._steps_taken)
+        self.step(self.nstep - self._steps_taken)
         self.finalise()
         return self.results
 
@@ -374,22 +372,60 @@ class IntegratorSimulation(Simulation):
     :type site_map: dict[str, int], optional
     :param backend: Compute backend ({"blas","cuda"}) used to compile labelled observable operators; defaults to ``A.backend()``
     :type backend: str, optional
+    :param build_result: The build A lives on, whose Jordan-Wigner ordering and operator dictionaries labelled observables are compiled with
+    :type build_result: BuildResult, optional
+    :param opdict: Optional operator dictionary used to compile observables against ``build_result``
+    :type opdict: OperatorDictionary or LabelledOperatorDictionary, optional
     :param `**kwargs`: Additional keyword arguments forwarded to :class:`Simulation`
     """
 
     def __init__(self, A, H, integrator=None, expansion: str = "onesite", integrator_kwargs: Optional[dict] = None,
                  mel=None, observables: Optional[Sequence[Observable]] = None, reference_states: Optional[Sequence] = None,
-                 system_modes=None, site_map: Optional[Dict[str, int]] = None, backend: Optional[str] = None, **kwargs,
+                 system_modes=None, site_map: Optional[Dict[str, int]] = None, backend: Optional[str] = None,
+                 build_result: Optional[BuildResult] = None, opdict=None, **kwargs,
     ):
         self.A = A
         self.H = H
         self.integrator = integrator if integrator is not None else self._build_integrator(A, H, expansion, **(integrator_kwargs or {}))
-        self.mel = mel if mel is not None else matrix_element(A)
+        self.mel = mel if mel is not None else matrix_element(A, *_normalise_states(reference_states))
         self.backend = backend if backend is not None else A.backend()
         self._system_modes = system_modes
         self._site_map = site_map
+        self._build = build_result
+        self._opdict = opdict
 
         super().__init__(observables=observables, reference_states=reference_states, **kwargs)
+
+    #: the operator class a build's generator is compiled to
+    _operator = staticmethod(sop_operator)
+    #: the name of the multiset_simulation class that drives a multiset build in place of this one
+    _multiset_sibling: ClassVar[Optional[str]] = None
+
+    @classmethod
+    def _from_build(cls, build: BuildResult, A=None, initial_state=None, observables: Optional[Sequence[Observable]] = None,
+                    dtype=np.complex128, opdict=None, normalise: bool = True, initial_state_options: Optional[dict] = None,
+                    pad: bool = True, **kwargs) -> "IntegratorSimulation":
+        """Construct this simulation, or its multiset sibling for a multiset build, driving a build's generator from A or from a state assembled on the build."""
+        if build.state_kind == "multiset" and cls._multiset_sibling is not None:
+            from . import multiset_simulation
+
+            cls = getattr(multiset_simulation, cls._multiset_sibling)
+        if A is not None and initial_state is not None:
+            raise ValueError("from_build was given both a ready made A= and an initial_state=; pass one or the other.")
+        if A is None:
+            A = state_from_build(build, initial_state=initial_state, dtype=dtype, normalise=normalise, options=initial_state_options, pad=pad)
+            kwargs = cls._seed_from_build(build, A, dtype, pad, kwargs)
+
+        # a build with custom operators carries their dictionary, keyed by its own mode ordering
+        H = cls._operator(build.generator, A, build.system_modes, *_build_opdict(build), hermitian=getattr(build, "hermitian", False))
+        trace_state = build.trace_state
+        return cls(A, H, observables=observables, reference_states=(trace_state,) if trace_state is not None else None, system_modes=build.system_modes,
+                   site_map=build.site_map, dtype=dtype, backend=build.backend, build_result=build, opdict=opdict, **kwargs)
+
+    @classmethod
+    def _seed_from_build(cls, build: BuildResult, A, dtype, pad: bool, kwargs: dict) -> dict:
+        """Return the constructor keywords of a simulation of a state assembled on a build."""
+        return kwargs
 
     @staticmethod
     @abstractmethod
@@ -418,7 +454,9 @@ class IntegratorSimulation(Simulation):
         self.integrator.prepare_environment(self.A, self.H)
 
     def _compile_observable(self, obs: Observable) -> Observable:
-        return _compiled_observable(obs, self.A, self._system_modes, self._site_map, self.backend)
+        if self._build is None:
+            return _compiled_observable(obs, self.A, self._system_modes, self._site_map, self.backend)
+        return Observable(obs.label, op=compile_operator(obs.op, self._build, A=self.A, opdict=self._opdict, backend=self.backend), mode=obs.mode)
 
     def _evaluate(self, observable: Observable, *extra_states) -> Union[float, complex]:
         return observable.evaluate(self.mel, self.A, *extra_states)
@@ -443,24 +481,13 @@ def krylov_initialise(A, H, dt, order, tol, max_chi):
     module.krylov_initialise(A, H, dt, order, tol, max_chi)
 
 
-def _state_from_build(build: BuildResult, initial_state=None, dtype=np.complex128, **initial_state_kwargs):
-    """Construct the initial state of a build's topology, from an InitialState, a list of basis indices over every leaf (which ignores the InitialState options), or the build's own default."""
-    if build.state_kind == "multiset":
-        raise NotImplementedError("Simulation.from_build does not support multiset builds (build.nset is set): a multiset state needs its own per-slice initialisation, and a promoted multiset observable is evaluated block by block through multiset_matrix_element rather than through Observable.evaluate. Drive a multiset build by hand, or pass an already constructed A= and multiset observables.")
-
-    if initial_state is None:
-        initial_state = build.initial_state
-    if isinstance(initial_state, dict):
-        initial_state = mixed_state_from_entries(initial_state)
-    if initial_state is None and build.local_state is not None:
-        initial_state = InitialState.product()
-    if isinstance(initial_state, (InitialState, MixedState)):
-        return state_from_initial_state(build, initial_state, dtype=dtype, **initial_state_kwargs)
-
-    A = ttn(build.topology.tree, build.capacity.tree, dtype=dtype, backend=build.backend)
-    A.set_state(list(initial_state) if initial_state is not None else [0 for _ in range(build.system_modes.nmodes())], random_internal=False)
-    return A
-
+def _seed(A, H, dt, order, tol, max_chi, pad_target=None) -> None:
+    """Fill the unoccupied functions of A by Krylov initialisation, then pad it to the bond dimensions of a reference state or a build."""
+    krylov_initialise(A, H, dt, order, tol, max_chi)
+    if isinstance(pad_target, BuildResult):
+        pad_to_topology(A, pad_target)
+    elif pad_target is not None:
+        A.pad_to(pad_target)
 
 
 def _build_opdict(build):
@@ -502,48 +529,44 @@ class TDVPSimulation(IntegratorSimulation):
     :type krylov_init_tol: float, optional
     :param krylov_init_max_chi: The maximum bond dimension that initialisation grows a bond to, taken from ``expansion`` and ``krylov_init_pad`` when omitted
     :type krylov_init_max_chi: int, optional
-    :param krylov_init_pad: Whether a subspace expansion run's initialisation grows the bonds towards ``A``'s bond capacities and a fixed bond run's fills at most 16 functions and is padded back to ``A``'s bond dimensions, rather than both filling within ``A``'s largest bond dimension. (Default: True)
-    :type krylov_init_pad: bool, optional
+    :param krylov_init_pad: Whether a subspace expansion run's initialisation grows the bonds towards ``A``'s bond capacities and a fixed bond run's fills at most 16 functions and is padded back to ``A``'s bond dimensions, rather than both filling within ``A``'s largest bond dimension, or a build whose proposed bond dimensions a fill of at most 16 functions is padded to. (Default: True)
+    :type krylov_init_pad: bool or BuildResult, optional
+    :param `**kwargs`: Additional keyword arguments forwarded to :class:`IntegratorSimulation`
     """
 
     handled_builds = (BuildResult,)
+    _multiset_sibling = "MultisetTDVPSimulation"
 
-    def __init__(self, A, H, dt: float, nstep: int, coefficient: Union[float, complex] = -1.0j, stride: int = 1,
-                integrator=None, expansion: str = "onesite", integrator_kwargs: Optional[dict] = None, mel=None,
-                observables: Optional[Sequence[Observable]] = None, reference_states: Optional[Sequence] = None,
-                system_modes=None, site_map: Optional[Dict[str, int]] = None, dtype=np.complex128, output_file: Optional[str] = None,
-                output_stride: int = 10, checkpoint_file: Optional[str] = None, checkpoint_stride: Optional[int] = None,
-                initial_ramp_steps: int = 5, initial_ramp_scale: float = 1e-5, backend: Optional[str] = None,
-                krylov_init_order: Optional[int] = None, krylov_init_tol: float = 1e-14, krylov_init_max_chi: Optional[int] = None,
-                krylov_init_pad: bool = True,
+    def __init__(self, A, H, dt: float, nstep: int, coefficient: Union[float, complex] = -1.0j, stride: int = 1, *,
+                integrator=None, expansion: str = "onesite", dtype=np.complex128, initial_ramp_steps: int = 5,
+                initial_ramp_scale: float = 1e-5, krylov_init_order: Optional[int] = None, krylov_init_tol: float = 1e-14,
+                krylov_init_max_chi: Optional[int] = None, krylov_init_pad: Union[bool, BuildResult] = True, **kwargs,
     ):
         if krylov_init_order is None:
             krylov_init_order = default_krylov_init_order(integrator)
         if krylov_init_order:
             if integrator is not None:
                 raise ValueError("krylov_init_order fills the unoccupied single-particle functions of A before the integrator is built, so it cannot be combined with a pre-built integrator= (its environment tensors would be sized from the state as it was); let TDVPSimulation build the integrator, or call pyttn.ttnpp.krylov_initialise yourself.")
-            if krylov_init_max_chi is not None or expansion == "subspace":
-                # an adaptive run leaves its bonds unfilled, short of their caps, so that the expansion has room
-                max_chi = krylov_init_max_chi if krylov_init_max_chi is not None else (0 if krylov_init_pad else A.maximum_bond_dimension())
-                krylov_initialise(A, H, dt, krylov_init_order, krylov_init_tol, max_chi)
-            else:
+            max_chi, pad_target = krylov_init_max_chi, None
+            if isinstance(krylov_init_pad, BuildResult):
+                # a state assembled on a build fills at most to _KRYLOV_FILL_CHI and is padded to the build's proposed bonds
+                pad_target = krylov_init_pad
+                if max_chi is None:
+                    max_chi = min(_KRYLOV_FILL_CHI, topology_max_bond(pad_target.topology.tree, dtype=dtype))
+            elif max_chi is None and expansion != "subspace":
                 # a fixed bond run fills its bonds, at most to _KRYLOV_FILL_CHI, and is padded back to the bonds it had
-                reference = copy.deepcopy(A) if krylov_init_pad else None
-                krylov_initialise(A, H, dt, krylov_init_order, krylov_init_tol, min(_KRYLOV_FILL_CHI, A.maximum_bond_dimension()) if krylov_init_pad else A.maximum_bond_dimension())
-                if reference is not None:
-                    A.pad_to(reference)
+                pad_target = copy.deepcopy(A) if krylov_init_pad else None
+                max_chi = min(_KRYLOV_FILL_CHI, A.maximum_bond_dimension()) if krylov_init_pad else A.maximum_bond_dimension()
+            elif max_chi is None:
+                # an adaptive run leaves its bonds unfilled, short of their caps, so that the expansion has room
+                max_chi = 0 if krylov_init_pad else A.maximum_bond_dimension()
+            _seed(A, H, dt, krylov_init_order, krylov_init_tol, max_chi, pad_target)
 
-        super().__init__(A, H, integrator=integrator, expansion=expansion, integrator_kwargs=integrator_kwargs, mel=mel,
-                         observables=observables, reference_states=reference_states, system_modes=system_modes, site_map=site_map,
-                         nrecords=nstep // stride + 1, dtype=dtype, backend=backend, stride=stride, nsteps=nstep,
-                         output_file=output_file, output_stride=output_stride, checkpoint_file=checkpoint_file,
-                         checkpoint_stride=checkpoint_stride,
-        )
+        super().__init__(A, H, integrator=integrator, expansion=expansion, dtype=dtype, stride=stride, nrecords=nstep // stride + 1, nstep=nstep, **kwargs)
         self.integrator.dt = dt
         self.integrator.coefficient = coefficient
 
         self.dt = dt
-        self.nstep = nstep
         self.initial_ramp_steps = initial_ramp_steps
         self.initial_ramp_scale = initial_ramp_scale
 
@@ -591,39 +614,17 @@ class TDVPSimulation(IntegratorSimulation):
 
         :raises ValueError: If no timestep is given
         """
-        if build.state_kind == "multiset":
-            from .multiset_simulation import MultisetTDVPSimulation
-            return MultisetTDVPSimulation._from_build(build, dt=dt, A=A, initial_state=initial_state, observables=observables, dtype=dtype, opdict=opdict, krylov_init_order=krylov_init_order, normalise=normalise, initial_state_options=initial_state_options, **kwargs)
-
         if dt is None:
             raise ValueError("Simulation.from_build needs a timestep for an integrator based method: pass dt=... (only a build that fixes its own timestep, such as a TEMPO build, may omit it).")
-        supplied = A is not None
-        if not supplied:
-            A = _state_from_build(build, initial_state=initial_state, dtype=dtype, normalise=normalise, options=initial_state_options, pad=krylov_init_pad)
-        elif initial_state is not None:
-            raise ValueError("from_build was given both a ready made A= and an initial_state=; pass one or the other.")
+        return super()._from_build(build, dt=dt, A=A, initial_state=initial_state, observables=observables, dtype=dtype, opdict=opdict,
+                                   normalise=normalise, initial_state_options=initial_state_options, pad=krylov_init_pad,
+                                   krylov_init_order=krylov_init_order, krylov_init_tol=krylov_init_tol,
+                                   krylov_init_max_chi=krylov_init_max_chi, krylov_init_pad=krylov_init_pad, **kwargs)
 
-        if krylov_init_order is None:
-            krylov_init_order = default_krylov_init_order(kwargs.get("integrator"))
-
-        # a build with custom operators carries their dictionary, keyed by its own mode ordering
-        H = sop_operator(build.generator, A, build.system_modes, *_build_opdict(build), hermitian=getattr(build, "hermitian", False))
-        if not supplied and krylov_init_order:
-            # the fill compresses A to its exact rank first, so the padding is restored after it
-            krylov_initialise(A, H, dt, krylov_init_order, krylov_init_tol,
-                              krylov_init_max_chi if krylov_init_max_chi is not None else (min(_KRYLOV_FILL_CHI, topology_max_bond(build.topology.tree, dtype=dtype)) if krylov_init_pad else A.maximum_bond_dimension()))
-            if krylov_init_pad:
-                pad_to_topology(A, build)
-            krylov_init_order = 0
-
-        compiled = [Observable(obs.label, op=compile_operator(obs.op, build, A=A, opdict=opdict), mode=obs.mode) for obs in (observables or [])]
-
-        trace_state = build.trace_state
-        mel = matrix_element(A, trace_state) if trace_state is not None else matrix_element(A)
-        return cls(A, H, dt=dt, mel=mel, observables=compiled, reference_states=(trace_state,) if trace_state is not None else None,
-                   system_modes=build.system_modes, site_map=build.site_map, dtype=dtype, backend=build.backend,
-                   krylov_init_order=krylov_init_order, krylov_init_tol=krylov_init_tol, krylov_init_max_chi=krylov_init_max_chi,
-                   krylov_init_pad=krylov_init_pad, **kwargs)
+    @classmethod
+    def _seed_from_build(cls, build: BuildResult, A, dtype, pad: bool, kwargs: dict) -> dict:
+        """Pad the seed of a state assembled on a build to the build's proposed bond dimensions."""
+        return dict(kwargs, krylov_init_pad=build) if pad else kwargs
 
     def _advance(self) -> float:
         if self._steps_taken == 0 and self.initial_ramp_steps:
@@ -653,20 +654,13 @@ class DMRGSimulation(IntegratorSimulation):
     :type checkpoint_file: str, optional
     :param checkpoint_stride: Checkpoint interval.
     :type checkpoint_stride: int, optional
+    :param `**kwargs`: Additional keyword arguments forwarded to :class:`IntegratorSimulation`
     """
 
-    def __init__(self, A, H, nsweep: int, energy_tol: Optional[float] = None, integrator=None, expansion: str = "onesite",
-                 integrator_kwargs: Optional[dict] = None, mel=None, observables: Optional[Sequence[Observable]] = None,
-                 reference_states: Optional[Sequence] = None, system_modes=None, site_map: Optional[Dict[str, int]] = None,
-                 dtype=np.complex128, output_file: Optional[str] = None, output_stride: int = 10, checkpoint_file: Optional[str] = None,
-                 checkpoint_stride: Optional[int] = None, backend: Optional[str] = None,
-    ):
-        super().__init__(A, H, integrator=integrator, expansion=expansion, integrator_kwargs=integrator_kwargs, mel=mel,
-                         observables=observables, reference_states=reference_states, system_modes=system_modes, site_map=site_map,
-                         extra_labels=["E"], nrecords=nsweep, dtype=dtype, backend=backend, nsteps=nsweep,
-                         output_file=output_file, output_stride=output_stride, checkpoint_file=checkpoint_file,
-                         checkpoint_stride=checkpoint_stride,
-        )
+    _multiset_sibling = "MultisetDMRGSimulation"
+
+    def __init__(self, A, H, nsweep: int, energy_tol: Optional[float] = None, **kwargs):
+        super().__init__(A, H, extra_labels=["E"], nrecords=nsweep, nstep=nsweep, **kwargs)
 
         self.nsweep = nsweep
         self.energy_tol = energy_tol
@@ -689,7 +683,6 @@ class DMRGSimulation(IntegratorSimulation):
         sweep = self._steps_taken
         self.integrator.step(self.A, self.H)
         energy = self.integrator.E()
-        print(sweep, energy)
 
         if self.energy_tol is not None and self._energy is not None and abs(energy - self._energy) < self.energy_tol:
             self._converged = True
@@ -732,22 +725,7 @@ class DMRGSimulation(IntegratorSimulation):
 
         :raises ValueError: If no sweep count is given, or if both ``A`` and ``initial_state`` are given
         """
-        if build.state_kind == "multiset":
-            from .multiset_simulation import MultisetDMRGSimulation
-            return MultisetDMRGSimulation._from_build(build, nsweep=nsweep, A=A, initial_state=initial_state, observables=observables, dtype=dtype, opdict=opdict, normalise=normalise, initial_state_options=initial_state_options, **kwargs)
-
         if nsweep is None:
             raise ValueError("DMRGSimulation.from_build needs a sweep count: pass nsweep=... .")
-        if A is not None and initial_state is not None:
-            raise ValueError("from_build was given both a ready made A= and an initial_state=; pass one or the other.")
-        if A is None:
-            A = _state_from_build(build, initial_state=initial_state, dtype=dtype, normalise=normalise, options=initial_state_options, pad=pad)
-
-        # a build with custom operators carries their dictionary, keyed by its own mode ordering
-        H = sop_operator(build.generator, A, build.system_modes, *_build_opdict(build), hermitian=getattr(build, "hermitian", False))
-        compiled = [Observable(obs.label, op=compile_operator(obs.op, build, A=A, opdict=opdict), mode=obs.mode) for obs in (observables or [])]
-
-        trace_state = build.trace_state
-        mel = matrix_element(A, trace_state) if trace_state is not None else matrix_element(A)
-        return cls(A, H, nsweep=nsweep, mel=mel, observables=compiled, reference_states=(trace_state,) if trace_state is not None else None,
-                   system_modes=build.system_modes, site_map=build.site_map, dtype=dtype, backend=build.backend, **kwargs)
+        return super()._from_build(build, nsweep=nsweep, A=A, initial_state=initial_state, observables=observables, dtype=dtype, opdict=opdict,
+                                   normalise=normalise, initial_state_options=initial_state_options, pad=pad, **kwargs)

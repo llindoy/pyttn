@@ -246,7 +246,8 @@ void init_ttn(py::module &m, const std::string &label)
 #ifdef PYTTN_BUILD_CUDA
          .def(py::init<const ttn<T, otherbackend> &>())
 #ifdef BUILD_REAL_TTN
-         .def(py::init<const ttn<real_type, otherbackend> &>())
+         // through the real state on this backend: the element types convert on one backend only
+         .def(py::init([](const ttn<real_type, otherbackend> &o){ return _ttn(ttn<real_type, backend>(o)); }))
 #endif
 #endif
          .def("to_host", [](const _ttn &o)
@@ -501,10 +502,9 @@ void init_ttn(py::module &m, const std::string &label)
          .def("__len__", [](const _ttn &o)
               { return o.nmodes(); }, "For details see :meth:`pyttn.ttn_dtype.__len__`")
 
-         .def("compute_maximum_bond_entropy", &_ttn::compute_maximum_bond_entropy, "For details see :meth:`pyttn.ttn_dtype.compute_maximum_bond_entropy`")
-         .def("maximum_bond_entropy", [](const _ttn &o)
-              { return o.maximum_bond_entropy(); }, "For details see :meth:`pyttn.ttn_dtype.maximum_bond_entropy`")
-         .def("bond_entropy", &_ttn::bond_entropy, "For details see :meth:`pyttn.ttn_dtype.bond_entropy`")
+         .def("compute_maximum_bond_entropy", [](_ttn &o){ return o.compute_maximum_bond_entropy(); }, "For details see :meth:`pyttn.ttn_dtype.compute_maximum_bond_entropy`")
+         .def("maximum_bond_entropy", [](const _ttn &o){ return o.maximum_bond_entropy(); }, "For details see :meth:`pyttn.ttn_dtype.maximum_bond_entropy`")
+         .def("bond_entropy", [](_ttn &o, size_t i){ return o.bond_entropy(i); }, py::arg("i"), "For details see :meth:`pyttn.ttn_dtype.bond_entropy`")
          .def("maximum_bond_dimension", [](const _ttn &o)
               { return o.maximum_bond_dimension(); }, "For details see :meth:`pyttn.ttn_dtype.maximum_bond_dimension`")
          .def("minimum_bond_dimension", [](const _ttn &o)

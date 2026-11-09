@@ -20,12 +20,7 @@ import pytest
 import pyttn.ttnpp as tp
 from pyttn import Op, ntree, ntreeBuilder, ttn
 
-# A truncating decomposition keeps a minimum bond dimension - ttn.minimum_truncated_bond, two by
-# default so that a subspace expansion has room to grow a bond back - and used to pad the columns it
-# added beyond the decomposition's own with zeros.  A zero column is not an isometry, which broke the
-# parent-isometry postcondition the zipup/cbc application paths rely on; they are now completed to an
-# orthonormal set instead.  An algorithm whose bonds are genuinely one, such as a tempo memory chain
-# whose nodes have a bond capacity of one, sets the minimum to one.
+# Columns padded up to minimum_truncated_bond are orthonormal, and a minimum of one keeps bonds of one.
 
 
 def _chain_topology(nlegs, dim):

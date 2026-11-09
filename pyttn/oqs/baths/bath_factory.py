@@ -83,7 +83,6 @@ def fermionic_bath(
 
     if isinstance(Jw, CorrelatedSpectralDensity):
         raise RuntimeError("Correlated fermionic bath not yet supported.")
-        # return CorrelatedBosonicBath(Jw, S=S, beta=beta, wmax=wmax, wmin=wmin)
     elif callable(Jw):
         return FermionicBath(
             Jw, beta=beta, wmax=wmax, wmin=wmin, wtol=wtol

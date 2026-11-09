@@ -16,6 +16,7 @@
 #define PYTTN_LINALG_BACKENDS_CUDA_HOST_BUFFER_CUH_
 
 #include <cstddef>
+#include <new>
 #include <utility>
 
 #include "../buffer_types.hpp"
@@ -39,7 +40,7 @@ namespace linalg
         private:
             T *m_ptr = nullptr;
             std::size_t m_capacity = 0;
-            host_memory_policy m_policy = host_memory_policy::pinned;
+            host_memory_policy m_policy = host_memory_policy::pageable;
 
         public:
             host_buffer() noexcept = default;
@@ -112,9 +113,10 @@ namespace linalg
             }
 
         private:
+            // pageable memory is left unconstructed, like pinned memory: the buffer's validity records what has been written
             static T *allocate_raw(std::size_t nelems, host_memory_policy policy)
             {
-                if (policy == host_memory_policy::pageable){return pageable_allocator::allocate(nelems);}
+                if (policy == host_memory_policy::pageable){return static_cast<T *>(::operator new[](nelems * sizeof(T), std::align_val_t{pageable_allocator::alignment}));}
                 return pinned_allocator::allocate(nelems);
             }
         };

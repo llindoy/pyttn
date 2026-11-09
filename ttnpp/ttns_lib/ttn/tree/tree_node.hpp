@@ -189,8 +189,6 @@ namespace ttns
             m_clear(m_data);
         }
 
-        //tree_node_base &operator=(const tree_node_base &other) = delete;
-
     public:
         tree_node_base() : m_parent(nullptr), m_clear(), m_id(0), m_child_id(0), m_level(0) {}
         tree_node_base(const tree_node_base &other) : m_clear() { operator=(other); }
@@ -510,7 +508,6 @@ namespace ttns
         {
             return false;
         }
-        // if(t.index() != u.index()){return false;}
         if (!t.is_root())
         {
             if (t.child_id() != u.child_id())
@@ -521,18 +518,6 @@ namespace ttns
         return true;
     }
 
-    /*
-    template <typename Tree>
-    std::ostream& operator<<(std::ostream& os, const tree_node_base<Tree>& t)
-    {
-        os << "node: " << t.id() << std::endl;
-        os << "children: ";
-        for(const auto& i : t){os << i.id() << " ";}
-        os << std::endl;
-        os << t();
-        return os;
-    }*/
-
     template <typename Tree>
     std::ostream &operator<<(std::ostream &os, const tree_node_base<Tree> &t)
     {
@@ -541,7 +526,6 @@ namespace ttns
         for (size_t i = 0; i < t.size(); ++i)
         {
             os << t[i];
-            // if(i+1 != t.size()){os << ",";}
         }
         os << ")";
         return os;

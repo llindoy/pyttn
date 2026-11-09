@@ -94,8 +94,7 @@ def __insert_physical_nodes(spanning_tree, N, root_ind, max_children):
 
 
 def __build_local_spectral_ttn(nodes, W, T, next_index, max_children):
-    """Build a spectral TTN over nodes with strict degree constraint. Returns (root, next_index).
-    """
+    """Build a spectral TTN over nodes with a strict degree constraint and return (root, next_index)."""
     if max_children == 1:
         # order nodes using spectral ordering 
         if len(nodes) <= 1:
@@ -195,9 +194,7 @@ def __restructure_hybrid(spanning_tree: nx.Graph,W: np.ndarray,root_index: int,m
     return T_new
 
 def generate_spanning_tree(M: np.ndarray,max_children: Optional[int] = None,max_leaf_children: Optional[int] = None,root_index: int = 0,) -> tuple[nx.Graph, int]:
-    """Construct a networkx graph object from the maximum weight spanning tree of some matrix M.  This function
-    can optionally insert logical nodes to prevent any node having a more children than max_nchild, and can be chosen
-    so that any node is the root index of the tree.
+    """Return the maximum weight spanning tree of M as a networkx graph rooted at root_index, optionally inserting logical nodes so no node has more than max_children children.
 
     :param M: The "distance" matrix used to define a weighted graph of the nodes to be represented as a tree
     :type M: np.ndarray

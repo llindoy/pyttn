@@ -41,7 +41,11 @@ class TopoTree:
         """
 
         return self.leaf_labels
-    
+
+    def copy(self) -> "TopoTree":
+        """Return a copy of this topology with its own tree and label list."""
+        return TopoTree(ntree(self.tree), list(self.leaf_labels))
+
     def site_map(self) -> Dict[str, int]:
         """Construct a mapping from site labels to integer indices.
 

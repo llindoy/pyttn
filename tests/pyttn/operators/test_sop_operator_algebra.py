@@ -121,10 +121,7 @@ def _densify(op, basis):
 @pytest.mark.parametrize(
     "label, N, topo, sopA_terms, sopB_terms",
     [
-        # A is a single one-site product: its leaf bond dimension (1) is smaller
-        # than the number of site operators bound to mode 0 (sx plus the
-        # identity), which combine() used to conflate when shifting B's leaf
-        # operator indices.
+        # A has a leaf bond dimension smaller than the number of site operators on mode 0.
         (
             "single-site A",
             2,

@@ -121,7 +121,7 @@ class _ToySimulation(Simulation):
     def __init__(self, dt=None, nstep=None, observables=None, **kwargs):
         self._dt = dt
         self._tensor = np.zeros(2)
-        super().__init__(observables=observables, nsteps=nstep, nrecords=0, **kwargs)
+        super().__init__(observables=observables, nstep=nstep, nrecords=0, **kwargs)
 
     @classmethod
     def _from_build(cls, build, dt=None, **kwargs):

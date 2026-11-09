@@ -290,15 +290,7 @@ def test_SOP_coeff_add_sub_via_dynamics(coeff_cls, value):
     assert _eval_sop_shift(c - H, sysinf) == pytest.approx(value - 2.0)
 
 
-# =============================================================================
-# Integer power
-#
-# Note: `convert_to_dense` doesn't correctly multiply repeated factors on the *same*
-# mode within a single product term (a pre-existing characteristic of sPOP/prodOP's
-# dense conversion, unrelated to power) - repeated-mode products (exactly what
-# squaring a single-mode operator produces) are verified via product_operator/
-# sop_operator + matrix_element instead, which handle them correctly.
-# =============================================================================
+# Integer power, with repeated-mode products checked through matrix_element.
 
 
 def _eval_product(expr, sysinf):
@@ -369,13 +361,7 @@ def test_integer_power_rejects_non_positive(op):
         op**1.5
 
 
-# =============================================================================
-# Dynamics-level sanity check
-#
-# Adding a constant to a Hamiltonian must not change the time evolution of any
-# physical observable (it only ever contributes an unobservable global phase);
-# it should shift the energy expectation value by exactly that constant.
-# =============================================================================
+# Adding a constant to a Hamiltonian shifts the energy and leaves the dynamics of observables unchanged.
 
 
 def test_scalar_shifted_hamiltonian_matches_unshifted_dynamics():

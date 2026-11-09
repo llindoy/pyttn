@@ -25,15 +25,7 @@ from pyttn import to_dense_ttno, to_sparse_ttno
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from backend_utils import assert_scalars_agree, identical_states, requires_cuda  # noqa: E402
 
-# Operators carrying a dense section on the gpu.  ttn_to_sop() is blas-only, so
-# to_dense_ttno() is how a dense section is reached on cuda: it converts an
-# ordinary sparse sop_operator, which exists on both backends.
-#
-# A dense section drives two *different* code paths, and they must both be covered:
-#   * the environment builders (sop_environment_traits), which matrix_element uses;
-#   * sop_ttn_contraction's add_dense_block, which the contraction path (op @ A, and hence
-#     ttnExpression) uses.  On cuda that is a dedicated kernel, so a test that only calls
-#     matrix_element leaves it entirely unexercised.
+# Operators with a dense section on the gpu, through both the environment builders and the contraction kernel.
 
 N = 6
 DIMS = [3] * N

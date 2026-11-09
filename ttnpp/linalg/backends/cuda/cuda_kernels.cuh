@@ -603,9 +603,6 @@ namespace linalg
             T3 *blocal = reinterpret_cast<T3 *>(local_buffer);
             decltype(T1() * T2()) *alocal = reinterpret_cast<decltype(T1() * T2()) *>(local_buffer + bskip);
 
-//__shared__ T2 alocal[TILE_DIM];
-//__shared__ T3 blocal[TILE_DIM*TILE_DIM];
-
 // read the B array to shared memory
 #pragma unroll
             for (size_t j = 0; j < TILE_DIM; j += BLOCK_ROWS)
@@ -697,9 +694,6 @@ namespace linalg
             T3 *blocal = reinterpret_cast<T3 *>(local_buffer);
             decltype(T1() * T2()) *alocal = reinterpret_cast<decltype(T1() * T2()) *>(local_buffer + bskip);
 
-//__shared__ T2 alocal[TILE_DIM];
-//__shared__ T3 blocal[TILE_DIM*(TILE_DIM+1)];
-
 // read the B array to shared memory
 #pragma unroll
             for (size_t j = 0; j < TILE_DIM; j += BLOCK_ROWS)
@@ -785,9 +779,6 @@ namespace linalg
             T2 *alocal = reinterpret_cast<T2 *>(local_buffer);
             decltype(T3() * T1()) *blocal = reinterpret_cast<decltype(T3() * T1()) *>(local_buffer + askip);
 
-//__shared__ T2 alocal[TILE_DIM*TILE_DIM];
-//__shared__ T3 blocal[TILE_DIM];
-
 // read the A array to shared memory
 #pragma unroll
             for (size_t j = 0; j < TILE_DIM; j += BLOCK_ROWS)
@@ -862,9 +853,6 @@ namespace linalg
             T5 *local_buffer = reinterpret_cast<T5 *>(sdata_raw);
             T2 *alocal = reinterpret_cast<T2 *>(local_buffer);
             decltype(T3() * T1()) *blocal = reinterpret_cast<decltype(T3() * T1()) *>(local_buffer + askip);
-
-//__shared__ T2 alocal[TILE_DIM*(TILE_DIM+1)];
-//__shared__ T3 blocal[TILE_DIM];
 
 // read the A array to shared memory
 #pragma unroll

@@ -164,30 +164,6 @@ namespace ttns
                 }
             }
 
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    ASSERT(op->dim(index) == m_basis->dimen(), "The dvr operator does not have the same dimension as the mode it acts on.");
-
-                    std::vector<T> v;
-                    CALL_AND_RETHROW(local_diagonal(v));
-
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        mat(i, i) = v[op->get_occupation(i, index)];
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct dvr grid operator as dense.");
-                }
-            }
-
             // A diagonal operator is its own transpose.
             virtual std::pair<T, std::string> transpose() const
             {

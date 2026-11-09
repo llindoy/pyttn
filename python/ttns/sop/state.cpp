@@ -113,7 +113,6 @@ void init_state(py::module &m, const std::string &label)
          .def("nnz", &_sepState::nnz, "For details see :meth:`pyttn.sepState_dtype.nnz`")
          .def("state", [](_sepState &o)
               { return o.state(); }, "For details see :meth:`pyttn.sepState_dtype.state`")
-         //.def("__str__", [](const _sepState &o){std::ostringstream oss; oss << o; return oss.str();})
 
          .def("__eq__", [](const _sepState &a, const _sepState &b)
               { return a == b; })

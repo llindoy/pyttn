@@ -319,12 +319,7 @@ def AAA_support_points(
 
 
 class AAADecomposition(SwExpFitDecomposition):
-    """A class providing an easy to use interface for applying the AAA based rational function
-    decomposition to approximate a bath spectral density.  This class includes tools used for
-    automatic generation of support points, as well as manually specified support points to
-    allow for both easy general use and flexibility when handling more complex spectral densities.
-
-    Constructor arguments:
+    """A decomposition of a bath spectral density by an AAA rational approximation, from automatically generated or user supplied support points.
 
     :param tol: The tolerance used within the AAA algorithm. (Default: 1e-4)
     :type tol: float, optional

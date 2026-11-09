@@ -17,7 +17,6 @@ import numpy as np
 from pyttn.simulation.initial_state import paired_liouville_leaf_vectors
 from pyttn.simulation.liouville import promote_to_liouville
 from pyttn.simulation.model_builder import jordan_wigner_generator
-from pyttn.ttns.sop.jordan_wigner import resolve_jordan_wigner_ordering
 from pyttn.ttns.sop.labelled_SOP import lCSOP
 from pyttn.ttns.sop.super_operator import SuperOp
 from .base import BuildResult, _model_is_fermionic
@@ -40,8 +39,7 @@ class LiouvilleUnitaryMethodBuilder(HamiltonianBathMethodBuilder):
         build = promote_to_liouville(ns.topo_min, ns.topo_max, H, ns.sysinfo, min_chi, max_chi, representation=representation, opdict=opdict, backend=backend, **pinned)
         generator, jw = build.generator, None
         if _model_is_fermionic(self.model):
-            jw = resolve_jordan_wigner_ordering(jordan_wigner_ordering, build.topology.leaf_order(), build.system_info)
-            generator = jordan_wigner_generator(generator, build.site_map, build.system_info, jw, jordan_wigner_tol)
+            generator, jw = jordan_wigner_generator(generator, build.site_map, build.system_info, jordan_wigner_ordering, build.topology.leaf_order(), jordan_wigner_tol)
         return BuildResult(generator=generator, system_modes=build.system_modes, topology=build.topology, capacity=build.capacity, site_map=build.site_map, baths=ns.raw_baths, trace_state=build.trace_state,
                            jordan_wigner_ordering=jw, system_info=build.system_info, backend=backend, bath_leaf_labels=ns.labels)
 

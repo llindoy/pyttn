@@ -16,61 +16,8 @@ from typing import Optional
 
 import numpy as np
 
-from pyttn.ttnpp import (
-    eval_mode,
-    ms_sop_ttn_contraction_term_complex,
-    ms_ttn_scal_op_complex,
-    msttnExpression_complex,
-    sop_ttn_contraction_complex,
-    ttn_hadamard_op_complex,
-    ttn_scal_op_complex,
-    ttnExpression_complex,
-)
-
-try:
-    from pyttn.ttnpp import (
-        ms_sop_ttn_contraction_term_real,
-        ms_ttn_scal_op_real,
-        msttnExpression_real,
-        sop_ttn_contraction_real,
-        ttn_hadamard_op_real,
-        ttn_scal_op_real,
-        ttnExpression_real,
-    )
-
-    _real_ttn_import = True
-except ImportError:
-    _real_ttn_import = False
-
-try:
-    from pyttn.ttnpp.cuda import (
-        ms_sop_ttn_contraction_term_complex as ms_sop_ttn_contraction_term_complex_cuda,
-    )
-    from pyttn.ttnpp.cuda import ms_ttn_scal_op_complex as ms_ttn_scal_op_complex_cuda
-    from pyttn.ttnpp.cuda import msttnExpression_complex as msttnExpression_complex_cuda
-    from pyttn.ttnpp.cuda import (
-        sop_ttn_contraction_complex as sop_ttn_contraction_complex_cuda,
-    )
-    from pyttn.ttnpp.cuda import ttn_scal_op_complex as ttn_scal_op_complex_cuda
-    from pyttn.ttnpp.cuda import ttn_hadamard_op_complex as ttn_hadamard_op_complex_cuda
-    from pyttn.ttnpp.cuda import ttnExpression_complex as ttnExpression_complex_cuda
-
-    _cuda_import = True
-    if _real_ttn_import:
-        from pyttn.ttnpp.cuda import (
-            ms_sop_ttn_contraction_term_real as ms_sop_ttn_contraction_term_real_cuda,
-        )
-        from pyttn.ttnpp.cuda import ms_ttn_scal_op_real as ms_ttn_scal_op_real_cuda
-        from pyttn.ttnpp.cuda import msttnExpression_real as msttnExpression_real_cuda
-        from pyttn.ttnpp.cuda import (
-            sop_ttn_contraction_real as sop_ttn_contraction_real_cuda,
-        )
-        from pyttn.ttnpp.cuda import ttn_scal_op_real as ttn_scal_op_real_cuda
-        from pyttn.ttnpp.cuda import ttn_hadamard_op_real as ttn_hadamard_op_real_cuda
-        from pyttn.ttnpp.cuda import ttnExpression_real as ttnExpression_real_cuda
-except ImportError:
-    _cuda_import = False
-
+from pyttn._bound_classes import bound_classes, construct, register
+from pyttn.ttnpp import eval_mode
 
 __all__ = [
     "eval_mode",
@@ -82,15 +29,6 @@ __all__ = [
     "ms_ttn_scal_op",
     "ms_sop_ttn_contraction_term",
 ]
-
-def _dispatch(cls_complex, cls_real, *args, dtype=np.complex128, **kwargs):
-    if dtype == np.complex128 or dtype is complex or cls_real is None:
-        return cls_complex(*args, **kwargs)
-    elif dtype == np.float64 or dtype is float:
-        return cls_real(*args, **kwargs)
-    else:
-        raise RuntimeError("Invalid dtype")
-
 
 def _infer(objs, dtype, backend):
     """The dtype and backend of a term, taken from its ttn arguments where they are not given.
@@ -116,13 +54,12 @@ def _infer(objs, dtype, backend):
     return (np.complex128 if dtype is None else dtype), ("blas" if backend is None else backend)
 
 
-def _resolve(cls_complex, cls_real, cls_complex_cuda, cls_real_cuda, *args, dtype=np.complex128, backend="blas", **kwargs):
-    if backend == "blas":
-        return _dispatch(cls_complex, cls_real if _real_ttn_import else None, *args, dtype=dtype, **kwargs)
-    elif _cuda_import and backend == "cuda":
-        return _dispatch(cls_complex_cuda, cls_real_cuda if _real_ttn_import else None, *args, dtype=dtype, **kwargs)
-    else:
-        raise RuntimeError("Invalid backend type")
+_CLASSES = {name: bound_classes(name) for name in ("ttnExpression", "ttn_scal_op", "sop_ttn_contraction", "ttn_hadamard_op", "msttnExpression", "ms_ttn_scal_op", "ms_sop_ttn_contraction_term")}
+
+
+def _resolve(name, *args, dtype=np.complex128, backend="blas", **kwargs):
+    """Construct the bound class of an expression type for a backend and dtype."""
+    return construct(_CLASSES[name], backend, args, kwargs, dtype, name)
 
 
 class ttnExpression(metaclass=ABCMeta):
@@ -141,10 +78,7 @@ class ttnExpression(metaclass=ABCMeta):
         :rtype: ttnExpression
         """
         return _resolve(
-            ttnExpression_complex,
-            ttnExpression_real if _real_ttn_import else None,
-            ttnExpression_complex_cuda if _cuda_import else None,
-            (ttnExpression_real_cuda if (_cuda_import and _real_ttn_import) else None),
+            "ttnExpression",
             *args,
             dtype=dtype,
             backend=backend,
@@ -274,10 +208,7 @@ class ttn_scal_op(metaclass=ABCMeta):
         """
         dtype, backend = _infer((A,), dtype, backend)
         return _resolve(
-            ttn_scal_op_complex,
-            ttn_scal_op_real if _real_ttn_import else None,
-            ttn_scal_op_complex_cuda if _cuda_import else None,
-            (ttn_scal_op_real_cuda if (_cuda_import and _real_ttn_import) else None),
+            "ttn_scal_op",
             A,
             coeff,
             dtype=dtype,
@@ -314,10 +245,7 @@ class sop_ttn_contraction(metaclass=ABCMeta):
         """
         dtype, backend = _infer((A, op), dtype, backend)
         return _resolve(
-            sop_ttn_contraction_complex,
-            sop_ttn_contraction_real if _real_ttn_import else None,
-            sop_ttn_contraction_complex_cuda if _cuda_import else None,
-            (sop_ttn_contraction_real_cuda if (_cuda_import and _real_ttn_import) else None),
+            "sop_ttn_contraction",
             op,
             A,
             coeff,
@@ -355,10 +283,7 @@ class ttn_hadamard_op(metaclass=ABCMeta):
         """
         dtype, backend = _infer((u, v), dtype, backend)
         return _resolve(
-            ttn_hadamard_op_complex,
-            ttn_hadamard_op_real if _real_ttn_import else None,
-            ttn_hadamard_op_complex_cuda if _cuda_import else None,
-            (ttn_hadamard_op_real_cuda if (_cuda_import and _real_ttn_import) else None),
+            "ttn_hadamard_op",
             u,
             v,
             coeff,
@@ -376,25 +301,10 @@ class ttn_hadamard_op(metaclass=ABCMeta):
         pass
 
 
-ttnExpression.register(ttnExpression_complex)
-ttn_scal_op.register(ttn_scal_op_complex)
-sop_ttn_contraction.register(sop_ttn_contraction_complex)
-ttn_hadamard_op.register(ttn_hadamard_op_complex)
-if _real_ttn_import:
-    ttnExpression.register(ttnExpression_real)
-    ttn_scal_op.register(ttn_scal_op_real)
-    sop_ttn_contraction.register(sop_ttn_contraction_real)
-    ttn_hadamard_op.register(ttn_hadamard_op_real)
-if _cuda_import:
-    ttnExpression.register(ttnExpression_complex_cuda)
-    ttn_scal_op.register(ttn_scal_op_complex_cuda)
-    sop_ttn_contraction.register(sop_ttn_contraction_complex_cuda)
-    ttn_hadamard_op.register(ttn_hadamard_op_complex_cuda)
-    if _real_ttn_import:
-        ttnExpression.register(ttnExpression_real_cuda)
-        ttn_scal_op.register(ttn_scal_op_real_cuda)
-        sop_ttn_contraction.register(sop_ttn_contraction_real_cuda)
-        ttn_hadamard_op.register(ttn_hadamard_op_real_cuda)
+register(ttnExpression, _CLASSES["ttnExpression"])
+register(ttn_scal_op, _CLASSES["ttn_scal_op"])
+register(sop_ttn_contraction, _CLASSES["sop_ttn_contraction"])
+register(ttn_hadamard_op, _CLASSES["ttn_hadamard_op"])
 
 
 class msttnExpression(metaclass=ABCMeta):
@@ -414,10 +324,7 @@ class msttnExpression(metaclass=ABCMeta):
         :rtype: msttnExpression
         """
         return _resolve(
-            msttnExpression_complex,
-            msttnExpression_real if _real_ttn_import else None,
-            msttnExpression_complex_cuda if _cuda_import else None,
-            (msttnExpression_real_cuda if (_cuda_import and _real_ttn_import) else None),
+            "msttnExpression",
             *args,
             dtype=dtype,
             backend=backend,
@@ -546,24 +453,12 @@ class ms_ttn_scal_op(metaclass=ABCMeta):
         :rtype: ms_ttn_scal_op
         """
         return _resolve(
-            ms_ttn_scal_op_complex,
-            ms_ttn_scal_op_real if _real_ttn_import else None,
-            ms_ttn_scal_op_complex_cuda if _cuda_import else None,
-            (ms_ttn_scal_op_real_cuda if (_cuda_import and _real_ttn_import) else None),
+            "ms_ttn_scal_op",
             A,
             coeff,
             dtype=dtype,
             backend=backend,
         )
-
-    @abstractmethod
-    def backend(self) -> str:
-        """Returns the backend this term uses.
-
-        :return: The backend label.
-        :rtype: {"blas", "cuda"}
-        """
-        pass
 
 
 class ms_sop_ttn_contraction_term(metaclass=ABCMeta):
@@ -585,10 +480,7 @@ class ms_sop_ttn_contraction_term(metaclass=ABCMeta):
         :rtype: ms_sop_ttn_contraction_term
         """
         return _resolve(
-            ms_sop_ttn_contraction_term_complex,
-            ms_sop_ttn_contraction_term_real if _real_ttn_import else None,
-            ms_sop_ttn_contraction_term_complex_cuda if _cuda_import else None,
-            (ms_sop_ttn_contraction_term_real_cuda if (_cuda_import and _real_ttn_import) else None),
+            "ms_sop_ttn_contraction_term",
             op,
             A,
             coeff,
@@ -596,28 +488,7 @@ class ms_sop_ttn_contraction_term(metaclass=ABCMeta):
             backend=backend,
         )
 
-    @abstractmethod
-    def backend(self) -> str:
-        """Returns the backend this term uses.
 
-        :return: The backend label.
-        :rtype: {"blas", "cuda"}
-        """
-        pass
-
-
-msttnExpression.register(msttnExpression_complex)
-ms_ttn_scal_op.register(ms_ttn_scal_op_complex)
-ms_sop_ttn_contraction_term.register(ms_sop_ttn_contraction_term_complex)
-if _real_ttn_import:
-    msttnExpression.register(msttnExpression_real)
-    ms_ttn_scal_op.register(ms_ttn_scal_op_real)
-    ms_sop_ttn_contraction_term.register(ms_sop_ttn_contraction_term_real)
-if _cuda_import:
-    msttnExpression.register(msttnExpression_complex_cuda)
-    ms_ttn_scal_op.register(ms_ttn_scal_op_complex_cuda)
-    ms_sop_ttn_contraction_term.register(ms_sop_ttn_contraction_term_complex_cuda)
-    if _real_ttn_import:
-        msttnExpression.register(msttnExpression_real_cuda)
-        ms_ttn_scal_op.register(ms_ttn_scal_op_real_cuda)
-        ms_sop_ttn_contraction_term.register(ms_sop_ttn_contraction_term_real_cuda)
+register(msttnExpression, _CLASSES["msttnExpression"])
+register(ms_ttn_scal_op, _CLASSES["ms_ttn_scal_op"])
+register(ms_sop_ttn_contraction_term, _CLASSES["ms_sop_ttn_contraction_term"])

@@ -61,8 +61,6 @@ namespace utils
         {
             m_max_order = n;
             CALL_AND_HANDLE(m_poly_recurrence.resize(n), "Failed to resize polynomial recurrence relation.");
-            // CALL_AND_HANDLE(m_w.resize(n), "Failed to resize quadrature weights.");
-            // CALL_AND_HANDLE(m_x.resize(n), "Failed to resize quadrature nodes.");
         }
 
         void clear()
@@ -158,7 +156,6 @@ namespace utils
             CALL_AND_HANDLE(resize(n), "Failed to resize buffers.");
             for (size_t i = 0; i < n; ++i)
             {
-                // size_t k = i+1;
                 m_poly_recurrence(i, i) = alpha[i];
                 if (i + 1 < n)
                 {
@@ -428,12 +425,7 @@ namespace utils
         }
     }
 
-    // construct nonclassical orthogonal polynomial object from a weight function f using the polynomials in orthref to compute modified moments.
-    // If f has an integrable algebraic divergence, pass its location in
-    // singular_points: the quadrature then measures the local exponent and
-    // removes the singularity by a change of variable.  Without that, an
-    // algebraic divergence makes the adaptive scheme exhaust its subdivision
-    // budget and throw.
+    // Nonclassical orthogonal polynomials of the weight f from modified moments of orthref.
     template <typename T, typename F>
     void polynomial_moments(std::vector<T> &modified_moments, const orthopol<T> &orthref, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, T minbound = 0, T maxbound = std::numeric_limits<T>::max(), const std::vector<T> &singular_points = {})
     {
@@ -468,12 +460,7 @@ namespace utils
         }
     }
 
-    // construct nonclassical orthogonal polynomial object from a weight function f using the polynomials in orthref to compute modified moments.
-    // If f has an integrable algebraic divergence, pass its location in
-    // singular_points: the quadrature then measures the local exponent and
-    // removes the singularity by a change of variable.  Without that, an
-    // algebraic divergence makes the adaptive scheme exhaust its subdivision
-    // budget and throw.
+    // Nonclassical orthogonal polynomials of the weight f from modified moments of orthref.
     template <typename T, typename F>
     void polynomial_moments(std::vector<T> &modified_moments, const orthopol<T> &orthref, T xmin, T xmax, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, T minbound = 0, T maxbound = std::numeric_limits<T>::max(), const std::vector<T> &singular_points = {})
     {
@@ -481,7 +468,6 @@ namespace utils
         {
             ASSERT(orthref.size() >= 2 * nmax, "The reference orthonormal polynomial object is not large enough to calculate all of the moments that are of interest.");
 
-            // ASSERT(xmin >= orthref.xmin() && xmax <= orthref.xmax(), "Unable to compute nonclassical orthogonal polynomail object.  Xmin and xmax are not compatible with reference polynomial.");
             quad::gauss::legendre<T> gauss_leg(quadrature_order);
             ASSERT(std::abs(xmin) != std::numeric_limits<T>::infinity() && std::abs(xmax) != std::numeric_limits<T>::infinity(), "The modified Chebyshev method is not suitable for infinite ranges.");
 
@@ -572,12 +558,7 @@ namespace utils
         }
     }
 
-    // construct nonclassical orthogonal polynomial object from a weight function f using the polynomials in orthref to compute modified moments.
-    // If f has an integrable algebraic divergence, pass its location in
-    // singular_points: the quadrature then measures the local exponent and
-    // removes the singularity by a change of variable.  Without that, an
-    // algebraic divergence makes the adaptive scheme exhaust its subdivision
-    // budget and throw.
+    // Nonclassical orthogonal polynomials of the weight f from modified moments of orthref.
     template <typename T, typename F>
     void nonclassical_polynomial(orthopol<T> &orth, const orthopol<T> &orthref, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, const std::vector<T> &singular_points = {})
     {
@@ -609,12 +590,7 @@ namespace utils
         }
     }
 
-    // construct nonclassical orthogonal polynomial object from a weight function f using the polynomials in orthref to compute modified moments.
-    // If f has an integrable algebraic divergence, pass its location in
-    // singular_points: the quadrature then measures the local exponent and
-    // removes the singularity by a change of variable.  Without that, an
-    // algebraic divergence makes the adaptive scheme exhaust its subdivision
-    // budget and throw.
+    // Nonclassical orthogonal polynomials of the weight f from modified moments of orthref.
     template <typename T, typename F>
     void nonclassical_polynomial(orthopol<T> &orth, const orthopol<T> &orthref, T xmin, T xmax, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, const std::vector<T> &singular_points = {})
     {
@@ -623,7 +599,6 @@ namespace utils
             orth.resize(nmax);
             ASSERT(orthref.size() >= 2 * nmax, "The reference orthonormal polynomial object is not large enough to calculate all of the moments that are of interest.");
 
-            // ASSERT(xmin >= orthref.xmin() && xmax <= orthref.xmax(), "Unable to compute nonclassical orthogonal polynomail object.  Xmin and xmax are not compatible with reference polynomial.");
             quad::gauss::legendre<T> gauss_leg(quadrature_order);
             ASSERT(std::abs(xmin) != std::numeric_limits<T>::infinity() && std::abs(xmax) != std::numeric_limits<T>::infinity(), "The modified Chebyshev method is not suitable for infinite ranges.");
 

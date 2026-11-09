@@ -537,13 +537,7 @@ def test_fermionic_operators_are_rejected():
         TrotterSequence.build(generator, sysinf, 0.1, ordering=["f0", "f1"])
 
 
-# ---------------------------------------------------------- ket and bra factorisation
-#
-# In paired Liouville space a Hamiltonian block's superoperator exponential is
-# exp(c tau h) on the ket leg times its transpose on the bra leg.  The two commute and their
-# product is the combined gate exactly, so emitting them as two layers is not an approximation.  A
-# block a dissipator contributes to does not factorise and stays combined.  The option is off by
-# default, so these tests ask for it explicitly.
+# Ket and bra factorisation of Hamiltonian blocks in paired Liouville space.
 
 
 @pytest.mark.parametrize("order", [1, 2])
@@ -598,3 +592,14 @@ def test_factorised_liouville_dynamics_with_a_dissipator_matches_the_dense_lindb
     assert fine < 5e-3
     ratio = coarse / fine
     assert ratio == pytest.approx(4.0, rel=0.25), f"error ratio {ratio} (errors {coarse}, {fine})"
+
+
+def test_step_accepts_the_deprecated_nsteps_keyword():
+    n = 3
+    terms = _random_terms(n, np.random.default_rng(5), [(0, 1), (1, 2)])
+    sequence = TrotterSequence.build(_generator(terms), _system(n), 0.05, order=2, ordering=_labels(n))
+    A, B = _state(_topology("mps", [2] * n)), _state(_topology("mps", [2] * n))
+    sequence.step(A, nstep=2)
+    with pytest.warns(DeprecationWarning, match="nsteps"):
+        sequence.step(B, nsteps=2)
+    np.testing.assert_allclose(np.array(B.todense()), np.array(A.todense()), rtol=1e-10, atol=1e-12)

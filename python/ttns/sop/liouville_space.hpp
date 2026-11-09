@@ -30,7 +30,59 @@
 #include <pybind11/complex.h>
 #include <pybind11/functional.h>
 
+#include "../../pyttn_typedef.hpp"
+
 namespace py = pybind11;
+
+// Binds the four superoperators acting on S with coefficient C, taking an operator dictionary of type D when one is given.
+template <typename S, typename C, typename... D>
+void bind_superoperators(py::class_<ttns::liouville_space> &c)
+{
+  using namespace ttns;
+  using fn = void (*)(const S &, const system_modes &, const D &..., S &, D &..., C);
+  struct superoperator
+  {
+    const char *name;
+    fn f;
+  };
+  const superoperator ops[] = {{"left_superoperator", &liouville_space::left_superoperator},
+                               {"right_superoperator", &liouville_space::right_superoperator},
+                               {"commutator_superoperator", &liouville_space::commutator_superoperator},
+                               {"anticommutator_superoperator", &liouville_space::anticommutator_superoperator}};
+  for (const auto &op : ops)
+  {
+    if constexpr (sizeof...(D) == 0)
+    {
+      c.def_static(op.name, op.f, py::arg(), py::arg(), py::arg(), py::arg("coeff") = C(1));
+    }
+    else
+    {
+      c.def_static(op.name, op.f, py::arg(), py::arg(), py::arg(), py::arg(), py::arg(), py::arg("coeff") = C(1));
+    }
+  }
+}
+
+// Binds liouville_space with the operator dictionaries of each of the given backends.
+template <typename... backends>
+void bind_liouville_space(py::module &m)
+{
+  using namespace ttns;
+  using real_type = pyttn_real_type;
+  using complex_type = std::complex<real_type>;
+  using _T = typename linalg::numpy_converter<complex_type>::type;
+
+  py::class_<liouville_space> c(m, "liouville_space");
+  bind_superoperators<SOP<complex_type>, _T>(c);
+  (bind_superoperators<SOP<complex_type>, _T, operator_dictionary<complex_type, backends>>(c), ...);
+  bind_superoperators<sSOP<complex_type>, _T>(c);
+  (bind_superoperators<sSOP<complex_type>, _T, operator_dictionary<complex_type, backends>>(c), ...);
+  bind_superoperators<sSOP<real_type>, real_type>(c);
+#ifdef BUILD_REAL_TTN
+  bind_superoperators<SOP<real_type>, real_type>(c);
+  (bind_superoperators<SOP<real_type>, real_type, operator_dictionary<real_type, backends>>(c), ...);
+  (bind_superoperators<sSOP<real_type>, real_type, operator_dictionary<real_type, backends>>(c), ...);
+#endif
+}
 
 void initialise_liouville_space(py::module &m);
 

@@ -15,43 +15,13 @@ from typing import Optional, Union
 
 import numpy as np
 
-from pyttn.ttnpp import matrix_element_complex
+from pyttn._bound_classes import bound_classes, register
 from pyttn.ttns.algorithms._state_kind import state_kind
 
-try:
-    from pyttn.ttnpp import matrix_element_real
-
-    _use_real_matel = True
-
-except ImportError:
-    _use_real_matel = False
-    
-try:
-    from pyttn.ttnpp.cuda import matrix_element_complex as matrix_element_complex_cuda
-
-    _cuda_import = True
-
-    # and if we have imported real ttns we import the cuda versions
-    if _use_real_matel:
-        from pyttn.ttnpp.cuda import matrix_element_real as matrix_element_real_cuda
-
-except ImportError:
-    _cuda_import = False
-
-# the matrix element class for each (backend, complex dtype)
-_MATRIX_ELEMENTS = {("blas", True): matrix_element_complex}
-if _use_real_matel:
-    _MATRIX_ELEMENTS[("blas", False)] = matrix_element_real
-if _cuda_import:
-    _MATRIX_ELEMENTS[("cuda", True)] = matrix_element_complex_cuda
-    if _use_real_matel:
-        _MATRIX_ELEMENTS[("cuda", False)] = matrix_element_real_cuda
-_MATRIX_ELEMENT_BACKENDS = ("blas", "cuda") if _cuda_import else ("blas",)
+_MATRIX_ELEMENTS = bound_classes("matrix_element")
 
 class MatrixElement(metaclass=ABCMeta):
-    """A class defining the general interface for the pybind11 wrappers generated for the MatrixElement object.  These wrapper classes are
-    :class:`matrix_element_complex` and :class:`matrix_element_real` (with the real variant only present if the pybind11 wrapper has been built with support
-    for real valued TTNs."""
+    """The interface of the bound matrix element classes :class:`matrix_element_complex` and :class:`matrix_element_real`, the latter only in builds with real valued TTNs."""
 
     def __new__(
         cls,
@@ -60,9 +30,7 @@ class MatrixElement(metaclass=ABCMeta):
         backend: str = 'blas',
         **kwargs,
     ) -> "MatrixElement":
-        """A factory method for constructing an object used for evaluating matrix elements from a TTN. If this function is passed a TTN object it uses
-        this to construct a MatrixElement suitable for evaluating matrix elements of this class.  Otherwise this will construct an empty MatrixElement
-        object with the required dtype.
+        """Construct a MatrixElement with buffers sized for the given TTNs and operator, or an empty one of the given dtype when there are none.
 
         :param `*args`: A variable length list of arguments. Valid options are
 
@@ -88,7 +56,7 @@ class MatrixElement(metaclass=ABCMeta):
             if matel is None:
                 raise RuntimeError("Invalid dtype for MatrixElement")
             return matel(*args, **kwargs)
-        if backend not in _MATRIX_ELEMENT_BACKENDS:
+        if (backend, True) not in _MATRIX_ELEMENTS:
             raise RuntimeError("Invalid backend for MatrixElement")
         is_complex = bool(dtype == np.complex128 or dtype is complex)
         matel = _MATRIX_ELEMENTS.get((backend, is_complex)) if is_complex or dtype == np.float64 or dtype is float else None
@@ -165,13 +133,6 @@ class MatrixElement(metaclass=ABCMeta):
         """
         pass
 
-MatrixElement.register(matrix_element_complex)
-if _use_real_matel:
-    MatrixElement.register(matrix_element_real)
-
-if _cuda_import:
-    MatrixElement.register(matrix_element_complex_cuda)
-    if _use_real_matel:
-        MatrixElement.register(matrix_element_real_cuda)
+register(MatrixElement, _MATRIX_ELEMENTS)
 
 matrix_element = MatrixElement

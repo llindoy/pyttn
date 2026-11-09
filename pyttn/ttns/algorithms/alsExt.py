@@ -13,35 +13,7 @@
 from abc import ABCMeta, abstractmethod
 from typing import Optional
 
-from pyttn.ttnpp import als_complex
-
-try:
-    from pyttn.ttnpp import als_real
-
-    _real_ttn_import = True
-except ImportError:
-    _real_ttn_import = False
-
-try:
-    from pyttn.ttnpp.cuda import als_complex as als_complex_cuda
-
-    _cuda_import = True
-    if _real_ttn_import:
-        from pyttn.ttnpp.cuda import als_real as als_real_cuda
-except ImportError:
-    _cuda_import = False
-
-# pyttn.ttns.operators must be imported before pyttn.ttns.ttns here (not just
-# before this line - before pyttn.ttns.ttns is touched AT ALL) - entering
-# pyttn.ttns.ttns directly (e.g. straight to ttnExt) makes ttns/ttns/__init__.py
-# import msttnExt first, which imports ttnExt, which imports
-# pyttn.ttns.operators.opExt, which pulls in the whole operators package
-# including mssopOperatorExt - which itself needs pyttn.ttns.ttns.msttnExt,
-# still mid-import at that point, causing a circular ImportError. Bootstrapping
-# via pyttn.ttns.operators first (as dmrgExt.py does) avoids this: it completes
-# pyttn.ttns.ttns cleanly from within its own import chain before this module
-# ever touches it directly.
-from pyttn.ttns.operators.sopOperatorExt import sop_operator  # noqa: F401
+from pyttn._bound_classes import bound_classes, of_dtype, register
 from pyttn.ttns.ttns.ttnExt import ttn
 from pyttn.ttns.ttns.ttnExpressionExt import ttnExpression
 from pyttn.ttns.algorithms._thread_kwargs import resolve_nthreads
@@ -49,38 +21,18 @@ from pyttn.ttns.algorithms._thread_kwargs import resolve_nthreads
 __all__ = ["ALS"]
 
 
-def _als_blas(A, target, **kwargs):
-    if A.complex_dtype() or not _real_ttn_import:
-        return als_complex(A, target, **kwargs)
-    else:
-        return als_real(A, target, **kwargs)
-
-
-def _als_cuda(A, target, **kwargs):
-    if A.complex_dtype() or not _real_ttn_import:
-        return als_complex_cuda(A, target, **kwargs)
-    else:
-        return als_real_cuda(A, target, **kwargs)
+_ALS = bound_classes("als")
 
 
 def _als(A, target, **kwargs):
     resolve_nthreads(A, kwargs)
-    if A.backend() == "blas":
-        return _als_blas(A, target, **kwargs)
-    elif _cuda_import and A.backend() == "cuda":
-        return _als_cuda(A, target, **kwargs)
-    else:
+    if (A.backend(), True) not in _ALS:
         raise RuntimeError("Invalid backend arguments.")
+    return of_dtype(_ALS, A.backend(), A.complex_dtype())(A, target, **kwargs)
 
 
 class ALS(metaclass=ABCMeta):
-    """A class implementing the ALS (alternating least squares) algorithm for fitting a
-    fixed-bond-dimension :class:`~pyttn.ttn` to a :class:`~pyttn.ttnExpression`, using the
-    same one-site sweep skeleton as :class:`~pyttn.dmrg`/:class:`~pyttn.tdvp`.
-
-    Unlike DMRG/TDVP, ALS performs no subspace expansion - the trial ttn's bond dimension is
-    fixed by the caller before construction (e.g. via :meth:`~pyttn.ttn.random`/
-    :meth:`~pyttn.ttn.resize` on a topology with the desired bond dimension already set).
+    """The ALS (alternating least squares) algorithm, fitting a :class:`~pyttn.ttn` of fixed bond dimension to a :class:`~pyttn.ttnExpression` with the one-site sweep of :class:`~pyttn.dmrg`/:class:`~pyttn.tdvp`.
 
     :Example:
 
@@ -217,12 +169,6 @@ class ALS(metaclass=ABCMeta):
         """
 
 
-ALS.register(als_complex)
-if _real_ttn_import:
-    ALS.register(als_real)
-if _cuda_import:
-    ALS.register(als_complex_cuda)
-    if _real_ttn_import:
-        ALS.register(als_real_cuda)
+register(ALS, _ALS)
 
 als = ALS

@@ -14,7 +14,7 @@ from typing import Callable, Dict, List, Optional
 
 import numpy as np
 
-from pyttn import ntree
+from pyttn.ttns import ntree
 
 from pyttn.ttns.sop.system_information import SystemInfo
 from pyttn.ttns.sop.labelled_SOP import lCSOP
@@ -46,8 +46,7 @@ def _lowest_common_ancestor(paths: List[List[int]]) -> List[int]:
     return lca
 
 def propose_system_topology(model: OQSModel, tree_generator: Callable = generate_spanning_tree, cluster_max_lhd: Optional[int] = None, system_info: Optional[SystemInfo] = None, system_generator: Optional[lCSOP] = None, disconnected_strategy: str = "weak_link", degree: int = 1, bridge_weight: Optional[float] = None, **tree_kwargs) -> TopoTree:
-    """Propose a tree topology for the system degrees of freedom of an OQSModel.
-    Builds a weighted interaction graph from the system generator and uses it to construct a topology tree.  This function only considers system modes, ignoring all bath degrees of freedom.
+    """Propose a tree topology over the system modes of an OQSModel from the weighted interaction graph of its system generator, ignoring the bath modes.
 
     If the interaction graph is disconnected, components are handled the ``disconnected_strategy`` (either bridged through inclusion of artificial weak links or joined after tree structures are generated for each disconnected subgraph).
 

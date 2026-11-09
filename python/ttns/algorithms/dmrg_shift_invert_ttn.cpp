@@ -17,7 +17,7 @@
 void initialise_shift_invert_dmrg_ttn(py::module &m)
 {
     using complex_type = std::complex<pyttn_real_type>;
-    init_shift_invert_dmrg_onesite<complex_type, ttns::ttn, linalg::blas_backend>(m, std::string("one_site_shift_invert_dmrg_complex"));
-    init_shift_invert_dmrg_adaptive<complex_type, ttns::ttn, linalg::blas_backend>(m, std::string("adaptive_one_site_shift_invert_dmrg_complex"));
-    init_shift_invert_dmrg_onesite<complex_type, ttns::ms_ttn, linalg::blas_backend>(m, std::string("multiset_one_site_shift_invert_dmrg_complex"));
+    init_dmrg<complex_type, ttns::ttn, linalg::blas_backend, ttns::_one_site_shift_invert_dmrg, false, true>(m, std::string("one_site_shift_invert_dmrg_complex"));
+    init_dmrg<complex_type, ttns::ttn, linalg::blas_backend, ttns::_adaptive_one_site_shift_invert_dmrg, true, true>(m, std::string("adaptive_one_site_shift_invert_dmrg_complex"));
+    init_dmrg<complex_type, ttns::ms_ttn, linalg::blas_backend, ttns::_one_site_shift_invert_dmrg, false, true>(m, std::string("multiset_one_site_shift_invert_dmrg_complex"));
 }

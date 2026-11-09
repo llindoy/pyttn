@@ -14,7 +14,7 @@ from typing import Optional, Union
 
 import numpy as np
 
-from pyttn import SOP, OPBase, sOP, sSOP
+from pyttn.ttns import SOP, OPBase, sOP, sSOP
 
 from .ado_scaling import ado_scaling_factors
 from .utils import generate_binds
@@ -33,12 +33,7 @@ def add_bosonic_heom_bath_generator(
     ado_scaling_threshold: float = 1.0,
     ado_scaling_maximum: float = 1e8,
 ) -> Union[sSOP, SOP]:
-    """A function for adding the HEOM dynamics system+bath terms to the SOP object generator.  This function
-    optionally allows for separate system raising and lowering operators, however, in the instance that the
-    lowering operator is not defined it uses the raising operator for both.
-
-    Additionally this function allows for user specified indices for the bath modes, or by default uses
-    contiguous set of bath modes starting at index bskip.
+    """Add the HEOM system-bath terms of a bath to the generator H, using Sp for both coupling operators when Sm is None and contiguous bath modes from bskip when binds is None.
 
     :param H: The input sum-of-product operator that the generator is to be added to
     :type H: Union[sSOP, SOP]
@@ -54,18 +49,11 @@ def add_bosonic_heom_bath_generator(
     :type binds: list, optional
     :param bskip: The number of sites to skip when define a contiguous set of bath mode indices, defaults to 2
     :type bskip: int, optional
-    :param ado_scaling: Strategy for rescaling the ADO basis, one of ``"shi"``,
-        ``"balance"``, ``"damping"``, ``"none"``; defaults to ``"balance"``.  See
-        :mod:`pyttn.oqs.heom.ado_scaling`.  The HEOM generator is non-normal
-        when the expansion carries large weights, which drives unbounded growth
-        of the state 2-norm even though every observable stays finite until
-        double precision is exhausted; the rescaling is a gauge transformation
-        that leaves the spectrum unchanged while symmetrising the couplings.
+    :param ado_scaling: Strategy for rescaling the ADO basis, one of ``"shi"``, ``"balance"``, ``"damping"``, ``"none"``, see :mod:`pyttn.oqs.heom.ado_scaling`; defaults to ``"balance"``.
     :type ado_scaling: str, optional
     :param ado_scaling_power: Exponent applied to the scaling ratio, defaults to 0.5.
     :type ado_scaling_power: float, optional
-    :param ado_scaling_threshold: Only rescale modes with :math:`|d_k|` above
-        this, defaults to 1.0 -- coefficients of order unity need no correction.
+    :param ado_scaling_threshold: Only rescale modes with :math:`|d_k|` above this, defaults to 1.0.
     :type ado_scaling_threshold: float, optional
     :return: The HEOM system bath generator
     :rtype: Union[sSOP, SOP]
@@ -139,12 +127,7 @@ def add_bosonic_pseudomode_bath_generator(
     binds: Optional[list[int]] = None,
     bskip: Optional[int] = 2,
 ) -> Union[sSOP, SOP]:
-    """A function for adding the pseudomode dynamics system+bath terms to the SOP object generator.  This function
-    optionally allows for separate system raising and lowering operators, however, in the instance that the
-    lowering operator is not defined it uses the raising operator for both.
-
-    Additionally this function allows for user specified indices for the bath modes, or by default uses
-    contiguous set of bath modes starting at index bskip.
+    """Add the pseudomode system-bath terms of a bath to the generator H, using Sp for both coupling operators when Sm is None and contiguous bath modes from bskip when binds is None.
 
     :param H: The input sum-of-product operator that the generator is to be added to
     :type H: Union[sSOP, SOP]
@@ -224,12 +207,7 @@ def add_bosonic_bath_generator(
     ado_scaling_threshold: float = 1.0,
     ado_scaling_maximum: float = 1e8,
 ) -> Union[sSOP, SOP]:
-    """A function for adding either HEOM or pseudomode dynamics system+bath terms to the SOP object generator.  This function
-    optionally allows for separate system raising and lowering operators, however, in the instance that the
-    lowering operator is not defined it uses the raising operator for both.
-
-    Additionally this function allows for user specified indices for the bath modes, or by default uses
-    contiguous set of bath modes starting at index bskip.
+    """Add the HEOM or pseudomode system-bath terms of a bath to the generator H, using Sp for both coupling operators when Sm is None and contiguous bath modes from bskip when binds is None.
 
     :param H: The input sum-of-product operator that the generator is to be added to
     :type H: SOP

@@ -29,10 +29,7 @@
 
 namespace ttns
 {
-    // The expansion eigensolver restarts from a fresh direction after a breakdown, so that every requested Ritz value is computed.  Its
-    // breakdown test is relative: the two site variance has no fixed scale, and an absolute floor of 1e-14 sits above the variances
-    // the spawning threshold keeps.  1e-8 clears the round-off residual of a converged direction and stays well below the smallest
-    // genuine Krylov direction.
+    // Relative breakdown threshold of the expansion eigensolver.
     static constexpr double subspace_expansion_breakdown_relative_threshold = 1e-8;
 
     template <typename solver_type>
@@ -276,12 +273,7 @@ namespace ttns
             return count;
         }
 
-        // The number of two site variance directions a bond takes: at most max_add and at most what the tensor on the other side of
-        // the bond supports beyond the current bond dimension.  The variance has no more independent directions than that, but its
-        // spectrum is that of M^dagger M, which resolves the null space of M to eps * lambda_max only: with a spawning threshold
-        // below sqrt(eps) relative to the largest singular value null directions are counted as survivors (and the cross set terms of
-        // a multiset reach the row set through overlap matrices that are no exact projectors).  Past the support of the other tensor
-        // its next decomposition is rank deficient and returns a rectangular bond matrix.
+        // The number of two site variance directions a bond takes.
         static inline size_type limit_spawned_directions(size_type nadd, size_type max_add, size_type other_support, size_type bond_dim)
         {
             const size_type room = other_support > bond_dim ? other_support - bond_dim : 0;

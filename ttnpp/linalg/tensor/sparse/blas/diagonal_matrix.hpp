@@ -87,6 +87,7 @@ namespace linalg
         tensor<T, 2, blas_backend> todense() const
         {
             tensor<T, 2, blas_backend> mat(base_type::m_shape[0], base_type::m_shape[1]);
+            mat.fill_zeros();
             for (size_t i = 0; i < base_type::m_nnz; ++i)
             {
                 mat(i, i) = this->host_elements()[i];

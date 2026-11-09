@@ -202,19 +202,7 @@ def _joint_refit(dk, zk, mask, t, C):
     lo = np.full(len(p0), -np.inf)
     lo[:n] = 0.0                                    # Re z_k >= 0, every pole
     p0[:n] = np.maximum(p0[:n], 0.0)
-    # x_scale="jac" is not optional here.  The exponents span six orders of
-    # magnitude (5e-4 to 3e2) and the coefficients thirteen, so an unscaled
-    # trust region sizes its steps for the largest parameter and effectively
-    # never moves the smallest -- which is the slow pole this whole module is
-    # about.  Left unscaled the solve does not converge in ten minutes at full
-    # CPU; scaled it takes seconds.
-    #
-    # max_nfev is a safety valve, not the stopping rule: at 400 the solver
-    # exited on the cap with optimality still at 4e-5 and the fit at 1e-6,
-    # which looked like a convergence floor but was purely the budget.  1000
-    # gives it room without letting a pathological fit stall a bath build --
-    # this runs once per run, and a fit that has not converged by then is not
-    # going to be rescued by a deeper search.
+    # Least squares fit with Jacobian scaled steps, capped at 1000 evaluations.
     sol = least_squares(resid, p0, jac=jac,
                         bounds=(lo, np.full(len(p0), np.inf)),
                         x_scale="jac", ftol=1e-15, xtol=1e-15, gtol=1e-15,

@@ -151,16 +151,7 @@ namespace ttns
             return true;
         }
 
-        // Truncate an SVD in place to the bond dimension implied by nbmax/tol, keeping the
-        // leading singular values.  A negative nbmax or tol means "no constraint of this
-        // kind" - note this sentinel is the opposite of the nbond = 0 / tol = 0 convention
-        // used by the state-side truncation (decomposition_engine), and is kept here for
-        // compatibility with as_mpo's existing signature.
-        //
-        // The tolerance is relative to the largest singular value, so it means the same
-        // thing regardless of how the operator is normalised.  Unlike the state-side
-        // truncation there is no floor of 2: an operator bond of 1 is both legitimate and
-        // the common case (any product operator has one).
+        // Truncate an SVD in place to nbmax and relative tol; a negative value means no limit.
         template <typename Stype, typename Utype, typename Vtype>
         static void truncate_svd(Stype &S, Utype &U, Vtype &Vh, int nbmax, real_type tol)
         {
@@ -173,10 +164,7 @@ namespace ttns
             size_type chi = nsv;
             if (tol >= real_type(0))
             {
-                // Reading singular values on the host.  from_host() must be called
-                // explicitly: the lazy sync inside operator() fires only once per object
-                // lifetime, so on the cuda backend a reused S would hand back the values
-                // from a previous decomposition.
+                // from_host() must be called explicitly so a reused S on cuda holds the current values.
                 S.from_host();
 
                 // S comes back from the svd in descending order, so the first value below

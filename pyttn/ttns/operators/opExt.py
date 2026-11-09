@@ -15,63 +15,11 @@ import numpy as np
 from typing import Union
 from pyttn.linalg.tensorExt import Matrix, Tensor4
 
-from pyttn.ttnpp import Op_complex
+from pyttn._bound_classes import bound_classes, construct
 
-try:
-    from pyttn.ttnpp import Op_real
-
-    _real_ttn_import = True
-
-except ImportError:
-    _real_ttn_import = False
-
-# and attempt to import the cuda backend
-try:
-    from pyttn.ttnpp.cuda import Op_complex as Op_complex_cuda
-
-    _cuda_import = True
-
-    # and if we have imported real ttns we import the cuda versions
-    if _real_ttn_import:
-        from pyttn.ttnpp.cuda import Op_real as Op_real_cuda
-
-except ImportError:
-    _cuda_import = False
+_OP = bound_classes("Op")
 
 
-def _Op_blas(*args, dtype=np.complex128):
-    if not _real_ttn_import:
-        if dtype is np.complex128 or dtype is complex:
-            return Op_complex(*args)
-        else:
-            raise RuntimeError(
-                "Invalid argument for the creation of a Op.")
-    else:
-        if dtype is np.complex128 or dtype is complex:
-            return Op_complex(*args)
-        elif dtype is np.float64 or dtype is float:
-            return Op_real(*args)
-        else:
-            raise RuntimeError(
-                "Invalid argument for the creation of a Op.")
-
-
-def _Op_cuda(*args, dtype=np.complex128):
-    if not _real_ttn_import:
-        if dtype is np.complex128 or dtype is complex:
-            return Op_complex_cuda(*args)
-        else:
-            raise RuntimeError(
-                "Invalid argument for the creation of a Op.")
-    else:
-        if dtype is np.complex128 or dtype is complex:
-            return Op_complex_cuda(*args)
-        elif dtype is np.float64 or dtype is float:
-            return Op_real_cuda(*args)
-        else:
-            raise RuntimeError(
-                "Invalid argument for the creation of a Op.")
-        
 class Op(metaclass=ABCMeta):
     """A class for handling matrix valued operators that act on an arbitrary set of modes"""
 
@@ -93,15 +41,10 @@ class Op(metaclass=ABCMeta):
         :rtype: Op
         """
 
-        if backend == "blas":
-            return _Op_blas(*args, dtype=dtype)
-        elif backend == "cuda" and _cuda_import:
-            return _Op_cuda(*args, dtype=dtype)
-        else:
-            raise RuntimeError("Invalid backend for Op class")
+        return construct(_OP, backend, args, {}, dtype, "Op")
                         
     @abstractmethod
-    def assign(op : "Op") -> None:
+    def assign(self, op : "Op") -> None:
         """Assign the value of this operator object given another object
 
         :param op: The operator object to copy to this object
@@ -187,7 +130,7 @@ class Op(metaclass=ABCMeta):
 
     @abstractmethod
     def set_operator(self, mat: Union[Matrix, np.ndarray]) -> None:
-        """Set the value of the operator from a Matrix or numpy array.  This function checks if the size is correct and throws an exception if not.
+        """Set the value of the operator from a Matrix or numpy array, raising if its size is wrong.
 
         :param mat: The new value of the matrix
         :type mat: Union[Matrix, np.ndarray]

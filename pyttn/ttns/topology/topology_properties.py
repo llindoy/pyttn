@@ -93,8 +93,7 @@ def set_bond_dimensions(
         Union[int, Callable[[int], int], list[int], np.ndarray]
     ] = None,
 ) -> None:
-    """Set the the internal values stored in the topology tree (or in a subtree with root defined by the node root).
-    This function will set the bond dimension and dimensionality of the local Hilbert space isometry.
+    """Set the bond dimensions and local isometry dimensions stored in a topology tree or in the subtree below root.
 
     :param root: The topology tree (or subtree) for which properties are to be set.
     :type root: ntree or ntreeNode
@@ -138,9 +137,7 @@ def set_topology_properties(
         Union[int, Callable[[int], int], list[int], np.ndarray]
     ] = None,
 ) -> None:
-    """Set the values stored in a topology tree (or in a subtree with root defined by the node root).
-    This function can set the bond dimension, local hilbert space dimension and dimensionality
-    of the local Hilbert space isometry.
+    """Set the bond dimensions, local Hilbert space dimensions and local isometry dimensions stored in a topology tree or in the subtree below root.
 
     :param root: The topology tree (or subtree) for which properties are to be set.
     :type root: ntree or ntreeNode

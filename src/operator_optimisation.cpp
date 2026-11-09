@@ -1,5 +1,3 @@
-//#define TIMING 0
-//#define USE_OLD
 #define TTNS_REGISTER_COMPLEX_DOUBLE_OPERATOR
 
 #ifdef CEREAL_LIBRARY_FOUND
@@ -62,7 +60,6 @@ int main(int argc, char* argv[])
         {
             START_TIMER;
             SOP<complex_type> sop(nimp+N);//(nimp*nimp*nimp*nimp + nimp*N*2);
-            //sop.reserve(nimp*nimp*nimp*nimp + nimp*N*2);
             //add on the impurity interaction terms
             size_t count = 0;
             for(size_t i = 0; i < nimp; ++i)
@@ -136,14 +133,6 @@ int main(int argc, char* argv[])
                 auto duration = std::chrono::duration_cast<std::chrono::microseconds>(t2-t1);
                 std::cout << "Time: " << duration.count() << std::endl;
             }
-
-            //aSOP.primitive(sop, A);
-            //energy_est_test(A, dims, aSOP, use_id_op, compute_energy);
-            //aSOP.construct_sop_tree(use_id_op);
-
-            //aSOP.compressed(sop, A);
-            //energy_est_test(A, dims, aSOP, use_id_op, compute_energy);
-            //aSOP.construct_sop_tree(use_id_op);
 
 
 

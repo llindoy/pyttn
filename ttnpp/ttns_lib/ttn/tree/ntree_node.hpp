@@ -657,20 +657,7 @@ namespace ttns
         }
 
     public:
-        // Re-root the tree that this node belongs to at this node.  Every edge on the
-        // path from the current root down to this node has its parent/child
-        // orientation reversed - e.g. if the current root is P0 and the path down to
-        // this node (Pk) is P0 -> P1 -> ... -> Pk, then afterwards Pk is the new root
-        // and the path runs Pk -> P_{k-1} -> ... -> P0.  Every other subtree hanging
-        // off this path keeps its original orientation and is otherwise untouched.
-        //
-        // Each edge's own stored value (the bond dimension it represents, conventionally
-        // held at whichever endpoint is the child) has to move with it: reversing the
-        // edge P_{i-1} -> P_i means the value that used to live at P_i (the old child)
-        // must now live at P_{i-1} (the new child).  This is a shift-by-one of the
-        // values along the whole path, carried via `carry` below, with the new root
-        // itself taking the conventional root value of 1 (it has no parent edge left to
-        // describe).
+        // Re-root the tree at this node, reversing the edges on the path from the old root.
         void reroot()
         {
             if (this->is_root())
@@ -805,7 +792,6 @@ namespace ttns
         for (size_t i = 0; i < t.size(); ++i)
         {
             os << t[i];
-            // if(i+1 != t.size()){os << ",";}
         }
         os << ")";
         return os;

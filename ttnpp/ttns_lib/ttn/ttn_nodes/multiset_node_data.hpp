@@ -21,14 +21,7 @@
 
 namespace ttns
 {
-    // The data of one node of a multiset TTN: one tensor per set, packed into a single contiguous buffer.
-    //
-    // Each set is an ordinary ttn_node_data whose storage is a borrowed block of the buffer, so a set is used exactly as a single
-    // set node is.  The blocks are in set order and, once compact() has run, tile the front of the buffer with no gaps.
-    //   - A set that shrinks does so inside its own block, which is safe inside a parallel loop over the sets; the gap it leaves
-    //     behind is closed by the next compact().
-    //   - A set that needs more room than its block asks the node (grow_set).  That moves every later set, so it is serial only,
-    //     and any view or pointer into another set of the node taken before it is stale afterwards.
+    // The tensors of every set of a multiset node in one buffer.
     template <typename T, typename backend>
     class multiset_node_data
     {

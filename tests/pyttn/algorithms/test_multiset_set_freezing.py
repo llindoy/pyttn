@@ -95,14 +95,7 @@ def test_set_weights_are_gauge_invariant_for_random_state():
 
 
 def test_lookahead_freezing_preserves_frozen_blocks_and_returns_centre():
-    # Weight-only freezing (deciding to freeze from current weight alone,
-    # with no Krylov lookahead) is not supported: a set with exactly zero
-    # current weight can never regain weight once frozen, so it would
-    # permanently and incorrectly freeze any currently-empty but
-    # Hamiltonian-coupled set.  _small_multiset_problem's set 1 is coupled
-    # to the initially-populated set 0 via a 0.1 cross term and should stay
-    # active (predicted growth > 0); its set 2 has no coupling to anything
-    # populated and should be the one that gets frozen.
+    # Only the set with no coupling to a populated set is frozen.
     state, operator = _small_multiset_problem()
     initial_centre = state.orthogonality_centre()
     before = _snapshot_all_set_blocks(state)

@@ -12,81 +12,13 @@
 
 import functools
 
-from pyttn.ttnpp import _lazy_enter, _lazy_leave, ttnExpression_complex
-
-try:
-    from pyttn.ttnpp import ttnExpression_real
-
-    _real_import = True
-except ImportError:
-    _real_import = False
-
-try:
-    from pyttn.ttnpp.cuda import ttnExpression_complex as ttnExpression_complex_cuda
-
-    _cuda_import = True
-    if _real_import:
-        from pyttn.ttnpp.cuda import ttnExpression_real as ttnExpression_real_cuda
-except ImportError:
-    _cuda_import = False
-
-from pyttn.ttnpp import msttnExpression_complex
-
-try:
-    from pyttn.ttnpp import msttnExpression_real
-except ImportError:
-    pass
-
-if _cuda_import:
-    from pyttn.ttnpp.cuda import msttnExpression_complex as msttnExpression_complex_cuda
-
-    if _real_import:
-        from pyttn.ttnpp.cuda import msttnExpression_real as msttnExpression_real_cuda
+from pyttn._bound_classes import bound_classes
+from pyttn.ttnpp import _lazy_enter, _lazy_leave
 
 __all__ = ["lazy"]
 
-try:
-    from pyttn.ttnpp import op_application_complex
-except ImportError:  # pragma: no cover - the binding is always present in a full build
-    op_application_complex = None
-try:
-    from pyttn.ttnpp import op_application_real
-except ImportError:
-    op_application_real = None
-try:
-    from pyttn.ttnpp.cuda import op_application_complex as op_application_complex_cuda
-except ImportError:
-    op_application_complex_cuda = None
-try:
-    from pyttn.ttnpp.cuda import op_application_real as op_application_real_cuda
-except ImportError:
-    op_application_real_cuda = None
-
-_op_application_types = tuple(
-    t
-    for t in (
-        op_application_complex,
-        op_application_real,
-        op_application_complex_cuda,
-        op_application_real_cuda,
-    )
-    if t is not None
-)
-
-_ttn_expression_types = tuple(
-    t
-    for t in (
-        ttnExpression_complex,
-        ttnExpression_real if _real_import else None,
-        ttnExpression_complex_cuda if _cuda_import else None,
-        (ttnExpression_real_cuda if (_cuda_import and _real_import) else None),
-        msttnExpression_complex,
-        msttnExpression_real if _real_import else None,
-        msttnExpression_complex_cuda if _cuda_import else None,
-        (msttnExpression_real_cuda if (_cuda_import and _real_import) else None),
-    )
-    if t is not None
-)
+# the expression and op_application classes whose results lazy evaluates
+_EVALUATED_TYPES = tuple(cls for name in ("ttnExpression", "msttnExpression", "op_application") for cls in bound_classes(name).values())
 
 
 class lazy:
@@ -142,7 +74,7 @@ class lazy:
         def wrapper(*args, **kwargs):
             with self:
                 result = func(*args, **kwargs)
-            if isinstance(result, _ttn_expression_types + _op_application_types):
+            if isinstance(result, _EVALUATED_TYPES):
                 for name, value in self._settings.items():
                     if value is None:
                         continue

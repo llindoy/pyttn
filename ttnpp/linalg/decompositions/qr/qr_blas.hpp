@@ -354,6 +354,7 @@ namespace linalg
             }
         };
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
         // class for computing the LQ decomposition of a dense row-major order matrix,
         // A.  As lapack expects column major matrices, Lapack will actually be working
         // with A^T.  We could avoid this by transposing the array, but here instead we
@@ -736,6 +737,7 @@ namespace linalg
                 }
             }
         };
+#endif
 
     } // namespace internal
 

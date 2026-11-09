@@ -38,13 +38,7 @@ def evaluate_bosonic_bath_correlation_function(
     epsomega: float = 1e-6,
     singular_points: Optional[list] = None,
 ) -> Union[np.ndarray, float]:
-    # Integrable algebraic divergences of Sw (at finite temperature, w=0 for a
-    # sub-ohmic bath) are not resolvable by the fixed +-epsomega split below:
-    # measured against four independent routes the result is 7.9e-2 low at
-    # s=0.1, beta=1 with no low-frequency cutoff.  Where such points are
-    # supplied, the neighbourhood of each is peeled off and integrated after a
-    # change of variable that removes the singularity exactly; the remainder
-    # goes through the usual oscillatory-weighted path unchanged.
+    # Integrate around each singular point after a change of variable that removes the singularity.
     if singular_points:
         return _bath_correlation_with_singularities(
             Sw, wmin, wmax, t, singular_points, epsabs=epsabs, epsrel=epsrel,
@@ -122,11 +116,7 @@ def _singular_exponent(f, x0, direction, hmax, nsamp=14):
         if not np.isfinite(v):
             break
         if v <= 0.0:
-            # f vanishes arbitrarily close to x0, so it is bounded there and
-            # there is nothing to remove.  This is what a low-frequency cutoff
-            # on J looks like: the sampled window still shows the w^(s-1) slope,
-            # so reading the exponent off it would wrongly report a singularity
-            # and transform a perfectly regular integral.
+            # f vanishes close to x0, so there is no singularity to remove.
             return 0.0
         lh.append(np.log(h))
         lf.append(np.log(v))
@@ -169,13 +159,7 @@ def _bath_correlation_with_singularities(
     ts = np.asarray(t, dtype=float)
     tmax = max(float(np.max(np.abs(ts))), 1.0)
 
-    # Finite caps for infinite bounds.  With b = inf the weighted quad switches
-    # to the infinite-interval cycle-summation algorithm (QAWF), whose failure
-    # mode is not an exception but a garbage value ~ DBL_MAX returned for an
-    # isolated time point (observed: C(t) samples of exactly DBL_MAX/pi at
-    # s = 0.3, beta = 10, poisoning the ESPRIT fit with ~1e163 coefficients).
-    # The integrand decays exponentially, so cap where |Sw| has underflowed to
-    # irrelevance and use the robust finite-interval algorithm instead.
+    # Finite caps for infinite bounds, where the integrand has decayed to irrelevance.
     def _finite_cap(sign, start):
         w = max(abs(start), 1.0)
         for _ in range(200):
@@ -195,11 +179,7 @@ def _bath_correlation_with_singularities(
 
     delta = min(0.1 / tmax, 1e-2 * (wmax - wmin))
 
-    # Measure every side first.  If nothing is actually singular, hand the whole
-    # integral back to the ordinary implementation untouched rather than
-    # imposing this decomposition on it: the peeled window is far wider than
-    # features such as a low-frequency cutoff on J, which the ordinary +-epsomega
-    # split isolates correctly and this one would smear over.
+    # Measure every side first and fall back to the ordinary implementation if nothing is singular.
     def sample(w):
         return float(np.asarray(Sw(np.array([w]))).ravel()[0])
     exponents = {}
@@ -272,10 +252,7 @@ def evaluate_bosonic_spectral_function(Jw : Callable[[Union[np.ndarray, float]],
                 return  -Jw(nw) * 0.5 * (1.0 + 1.0 / np.tanh(beta * w / 2.0))
 
 class BosonicBath(Bath):
-    """A class for managing a continuous bosonic gaussian bath.  This provides
-    functions for computing non-interacting bath correlation functions, as well as
-    decomposing the correlation function into a linear combination of
-    complex valued exponentials (expfit) or oscillator terms (discretise)
+    """A continuous bosonic Gaussian bath, with its correlation function and its decompositions into exponentials (expfit) or oscillators (discretise).
 
     :param Jw: The bath spectral function defining the non-interacting correlation function
     :type Jw: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float]]
@@ -303,9 +280,7 @@ class BosonicBath(Bath):
         self.wmax = wmax
 
     def find_wmin(self, wmax: float, npoints: int = 1000, tol: float = 1e-6) -> float:
-        """Computes an estimate of the minimum frequency used for discretising a bath.
-        Here this is done by finding the most negative frequency in the range [-wmax, 0] whose spectral
-        weight is at least tol times the largest weight of the bath.
+        """Estimate the minimum frequency for discretising the bath as the most negative frequency in [-wmax, 0] whose spectral weight is at least tol times the largest weight of the bath.
 
         :param wmax: the maximum frequency bound, defaults to self.wmax
         :type wmax: float, optional

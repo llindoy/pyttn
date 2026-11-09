@@ -16,23 +16,7 @@ from typing import List, Optional, Union
 import numpy as np
 
 from pyttn.linalg import Matrix
-from pyttn.ttnpp import ttn_complex
-
-try:
-    from pyttn.ttnpp import ttn_real
-
-    _real_ttn_import = True
-except ImportError:
-    _real_ttn_import = False
-
-try:
-    from pyttn.ttnpp.cuda import ttn_complex as ttn_complex_cuda
-
-    _cuda_import = True
-    if _real_ttn_import:
-        from pyttn.ttnpp.cuda import ttn_real as ttn_real_cuda
-except ImportError:
-    _cuda_import = False
+from pyttn._bound_classes import bound_classes, construct, register
 
 from .ntreeExt import ntree
 from .topology_tree import TopoTree
@@ -123,7 +107,7 @@ class _ViewMixin:
         return type(self)(self, topology=self.topology)
 
     def __deepcopy__(self, memo):
-        topology_copy = TopoTree(ntree(self.topology.tree), list(self.topology.leaf_order())) if self.topology is not None else None
+        topology_copy = self.topology.copy() if self.topology is not None else None
         return type(self)(self, topology=topology_copy)
 
     def leaf_node(self, label: str):
@@ -226,62 +210,21 @@ class _TTNDOMixin(_ViewMixin):
         return self.leaf_tensor(self.tilde_label(label))
 
 
-class TTNViewComplex(_ViewMixin, ttn_complex):
-    pass
+_TTN = bound_classes("ttn")
+_SUFFIX = {("blas", True): "Complex", ("blas", False): "Real", ("cuda", True): "ComplexCuda", ("cuda", False): "RealCuda"}
+
+# the view subclasses of each bound ttn class, bound as module attributes (e.g. TTNViewComplex) so that they pickle
+_VIEWS, _DO_VIEWS = {}, {}
+for _key, _cls in _TTN.items():
+    for _table, _name, _mixin in ((_VIEWS, "TTNView", _ViewMixin), (_DO_VIEWS, "TTNDOView", _TTNDOMixin)):
+        _table[_key] = globals()[_name + _SUFFIX[_key]] = type(_name + _SUFFIX[_key], (_mixin, _cls), {})
 
 
-if _real_ttn_import:
-    class TTNViewReal(_ViewMixin, ttn_real):
-        pass
-
-if _cuda_import:
-    class TTNViewComplexCuda(_ViewMixin, ttn_complex_cuda):
-        pass
-
-    if _real_ttn_import:
-        class TTNViewRealCuda(_ViewMixin, ttn_real_cuda):
-            pass
-
-
-class TTNDOViewComplex(_TTNDOMixin, ttn_complex):
-    pass
-
-
-if _real_ttn_import:
-    class TTNDOViewReal(_TTNDOMixin, ttn_real):
-        pass
-
-if _cuda_import:
-    class TTNDOViewComplexCuda(_TTNDOMixin, ttn_complex_cuda):
-        pass
-
-    if _real_ttn_import:
-        class TTNDOViewRealCuda(_TTNDOMixin, ttn_real_cuda):
-            pass
-
-
-def _dispatch(concrete_complex, concrete_real, concrete_complex_cuda, concrete_real_cuda, args, dtype, backend, kwargs):
-    if backend == "blas":
-        if args and isinstance(args[0], ttn_complex):
-            return concrete_complex(*args, **kwargs)
-        if _real_ttn_import and args and isinstance(args[0], ttn_real):
-            return concrete_complex(*args, **kwargs) if (dtype == np.complex128 or dtype is complex) else concrete_real(*args, **kwargs)
-        if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-            return concrete_complex(*args, **kwargs)
-        if dtype == np.float64 or dtype is float:
-            return concrete_real(*args, **kwargs)
-        raise RuntimeError("Invalid dtype for TTNView")
-    if _cuda_import and backend == "cuda":
-        if args and isinstance(args[0], ttn_complex_cuda):
-            return concrete_complex_cuda(*args, **kwargs)
-        if _real_ttn_import and args and isinstance(args[0], ttn_real_cuda):
-            return concrete_complex_cuda(*args, **kwargs) if (dtype == np.complex128 or dtype is complex) else concrete_real_cuda(*args, **kwargs)
-        if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-            return concrete_complex_cuda(*args, **kwargs)
-        if dtype == np.float64 or dtype is float:
-            return concrete_real_cuda(*args, **kwargs)
-        raise RuntimeError("Invalid dtype for TTNView")
-    raise RuntimeError("Invalid backend for TTNView")
+def _dispatch(views, args, dtype, backend, kwargs):
+    """Construct the view class of a backend and dtype, a copy of a complex ttn being complex."""
+    if args and isinstance(args[0], _TTN.get((backend, True), ())):
+        dtype = np.complex128
+    return construct(views, backend, args, kwargs, dtype, "TTNView")
 
 
 class TTNView(metaclass=abc.ABCMeta):
@@ -304,7 +247,7 @@ class TTNView(metaclass=abc.ABCMeta):
             growing geometrically as bonds expand (False, the default).  See :class:`~pyttn.ttn` for the full
             semantics; the same zero-copy-array caveat on ``as_matrix()`` applies here.
         """
-        return _dispatch(TTNViewComplex, TTNViewReal if _real_ttn_import else None, TTNViewComplexCuda if _cuda_import else None, TTNViewRealCuda if (_cuda_import and _real_ttn_import) else None, args, dtype, backend, dict(kwargs, topology=topology))
+        return _dispatch(_VIEWS, args, dtype, backend, dict(kwargs, topology=topology))
 
     @classmethod
     def construct(cls, topology: TopoTree, capacity: Optional[TopoTree] = None, dtype=np.complex128, **kwargs) -> "TTNView":
@@ -326,25 +269,9 @@ class TTNDOView(TTNView):
     """A Tree Tensor Network Density Operator"""
 
     def __new__(cls, *args, topology: Optional[TopoTree] = None, dtype=np.complex128, backend: str = "blas", **kwargs) -> "TTNDOView":
-        return _dispatch(TTNDOViewComplex, TTNDOViewReal if _real_ttn_import else None, TTNDOViewComplexCuda if _cuda_import else None, TTNDOViewRealCuda if (_cuda_import and _real_ttn_import) else None, args, dtype, backend, dict(kwargs, topology=topology))
+        return _dispatch(_DO_VIEWS, args, dtype, backend, dict(kwargs, topology=topology))
 
 
-TTNView.register(TTNViewComplex)
-TTNView.register(TTNDOViewComplex)
-if _real_ttn_import:
-    TTNView.register(TTNViewReal)
-    TTNView.register(TTNDOViewReal)
-if _cuda_import:
-    TTNView.register(TTNViewComplexCuda)
-    TTNView.register(TTNDOViewComplexCuda)
-    if _real_ttn_import:
-        TTNView.register(TTNViewRealCuda)
-        TTNView.register(TTNDOViewRealCuda)
-
-TTNDOView.register(TTNDOViewComplex)
-if _real_ttn_import:
-    TTNDOView.register(TTNDOViewReal)
-if _cuda_import:
-    TTNDOView.register(TTNDOViewComplexCuda)
-    if _real_ttn_import:
-        TTNDOView.register(TTNDOViewRealCuda)
+register(TTNView, _VIEWS)
+register(TTNView, _DO_VIEWS)
+register(TTNDOView, _DO_VIEWS)

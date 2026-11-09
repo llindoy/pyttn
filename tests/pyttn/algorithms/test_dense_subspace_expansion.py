@@ -8,26 +8,7 @@ from pyttn import SOP, boson_mode, dmrg, matrix_element, sOP, sop_operator, syst
 from pyttn.ttnpp import combine, to_sparse_ttno, ttn_to_sop
 from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 
-# Subspace expansion (two_site_energy_variations.hpp) driven DIRECTLY by a
-# sop_operator carrying a dense section - no to_sparse_ttno() round trip.
-#
-# The two-site variance is the bilinear form M = sum_r hcoeff[r] L_r (x) U_r and
-# what expansion consumes is M^dagger M, so dense x sparse CROSS pairs are
-# produced automatically by that double sum once a node's dense columns appear in
-# the term list with their correct L_r (spf action, from the node's own dense
-# block) and U_r (mean-field action, implied by the PARENT's dense block).  These
-# tests check exactly that:
-#
-#   * the dense-driven run reproduces the to_sparse_ttno() oracle - which
-#     goes entirely through the long-standing, independently verified sparse path
-#     - in both converged energy AND the bond dimensions expansion grows to;
-#   * expansion genuinely depends on the dense contributions, by using a sparse
-#     term that is variance-blind at almost every bond (a single local term),
-#     so that without the dense section nothing spawns at all.  Without this
-#     negative-control framing the check is masked: with a fully connected sparse
-#     term, expansion saturates the bond capacity from the sparse terms alone
-#     and the result is identical whether or not the dense contributions are
-#     counted.
+# Subspace expansion with a dense sop_operator section, checked against to_sparse_ttno().
 
 TOPO = "(1(4(4))(4(4(4))(4(4)))(4(4)))"  # V's own (full rank) topology
 SMALL = "(1(2(4))(2(2(4))(2(4)))(2(4)))"  # starting state: too small for the ground state
@@ -251,13 +232,7 @@ def test_subspace_expansion_dense_matches_sparse_with_fully_connected_term():
     assert abs(E_dense - E_sparse) < 1e-10
 
 
-# ---------------------------------------------------------------------------
-# Same checks, driven by TDVP instead of DMRG - a genuinely different sweep
-# algorithm (real-time Krylov propagation with expansion decisions made
-# per-step during dynamics, not a ground-state search) exercising the same
-# dense/sparse cross-term code in two_site_energy_variations.hpp from a
-# different call pattern.
-# ---------------------------------------------------------------------------
+# Same checks, driven by TDVP instead of DMRG.
 
 
 def test_tdvp_subspace_expansion_on_purely_dense_operator():

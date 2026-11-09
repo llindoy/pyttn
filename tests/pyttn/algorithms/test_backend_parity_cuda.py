@@ -36,13 +36,7 @@ from pyttn import (
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from backend_utils import assert_scalars_agree, identical_states, max_bond, requires_cuda  # noqa: E402
 
-# cpu/gpu parity for the algorithms that were already cuda-instantiated but had no gpu
-# test at all: tdvp, subspace-expansion bond adaptation, and krylov_initialise.
-# "Already instantiated" only means it compiles - these check it computes.
-#
-# Every comparison starts from byte-identical states (see backend_utils.identical_states):
-# the backends draw random numbers from different generators, so A.random() with a shared
-# seed would compare two different states rather than the two backends.
+# cpu/gpu parity of tdvp, subspace expansion and krylov_initialise from identical states.
 
 N = 8
 DIMS = [2] * N
@@ -124,12 +118,7 @@ def test_subspace_expansion_cuda_matches_cpu():
     assert cpu_bond > 4, "subspace expansion did not grow the bond dimension"
     assert_scalars_agree(cpu_E, gpu_E, 1e-6, "adaptive dmrg energy")
 
-    # The bond dimensions are compared loosely on purpose.  Expansion spawns random
-    # orthogonal vectors, and the two backends draw them from different generators
-    # (mt19937 vs curand), so which marginal directions clear the spawning threshold can
-    # differ by one or two even though both runs converge to the same energy.  Identical
-    # bond profiles are not achievable across backends and asserting them would make this
-    # test flaky rather than strict.
+    # The backends draw different random vectors, so bond dimensions may differ by up to two.
     assert abs(cpu_bond - gpu_bond) <= 2, f"bond dimensions differ by more than rounding: cpu {cpu_bond} vs gpu {gpu_bond}"
 
 

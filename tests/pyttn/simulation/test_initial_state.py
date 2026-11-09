@@ -8,7 +8,7 @@ import pytest
 import pyttn
 from pyttn.simulation import DMRGSimulation, InitialState, MixedState, ModelBuilder, Observable, Simulation, TDVPSimulation, compile_operator, outer
 from pyttn.simulation.initial_state import _resolved_terms, assemble_sum_of_products, pad_bond_dimensions
-from pyttn.simulation.simulation import _state_from_build
+from pyttn.simulation.initial_state import state_from_build
 from pyttn.ttns.sop import OperatorBuilder, SystemInfo
 
 
@@ -55,7 +55,7 @@ def test_a_single_index_term_is_the_state_today_builds():
     expected = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
     expected.set_state([0 for _ in range(build.system_modes.nmodes())], random_internal=False)
 
-    got = _state_from_build(build, initial_state=InitialState.product())
+    got = state_from_build(build, initial_state=InitialState.product())
     np.testing.assert_allclose(np.array(got.todense()).reshape(-1), np.array(expected.todense()).reshape(-1), rtol=1e-10, atol=1e-12)
     assert got.bond_capacities() == expected.bond_capacities()
 
@@ -67,14 +67,14 @@ def test_a_named_index_term_matches_the_index_list_path():
 
     expected = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
     expected.set_state(indices, random_internal=False)
-    got = _state_from_build(build, initial_state=InitialState.product({labels[0]: 1}))
+    got = state_from_build(build, initial_state=InitialState.product({labels[0]: 1}))
     np.testing.assert_allclose(np.array(got.todense()).reshape(-1), np.array(expected.todense()).reshape(-1), rtol=1e-10, atol=1e-12)
 
 
 def test_a_dict_is_taken_as_a_single_product_term():
     build, labels = _build()
-    got = _state_from_build(build, initial_state={labels[0]: 1})
-    expected = _state_from_build(build, initial_state=InitialState.product({labels[0]: 1}))
+    got = state_from_build(build, initial_state={labels[0]: 1})
+    expected = state_from_build(build, initial_state=InitialState.product({labels[0]: 1}))
     np.testing.assert_allclose(np.array(got.todense()).reshape(-1), np.array(expected.todense()).reshape(-1), rtol=1e-10, atol=1e-12)
 
 
@@ -84,7 +84,7 @@ def test_a_two_term_superposition_matches_the_dense_vector():
     plus = np.array([1.0, 1.0]) / np.sqrt(2.0)
     state = InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: plus})
 
-    A = _state_from_build(build, initial_state=state)
+    A = state_from_build(build, initial_state=state)
 
     lowest = {label: np.array([1.0, 0.0], dtype=complex) for label in labels}
     first = dict(lowest, **{labels[0]: np.array([0.0, 1.0], dtype=complex)})
@@ -118,7 +118,7 @@ def test_a_compressible_sum_comes_out_at_the_minimal_bond_by_default():
     assert max(default.bond_dimensions().values()) <= 2
     assert max(default.bond_dimensions().values()) < max(exact.bond_dimensions().values())
 
-    A = _state_from_build(build, initial_state=terms)
+    A = state_from_build(build, initial_state=terms)
     assert np.max(np.abs(np.array(A.todense()).reshape(-1) - reference)) < 1e-12
 
 
@@ -126,13 +126,13 @@ def test_an_unknown_evaluation_option_raises():
     build, labels = _build()
     state = InitialState.product({labels[0]: 1}) + InitialState.product({labels[1]: 1})
     with pytest.raises(ValueError, match="not an option"):
-        _state_from_build(build, initial_state=state, options={"not_an_option": 1})
+        state_from_build(build, initial_state=state, options={"not_an_option": 1})
 
 
 def test_normalise_false_leaves_the_state_unscaled():
     build, labels = _build()
     state = InitialState.product({labels[0]: 1}) + InitialState.product({labels[1]: 1})
-    A = _state_from_build(build, initial_state=state, normalise=False)
+    A = state_from_build(build, initial_state=state, normalise=False)
     assert A.norm() == pytest.approx(np.sqrt(2.0), abs=1e-12)
 
 
@@ -160,13 +160,13 @@ def test_a_state_of_higher_rank_than_the_capacity_raises():
     """The default options cap the sum at the build's capacity, so a state of higher rank is refused rather than silently truncated."""
     build, labels = _build(N=4, min_chi=2, max_chi=2)
     with pytest.raises(ValueError, match="could not be represented"):
-        _state_from_build(build, initial_state=_rank_four_state(labels))
+        state_from_build(build, initial_state=_rank_four_state(labels))
 
 
 def test_an_exact_evaluation_keeps_a_state_of_higher_rank_than_the_capacity():
     """Asking for the lossless direct sum keeps the state the caller gave, whatever the build's capacity says."""
     build, labels = _build(N=4, min_chi=2, max_chi=2)
-    A = _state_from_build(build, initial_state=_rank_four_state(labels), options={"mode": pyttn.ttnpp.eval_mode.exact})
+    A = state_from_build(build, initial_state=_rank_four_state(labels), options={"mode": pyttn.ttnpp.eval_mode.exact})
     assert np.max(np.abs(np.array(A.todense()).reshape(-1) - _rank_four_reference(build, labels))) < 1e-12
     assert A.norm() == pytest.approx(1.0, abs=1e-12)
 
@@ -174,7 +174,7 @@ def test_an_exact_evaluation_keeps_a_state_of_higher_rank_than_the_capacity():
 def test_a_requested_truncation_is_used_without_complaint():
     """A caller who asks for a truncating option gets the truncated state, not an error."""
     build, labels = _build(N=4, min_chi=2, max_chi=2)
-    A = _state_from_build(build, initial_state=_rank_four_state(labels),
+    A = state_from_build(build, initial_state=_rank_four_state(labels),
                           options={"mode": pyttn.ttnpp.eval_mode.cbc, "tol": 1e-12, "nbond": 2})
     assert max(A.bond_dimensions().values()) <= 2
     assert np.max(np.abs(np.array(A.todense()).reshape(-1) - _rank_four_reference(build, labels))) > 1e-6
@@ -205,7 +205,7 @@ def test_the_sugar_rejects_a_product_of_two_states():
 def test_naming_a_mode_the_build_does_not_have_raises():
     build, labels = _build()
     with pytest.raises(ValueError, match="not a system mode"):
-        _state_from_build(build, initial_state=InitialState.product({"not_a_mode": 0}))
+        state_from_build(build, initial_state=InitialState.product({"not_a_mode": 0}))
 
 
 def test_a_local_density_matrix_inside_a_pure_state_raises():
@@ -219,9 +219,9 @@ def test_a_mixed_state_on_a_hilbert_build_raises():
     build, labels = _build()
     rho = np.diag([0.75, 0.25]).astype(complex)
     with pytest.raises(ValueError, match="wavefunction"):
-        _state_from_build(build, initial_state=MixedState.product({labels[0]: rho}))
+        state_from_build(build, initial_state=MixedState.product({labels[0]: rho}))
     with pytest.raises(ValueError, match="wavefunction"):
-        _state_from_build(build, initial_state=outer(InitialState.product({labels[0]: 1})))
+        state_from_build(build, initial_state=outer(InitialState.product({labels[0]: 1})))
     with pytest.raises(ValueError, match="wavefunction"):
         ModelBuilder(*_tfim()[:2]).build(chi=(4, 8), initial_state=MixedState.product({labels[0]: rho}))
 
@@ -289,9 +289,9 @@ def test_liouville_normalisation_gives_the_same_density_matrix_for_every_equival
 def test_a_malformed_local_entry_raises():
     build, labels = _build()
     with pytest.raises(ValueError, match="outside its local dimension"):
-        _state_from_build(build, initial_state=InitialState.product({labels[0]: 5}))
+        state_from_build(build, initial_state=InitialState.product({labels[0]: 5}))
     with pytest.raises(ValueError, match="local dimension"):
-        _state_from_build(build, initial_state=InitialState.product({labels[0]: np.ones(3)}))
+        state_from_build(build, initial_state=InitialState.product({labels[0]: np.ones(3)}))
 
 
 def test_both_a_state_and_an_initial_state_raises():
@@ -457,7 +457,7 @@ def test_from_build_overrides_the_build_initial_state():
     sysinfo, H, labels = _tfim()
     build = ModelBuilder(sysinfo, H).build(chi=(4, 8), initial_state=InitialState.product({labels[0]: 1}))
     sim = Simulation.from_build(build, dt=0.02, nstep=1, initial_state=InitialState.product(), initial_ramp_steps=0, krylov_init_order=0)
-    expected = _state_from_build(build.__class__(**{**build.__dict__, "initial_state": None}), initial_state=InitialState.product())
+    expected = state_from_build(build.__class__(**{**build.__dict__, "initial_state": None}), initial_state=InitialState.product())
     np.testing.assert_allclose(np.array(sim.state.todense()).reshape(-1), np.array(expected.todense()).reshape(-1), rtol=1e-10, atol=1e-12)
 
 
@@ -530,9 +530,9 @@ def test_a_sum_starts_on_the_same_manifold_as_a_single_term():
     """An assembled sum is padded to the build's proposed bond dimensions, so it starts on the same manifold a single product term would."""
     build, labels = _build(N=6, min_chi=4, max_chi=8)
     proposed = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128).bond_dimensions()
-    single = _state_from_build(build, initial_state=InitialState.product({labels[0]: 1}))
-    summed = _state_from_build(build, initial_state=InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1}))
-    exact_rank = _state_from_build(build, initial_state=InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1}), pad=False)
+    single = state_from_build(build, initial_state=InitialState.product({labels[0]: 1}))
+    summed = state_from_build(build, initial_state=InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1}))
+    exact_rank = state_from_build(build, initial_state=InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1}), pad=False)
 
     assert single.bond_dimensions() == proposed
     assert summed.bond_dimensions() == proposed
@@ -544,8 +544,8 @@ def test_padding_leaves_the_state_it_holds_unchanged():
     """Padding only adds unoccupied functions, so the state and every observable are untouched."""
     build, labels = _build(N=6, min_chi=4, max_chi=8)
     state = InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1})
-    padded = _state_from_build(build, initial_state=state)
-    exact_rank = _state_from_build(build, initial_state=state, pad=False)
+    padded = state_from_build(build, initial_state=state)
+    exact_rank = state_from_build(build, initial_state=state, pad=False)
 
     assert np.max(np.abs(np.array(padded.todense()).reshape(-1) - np.array(exact_rank.todense()).reshape(-1))) < 1e-12
     mel = pyttn.matrix_element(padded)
@@ -567,7 +567,7 @@ def test_pad_bond_dimensions_grows_a_state_without_changing_it():
     """The padding primitive grows every bond to the reference's and leaves the state it holds alone."""
     build, labels = _build(N=6, min_chi=4, max_chi=8)
     reference = pyttn.ttn(build.topology.tree, build.capacity.tree, dtype=np.complex128)
-    state = _state_from_build(build, initial_state=InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1}), pad=False)
+    state = state_from_build(build, initial_state=InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1}), pad=False)
     before = np.array(state.todense()).reshape(-1)
 
     pad_bond_dimensions(state, reference)
@@ -580,7 +580,7 @@ def test_pad_bond_dimensions_grows_a_state_without_changing_it():
 def test_pad_bond_dimensions_rejects_a_mismatched_reference():
     build, labels = _build(N=6, min_chi=4, max_chi=8)
     other, _ = _build(N=4, min_chi=4, max_chi=8)
-    state = _state_from_build(build, initial_state=InitialState.product(), pad=False)
+    state = state_from_build(build, initial_state=InitialState.product(), pad=False)
     with pytest.raises(RuntimeError, match="same tree structure"):
         pad_bond_dimensions(state, pyttn.ttn(other.topology.tree, other.capacity.tree, dtype=np.complex128))
 
@@ -709,4 +709,4 @@ def test_the_core_classes_drive_a_closed_system_build_on_their_own():
     assert np.real(sim.evaluate()["sz"]) == pytest.approx(-1.0, abs=1e-12)
     mixed = simulation.outer(simulation.InitialState.product({labels[0]: 1}))
     with pytest.raises(ValueError, match="density operator"):
-        _state_from_build(build, initial_state=mixed)
+        state_from_build(build, initial_state=mixed)

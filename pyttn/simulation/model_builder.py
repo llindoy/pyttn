@@ -12,7 +12,6 @@
 
 from typing import Optional, Tuple, Union
 
-from pyttn import ntree
 
 from ..ttns.sop.jordan_wigner import resolve_jordan_wigner_ordering
 from ..ttns.sop.labelled_SOP import lCSOP
@@ -36,10 +35,11 @@ def resolve_chi(chi: Union[int, Tuple[int, int], None], multiset: bool = False) 
     return lo, hi
 
 
-def jordan_wigner_generator(H, site_map: dict, sysinfo: SystemInfo, ordering, tol: float):
-    """Return a compiled generator Jordan-Wigner transformed along an ordering."""
+def jordan_wigner_generator(H, site_map: dict, sysinfo: SystemInfo, ordering, leaf_order, tol: float):
+    """Return a compiled generator Jordan-Wigner transformed along an ordering resolved against a leaf order, and the resolved ordering."""
+    jw = resolve_jordan_wigner_ordering(ordering, leaf_order, sysinfo)
     labelled = lCSOP(H, {idx: label for label, idx in site_map.items()})
-    return labelled.jordan_wigner(ordering, sysinfo, tol=tol).compile(site_map, len(site_map))
+    return labelled.jordan_wigner(jw, sysinfo, tol=tol).compile(site_map, len(site_map)), jw
 
 
 def system_opdict(opdict, sysinfo: SystemInfo, site_map: dict):
@@ -95,11 +95,9 @@ class ModelBuilder:
         if multiset is not False or self.promoted:
             return self._build_multiset(resolve_chi(chi, True)[1], topology, multiset, initial_state, opdict, jordan_wigner_ordering, jordan_wigner_tol, backend, options)
         full = topology if topology is not None else propose_topology_for_generator(self.system_info, self.system_generator, **options)
-        topo_min = TopoTree(ntree(full.tree), list(full.leaf_labels))
-        topo_max = TopoTree(ntree(full.tree), list(full.leaf_labels))
-        return self._compile(topo_min, topo_max, jordan_wigner_ordering, jordan_wigner_tol, backend, opdict, initial_state, resolve_chi(chi))
+        return self._compile(full.copy(), full.copy(), jordan_wigner_ordering, jordan_wigner_tol, backend, opdict, initial_state, resolve_chi(chi))
 
-    def build_generator(self, previous: BuildResult, jordan_wigner_ordering=None, jordan_wigner_tol: float = 1e-15) -> BuildResult:
+    def build_generator(self, previous: BuildResult, jordan_wigner_ordering=None, jordan_wigner_tol: float = 1e-15, opdict=None) -> BuildResult:
         """Recompile this system's generator on a previous build's tree.
 
         :param previous: The build whose topology is reused
@@ -108,11 +106,13 @@ class ModelBuilder:
         :type jordan_wigner_ordering: list[str] or str, optional
         :param jordan_wigner_tol: The tolerance of the Jordan-Wigner transform. (Default: 1e-15)
         :type jordan_wigner_tol: float, optional
+        :param opdict: The operator dictionary of any user defined operators
+        :type opdict: LabelledOperatorDictionary, optional
         :return: The recompiled build
         :rtype: BuildResult
         """
         jw = jordan_wigner_ordering if jordan_wigner_ordering is not None else previous.jordan_wigner_ordering
-        return self._compile(previous.topology, previous.capacity, jw, jordan_wigner_tol, previous.backend, None, previous.initial_state)
+        return self._compile(previous.topology, previous.capacity, jw, jordan_wigner_tol, previous.backend, opdict, previous.initial_state)
 
     def _compile(self, topo_min, topo_max, jordan_wigner_ordering, jordan_wigner_tol, backend, opdict, initial_state, chi=None) -> BuildResult:
         """Compile the generator on a tree, proposing its bond dimensions if chi is given, and assemble the build."""
@@ -124,8 +124,7 @@ class ModelBuilder:
             propose_and_apply_bond_dimensions(topo_min, topo_max, self.system_info, H, site_map, *chi)
         jw = None
         if jordan_wigner_ordering is not None:
-            jw = resolve_jordan_wigner_ordering(jordan_wigner_ordering, ordering, self.system_info)
-            H = jordan_wigner_generator(H, site_map, self.system_info, jw, jordan_wigner_tol)
+            H, jw = jordan_wigner_generator(H, site_map, self.system_info, jordan_wigner_ordering, ordering, jordan_wigner_tol)
         labels = list(ordering)
         dims = self._system_state_dims(labels)
         if initial_state is not None:

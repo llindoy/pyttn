@@ -31,10 +31,7 @@ from .bosonic_bath import (
 
 
 class CorrelatedBosonicBath(Bath):
-    """A class for managing a continuous correlated bosonic gaussian bath.  This provides
-    functions for computing non-interacting bath correlation functions, as well as
-    decomposing the correlation function into a linear combination of
-    complex valued exponentials (expfit) or oscillator terms (discretise)
+    """A continuous correlated bosonic Gaussian bath, with its correlation function and its decompositions into exponentials (expfit) or oscillators (discretise).
 
     :param Jw: The matrix valued bath spectral function defining the non-interacting correlation function
     :type Jw: CorrelatedSpectralDensity,
@@ -68,9 +65,7 @@ class CorrelatedBosonicBath(Bath):
         self.scalarFunc = scalar_func
 
     def find_wmin(self, wmax: float, npoints: int = 1000) -> float:
-        """Computes an estimate of the minimum frequency used for discretising a bath.
-        Here this is done by taking the maximum frequency and finding the largest value in
-        the range from [-wmax, 0] that has the same spectral weight as the upper bound.
+        """Estimate the minimum frequency for discretising the bath as the largest value in [-wmax, 0] with the same spectral weight as wmax.
 
         :param wmax: the maximum frequency bound, defaults to self.wmax
         :type wmax: float, optional

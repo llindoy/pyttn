@@ -19,16 +19,7 @@ from pyttn import (
 )
 from pyttn.ttns.sop import sSOP, multiset_sSOP
 
-# Regression coverage for a class of pybind11 lifetime bug: methods that returned a *reference*
-# into a parent C++ object's own internals (py::return_value_policy::reference) without a
-# py::keep_alive<0, 1>() to keep that parent alive for as long as Python holds the returned
-# reference. Before the fix, each case below reliably segfaulted (not intermittently - every
-# single time) once the parent object was garbage collected while the child reference was still
-# held. See feedback_pybind_multiset_ttn_gotchas / feedback_pybind11_base_class_binding memory.
-#
-# Each test's shape is the same: build a short-lived parent inside a helper function, return only
-# a reference obtained from it, let the parent go out of scope and force gc.collect(), then use
-# the still-held reference - this must not crash and must still report sane values.
+# References returned into a parent object stay valid after the parent is garbage collected.
 
 N = 3
 CHI = 4
@@ -172,12 +163,7 @@ def test_multiset_ssop_getitem_outlives_parent():
 
 
 def test_operator_dictionary_getitem_returns_independent_dict():
-    # operator_dictionary's __getitem__ converts its C++ elem_type (a std::unordered_map) to a
-    # native Python dict via pybind11's STL caster, which always copies by value regardless of
-    # the declared return_value_policy - unlike the other cases in this file, there is no
-    # reference into the parent's own memory here to keep alive (and a python dict cannot be
-    # weak-referenced, so py::keep_alive is not even applicable to this binding - confirmed by
-    # trying it, which raises "cannot create weak reference to 'dict' object" at call time).
+    # operator_dictionary.__getitem__ returns a copied dict, so there is no parent to keep alive.
     def get_elem():
         ops = operator_dictionary(N)
         sx = np.array([[0, 1], [1, 0]], dtype=np.complex128)

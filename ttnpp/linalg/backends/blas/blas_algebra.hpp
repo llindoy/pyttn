@@ -803,10 +803,6 @@ namespace linalg
             }
         }
 
-        // #else
-
-        // #endif
-
     public:
         template <typename T>
         static inline void transfer_coo_tuple_to_csr(const std::vector<std::tuple<index_type, index_type, T>> &coo, T *vals, index_type *colinds)
@@ -830,6 +826,7 @@ namespace linalg
             }
         }
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
         ////////////////////////////////////////////////////////////////////////////////////////////////////////////
         //                         Wrappers of the tridiagonalisation routines                                    //
         ////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -974,6 +971,7 @@ namespace linalg
             zggev_(&JOBVL, &JOBVR, &N, A, &LDA, B, &LDB, W, beta, VL, &LDVL, VR, &LDVR, WORK, &LWORK, RWORK, &INFO);
             CALL_AND_RETHROW(ggev_error_handling(INFO, 'z'));
         }
+#endif
 
         ////////////////////////////////////////////////////////////////////////////////////////////////////////////
         //                         Wrappers of the lapack eigendecomposition routines                             //
@@ -1015,10 +1013,6 @@ namespace linalg
             dstev_(&COMPZ, &N, D, E, Z, &LDZ, WORK, &INFO);
             CALL_AND_RETHROW(stev_error_handling(INFO, 'd'));
         }
-        //    static inline void stev(const char COMPZ, const int_type N, std::complex<float>* D, std::complex<float>* E, std::complex<float>* Z, const int_type LDZ, std::complex<float>* WORK, const int_type LWORK, float* RWORK, const int_type LRWORK, int* IWORK, const int_type LIWORK)
-        //    {int_type INFO;   using namespace lapack; cstedc_(&COMPZ, &N, D, E, Z, &LDZ, WORK, &LWORK, RWORK, &LRWORK, IWORK, &LIWORK, &INFO);     CALL_AND_RETHROW(stev_error_handling(INFO, 'c'));}
-        //    static inline void stev(const char COMPZ, const int_type N, std::complex<double>* D, std::complex<double>* E, std::complex<double>* Z, const int_type LDZ, std::complex<double>* WORK, const int_type LWORK, double* RWORK, const int_type LRWORK, int* IWORK, const int_type LIWORK)
-        //    {int_type INFO;   using namespace lapack; zstedc_(&COMPZ, &N, D, E, Z, &LDZ, WORK, &LWORK, RWORK, &LRWORK, IWORK, &LIWORK, &INFO);     CALL_AND_RETHROW(stev_error_handling(INFO, 'z'));}
 
     private:
         // hermitian matrices
@@ -1078,6 +1072,7 @@ namespace linalg
             CALL_AND_RETHROW(heev_error_handling(INFO, 'z'));
         }
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
     private:
         // general matrices
         static inline void geev_error_handling(int_type INFO, const char type)
@@ -1126,6 +1121,7 @@ namespace linalg
             zgeev_(&JOBVL, &JOBVR, &N, A, &LDA, W, VL, &LDVL, VR, &LDVR, WORK, &LWORK, RWORK, &INFO);
             CALL_AND_RETHROW(geev_error_handling(INFO, 'z'));
         }
+#endif
 
         // upper hessenberg matrices
     private:

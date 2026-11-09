@@ -112,7 +112,7 @@ namespace ttns
         size_type m_nset = 1;
         size_type m_nset_lhd = 1;
 
-        real_type m_maximum_bond_entropy;
+        real_type m_maximum_bond_entropy = 0;
 
         sweeping::traversal_path m_euler_tour;
         bool m_euler_tour_initialised = false;
@@ -799,6 +799,7 @@ namespace ttns
         bool is_purification() const noexcept { return m_purification; }
         bool is_ttndo() const noexcept { return m_ttndo; }
         size_type orthogonality_centre() const noexcept { return m_orthogonality_centre; }
+        // the value the last compute_maximum_bond_entropy() returned, or 0 after a truncate()
         real_type maximum_bond_entropy() const noexcept { return m_maximum_bond_entropy; }
 
         size_type nelems() const
@@ -1015,6 +1016,68 @@ namespace ttns
             {
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to orthogonalise general ttn.");
+            }
+        }
+
+        // The von Neumann entropy -sum_i p_i ln p_i, p_i = s_i^2 / sum_j s_j^2, of the singular values s_i of the state across bond
+        // bond_index of the orthogonality centre: 0 its parent bond and 1, 2, ... its children, or 0, 1, ... the children of the root.  The
+        // singular values of every set of a multiset bond are taken together.  The state is unchanged.
+        real_type bond_entropy(size_type bond_index)
+        {
+            try
+            {
+                ASSERT(m_has_orthogonality_centre, "The bond entropy is evaluated at the orthogonality centre, which this ttn does not have.");
+                if (!m_orthog.is_initialised()){m_orthog.init(*this);}
+                auto &A = m_nodes[m_orthogonality_centre];
+                const size_type up = A.is_root() ? 0 : 1;
+                ASSERT(bond_index < A.size() + up, "Bond index out of bounds.");
+                if (bond_index < up){CALL_AND_RETHROW(A.decompose_up(m_orthog));}
+                else{CALL_AND_RETHROW(A.decompose_down(m_orthog, bond_index - up));}
+
+                std::vector<real_type> s2;
+                real_type total = 0;
+                for (size_type i = 0; i < A.nset(); ++i)
+                {
+                    linalg::diagonal_matrix<real_type> S;
+                    CALL_AND_HANDLE(S = m_orthog.S(i), "Failed to copy the singular values of the bond to the host.");
+                    for (size_type k = 0; k < S.shape(0); ++k){s2.push_back(S(k, k) * S(k, k)); total += s2.back();}
+                }
+                real_type e = 0;
+                for (real_type x : s2){if (x > 0){e -= (x / total) * std::log(x / total);}}
+                return e;
+            }
+            catch (const std::exception &ex)
+            {
+                logging::error(ex.what());
+                RAISE_EXCEPTION("Failed to evaluate the bond entropy.");
+            }
+        }
+
+        // The largest bond entropy over every bond, which maximum_bond_entropy() then returns.  A copy of the state moves its
+        // orthogonality centre to every node, so the state is unchanged.
+        real_type compute_maximum_bond_entropy()
+        {
+            try
+            {
+                ttn_base B(*this);
+                CALL_AND_HANDLE(B.orthogonalise(), "Failed to orthogonalise a copy of the ttn.");
+                sweeping::traversal_path::initialise_euler_tour(B, B.m_euler_tour);
+                std::vector<bool> done(B.size(), false);
+                real_type e = 0;
+                for (size_type id : B.m_euler_tour)
+                {
+                    if (done[id] || B.m_nodes[id].is_root()){continue;}
+                    done[id] = true;
+                    CALL_AND_HANDLE(B.set_orthogonality_centre(id), "Failed to move the orthogonality centre of the copy.");
+                    e = std::max(e, B.bond_entropy(0));
+                }
+                m_maximum_bond_entropy = e;
+                return e;
+            }
+            catch (const std::exception &ex)
+            {
+                logging::error(ex.what());
+                RAISE_EXCEPTION("Failed to compute the maximum bond entropy.");
             }
         }
 
@@ -1398,7 +1461,6 @@ namespace ttns
                 // move back to the index of the first common node
                 for (size_type i = 0; i < n_to_remove; ++i){path.push_back(0);}
 
-                // if(ncommon != index_j.size()){--jt;}
                 for (; jt != index_j.end(); ++jt)
                 {
                     if (jt == index_j.begin()){path.push_back((*jt));}

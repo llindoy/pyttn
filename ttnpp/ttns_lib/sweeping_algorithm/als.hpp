@@ -31,33 +31,15 @@ namespace ttns
     {
     public:
         using base_type = sweeping_algorithm<T, backend, ttn_class, als_engine, als_environment, single_site>;
-
         using update_type = typename base_type::update_type;
-        using subspace_type = typename base_type::subspace_type;
-        using environment_type = typename base_type::environment_type;
-
-        using update_params = typename update_type::parameter_list;
-        using subspace_params = typename subspace_type::parameter_list;
-        using environment_params = typename environment_type::parameter_list;
-
         using size_type = typename base_type::size_type;
         using real_type = typename base_type::real_type;
-
-        using ttn_type = ttn_class<T, backend>;
-        using env_container_type = typename base_type::env_container_type;
-        using env_node_type = typename base_type::env_node_type;
-        using env_data_type = typename base_type::env_data_type;
+        using ttn_type = typename base_type::ttn_type;
         using env_type = typename base_type::env_type;
 
     public:
         _als() : base_type() { base_type::freeze_saturated_nodes() = false; }
         _als(const ttn_type &A, const env_type &target, real_type damping = 1.0, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, target, {damping}, {nthreads, allocate_full}, {}) { base_type::freeze_saturated_nodes() = false; }
-
-        _als(const _als &o) = default;
-        _als(_als &&o) = default;
-
-        _als &operator=(const _als &o) = default;
-        _als &operator=(_als &&o) = default;
 
         void initialise(const ttn_type &A, const env_type &target, real_type damping = 1.0, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
         {

@@ -24,13 +24,8 @@ from pyttn import (
         (16, -1.2510242438, False, True),
         (20, -1.255389856, False, True),
         (32, -1.2620097863, False, True),
-        #(16, -1.2510242438, True, True),
-        #(20, -1.255389856, True, True),
-        #(32, -1.2620097863, True, True),
         (16, -1.2510242438, False, False),
         (20, -1.255389856, False, False),
-        #(16, -1.2510242438, True, False),
-        #(20, -1.255389856, True, False),
     ],
 )
 def test_dmrg_mps_tfim_cuda(N, expected_result, adaptive, use_mps):
@@ -123,12 +118,8 @@ def test_dmrg_mps_tfim_cuda(N, expected_result, adaptive, use_mps):
     [
         (16, -1.2510242438, False, False),
         (20, -1.255389856, False, False),
-        #(16, -1.2510242438, False, True),
-        #(20, -1.255389856, False, True),
         (16, -1.2510242438, True, False),
         (20, -1.255389856, True, False),
-        #(16, -1.2510242438, True, True),
-        #(20, -1.255389856, True, True),
     ],
 )
 def test_dmrg_mps_tfim_strided_cuda(N, expected_result, second_chain_interactions, adaptive):
@@ -221,8 +212,6 @@ def test_dmrg_mps_tfim_strided_cuda(N, expected_result, second_chain_interaction
     [
         (16, -1.2510242438, False),
         (20, -1.255389856, False),
-        #(16, -1.2510242438, True),
-        #(20, -1.255389856, True),
     ],
 )
 def test_dmrg_mps_tfim_fork_cuda(N, expected_result, adaptive):

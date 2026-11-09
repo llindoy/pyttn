@@ -15,14 +15,7 @@ def test_at_empty_path_returns_self():
 
 
 def test_at_empty_path_does_not_register_self_as_keep_alive_patient():
-    # A plain keep_alive<0, 1>() on the path-based at() would register the
-    # returned object as its own keep-alive patient whenever the path is
-    # empty (at() returns *this in that case).  pybind11 clears an
-    # instance's patients during that same instance's own deallocation, so
-    # a self-patient is Py_CLEAR'd while already mid-teardown -- a
-    # use-after-free.  Exercise the exact call pattern many times, forcing
-    # collection in between, so a regression here has a chance to surface
-    # rather than being masked by allocator reuse timing.
+    # Repeated at() with an empty path, collecting in between, must not use a freed object.
     for _ in range(200):
         t = ntree("0")
         t().insert(1)

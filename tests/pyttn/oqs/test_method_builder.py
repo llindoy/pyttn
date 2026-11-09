@@ -585,17 +585,7 @@ def _expfit_fermionic_model(K=1, W=10.0, eps=-0.1):
     return model, coupling
 
 
-# ---------------------------------------------------------------------------
-# Dense component-form fermionic HEOM reference (exact for a fitted bath).
-#
-# Each channel-sigma pole (eta, nu) of C^sigma(t) = sum_k eta_k e^{-nu_k t}
-# spawns two hierarchy indices (conjugate-pole doubling): (nu, sigma, alpha=eta,
-# beta=0) for left insertions and (conj nu, sigma-bar, alpha=0, beta=conj eta)
-# for right insertions.  The fermionic hierarchy is finite (occupation 0/1 per
-# index), so this reference is exact given the fit; the pseudomode master
-# equation for the same fit is exactly equivalent, so one reference serves both
-# methods.
-# ---------------------------------------------------------------------------
+# Dense component-form fermionic HEOM reference, exact for a fitted bath.
 
 _c2 = np.array([[0.0, 1.0], [0.0, 0.0]], dtype=np.complex128)
 _cd2 = _c2.T.copy()
@@ -827,10 +817,7 @@ def _hopping_chain_model(nsite=3, hopping=0.3, bath=None):
 
 @pytest.mark.parametrize("nsite", [2, 3])
 def test_closed_liouville_conserves_trace_with_fermionic_hopping(nsite):
-    # A fermionic system with no bath at all still needs the Jordan-Wigner transformation.
-    # Deciding that from the baths alone leaves the generator untransformed, which costs
-    # nothing for parity-even terms (n_i, n_i n_j) but gets fermionic hopping wrong - the
-    # trace then runs away, by ~80% within t=2 for this model.
+    # A fermionic system with no bath still needs the Jordan-Wigner transformation.
     result = MethodBuilder(_hopping_chain_model(nsite), LiouvilleUnitary(representation="paired")).build(chi=(8, 32), jordan_wigner_ordering="tree")
     assert result.jordan_wigner_ordering is not None
 
@@ -1068,12 +1055,7 @@ def _rlm_exact_occupation(times, eps, beta, Ef=0.0, W=4.0, N=1500):
 
 @pytest.mark.parametrize("method", ["heom", "pseudomode"])
 def test_resonant_level_model_matches_exact_dynamics(method):
-    # End-to-end physics check: the resonant level model is exactly solvable, so the
-    # occupation the fermionic HEOM/pseudomode generators produce can be compared
-    # against the free-fermion result rather than against each other.  The residual is
-    # dominated by the K-term fit of the lead correlation function, so the tolerance is
-    # loose - what this test guards is that the generator, the superfermion initial
-    # state and the trace state together reproduce the right dynamics at all.
+    # The resonant level model occupation from the fermionic generators against the exact free-fermion result.
     K, eps, beta, W, dt, nstep = 3, 0.3, 2.0, 4.0, 0.05, 30
     result = MethodBuilder(_rlm_model(K, eps, beta, W=W, tmax=dt * nstep, nstep=nstep), method).build(chi=(8, 16), jordan_wigner_ordering="tree")
 

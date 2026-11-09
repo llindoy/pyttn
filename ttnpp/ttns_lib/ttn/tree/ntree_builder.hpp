@@ -33,12 +33,6 @@ namespace ttns
         using size_type = typename tree_type::size_type;
         using leaf_index = std::vector<std::vector<size_type>>;
 
-    protected:
-        static size_type get_nlevels_for_tree(size_type /*nchild*/, size_type /*nbranch*/)
-        {
-            return 1;
-        }
-
     public:
         /*
          *  Functions for constructing balanced N-ary trees with values specified either by a function of the level or as a constant value.
@@ -534,12 +528,6 @@ namespace ttns
                 root.at(linds[i]).insert(Hb[i]);
             }
         }
-
-        template <typename... Args>
-        static void mlmctdh_tree(Args &&...args){CALL_AND_RETHROW(htucker_tree(std::forward<Args>(args)...));}
-
-        template <typename... Args>
-        static void mlmctdh_subtree(Args &&...args){CALL_AND_RETHROW(htucker_subtree(std::forward<Args>(args)...));}
 
         template <typename Func>
         static tree_type mps_tree(const std::vector<T> &Hb, Func &&fl)

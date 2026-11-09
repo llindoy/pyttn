@@ -63,7 +63,7 @@ class TEMPOSimulation(Simulation):
         if initial_state is not None:
             build.propagator.reset(initial_state)
             build.initial_state = initial_state
-        return cls(build, observables=observables, nsteps=nstep, **kwargs)
+        return cls(build, observables=observables, nstep=nstep, **kwargs)
 
     @property
     def state(self):

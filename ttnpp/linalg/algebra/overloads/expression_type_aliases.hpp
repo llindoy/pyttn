@@ -34,9 +34,6 @@ namespace linalg
     template <typename T, bool conj>
     using trans_type = expression_templates::transpose_expression<T, conj>;
 
-    template <typename T, bool conj>
-    using perm3_type = expression_templates::tensor_permutation_3_expression<T, conj>;
-
     template <typename T1, typename T2>
     struct validate_axpy_binary_type
     {
@@ -140,12 +137,6 @@ namespace linalg
             traits<T>::rank == 2,
             trans_type<T, conjugate>>::type;
 
-    template <typename T, bool conjugate>
-    using perm3_return_type =
-        typename std::enable_if<
-            traits<T>::rank == 3,
-            perm3_type<T, conjugate>>::type;
-
     template <typename T1, typename T2>
     using scalconj_return_type =
         typename std::enable_if<
@@ -158,13 +149,6 @@ namespace linalg
             is_number<T1>::value &&
                 std::is_convertible<T1, typename trans_type<T2, conjugate>::value_type>::value,
             trans_type<T2, conjugate>>::type;
-
-    template <typename T1, typename T2, bool conjugate>
-    using scal_perm3_return_type =
-        typename std::enable_if<
-            is_number<T1>::value &&
-                std::is_convertible<T1, typename perm3_type<T2, conjugate>::value_type>::value,
-            perm3_type<T2, conjugate>>::type;
 
     template <typename T1, typename T2>
     using scal_return_type =
@@ -249,6 +233,23 @@ namespace linalg
                 std::is_convertible<decltype(T1() * T3()), typename mtc1_type<T2, T4>::value_type>::value, // check that the scalar type is convertible to the matrix value type
             mtc1_type<T2, T4>>::type;
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
+    template <typename T, bool conj>
+    using perm3_type = expression_templates::tensor_permutation_3_expression<T, conj>;
+
+    template <typename T, bool conjugate>
+    using perm3_return_type =
+        typename std::enable_if<
+            traits<T>::rank == 3,
+            perm3_type<T, conjugate>>::type;
+
+    template <typename T1, typename T2, bool conjugate>
+    using scal_perm3_return_type =
+        typename std::enable_if<
+            is_number<T1>::value &&
+                std::is_convertible<T1, typename perm3_type<T2, conjugate>::value_type>::value,
+            perm3_type<T2, conjugate>>::type;
+
     template <typename T1, typename T2>
     using ttc2_type = expression_templates::tensor_contraction_332<T1, T2>;
 
@@ -274,6 +275,7 @@ namespace linalg
                 expression_templates::is_valid_ttc2<T2, T4>::value &&                                      // check that the two matrices form a valid matrix tensor product
                 std::is_convertible<decltype(T1() * T3()), typename ttc2_type<T2, T4>::value_type>::value, // check that the scalar type is convertible to the matrix value type
             ttc2_type<T2, T4>>::type;
+#endif
 
     // functions for treating complex numbers
     template <typename T>

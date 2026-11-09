@@ -81,11 +81,7 @@ def _run(nthreads, nsteps=8, dt=0.05):
 
 
 def test_multithreaded_subspace_expansion_still_grows_bond_dimension():
-    # The core regression: with nthreads>1 (so the worker-copy
-    # dispatch path is actually exercised - nset=3 so 2 workers means a
-    # genuine nworkers>1 dispatch, not the nworkers==1 serial fallback),
-    # bond dimensions must still grow past their initial capacity once
-    # spawning_threshold is configured, exactly as they do single-threaded.
+    # With nthreads>1 bond dimensions must still grow past their initial capacity.
     bonds, weights = _run(nthreads=2)
     assert np.isfinite(weights).all()
     np.testing.assert_allclose(np.sum(weights), 1.0, atol=1e-8)
@@ -109,12 +105,7 @@ def test_single_and_multi_threaded_subspace_expansion_agree():
     for bonds, label in ((bonds_1, "1"), (bonds_2, "2"), (bonds_3, "3")):
         assert (bonds > 1).any(), f"no bond growth with nthreads={label}"
 
-    # The random directions probed for subspace expansion differ between
-    # the serial (nthreads=1) and worker-parallel paths (each
-    # worker's rng starts from a copy of the shared rng's current state
-    # rather than advancing through it sequentially), so exact bond-by-bond
-    # agreement isn't expected - but the physics being approximated is
-    # identical, so aggregate per-set weights should still agree closely.
+    # Serial and parallel runs draw different expansion directions, so only set weights are compared.
     np.testing.assert_allclose(weights_1, weights_2, atol=5e-3)
     np.testing.assert_allclose(weights_1, weights_3, atol=5e-3)
     for weights, label in ((weights_1, "1"), (weights_2, "2"), (weights_3, "3")):

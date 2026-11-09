@@ -1,9 +1,6 @@
 cmake_minimum_required(VERSION 3.18)
 
-# Use ccache to speed up rebuilds if it's available on this machine - purely
-# a local build-speed optimisation, inert (and harmless) if ccache isn't
-# installed.  Must be set before project()/enable_language() so it applies
-# to CXX, C and CUDA compiles alike.
+# Use ccache if available, set before project() so it applies to every language.
 find_program(CCACHE_PROGRAM ccache)
 if(CCACHE_PROGRAM)
     set(CMAKE_C_COMPILER_LAUNCHER "${CCACHE_PROGRAM}" CACHE STRING "" FORCE)
@@ -25,6 +22,15 @@ option(BUILD_REAL_TTN "Build real-valued TTN objects" OFF)
 option(DEBUG "Enable debug messages" OFF)
 option(USE_SPDLOG "Enable spdlog" ON)
 option(USE_GEMM3M "Enable GEMM3M optimization" OFF)
+option(PYTTN_BUILD_EXTRA_LINALG "Also compile the unused linear algebra code (general and generalised eigensolvers, tridiagonalisation, LQ, rank 3 contractions and permutations, determinants)" OFF)
+
+if(PYTTN_BUILD_EXTRA_LINALG)
+    add_compile_definitions(PYTTN_BUILD_EXTRA_LINALG)
+endif()
+
+if(BUILD_REAL_TTN)
+    add_compile_definitions(BUILD_REAL_TTN)
+endif()
 
 # -------------------- Compiler standards --------------------
 set(CMAKE_CXX_STANDARD 17)
@@ -143,7 +149,6 @@ if(DEFINED BLA_VENDOR)
         find_package(BLAS)
         if(BLAS_FOUND)
             set(MKL_INCLUDE_DIRS ${MKLROOT}/include)
-            #FIND_PATH(MKL_INCLUDE_DIR "mkl_cblas.h" PATHS ${MKLROOT}/include)
             message(STATUS ${MKL_INCLUDE_DIRS})
             add_compile_definitions(USE_MKL)
             add_compile_definitions(BLAS_HEADER_INCLUDED)
@@ -236,7 +241,6 @@ endif()
 
 # -------------------- Subdirectories --------------------
 add_subdirectory(ttnpp)
-#add_subdirectory(cuda)
 if(BUILD_PYTHON_BINDINGS)
     add_subdirectory(python)
 endif()

@@ -590,6 +590,7 @@ namespace linalg
         {
         };
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
         // valid rank 2 matrix rank 3 matrix to rank 3 matrix contraction.
         template <typename T1, typename T2>
         struct is_valid_ddttc2
@@ -604,6 +605,7 @@ namespace linalg
         struct is_valid_ttc2 : public std::conditional<is_valid_ddttc2<T1, T2>::value, std::true_type, std::false_type>::type
         {
         };
+#endif
 
     } // namespace expression_templates
 

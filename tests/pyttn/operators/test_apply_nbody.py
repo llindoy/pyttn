@@ -21,12 +21,7 @@ import pyttn
 import pyttn.ttnpp as tp
 from pyttn import Op, SystemInfo, lOp, ntreeBuilder, tls_mode, ttn
 
-# Applying an operator acting on any number of modes.  Operators with more than two modes are
-# decomposed into a ttno over the subtree spanning the leaves they act on; one- and two-body
-# operators keep the older in-place paths unless force_ttno asks otherwise.
-#
-# The oracle throughout is the operator embedded densely over every mode, applied to the state's
-# own dense amplitude vector - independent of any of the tensor network machinery.
+# Applying operators on any number of modes, checked against the dense operator on the dense amplitude vector.
 
 N = 6
 DIMS = [2] * N
@@ -279,18 +274,7 @@ def test_layer_reports_which_nodes_it_touches():
     assert sum(active_local) >= 2
 
 
-# ------------------------------------------------------------------- C1: active-node restriction
-#
-# apply_ttno used to visit every node of the tree regardless of how many of them the ttno
-# actually touched - a single gate on a balanced tree cost the same as a full brick layer.  It
-# now restricts the zipup/cbc/exact passes to the nodes with an acted-on leaf beneath them
-# (op_to_ttno.hpp's own `nacted`/`active`), copying every other node verbatim from the input,
-# provided the input is root-canonical (ttn.is_orthogonalised_at_root()) - the precondition
-# under which every non-root node is already parent-isometric, so the skipped
-# merge/decomposition would, up to that isometry's own gauge freedom, just have reproduced the
-# node unchanged (see feedback_no_bit_identity_for_float_reorder: gauge freedom means this is
-# not bit-identical to the unrestricted path in general, only physically equivalent).
-# restrict_active (apply_options<T>, default True) switches it off for comparison.
+# C1: apply_ttno restricted to the active nodes of a root-canonical input, switched off by restrict_active.
 
 _LAYER_SCENARIOS = {
     # a single two body gate: most of the tree is untouched.

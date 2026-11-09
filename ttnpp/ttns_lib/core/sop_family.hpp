@@ -718,11 +718,7 @@ namespace ttns
     template <typename C, typename B, typename O, typename K> struct dense_shape<linalg::opexpr::term<C, B, O, K>> { using bra = B; static constexpr std::size_t arity = kron_arity<O>::value; };
     struct statement_shape { plan_kind kind; bool bra, dense; };
 
-    // The provider of a statement over the set pairs of the operator node cinf at environment node env (E: a reference, env itself where it
-    // is a view, or nullptr_t at a leaf with no environment), of bra B and ket A by the operator h (no_site_ops: none), into the outputs
-    // res where it has them: the index and the coefficient, leg, set and core families of its statement.  Which statement (an spf or mean
-    // field update, the action at env or (bond) on the bond above it, a lower or upper two site energy term or a leaf's site operators) is
-    // read off the statement itself.
+    // The provider of a statement over the set pairs of the operator node cinf at environment node env.
     template <typename T, typename backend, bool bond, typename C, typename E, typename BN, typename N, typename Op, typename R = int>
     class sop_update
     {

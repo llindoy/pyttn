@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Union
 
 import numpy as np
 
-from pyttn import ntree, ms_ttn
+from pyttn.ttns import ms_ttn
 
 from ..ttns.sop.labelled_SOP import lCSOP
 from ..ttns.sop.multiset_conversion import convert_to_multiset
@@ -120,7 +120,7 @@ def finalise_multiset_build(builder, new_sysinfo: SystemInfo, promoted, raw_bath
     else:
         combined = _combined_remaining_generator(promoted)
         remaining_topology = propose_topology_for_generator(new_sysinfo, combined, cluster_max_lhd=lhd, **tree_kwargs)
-    topo = TopoTree(ntree(remaining_topology.tree), list(remaining_topology.leaf_labels))
+    topo = remaining_topology.copy()
     apply_fixed_bond_dimension(topo, new_sysinfo, chi)
 
     ordering = topo.leaf_order()

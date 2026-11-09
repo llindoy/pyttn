@@ -15,17 +15,14 @@ from typing import Union
 
 import numpy as np
 
-from pyttn.ttnpp import SOP_complex, multiset_SOP_complex, system_modes
+from pyttn._bound_classes import bound_classes, construct, register
+from pyttn.ttnpp import system_modes
 
 from .opdictExt import operator_dictionary
 from .sSOPExt import OPBase, sSOP
 
-try:
-    from pyttn.ttnpp import SOP_real, multiset_SOP_real
-
-    _support_real_SOP = True
-except ImportError:
-    _support_real_SOP = False
+_SOP = bound_classes("SOP")
+_MULTISET_SOP = bound_classes("multiset_SOP")
 
 
 class SOP(metaclass=ABCMeta):
@@ -54,18 +51,7 @@ class SOP(metaclass=ABCMeta):
         :rtype: SOP
         """
 
-        if _support_real_SOP:
-            if dtype == np.complex128 or dtype is complex:
-                return SOP_complex(*args)
-            elif dtype == np.float64 or dtype is float:
-                return SOP_real(*args)
-            else:
-                raise RuntimeError("Invalid dtype for SOP")
-        else:
-            if dtype == np.complex128 or dtype is complex:
-                return SOP_complex(*args)
-            else:
-                raise RuntimeError("Invalid dtype for SOP")
+        return construct(_SOP, "blas", args, {}, dtype, "SOP")
 
     @abstractmethod
     def assign(self, o: "SOP"):
@@ -355,14 +341,7 @@ class SOP(metaclass=ABCMeta):
         pass
 
 
-SOP.register(SOP_complex)
-# SOP<T> (the compiled sum-of-products representation) has no SOP*SOP multiplication, so
-# repeated-multiplication power isn't available at this level - build the power via
-# sSOP/sOP/sPOP/sNBO (which do support it, see sSOP.cpp's bind_integer_pow) and compile the
-# result instead.
-
-if _support_real_SOP:
-    SOP.register(SOP_real)
+register(SOP, _SOP)
 class multiset_SOP(metaclass=ABCMeta):
     """A class for storing a compact multiset sum-of-product operator object."""
 
@@ -383,18 +362,7 @@ class multiset_SOP(metaclass=ABCMeta):
         :returns: The multiset_SOP object
         :rtype: multiset_SOP
         """
-        if _support_real_SOP:
-            if dtype == np.complex128 or dtype is complex:
-                return multiset_SOP_complex(*args)
-            elif dtype == np.float64 or dtype is float:
-                return multiset_SOP_real(*args)
-            else:
-                raise RuntimeError("Invalid dtype for multiset_SOP")
-        else:
-            if dtype == np.complex128 or dtype is complex:
-                return multiset_SOP_complex(*args)
-            else:
-                raise RuntimeError("Invalid dtype for multiset_SOP")
+        return construct(_MULTISET_SOP, "blas", args, {}, dtype, "multiset_SOP")
 
     @abstractmethod
     def assign(self, o: "multiset_SOP"):
@@ -565,11 +533,7 @@ class multiset_SOP(metaclass=ABCMeta):
         pass
 
 
-multiset_SOP.register(multiset_SOP_complex)
-if _support_real_SOP:
-    # NOTE: this was previously `SOP.register(multiset_SOP_real)` - a copy/paste bug that left
-    # `isinstance(some_real_multiset_SOP, multiset_SOP)` silently False for real dtype.
-    multiset_SOP.register(multiset_SOP_real)
+register(multiset_SOP, _MULTISET_SOP)
 
 ms_SOP = multiset_SOP
 ms_SOPBase = multiset_SOP

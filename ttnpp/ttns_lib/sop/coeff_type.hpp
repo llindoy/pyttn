@@ -294,7 +294,6 @@ namespace ttns
             {
                 CALL_AND_HANDLE(ar(cereal::make_nvp("coeff", m_constant)), "Failed to serialise sum of product operator.  Failed to serialise array of product operators.");
                 ASSERT(m_funcs.size() == 0, "Cannot serialise coefficient object with function valued arguments.  This is not supported by CEREAL.");
-                //CALL_AND_HANDLE(ar(cereal::make_nvp("funcs", m_funcs)), "Failed to serialise sum of product operator.  Failed to serialise array of product operators.");
             }
 
             template <typename archive>
@@ -302,7 +301,6 @@ namespace ttns
             {
                 CALL_AND_HANDLE(ar(cereal::make_nvp("coeff", m_constant)), "Failed to serialise sum of product operator.  Failed to serialise array of product operators.");
                 m_funcs.clear();
-                //CALL_AND_HANDLE(ar(cereal::make_nvp("funcs", m_funcs)), "Failed to serialise sum of product operator.  Failed to serialise array of product operators.");
             }
 #endif
         };

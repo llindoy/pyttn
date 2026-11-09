@@ -125,11 +125,7 @@ namespace python_bindings
         BIND_RW_PROPERTY(cls, _SOP, std::string, label, nullptr);
         BIND_RW_PROPERTY(cls, _SOP, container_type, terms, nullptr);
 
-        // In-place addend types use `real_type, T` (not `real_type, complex_type`
-        // unconditionally) - a bare *complex* scalar (or coeff) added in place to a *real*
-        // sSOP<T> would require changing T, which += cannot do; when T=real_type this list
-        // never actually introduces a complex-typed entry. Mirrors bind_imul below (and
-        // SOP.cpp's own bind_iadd/isub), which uses the same `real_type, T` pattern.
+        // In-place addends use `real_type, T` since += cannot change T.
         bind_all<bind_iadd, _SOP, real_type, T, coeff<real_type>, coeff<T>, sOP, sPOP, sNBO<T>, _SOP>(cls);
         bind_all<bind_isub, _SOP, real_type, T, coeff<real_type>, coeff<T>, sOP, sPOP, sNBO<T>, _SOP>(cls);
         bind_all<bind_imul, _SOP, real_type, sOP, sPOP, sNBO<T>, _SOP>(cls);
@@ -295,7 +291,6 @@ void init_sSOP(py::module &m)
 
     {
         using coef = coeff<real_type>;
-        // using complex_func_type = std::function<complex_type(real_type)>;
         using func_type = std::function<real_type(real_type)>;
         auto cls = py::class_<coef>(m, "coeff_real");
         python_bindings::bind_coeff_common(cls);

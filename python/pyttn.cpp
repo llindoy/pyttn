@@ -240,7 +240,6 @@ PYBIND11_MODULE(ttnpp, m)
     //
     initialise_sSOP(m);
     initialise_system_info(m);
-    //initialise_state(m);
     initialise_SOP(m);
 
     initialise_operator_dictionary(m);

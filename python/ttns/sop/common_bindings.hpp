@@ -133,11 +133,7 @@ namespace python_bindings
               });
     }
 
-    // Raise an OPBase-family object to a positive integer power via repeated multiplication.
-    // Stays in py::object throughout (rather than CLS) because the C++ type of a*a is not
-    // always CLS itself - e.g. sOP*sOP is a sPOP, not a sOP - exactly mirroring how the
-    // equivalent (now-removed) Python monkey-patch's untyped `result = result * self` loop
-    // behaved. std::invalid_argument is translated to Python ValueError by pybind11.
+    // Raise an OPBase-family object to a positive integer power by repeated multiplication in py::object.
     template <typename CLS>
     void bind_integer_pow(py::class_<CLS> &c)
     {

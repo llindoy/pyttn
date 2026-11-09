@@ -29,7 +29,6 @@
 #include "../ttn/ttn.hpp"
 #include "coeff_type.hpp"
 
-// #define TIMING 0
 #include <common/timing_macro.hpp>
 
 namespace ttns

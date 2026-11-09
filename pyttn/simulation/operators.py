@@ -14,7 +14,7 @@ from typing import Optional
 
 import numpy as np
 
-from pyttn import ms_sop_operator
+from pyttn.ttns import ms_sop_operator
 
 from ..ttns.operators.build import build_operator
 from ..ttns.operators.mssopOperatorExt import MultisetSOPOperator

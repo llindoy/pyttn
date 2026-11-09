@@ -22,14 +22,7 @@ from pyttn import (
 )
 from pyttn import ttnpp as tp
 
-# Regression tests for the freeze_saturated_nodes functionality: nodes whose bond dimension
-# fully saturates the true Hilbert-space
-# dimension they can carry (either the subtree they root - bottom-up - or everything
-# outside that subtree - top-down/complement-saturation) are treated as fixed, gauge-only
-# basis transforms and skipped during sweeps.  This is an exact optimisation, not an
-# approximation: every test below checks that enabling it (the default) gives the same
-# result as disabling it, on the same initial state, rather than checking against a
-# hardcoded physical answer - that is the property that must never regress.
+# freeze_saturated_nodes must give the same result as running without it.
 
 
 def _tfim_sop(N, J=1.0, h=1.0):

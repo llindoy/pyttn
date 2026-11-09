@@ -17,7 +17,7 @@ from .simulation import Simulation
 
 
 class Pipeline:
-    """Execute a sequence of simulation stages.  Each stage receives the final state of the previous stage."""
+    """Execute a sequence of simulation stages, each starting from the final state of the previous one."""
 
     def __init__(self):
         self._stages: List[Tuple[str, Callable[[object], Simulation], Optional[Callable[[object], object]]]] = []
@@ -40,7 +40,7 @@ class Pipeline:
         return self
 
     def run(self):
-        """Run all stages in sequence. Each stage receives the final state produced by the previous stage.
+        """Run all stages in sequence, each starting from the final state of the previous one.
 
         :return: The final state produced by the last stage
         :rtype: ttn or ms_ttn

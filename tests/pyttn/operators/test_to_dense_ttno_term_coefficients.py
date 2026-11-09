@@ -20,21 +20,7 @@ import pytest
 from pyttn import SOP, boson_mode, matrix_element, ntreeBuilder, sOP, sop_operator, system_modes, ttn
 from pyttn.ttnpp import to_dense_ttno, to_sparse_ttno
 
-# Regression tests for the term-coefficient convention in to_dense_ttno().
-#
-# A term's coefficient belongs to the term as a whole: the sparse contraction
-# applies op[ind].coeff() only at the root and never reads a non-root node's
-# coeff().  to_dense_ttno() used to fold it into *every* node's dense block, so
-# the coefficient came out raised to the number of tree levels - squared on a
-# two-level tree, cubed on three.
-#
-# The pre-existing tests all missed this for two reasons, both reproduced here as
-# explicit cases: they used operators acting on every mode (where autoSOP leaves
-# the per-node coefficient trivial), and shallow trees (a two-mode tree has a
-# single branch node, which IS the root, so one application is correct).
-#
-# The oracle is exact diagonalisation, not the sparse operator, so a common-mode
-# error in both representations cannot hide.
+# to_dense_ttno() applies the coefficient of a term once, checked against exact diagonalisation.
 
 
 def _dense_subtree(node):

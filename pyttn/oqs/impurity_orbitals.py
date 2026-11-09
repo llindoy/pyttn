@@ -23,7 +23,7 @@ from dataclasses import dataclass
 import numpy as np
 import scipy as sp
 
-from pyttn import SOP, fOP, fermion_mode, matrix_element, ntree, ntreeBuilder, system_modes
+from pyttn.ttns import SOP, fOP, fermion_mode, matrix_element, ntree, ntreeBuilder, system_modes
 from pyttn.ttns.operators.build import build_operator
 
 

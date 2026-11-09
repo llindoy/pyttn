@@ -108,7 +108,7 @@ def test_step_returns_none_when_the_step_was_not_measured():
 
 def test_finished_and_steps_taken_track_the_run():
     _, sim = _tdvp_pair(nstep=3)
-    assert sim.nsteps == 3 and sim.steps_taken == 0 and not sim.finished
+    assert sim.nstep == 3 and sim.steps_taken == 0 and not sim.finished
     sim.step(3)
     assert sim.steps_taken == 3 and sim.finished
     sim.step(2)
@@ -237,7 +237,7 @@ class _CounterSimulation(Simulation):
 
     def __init__(self, nstep=None, **kwargs):
         self._value = 0.0
-        super().__init__(observables=[Observable("n")], nsteps=nstep, nrecords=0, **kwargs)
+        super().__init__(observables=[Observable("n")], nstep=nstep, nrecords=0, **kwargs)
 
     @classmethod
     def _from_build(cls, build, **kwargs):
@@ -257,7 +257,7 @@ class _CounterSimulation(Simulation):
 
 def test_open_ended_stepping_grows_the_results_buffer():
     sim = _CounterSimulation()
-    assert sim.nsteps is None and not sim.finished
+    assert sim.nstep is None and not sim.finished
     sim.step(25)
 
     assert sim.results.count == 26
@@ -282,3 +282,13 @@ def test_results_buffer_grows_only_when_asked():
     assert growing.count == 5 and len(data["sz"]) == 5
     assert list(data["sz"]) == pytest.approx([0.0, 1.0, 2.0, 3.0, 4.0])
     assert list(data["maxchi"]) == pytest.approx([0, 1, 2, 3, 4])
+
+
+def test_nsteps_is_a_deprecated_alias_of_nstep():
+    with pytest.warns(DeprecationWarning, match="nsteps"):
+        sim = _CounterSimulation(nsteps=3)
+    assert sim.nstep == 3
+    with pytest.warns(DeprecationWarning, match="nsteps"):
+        assert sim.nsteps == 3
+    with pytest.raises(TypeError):
+        _CounterSimulation(nstep=2, nsteps=3)

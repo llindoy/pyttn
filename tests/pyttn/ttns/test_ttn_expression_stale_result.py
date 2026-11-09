@@ -8,17 +8,7 @@ import pytest
 from pyttn import SOP, boson_mode, ntreeBuilder, sOP, sop_operator, system_modes, ttn
 from pyttn import ttnpp as tp
 
-# Regression tests for ttnExpression::evaluate(r) where r is stale - it holds the tensors of an
-# earlier result of different shape.  A reused result tree is how TEMPO's tree engine alternates
-# two trees so that each contraction writes into the storage of the one from two steps ago.  The
-# node's per-axis capacities and its maximum hierarchical rank both grow monotonically across
-# evaluations, so a sequence of shapes whose axis maxima exceed every single shape (bonds [4,1,4,4]
-# then [4,4,1,4] below: a node of shape (dims [4,4], hrank 1) then (dims [4,1], hrank 4)) leaves
-# max_dimen*max_hrank larger than any shape the buffer has held.  Every consumer that reads a node
-# through a capacity view - the orthogonality decomposition engine does, for every allocate_full
-# tree - then asked for more elements than the buffer owned and the dynTensor capacity view threw.
-#
-# The reference for correctness is always the same expression evaluated into a FRESH tree.
+# ttnExpression::evaluate(r) into a stale result tree, checked against evaluation into a fresh tree.
 
 DIMS = [4, 4, 4, 4]
 

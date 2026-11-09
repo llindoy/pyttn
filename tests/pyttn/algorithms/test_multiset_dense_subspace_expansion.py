@@ -9,68 +9,7 @@ from pyttn import boson_mode, dmrg, matrix_element, ms_sop_operator, ms_ttn, mul
 from pyttn.ttnpp import ms_combine, to_dense_msttno, to_sparse_msttno, ms_ttn_matrix_complex, ms_ttn_to_sop
 from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 
-# Multiset counterpart of tests/pyttn/algorithms/test_dense_subspace_expansion.py.
-#
-# A multiset_sop_operator is a matrix of independent single-set blocks, and a
-# dense-mode ms_ttn_to_sop() promotion puts a dense section in EVERY block -
-# including the cross-set (row != col) ones.  Those cross-set blocks are exactly
-# what routes through the bra != ket overloads of mean_field_operator.hpp and
-# sop_environment_traits.hpp, so these tests cover both the multiset dense
-# consumers and (via the same functions) the bra != ket dense generalisation ALS
-# depends on.
-#
-# Everything is oracle-compared against to_sparse_msttno(), which goes
-# entirely through the long-standing sparse path, and - for the promotion itself
-# - against an independently built plain (dense=False) ms_ttn_to_sop().
-#
-# Negative-control framing, per the single-set module's docstring: the purely
-# dense tests are non-vacuous because 100% of the two-site variance there comes
-# from dense columns, so a dense variance that silently evaluated to zero would
-# leave the bond dimension at its starting value.  The hybrid test uses a
-# deliberately LOCAL sparse term (one leaf, so variance-blind at almost every
-# bond) so it cannot mask the dense contribution either.
-#
-# The sharpest check here is test_*_first_sweep_bond_profile_threshold_scan: it
-# compares the FULL per-node/per-set bond profile after exactly ONE expansion
-# sweep, over a geometric scan of spawning thresholds chosen so every profile is
-# partially expanded (strictly between the starting and maximum bond dimension).
-# Since the number of survivors at each bond is the count of variance singular
-# values above the threshold, scanning the threshold is effectively comparing
-# the two variance spectra, not just "did anything spawn".
-#
-# (That scan tolerates a handful of isolated near-threshold disagreements out of
-# the 95 points it compares; see MAX_PROFILE_MISMATCHES for the measured
-# rounding-noise floor that bound is derived from.)
-#
-# It is deliberately ONE sweep.  Multiset subspace expansion is genuinely
-# chaotic across sweeps: perturbing the initial state of a purely SPARSE
-# multiset run by 1e-13 already changes its bond profile from sweep 2 onwards,
-# because a single differing spawn decision changes the random-orthogonal vector
-# stream and therefore everything after it.  So a multi-sweep bond-profile
-# comparison measures that amplification rather than the dense implementation,
-# which is why the multi-sweep tests below compare converged ENERGIES (which are
-# insensitive to the expansion path once the bonds are large enough) and only
-# the single-sweep test compares profiles.
-#
-# The multi-sweep energy tests need the assembled Hamiltonian to actually be
-# Hermitian, which _make_dense_potential_matrix enforces (see its docstring).
-# A prior version of that fixture drew V[0, 1] and V[1, 0] independently,
-# making H strongly non-Hermitian (||H - H^dagger|| ~ ||H||).  Adaptive
-# (non-variational) DMRG on a non-Hermitian operator has no reason to converge
-# to the same exact eigenvalue from two different starting representations:
-# the dense and sparse builds contract the same operator in different orders,
-# so ULP-level rounding differences were enough to steer them onto genuinely
-# different exact eigenvalues (verified by diagonalising the assembled matrix:
-# one run landed on eigenvalue #0, the other on eigenvalue #6 of the same
-# 512x512 spectrum, both converged to their respective eigenvalue's residual
-# to ~1e-14).  That is a real bug that dense/sparse agreement alone cannot
-# catch when it happens to hold, and cannot distinguish from a silently wrong
-# operator when it happens to fail.  With a Hermitian H the two builds
-# reliably converge to the SAME exact eigenvalue (still not necessarily the
-# ground state - adaptive DMRG from a random initial state is not guaranteed
-# to reach E0 - so the energy tests below independently verify the converged
-# energy against the exact diagonalised spectrum, not only against each
-# other.
+# Dense multiset subspace expansion checked against the sparse oracle and exact diagonalisation.
 
 TOPO = "(1(4(4))(4(4(4))(4(4)))(4(4)))"
 SMALL = "(1(2(4))(2(2(4))(2(4)))(2(4)))"
@@ -114,11 +53,7 @@ def _make_dense_potential_matrix(seed=4242):
 
             rec(A.node(0), [])
             V[i, j] = A
-    # Hermitise: mirror the upper triangle onto the lower triangle so the
-    # assembled Hamiltonian (potential-only, or potential + a Hermitian
-    # kinetic term) is Hermitian.  See the module docstring and this
-    # function's docstring for why this is required and why equality (not
-    # conjugation) is the correct operation here.
+    # Hermitise by mirroring the upper triangle onto the lower triangle.
     for i in range(NSET):
         for j in range(i + 1, NSET):
             V[j, i] = V[i, j]
@@ -312,15 +247,7 @@ def test_multiset_subspace_expansion_on_purely_dense_operator():
     e_dense, b_dense = _run_adaptive(H_dense)
     e_sparse, b_sparse = _run_adaptive(H_sparse)
 
-    # We deliberately do NOT compare the final bond dimensions: this is a
-    # 20-sweep run, i.e. exactly the multi-sweep regime the module docstring
-    # above describes as chaotic, where a single ULP-level difference in one
-    # spawn decision changes the random-orthogonal vector stream and hence
-    # every bond dimension thereafter. (Empirically, prior to the Hermitian
-    # fix, switching this build's BLAS vendor moved b_dense to 6 while
-    # b_sparse stayed 4, with dense and sparse energies still agreeing to
-    # 2e-15 - agreement on ENERGY, not bond dimension, is the robust
-    # observable here.)
+    # Bond dimensions of a 20-sweep run are not compared, only that expansion happened.
     assert b_dense > 2
     assert b_sparse > 2
     assert abs(e_dense - e_sparse) < 1e-10, f"dense-path energy {e_dense} != sparse oracle {e_sparse}"
@@ -355,11 +282,7 @@ def test_multiset_subspace_expansion_on_ms_combined_operator():
     e_dense, b_dense = _run_adaptive(H_dense)
     e_sparse, b_sparse = _run_adaptive(H_sparse)
 
-    # Same reasoning as the purely dense test above: 20 sweeps is the chaotic
-    # regime, so bond dimension is not compared - only non-vacuity and the
-    # converged energy. (Prior to the Hermitian fix this test's dense/sparse
-    # bond dimensions happened to match exactly, but by luck of the draw, not
-    # because bond dimension is a robust observable here.)
+    # Bond dimension is not compared in this 20-sweep run, only expansion and energy.
     assert b_dense > 2
     assert b_sparse > 2
     assert abs(e_dense - e_sparse) < 1e-10, f"dense-path energy {e_dense} != sparse oracle {e_sparse}"
@@ -428,33 +351,7 @@ def _one_expansion_sweep(H, threshold, seed):
     return _bond_profile(A)
 
 
-# Tolerated number of (threshold, seed) points, out of the 95 scanned, at which
-# the dense and sparse-oracle bond profiles may disagree.
-#
-# A spawn decision is the count of variance singular values above the threshold,
-# so a singular value that lands within a few ULP of the threshold is a genuine
-# coin flip, and the dense and sparse paths evaluate the same operator in a
-# different contraction order (they agree to ~5e-16 on <H>, measured).  Losing
-# such a flip does not stay local either: the flipped count changes how many
-# random orthogonal vectors are drawn, so the rest of the sweep sees a different
-# random stream - the same amplification the module docstring describes across
-# sweeps, here occurring within one sweep.
-#
-# The rate was measured directly rather than guessed, on the original
-# 22-threshold (110 point) version of this scan.  Running that scan with
-# the sparse oracle against an ULP-perturbed copy of ITSELF (the same operator
-# round-tripped through to_dense_msttno/_to_sparse, <H> agreeing to
-# 4e-16, so the dense consumer path is not involved at all) mismatches at 3 of
-# the 110 points - i.e. 3/110 is this scan's intrinsic rounding-noise floor,
-# independent of the dense implementation.  The dense-vs-sparse comparison sits
-# at or below that floor (1 of 110 on the current build), and at that one point
-# the ULP-perturbed sparse oracle reproduces the DENSE answer, not its own.
-#
-# The bound below is twice the measured noise floor.  It stays far from vacuous:
-# a genuine error in the dense variance (a wrong sign, a missing factor, a
-# dropped cross-set block) rescales or reshapes the whole variance spectrum and
-# so moves survivor counts at most of the 95 scanned points - every one of
-# which is verified below to be in the discriminating regime - not at six.
+# Number of the scanned (threshold, seed) points at which the dense and sparse bond profiles may disagree.
 MAX_PROFILE_MISMATCHES = 6
 
 

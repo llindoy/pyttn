@@ -42,7 +42,7 @@ namespace linalg
         std::size_t m_capacity = 0;
 
     public:
-        explicit buffer(coherence_mode = coherence_mode::mirrored, host_memory_policy = host_memory_policy::pinned) noexcept {}
+        explicit buffer(coherence_mode = coherence_mode::mirrored, host_memory_policy = host_memory_policy::pageable) noexcept {}
 
         buffer(buffer const &other)
         {

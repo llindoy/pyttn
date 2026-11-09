@@ -327,8 +327,7 @@ class ntree(metaclass=ABCMeta):
 
     @abstractmethod
     def load_from_string(self, tree: str):
-        """Load an ntree object from a string representation of a tree.  Here we use a set of nested parentheses to represent
-        a tree e.g.:
+        """Load an ntree object from a string of nested parentheses representing a tree, e.g.:
 
         (1(2(3)(4))(5(6)(7)))
 
@@ -353,7 +352,7 @@ class ntree(metaclass=ABCMeta):
 
     @abstractmethod
     def insert(self, val: int):
-        """Insert a new root node into the tree.  If the tree already contains a root node this will throw an exception.
+        """Insert a new root node into the tree, raising if it already has one.
 
         :param val: The data to store at the root node
         :type val: int
@@ -362,8 +361,7 @@ class ntree(metaclass=ABCMeta):
 
     @abstractmethod
     def insert_at(self, inds: list[int], val: int):
-        """Insert an element as a child of a specific node in the tree.  Here the position is defined by a list of numbers that define which child to traverse down at each node of the tree.
-        If the list is empty this attempts to insert a new root.
+        """Insert an element as a child of the node reached by following the child indices inds from the root, or a new root if inds is empty.
 
         :param inds: The index of the node where we aim to insert a child.
         :type inds: list[int]
@@ -459,7 +457,7 @@ class ntree(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def __getitem__(self: Union[int, list[int]]) -> ntreeNode:
+    def __getitem__(self, i: Union[int, list[int]]) -> ntreeNode:
         """Access the node at a given index from the tree
 
         This functions supports two ways of defining the index either:
@@ -475,7 +473,7 @@ class ntree(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def at(self: Union[int, list[int]]) -> ntreeNode:
+    def at(self, i: Union[int, list[int]]) -> ntreeNode:
         """Access the node at a given index from the tree
 
         This functions supports two ways of defining the index either:
@@ -602,9 +600,7 @@ class ntreeBuilder:
         lhd: Optional[Union[int, list[int]]] = None,
         include_local_basis_transformation: Optional[bool] = True,
     ) -> ntree:
-        """Append a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d,
-        using a function that depends on the distance from the root to specify the internal bond dimensions.
-        Additionally, this function inserts a local basis transformation with a user specified dimension to each of the leaf nodes.
+        """Append to node a balanced tree of the given degree over leaves of the given dimensions, with depth dependent internal bond dimensions and a local basis transformation at each leaf.
 
         :param node: The node to append the subtree too
         :type node: ntreeNode
@@ -642,10 +638,7 @@ class ntreeBuilder:
         chi: Union[int, Callable[[int], int]],
         lhd: Optional[Union[int, list[int], Callable[[int], int]]] = None,
     ) -> ntree:
-        """Construct a new mps ntree for representing a tensor with dimensions specified in a list using a
-        function that depends on the distance from the root to specify the internal bond dimensions. Here
-        the tree also automatically includes local optimised bases with the number of states being set by
-        a second function.
+        """Construct an MPS tree over leaves of the given dimensions, with depth dependent internal bond dimensions and local optimised bases of dimension lhd.
 
         :param dims: The local Hilbert space dimensions of each leaf of the tree
         :type dims: list[int]
@@ -671,9 +664,7 @@ class ntreeBuilder:
         chi: Union[int, Callable[[int], int]],
         lhd=None,
     ) -> ntree:
-        """Append a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d,
-        using a function that depends on the distance from the root to specify the internal bond dimensions.
-        Additionally, this function inserts a local basis transformation with a user specified dimension to each of the leaf nodes.
+        """Append to node an MPS subtree over leaves of the given dimensions, with depth dependent internal bond dimensions and a local basis transformation at each leaf.
 
         :param node: The node to append the subtree too
         :type node: ntreeNode

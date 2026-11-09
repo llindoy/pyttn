@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from pyttn import (
+from pyttn.ttns import (
     SOP,
     generic_mode,
     matrix_element,
@@ -30,7 +30,7 @@ from pyttn import (
     ttn,
 )
 from pyttn import ttnpp as tp
-from pyttn import get_host_svd, set_host_svd
+from pyttn.ttnpp import get_host_svd, set_host_svd
 from pyttn.ttnpp import convert_to_dense
 from pyttn.simulation.initial_state import InitialState, MixedState, assemble_sum_of_products, initial_state_terms, local_density_matrix
 from pyttn.ttns.operators.labelled_Op import lOp
@@ -157,7 +157,7 @@ class _TrotterPropagator:
 
     def __init__(self, generator, sysinfo: SystemInfo, dt: float, order: int, splitting: str, ordering: Sequence[str], backend: str):
         try:
-            from pyttn import TrotterSequence
+            from pyttn.ttns import TrotterSequence
         except ImportError as exc:
             raise NotImplementedError(
                 "The Trotterised propagator needs pyttn.TrotterSequence, which this pyTTN build does "

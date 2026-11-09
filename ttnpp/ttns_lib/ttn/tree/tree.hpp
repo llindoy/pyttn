@@ -483,7 +483,6 @@ namespace ttns
                     }
                 }
             }
-            initialise_level_indexing();
         }
 
         template <typename U, typename V, typename Func, typename... Args>
@@ -539,7 +538,6 @@ namespace ttns
                     }
                 }
             }
-            initialise_level_indexing();
         }
 
         template <typename U, typename Alloc, typename Func, typename... Args>
@@ -602,34 +600,6 @@ namespace ttns
                     ++index;
                 }
             }
-            initialise_level_indexing();
-        }
-
-    protected:
-        void initialise_level_indexing()
-        {
-            // size_type max_level = 0;
-            // for(size_type i = 0; i  < m_nodes.size(); ++i)
-            //{
-            //     if(m_nodes[i].m_level > max_level){max_level = m_nodes[i].m_level;}
-            // }
-            // std::vector<size_type> nper_level(max_level+1); std::fill(nper_level.begin(), nper_level.end(), 0);
-            // m_level_indexing.resize(max_level+1);
-
-            // for(size_type i = 0; i  < m_nodes.size(); ++i)
-            //{
-            //     ++nper_level[m_nodes[i].m_level];
-            // }
-            // for(size_type i = 0; i < m_level_indexing.size(); ++i)
-            //{
-            //     m_level_indexing.resize(nper_level[i]);
-            // }
-            // std::fill(nper_level.begin(), nper_level.end(), 0);
-            // for(size_type i = 0; i  < m_nodes.size(); ++i)
-            //{
-            //     m_level_indexing[m_nodes[i].m_level][nper_level[m_nodes[i].m_level]] = i;
-            //     ++nper_level[m_nodes[i].m_level];
-            // }
         }
 
     private:
@@ -801,9 +771,6 @@ namespace ttns
         }
         return true;
     }
-
-    // template <typename T>
-    // std::ostream& operator<<(std::ostream& os, const tree<T>& t){os << "tree : {" << std::endl; for(const auto& i : t){os << i << std::endl;}    os << "}" << std::endl;return os;}
 
     template <typename T>
     std::ostream &operator<<(std::ostream &os, const tree<T> &t)

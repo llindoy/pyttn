@@ -15,30 +15,11 @@ from typing import Optional, Union
 
 import numpy as np
 
-from pyttn.ttnpp import product_operator_complex, system_modes
+from pyttn._bound_classes import bound_classes, construct, register
+from pyttn.ttnpp import system_modes
 from pyttn.ttns.sop.sSOPExt import sNBO, sOP, sPOP
 
-try:
-    from pyttn.ttnpp import product_operator_real
-
-    _real_ttn_import = True
-
-except ImportError:
-    _real_ttn_import = False
-
-# and attempt to import the cuda backend
-try:
-    from pyttn.ttnpp.cuda import (
-        product_operator_complex as product_operator_complex_cuda,
-    )
-
-    _cuda_import = True
-    # and if we have imported real ttns we import the cuda versions
-    if _real_ttn_import:
-        from pyttn.ttnpp.cuda import product_operator_real as product_operator_real_cuda
-
-except ImportError:
-    _cuda_import = False
+_PRODUCT_OPERATOR = bound_classes("product_operator")
 
 
 class ProductOperator(metaclass=ABCMeta):
@@ -73,16 +54,7 @@ class ProductOperator(metaclass=ABCMeta):
         :param use_sparse: Whether or not to use sparse matrix representations of operators, defaults to True
         :type use_sparse: bool, optional  
         """
-        if backend == "blas":
-            if dtype == np.complex128 or not _real_ttn_import:
-                return product_operator_complex(h, sysinf, *args, use_sparse=use_sparse)
-            else:
-                return product_operator_real(h, sysinf, *args, use_sparse=use_sparse)
-        elif _cuda_import and backend == "cuda":
-            if dtype == np.complex128 or not _real_ttn_import:
-                return product_operator_complex_cuda(h, sysinf, *args, use_sparse=use_sparse)
-            else:
-                return product_operator_real_cuda(h, sysinf, *args, use_sparse=use_sparse)
+        return construct(_PRODUCT_OPERATOR, backend, (h, sysinf, *args), {"use_sparse": use_sparse}, dtype, "ProductOperator")
 
     @abstractmethod
     def initialise(self, op: Union[sOP, sPOP, sNBO], sysinf: system_modes, *args, use_sparse: bool = True):
@@ -175,13 +147,6 @@ class ProductOperator(metaclass=ABCMeta):
         """
         pass
 
-ProductOperator.register(product_operator_complex)
-if _real_ttn_import:
-    ProductOperator.register(product_operator_real)
-
-if _cuda_import:
-    ProductOperator.register(product_operator_complex_cuda)
-    if _real_ttn_import:
-        ProductOperator.register(product_operator_real_cuda)
+register(ProductOperator, _PRODUCT_OPERATOR)
 
 product_operator = ProductOperator

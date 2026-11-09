@@ -373,12 +373,7 @@ namespace ttns
 
         using factor_list = typename ttnExpressionTermBase<T, backend>::factor_list;
 
-        // The action of the dense section of the operator node on the node tensor a, added to r (dims dest_dims).  Legs 0..n-1 are the
-        // children and leg n the parent bond.  Along leg i the terms of an expression lie side by side on the merged axis D_i, this
-        // operator's block starting at offset[i] and holding the core index r_i slowest and the ket index k_i fastest.  A leg with a
-        // factor, F_i[b_i, D_i] for a child and F_n[D_n, b_n] for the parent bond, is contracted with it and has the dest axis b_i; a leg
-        // without one (null, or beyond the end of factors) keeps the merged axis D_i.  The stacks S_i[r_i, b_i, k_i] of the factors are
-        // zipped with a and the core W, the legs whose factors shrink them most first, and the result scattered into its block of r.
+        // Add the action of the dense section of the operator node on the node tensor a to its block of r.
         void add_dense_branch(size_type node_index, const std::vector<size_type> &offset, const std::vector<size_type> &dest_dims, const factor_list &factors,
                               linalg::reinterpreted_tensor<T, 2, backend> &dest, linalg::indexed::dense_workspace<T, backend> &ws) const override
         {

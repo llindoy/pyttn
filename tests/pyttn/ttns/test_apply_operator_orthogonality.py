@@ -18,13 +18,7 @@ from pyttn import (
     ttn,
 )
 
-# Regression tests for a bug where applying a multi-term sop_operator to a ttn via matmul left
-# the result without a valid orthogonality centre, causing .norm()/.normalise() to either raise
-# ("Norm has not yet been implemented for non-orthogonalised TTNs") or - if the orthogonality
-# centre flag was ever force-set without a resweep - silently return an arbitrarily wrong value.
-# site_operator/product_operator application was already correct (apply_one_body_operator/
-# apply_product_operator already maintain the orthogonality centre); only sop_operator's
-# sop_ttn_contraction was missing this.
+# Applying a multi-term sop_operator to a ttn leaves a valid orthogonality centre.
 
 
 def _tfim_sysinfo_and_hamiltonian(N, J=0.3, h=1.0):

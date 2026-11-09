@@ -177,6 +177,9 @@ void initialise_cuda_backend(py::module &m)
                 an error to give them with ``mixed_residency_decompositions=False``. (Default: None)
             :type decomposition_costs: dict, optional
             )mydelim")
+        .def_static("synchronise", &cuda_backend::synchronise, R"mydelim(
+            Wait for all work queued on the device to complete.
+            )mydelim")
         .def_static("destroy", &cuda_backend::destroy, R"mydelim(
             Clear the cuda_backend object.   Free any resources allocated.
             )mydelim")
@@ -245,9 +248,15 @@ void initialise_cuda_backend(py::module &m)
             )mydelim");
 }
 
-// controls of the cuTENSOR plan cache
+// a device wide synchronise and the controls of the cuTENSOR plan cache
 void initialise_plan_cache_cuda(py::module &m)
 {
+    m.def(
+        "synchronise", []()
+        { linalg::cuda_backend::synchronise(); }, R"mydelim(
+        Wait for all work queued on the device to complete.
+        )mydelim");
+
     m.def(
         "plan_workspace_limit", []()
         { return linalg::cuda_backend::environment().plan_workspace_limit(); },
@@ -309,7 +318,7 @@ void initialise_grouped_gemm_cuda(py::module &m)
 
         :param max_dim: The largest m, n and k of a small product (Default: 2**30, i.e. no cap)
         :type max_dim: int, optional
-        :param max_work: The largest m*n*k of a small product (Default: 2097152)
+        :param max_work: The largest m*n*k of a small product (Default: 16777216)
         :type max_work: int, optional
         )mydelim");
 

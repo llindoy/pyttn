@@ -46,13 +46,7 @@ namespace ttns
         //cutoff for discarding terms
         real_type term_cutoff = real_type(0);
 
-        // Emit each branch node's operator core as a single dense block
-        // (sop_operator::set_dense) instead of enumerating it as r_up*nb sparse
-        // (index, coefficient) terms.  Leaves always stay sparse regardless (one
-        // site_operator per operator-bond index).  A dense core is applied by
-        // direct contraction (add_dense_branch) in place of one scatter per
-        // sparse entry; not compatible with term_cutoff (mirrors
-        // ttn_to_sop_options::dense).
+        // Emit each branch node core as one dense block; not compatible with term_cutoff.
         bool dense = true;
     };
 
@@ -437,10 +431,7 @@ namespace ttns
         cinf.construct_topology(A);
         container_type mode_ops(A.nmodes());
 
-        // The one term of a node no operator acts on: the identity, written out as an operator like any other (the identity
-        // matrix on a leaf, the product of the children's identities on a branch) and referred to by its parent as index 0 of
-        // that child.  It is not flagged as an implicit identity: the environments of a sweep would then take its mean field
-        // to be the identity too, which it is not below a node the operator does act on.
+        // The explicit identity term of a node no operator acts on.
         const typename cinf_type::accum_coeff_int_type one(1, literal::coeff<T>(T(1.0)));
         auto product_term = [&one](const std::vector<std::array<size_type, 2>> &factors)
         {
@@ -519,16 +510,7 @@ namespace ttns
             if (opt.dense)
             {
                 ASSERT(opt.term_cutoff == real_type(0), "Failed to build a ttno from an Op/op_layer.  op_ttno_options::dense and ::term_cutoff are not supported together.");
-                // set_dense (and the branch contraction's add_dense_branch) need one
-                // dimension per ACTUAL child of this state node, not just the ones
-                // this cluster's core touches - core.child_slots omits children
-                // with no acted-on leaf beneath them, which the sparse path below
-                // lists at index 0, their identity.  Expand to the
-                // full per-child list the same way kron_merge_core's own
-                // full_shape() does, 1 at every untouched slot.  That does not
-                // change nb or core.data's layout: a radix-1 digit has place value
-                // 1 wherever it sits in a mixed-radix decomposition, so inserting
-                // one changes neither the total count nor any other digit's stride.
+                // Expand the child dimensions to one per child of the state node, 1 at every untouched slot.
                 size_type nchildren = node.size();
                 std::vector<size_type> full_bdims(nchildren, size_type(1));
                 for (size_type j = 0; j < k; ++j)
@@ -592,12 +574,7 @@ namespace ttns
         // layer collapses that axis, so a root bond larger than one would write out of bounds.
         ASSERT(cinf.at(0)().nterms() == 1, "Failed to build a ttno from an Op.  The root operator bond must be one.");
 
-        // rebuild_mf_indexing walks each node's parent's per-term spf_indexing
-        // (sttn_node_data::term(), which ASSERTs a non-dense index), so it cannot
-        // be run once any node in the tree is dense - mirrors ttn_to_sop.hpp's own
-        // opt.dense handling: a lightweight width-only pass replaces it, setting
-        // dense_mf_width on every node (sparse leaf or dense branch alike) whose
-        // own parent is dense.
+        // A dense tree sets dense_mf_width in place of rebuild_mf_indexing, which cannot run on dense nodes.
         if (opt.dense)
         {
             for (size_type id = 0; id < A.size(); ++id)

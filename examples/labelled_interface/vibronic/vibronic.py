@@ -40,12 +40,7 @@ def vc_hamiltonian(ls, ws, alps, bs):
     N, M = alps.shape[0], ws.shape[0]
     b = OperatorBuilder()
 
-    # NOTE: the |i><j| electronic-state projectors are custom matrix operators, not
-    # built-in sOP labels. As in pyrazine_hamiltonian.py, the labelled interface has no
-    # end-to-end path for registering custom-matrix operators under a site label, so we
-    # keep these as raw sOP calls via b.op (placeholder index still tracked/relabelled
-    # normally) and register the matching raw operator_dictionary entries once a
-    # physical site_map is known (see electronic_operator_dictionary below).
+    # The electronic projectors are raw sOP calls via b.op, registered in electronic_operator_dictionary.
     H = None
     for i, j in product(range(N), range(N)):
         if np.abs(ls[i, j]) > 1e-12:

@@ -7,11 +7,7 @@ import pytest
 
 from pyttn import ms_ttn, ntreeBuilder, ttn
 
-# Verification for ttn.todense()/ms_ttn.todense() (the new core-library dense-state contraction).
-# Ground truth is a from-scratch, independent bottom-up contraction of the TTN into its full 2**N
-# amplitude vector (_dense_state, a direct port of the C++ test's dense_subtree helper - kept
-# separate from, not replaced by, todense() itself, since the two share the same underlying
-# child-axis-contraction primitive and cross-checking todense() against itself would be circular).
+# ttn.todense() and ms_ttn.todense() checked against an independent bottom-up contraction.
 
 N = 4
 CHI = 4

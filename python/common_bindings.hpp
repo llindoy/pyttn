@@ -298,14 +298,7 @@ namespace python_bindings
               "modes are used.");
     }
 
-    // Multiset analogue of bind_todense: same dict-vs-no-dict dense conversion (split the same
-    // way, via SFINAE on whether T is already real, since convert_to_dense against a real-valued
-    // operator_dictionary is only a valid instantiation when T is real - attempting it
-    // unconditionally for complex T fails to compile inside toDense.hpp's sNBO<real_type>
-    // conversion, it is not just a runtime concern), plus an optional `reshape` (default False,
-    // matching the previous Python-side _multiset_todense_impl) that returns the un-flattened
-    // (nset, D, nset, D) tensor - with the set index as the leading (outer, more-significant)
-    // index of both row and column - instead of the flat (nset*D, nset*D) matrix.
+    // Multiset analogue of bind_todense, optionally reshaped to (nset, D, nset, D).
     template <typename T, typename CLS>
     typename std::enable_if<std::is_same_v<typename linalg::get_real_type<T>::type, T>,void>::type bind_multiset_todense(py::class_<CLS> &c)
     {

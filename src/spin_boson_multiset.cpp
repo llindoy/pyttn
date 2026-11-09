@@ -1,5 +1,3 @@
-//#define TIMING 0
-//#define USE_OLD
 #define TTNS_REGISTER_COMPLEX_DOUBLE_OPERATOR
 
 #ifdef CEREAL_LIBRARY_FOUND
@@ -157,11 +155,9 @@ int main(int argc, char* argv[])
 
             {
                 using sweeping_type = multiset_one_site_tdvp<complex_type, backend_type>;
-                //typename sweeping_type::env_type env;
                 sweeping_type mssweep(msA, ms_sop_op, 8, 1, nthreads);
                 mssweep.dt() = 0.0025;
                 mssweep.coefficient() = complex_type(0, 1);
-                //mssweep.krylov_steps() = 1;
                 CALL_AND_HANDLE(mssweep.prepare_environment(msA, ms_sop_op), "Failed to prepare the hamiltonian buffer for evolution.");
             
                 A = msA.slice(0);

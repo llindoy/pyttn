@@ -134,9 +134,6 @@ void init_SOP(py::module &m, const std::string &label)
         bind_copyable(cls);
         bind_pickleable(cls);
     }
-
-    // SOP<T>& operator()(size_t i, size_t j)
-    // const SOP<T>& operator()(size_t i, size_t j) const
 }
 
 
@@ -196,10 +193,12 @@ void initialise_SOP(py::module &m)
     using complex_type = std::complex<real_type>;
 #ifdef BUILD_REAL_TTN
     init_SOP<real_type>(m, "SOP_real");
-    init_prodOP<real_type>(m, "prodOP_real");
-
 #endif
     init_SOP<complex_type>(m, "SOP_complex");
+    // prodOP does not depend on the element type, so it is bound once
     init_prodOP<complex_type>(m, "prodOP_complex");
+#ifdef BUILD_REAL_TTN
+    m.attr("prodOP_real") = m.attr("prodOP_complex");
+#endif
 
 }

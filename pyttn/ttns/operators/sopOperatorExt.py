@@ -15,66 +15,14 @@ import numpy as np
 from abc import ABCMeta, abstractmethod
 from typing import Union
 
-from pyttn.ttnpp import SOP_complex, sop_operator_complex, system_modes, ttn_complex
+from pyttn.ttnpp import system_modes
+from pyttn._bound_classes import bound_classes, register, select_operator
 from pyttn.ttns.sop.SOPExt import SOP
 from pyttn.ttns.ttns.ttnExt import ttn
 
-try:
-    from pyttn.ttnpp import SOP_real, sop_operator_real, ttn_real
-
-    _real_ttn_import = True
-
-except ImportError:
-    _real_ttn_import = False
-
-# and attempt to import the cuda backend
-try:
-    from pyttn.ttnpp.cuda import sop_operator_complex as sop_operator_complex_cuda
-    from pyttn.ttnpp.cuda import ttn_complex as ttn_complex_cuda
-
-    _cuda_import = True
-
-    # and if we have imported real ttns we import the cuda versions
-    if _real_ttn_import:
-        from pyttn.ttnpp.cuda import sop_operator_real as sop_operator_real_cuda
-        from pyttn.ttnpp.cuda import ttn_real as ttn_real_cuda
-
-except ImportError:
-    _cuda_import = False
-
-
-def _sop_operator_blas(h, A, sysinf, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True):
-    if not _real_ttn_import:
-        if isinstance(A, ttn_complex) and isinstance(h, SOP_complex):
-            return sop_operator_complex(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        else:
-            raise RuntimeError(
-                "Invalid argument for the creation of a SOPOperator.")
-    else:
-        if isinstance(A, ttn_real) and isinstance(h, SOP_real):
-            return sop_operator_real(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        elif isinstance(A, ttn_complex) and isinstance(h, SOP_complex):
-            return sop_operator_complex(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        else:
-            raise RuntimeError(
-                "Invalid argument for the creation of a SOPOperator.")
-
-
-def _sop_operator_cuda(h, A, sysinf, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True):
-    if not _real_ttn_import:
-        if isinstance(A, ttn_complex_cuda) and isinstance(h, SOP_complex):
-            return sop_operator_complex_cuda(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        else:
-            raise RuntimeError(
-                "Invalid argument for the creation of a SOPOperator.")
-    else:
-        if isinstance(A, ttn_real_cuda) and isinstance(h, SOP_real):
-            return sop_operator_real_cuda(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        elif isinstance(A, ttn_complex_cuda) and isinstance(h, SOP_complex):
-            return sop_operator_complex_cuda(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        else:
-            raise RuntimeError(
-                "Invalid argument for the creation of a SOPOperator.")
+_SOP_OPERATOR = bound_classes("sop_operator")
+_SOP = bound_classes("SOP")
+_STATES = bound_classes("ttn")
 
 
 class SOPOperator(metaclass=ABCMeta):
@@ -113,16 +61,8 @@ class SOPOperator(metaclass=ABCMeta):
                 raise RuntimeError(
                     "Attempted to construct SOPOperator with opdict but opdict backend is not compatible with ttn backend."
                 )
-        if A.backend() == "blas":
-            op = _sop_operator_blas(
-                h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,
-            )
-        elif _cuda_import and A.backend() == "cuda":
-            op = _sop_operator_cuda(
-                h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,
-            )
-        else:
-            raise RuntimeError("Invalid backend type for SOPOperator")
+        cls = select_operator(_SOP_OPERATOR, _STATES, _SOP, A, h, "SOPOperator")
+        op = cls(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse)
         op.hermitian = hermitian
         return op
 
@@ -214,9 +154,11 @@ class SOPOperator(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def nterms(self) -> int:
+    def nterms(self, nu: int) -> int:
         """
-        :returns: The number terms in the sum-of-product operator
+        :param nu: The index of the mode
+        :type nu: int
+        :returns: The number of operator terms acting on mode nu
         :rtype: int
         """
         pass
@@ -270,13 +212,6 @@ class SOPOperator(metaclass=ABCMeta):
         """
         pass
     
-SOPOperator.register(sop_operator_complex)
-if _real_ttn_import:
-    SOPOperator.register(sop_operator_real)
-
-if _cuda_import:
-    SOPOperator.register(sop_operator_complex_cuda)
-    if _real_ttn_import:
-        SOPOperator.register(sop_operator_real_cuda)
+register(SOPOperator, _SOP_OPERATOR)
 
 sop_operator=SOPOperator

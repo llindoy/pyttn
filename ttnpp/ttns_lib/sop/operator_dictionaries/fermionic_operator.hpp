@@ -67,7 +67,6 @@ namespace ttns
                     {
                         if (op->contains_lowered_state(i, index))
                         {
-                            // size_t n = op->get_occupation(i, index);
                             buffer[counter] = 1.0;
                             colind[counter] = op->get_lowered_index(i, index);
                             ++counter;
@@ -79,30 +78,6 @@ namespace ttns
                 {
                     logging::error(ex.what());
                     RAISE_EXCEPTION("Failed to construct fermion creation operator as csr.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                ASSERT(op->dim(index) == 2, "Unable to create fermion operator matrix for mode with dimension greater than 2.");
-                ASSERT(index < op->nmodes(), "Index out of bounds.");
-                mat.resize(op->nstates(), op->nstates());
-                mat.fill_zeros();
-
-                try
-                {
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        if (op->contains_raised_state(i, index))
-                        {
-                            mat(op->get_raised_index(i, index), i) = 1.0;
-                        }
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct fermion creation operator as dense.");
                 }
             }
             virtual std::pair<T, std::string> transpose() const
@@ -155,7 +130,6 @@ namespace ttns
                     {
                         if (op->contains_raised_state(i, index))
                         {
-                            // size_t n = op->get_occupation(i, index);
                             buffer[counter] = 1.0;
                             colind[counter] = op->get_raised_index(i, index);
                             ++counter;
@@ -167,30 +141,6 @@ namespace ttns
                 {
                     logging::error(ex.what());
                     RAISE_EXCEPTION("Failed to construct fermion annihilation operator as csr.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(op->dim(index) == 2, "Unable to create fermion operator matrix for mode with dimension greater than 2.");
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        if (op->contains_lowered_state(i, index))
-                        {
-                            mat(op->get_lowered_index(i, index), i) = 1.0;
-                        }
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct fermion annihilation operator as dense.");
                 }
             }
             virtual std::pair<T, std::string> transpose() const
@@ -276,28 +226,6 @@ namespace ttns
                     RAISE_EXCEPTION("Failed to construct fermion number operator as csr.");
                 }
             }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(op->dim(index) == 2, "Unable to create fermion operator matrix for mode with dimension greater than 2.");
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        size_t n = op->get_occupation(i, index);
-                        mat(i, i) = (n == 0 ? 0.0 : 1.0);
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct fermion number operator as dense.");
-                }
-            }
             virtual std::pair<T, std::string> transpose() const
             {
                 std::pair<T, std::string> ret = std::make_pair(T(1), std::string("n"));
@@ -379,28 +307,6 @@ namespace ttns
                     RAISE_EXCEPTION("Failed to construct fermion number operator as csr.");
                 }
             }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(op->dim(index) == 2, "Unable to create fermion operator matrix for mode with dimension greater than 2.");
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        size_t n = op->get_occupation(i, index);
-                        mat(i, i) = (n == 0 ? 1.0 : 0.0);
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct fermion number operator as dense.");
-                }
-            }
             virtual std::pair<T, std::string> transpose() const
             {
                 std::pair<T, std::string> ret = std::make_pair(T(1), std::string("v"));
@@ -467,28 +373,6 @@ namespace ttns
                 {
                     logging::error(ex.what());
                     RAISE_EXCEPTION("Failed to construct jordan_wigner as csr.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    ASSERT(op->dim(index) == 2, "Unable to create fermion operator matrix for mode with dimension greater than 2.");
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        size_t n = op->get_occupation(i, index);
-                        mat(i, i) = (n == 0 ? 1.0 : -1.0);
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct jordan_wigner as dense.");
                 }
             }
             virtual std::pair<T, std::string> transpose() const

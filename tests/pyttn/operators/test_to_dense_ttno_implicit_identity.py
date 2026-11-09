@@ -20,19 +20,7 @@ from pyttn import (
 )
 from pyttn.ttnpp import to_dense_ttno, to_sparse_ttno, to_dense_msttno, to_sparse_msttno
 
-# to_dense_ttno() / to_dense_msttno() on ORDINARY autoSOP-built
-# sparse Hamiltonians - i.e. ones whose products routinely omit children via
-# implicit identity (a term like w0*n(j) acts on one child of its node and is
-# the identity on all the others).  That is the overwhelmingly common shape for
-# a sum-of-products Hamiltonian with several modes per node, and it used to be
-# rejected outright.
-#
-# It is representable: autoSOP drops factor (d, ct) from a product exactly when
-# the child term ct is that child's own identity term, so the conversion just
-# fills those factors back in.  Building the SAME Hamiltonian with
-# identity_opt=False (which never drops factors, so it was always
-# convertible) is therefore the natural structural oracle, and
-# to_sparse_ttno()/matrix_element/dmrg the numerical ones.
+# to_dense_ttno() and to_dense_msttno() on autoSOP operators whose products omit implicit identities.
 
 
 def _chain_hamiltonian(n, nbose):

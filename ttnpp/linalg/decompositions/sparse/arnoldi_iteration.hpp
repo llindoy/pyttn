@@ -170,7 +170,7 @@ namespace linalg
 #pragma omp single
                     {
                         sum_partials(i, i + 1);
-                        norm = sqrt(abs(real(h[i])));
+                        norm = std::sqrt(std::abs(std::real(h[i])));
                     }
                     for (size_type pass = 0; pass < 2 && again; ++pass)
                     {
@@ -189,7 +189,7 @@ namespace linalg
                         {
                             before = norm;
                             sum_partials(i, i + 1);
-                            norm = sqrt(abs(real(h[i])));
+                            norm = std::sqrt(std::abs(std::real(h[i])));
                             again = (norm < eta * before);
                         }
                     }
@@ -217,7 +217,7 @@ namespace linalg
             {
                 using std::sqrt;
                 const value_type *v = vec.read();
-                m_beta = sqrt(real(chunked_conj_dot(flat_dim(), v, v)));
+                m_beta = std::sqrt(std::real(chunked_conj_dot(flat_dim(), v, v)));
                 chunked_divided_copy(flat_dim(), v, m_beta, row(0));
             }
         }
@@ -413,7 +413,7 @@ namespace linalg
                         {
                             auto q0 = m_Q[0];
                             q0 = vec.reinterpret_shape(q0.size());
-                            real_type fnorm = sqrt(real(dot_product(conj(q0), q0)));
+                            real_type fnorm = std::sqrt(std::real(dot_product(conj(q0), q0)));
                             m_beta = fnorm;
                             q0 = q0 / fnorm;
                         }
@@ -770,7 +770,7 @@ namespace linalg
                         else
                         {
                             q0 = vec[vindex].reinterpret_shape(q0.size());
-                            real_type fnorm = sqrt(real(dot_product(conj(q0), q0)));
+                            real_type fnorm = std::sqrt(std::real(dot_product(conj(q0), q0)));
                             m_beta = fnorm;
                             q0 = q0 / fnorm;
                         }

@@ -41,7 +41,8 @@ namespace linalg
         scratch = 1
     };
 
-    //the type of host memory used by heterogeneous buffers
+    //the type of host memory used by heterogeneous buffers.  The host side of a buffer is mostly compute scratch, so it is pageable by
+    //default: pinning costs far more per allocation than it saves on the (synchronous) transfers through it
     enum class host_memory_policy : std::uint8_t
     {
         pinned = 0,

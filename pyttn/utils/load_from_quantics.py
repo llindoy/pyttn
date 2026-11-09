@@ -251,7 +251,6 @@ class QuanticsInputs:
 
             terms = [x.strip() for x in split_line[1:]]
             val = QuanticsInputs._extract_coeff(coeff, params)
-            contains_q3 = False
             if np.abs(val) < 1e-14:
                 add_term = False
 
@@ -286,8 +285,6 @@ class QuanticsInputs:
             else:
                 add_term = False
 
-            if contains_q3:
-                print(op)
             if add_term:
                 H += op
         return H

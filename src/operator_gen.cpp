@@ -1,5 +1,3 @@
-//#define TIMING 0
-//#define USE_OLD
 #define TTNS_REGISTER_COMPLEX_DOUBLE_OPERATOR
 
 #ifdef CEREAL_LIBRARY_FOUND
@@ -80,9 +78,7 @@ void test_1b( std::string label)
     sOP H = sOP(label, 0);
     linalg::matrix<T> mat;
     convert_to_dense(H, sysinf, mat);
-    //site_operator<T> siteop = site_operator<T>(H, sysinf);
 
-    //auto mat = siteop.todense();
     std::cout << label << std::endl;
     std::cout << mat << std::endl;
 }
@@ -98,9 +94,7 @@ void test_2b(std::string label, size_t mi)
     sOP H = sOP(label, mi);
     linalg::matrix<T> mat;
     convert_to_dense(H, sysinf, mat);
-    //site_operator<T> siteop = site_operator<T>(H, sysinf);
 
-    //auto mat = siteop.todense();
     std::cout << label << std::endl;
     std::cout << mat << std::endl;
 }
@@ -117,9 +111,7 @@ void test_3( std::string label)
     sPOP H = sOP(label, 0)*sOP(label, 2);
     linalg::matrix<T> mat;
     convert_to_dense(H, sysinf, mat);
-    //site_operator<T> siteop = site_operator<T>(H, sysinf);
 
-    //auto mat = siteop.todense();
     std::cout << label << std::endl;
     std::cout << mat << std::endl;
 }
@@ -143,17 +135,6 @@ int main(int argc, char* argv[])
     test_3<complex_type>(std::string("|0><1|"));
     test_3<complex_type>(std::string("|1><0|"));
     test_3<complex_type>(std::string("|1><1|"));
-    
-
-    //for (size_t i = 0; i < 3; ++i)
-    //{
-    //    test_2b<complex_type>(std::string("s+"), i);
-    //    test_2b<complex_type>(std::string("s-"), i);
-    //    test_2b<complex_type>(std::string("sx"), i);
-    //    test_2b<complex_type>(std::string("sy"), i);
-    //    test_2b<complex_type>(std::string("sz"), i); 
-    //}
-    
 }
 
 

@@ -49,7 +49,6 @@ from .sSOPExt import (
     sPOP,
     sSOP,
     multiset_sSOP,
-    ms_sSOP,
 )
 
 from .operator_builder import OperatorBuilder, operator_context, wrap, op, fop, operator, sum, prod
@@ -62,17 +61,14 @@ from .system_information import SystemInfo, site_label, site_labels, group_conse
 from .symbolicTransposeExt import symbolic_transpose
 from .super_operator import SuperOp
 from .jordan_wigner import resolve_jordan_wigner_ordering
-#from .stateExt import isKet, isSepState, ket, sepState, stateStr
 
 __all__: list[str] = [
     "SOP",
     "multiset_SOP",
     "ms_SOP",
     "multiset_sSOP",
-    "ms_sSOP",
     "coeff",
     "sNBO",
-    "sSOP",
     "sSOP",
     "set_identity",
     "OPBase",
@@ -88,11 +84,6 @@ __all__: list[str] = [
     "fop", 
     "operator",
     "SystemInfo",
-    #"stateStr",
-    #"sepState",
-    #"ket",
-    #"isSepState",
-    #"isKet",
     "OperatorDictionary",
     "operator_dictionary",
     "liouville_space_superoperator",

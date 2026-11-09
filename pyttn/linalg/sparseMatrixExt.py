@@ -16,150 +16,53 @@ from typing import Optional, Union
 import numpy as np
 from scipy.sparse import csr_matrix as spcsr
 
-# import the blas backend
-import pyttn.ttnpp.linalg as la
+from pyttn._bound_classes import bound_classes, is_instance, register
 
 from .tensorExt import Matrix, Vector
 
-# and attempt to import the cuda backend
-try:
-    import pyttn.ttnpp.cuda.linalg as cula
-
-    _cuda_import = True
-except ImportError:
-    cula = None
-    _cuda_import = False
+_CSR = bound_classes("csr_matrix", "linalg")
+_DIAGONAL = bound_classes("diagonal_matrix", "linalg")
 
 
-def __is_csr_la(Op):
-    is_bla_csr = isinstance(Op, (la.csr_matrix_real, la.csr_matrix_complex))
-    if _cuda_import:
-        is_csr = is_bla_csr or isinstance(
-            Op, (cula.csr_matrix_real, cula.csr_matrix_complex)
-        )
-    else:
-        is_csr = is_bla_csr
-    return is_csr
-
-def _csr_matrix_linalg(mod, *args, dtype=None, **kwargs):
-    if dtype is None:
-        if args[0].complex_dtype():
-            dtype = np.complex128
-        else:
-            dtype = np.float6
-    if dtype == np.float64 or dtype is float:
-        return mod.csr_matrix_real(args[0])
-    elif dtype == np.complex128 or dtype is complex:
-        return mod.csr_matrix_complex(args[0])
-    else:
-        raise RuntimeError("Invalid dtype for csr matrix")
-
-def _csr_matrix_spmat(mod, *args, dtype=None, **kwargs):
-    if dtype is None:
-        dtype = args[0].dtyp
-    if dtype is int:
-        dtype = np.float6
-    if dtype == np.float64 or dtype is float:
-        return mod.csr_matrix_real(
-            np.array(args[0].data, dtype=dtype),
-            args[0].indices,
-            args[0].indptr,
-            ncols=args[0].shape[1],
-        )
-    elif dtype == np.complex128 or dtype is complex:
-        return mod.csr_matrix_complex(
-            np.array(args[0].data, dtype=dtype),
-            args[0].indices,
-            args[0].indptr,
-            ncols=args[0].shape[1],
-        )
-    else:
-        raise RuntimeError("Invalid dtype for csr matrix")
-
-def _csr_matrix_list(mod, *args, dtype=None, **kwargs):
-    if dtype is None:
-        dtype = type(args[0][0][0])
-    if dtype is int:
-        dtype = np.float6
-    inputs = []
-    for t in args[0]:
-        if not isinstance(t, tuple):
-            raise RuntimeError(
-                "Invalid type for csr matrix coo constructor"
-            )
-        if not (len(t) == 3):
-            raise RuntimeError(
-                "Invalid type for csr matrix coo constructor"
-            )
-        inputs.append((t[0], t[1], dtype(t[2])))
-    if dtype == np.float64 or dtype is float:
-        return mod.csr_matrix_real(inputs, **kwargs)
-    elif dtype == np.complex128 or dtype is complex:
-        return mod.csr_matrix_complex(inputs, **kwargs)
-    else:
-        raise RuntimeError("Invalid dtype")
-    
-def _csr_matrix_1_arg(mod, *args, dtype=None, **kwargs):
-    # if we are working with a csr matrix - then copy construct it
-    if __is_csr_la(args[0]):
-        return _csr_matrix_linalg(mod, *args, dtype=dtype, **kwargs)
-    # if we are working with a scipy csr matrix we build the csr matrix object using its data, indices and indptr arrays
-    elif isinstance(args[0], spcsr):
-        return _csr_matrix_spmat(mod, *args, dtype=dtype, **kwargs)
-    # if this is a list of tuples it is a coo format array and we can build it
-    elif isinstance(args[0], list):
-        return _csr_matrix_list(mod, *args, dtype=dtype, **kwargs)
-    else:
-        raise RuntimeError("Invalid argument list option")
+def _csr_class(backend, dtype):
+    """Return the csr matrix class of a backend and dtype, an int dtype being real."""
+    if dtype is int or dtype == np.float64 or dtype is float:
+        return _CSR[(backend, False)]
+    if dtype == np.complex128 or dtype is complex:
+        return _CSR[(backend, True)]
+    raise RuntimeError("Invalid dtype for csr matrix")
 
 
-def _csr_matrix_3_args(mod, *args, dtype=None, **kwargs):
-    if (
-        isinstance(args[0], (list, np.ndarray))
-        and isinstance(args[1], (list, np.ndarray))
-        and isinstance(args[2], (list, np.ndarray))
-    ):
+def _csr_matrix(backend, *args, dtype=None, **kwargs):
+    if not args:
+        raise RuntimeError("Default constructor not supported for csr_matrix")
+    if len(args) == 3:
+        if not all(isinstance(a, (list, np.ndarray)) for a in args):
+            raise RuntimeError("Failed to construct csr matrix")
         if dtype is None:
             if isinstance(args[0], np.ndarray):
                 dtype = args[0].dtype
             elif len(args[0]) > 0:
                 dtype = type(args[0][0])
             else:
-                raise RuntimeError(
-                    "Failed to extract dtype from variable array."
-                )
-        if dtype is int:
-            dtype = np.float6
-        if dtype == np.float64 or dtype is float:
-            return mod.csr_matrix_real(
-                np.array(args[0], dtype=dtype),
-                np.array(args[1], dtype=int),
-                np.array(args[2], dtype=int),
-                **kwargs,
-            )
-        elif dtype == np.complex128 or dtype is complex:
-            return mod.csr_matrix_complex(
-                np.array(args[0], dtype=dtype),
-                np.array(args[1], dtype=int),
-                np.array(args[2], dtype=int),
-                **kwargs,
-            )
-        else:
-            raise RuntimeError("Invalid dtype")
-    else:
-        raise RuntimeError("Failed to construct csr matrix")
-
-def _csr_matrix(mod, *args, dtype=None, **kwargs):
-    if args:
-        if len(args) == 1:
-            return _csr_matrix_1_arg(mod, *args, dtype=dtype, **kwargs)
-        # if there are three arguments we have data, indices, indptr and we can build
-        elif len(args) == 3:
-            return _csr_matrix_3_args(mod, *args, dtype=dtype, **kwargs)
-        else:
-            raise RuntimeError("Invalid arguments")
-    else:
-        raise RuntimeError("Default constructor not supported for csr_matrix")
+                raise RuntimeError("Failed to extract dtype from variable array.")
+        dtype = np.float64 if dtype is int else dtype
+        return _csr_class(backend, dtype)(np.array(args[0], dtype=dtype), np.array(args[1], dtype=int), np.array(args[2], dtype=int), **kwargs)
+    if len(args) != 1:
+        raise RuntimeError("Invalid arguments")
+    A = args[0]
+    if is_instance(A, _CSR):
+        return _csr_class(backend, (np.complex128 if A.complex_dtype() else np.float64) if dtype is None else dtype)(A)
+    if isinstance(A, spcsr):
+        dtype = A.dtype if dtype is None else dtype
+        dtype = np.float64 if dtype is int else dtype
+        return _csr_class(backend, dtype)(np.array(A.data, dtype=dtype), A.indices, A.indptr, ncols=A.shape[1])
+    if isinstance(A, list):
+        dtype = np.float64 if dtype is None or dtype is int else dtype
+        if not all(isinstance(t, tuple) and len(t) == 3 for t in A):
+            raise RuntimeError("Invalid type for csr matrix coo constructor")
+        return _csr_class(backend, dtype)([(t[0], t[1], dtype(t[2])) for t in A], **kwargs)
+    raise RuntimeError("Invalid argument list option")
 
 
 class CSRMatrix(metaclass=ABCMeta):
@@ -191,12 +94,9 @@ class CSRMatrix(metaclass=ABCMeta):
         :rtype: CSRMatrix
         """
 
-        if backend == "blas":
-            return _csr_matrix(la, *args, dtype=dtype, **kwargs)
-        elif _cuda_import and backend == "cuda":
-            return _csr_matrix(cula, *args, dtype=dtype, **kwargs)
-        else:
+        if (backend, True) not in _CSR:
             raise RuntimeError("Invalid backend type for linalg.csr_matrix")
+        return _csr_matrix(backend, *args, dtype=dtype, **kwargs)
 
     @abstractmethod
     def complex_dtype(self) -> bool:
@@ -271,19 +171,8 @@ class DiagonalMatrix(metaclass=ABCMeta):
         """
         pass
 
-CSRMatrix.register(la.csr_matrix_real)
-CSRMatrix.register(la.csr_matrix_complex)
-
-DiagonalMatrix.register(la.diagonal_matrix_real)
-DiagonalMatrix.register(la.diagonal_matrix_complex)
-
-
-if _cuda_import:
-    CSRMatrix.register(cula.csr_matrix_real)
-    CSRMatrix.register(cula.csr_matrix_complex)
-
-    DiagonalMatrix.register(cula.diagonal_matrix_real)
-    DiagonalMatrix.register(cula.diagonal_matrix_complex)
+register(CSRMatrix, _CSR)
+register(DiagonalMatrix, _DIAGONAL)
 
 SparseMatrix = CSRMatrix
 csr_matrix = CSRMatrix

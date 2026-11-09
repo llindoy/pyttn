@@ -25,7 +25,7 @@ FLOOR = 0.05
 #: a node whose sets together have more than this many default_gpu_threshold elements is not measured on the host
 HOST_CANDIDATES = 16
 #: the (max_dim, max_work) grouped gemm limits tried by the scan: smaller, default and larger small-kernel work, and cuBLAS only
-GROUPED_GEMM_LIMITS = [(2**30, 2**18), (2**30, 2**21), (2**30, 2**23), (0, 2**21)]
+GROUPED_GEMM_LIMITS = [(2**30, 2**21), (2**30, 2**24), (2**30, 2**26), (0, 2**24)]
 
 
 def _host_wins(h, d, margin):
@@ -50,9 +50,7 @@ def _crossover(points, margin):
 
 
 def _measure(B, H, dt, coefficient, margin, kwargs):
-    """Per node (elements, host, device, host route, device route, host side, host route) of B at its current bonds, from one step
-    with every node and its decompositions on the device, one with the decompositions on the host, and one with the nodes small
-    enough to be candidates on the host; a mix of the two sides is checked against both in a fourth step."""
+    """Return per node (elements, host, device, host route, device route, host side, host route) of B at its current bonds, timed with every node on the device, the decompositions on the host and the small nodes on the host, then checked on a mix."""
     from pyttn.ttns.algorithms.tdvpExt import tdvp
 
     n = B.ntensors()

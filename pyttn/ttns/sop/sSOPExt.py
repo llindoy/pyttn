@@ -47,10 +47,7 @@ class OPBase(metaclass=ABCMeta):
 
 
 class sOP(OPBase):
-    """The single site operator used for the string operator handling functionality of pyTTN.  This class allows for definition of
-    a string label for an operator and the mode that the operator acts upon. In addition to allowing for arbitrary string labels
-    with the combination of user defined operator dictionaries.  This code supports several automatic dictionaries depending on
-    the type of mode considered.  These are
+    """The single site string operator of pyTTN, a string label and the mode it acts on, with these built-in labels for each kind of mode as well as user defined operator dictionaries.
 
     Fermion Modes
 
@@ -253,7 +250,6 @@ class sOP(OPBase):
 
 
 sOP.register(_sOP)
-sOPBase = sOP
 
 
 class sPOP(OPBase):
@@ -444,7 +440,6 @@ class sPOP(OPBase):
 
 
 sPOP.register(_sPOP)
-sPOPBase = sPOP
 
 
 class coeff(metaclass=ABCMeta):
@@ -500,9 +495,11 @@ class coeff(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def is_zero(self) -> bool:
+    def is_zero(self, tol: float = 1e-14) -> bool:
         """Whether or not the coefficient stores the zero value
 
+        :param tol: The tolerance below which the coefficient counts as zero. (Default: 1e-14)
+        :type tol: float, optional
         :returns: Whether of not the coefficient stores the zero value
         :rtype: bool
         """
@@ -1275,4 +1272,3 @@ class multiset_sSOP(metaclass=ABCMeta):
 multiset_sSOP.register(multiset_sSOP_complex)
 multiset_sSOP.register(multiset_sSOP_real)
 
-ms_sSOP = multiset_sSOP

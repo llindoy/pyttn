@@ -711,14 +711,7 @@ namespace ttns
             // Accumulate (possibly time-dependent) coefficient expressions,
             std::vector<literal::coeff<T>> raw(nrows * r);
 
-            // A term's own coefficient belongs to the term as a whole, not to each node
-            // it passes through: the sparse contraction applies op[ind].coeff() only at
-            // the root (sop_ttn_contraction::branch_blocks: "is_root ? m_coeff * op[ind].coeff()"),
-            // and reads a non-root node's coeff() nowhere.  Folding it
-            // into every node's dense block would therefore apply it once per level -
-            // squaring it on a two-level tree, cubing it on three.  The dense consumer
-            // applies no per-term coefficient of its own (only the global scaling, at the
-            // root), so the root's block is where it has to be baked in.
+            // The coefficient of a term is folded into the root block only.
             const bool fold_term_coeff = node.is_root();
 
             for (size_type k = 0; k < r; ++k)

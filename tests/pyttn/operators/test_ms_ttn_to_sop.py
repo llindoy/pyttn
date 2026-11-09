@@ -9,17 +9,7 @@ from pyttn import matrix_element, ms_ttn
 from pyttn.ttnpp import ms_ttn_matrix_complex, ms_ttn_to_sop
 from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 
-# Python port of src/ms_ttn_to_sop_test.cpp - the multiset generalisation of
-# ttn_to_sop (nset*nset independent single-set promotions assembled via
-# multiset_sop_operator's new raw block-matrix constructor), exercised through
-# the real pybind11 bindings.
-#
-# Ground truth: for a product-basis multiset state localised entirely in
-# electronic/set index s0 (ms_ttn.set_state(s0, occ)), <psi|H|psi> must equal
-# V_{s0,s0}(occ); and for bra/ket in DIFFERENT sets s0 != s1 with the SAME
-# spatial occupation, <bra(s0,occ)|H|ket(s1,occ)> must equal V_{s0,s1}(occ)
-# (H's (s0,s1) block is diagonal in the spatial basis by construction), while
-# mismatched spatial occupations must vanish.
+# ms_ttn_to_sop checked against the block potential on product-basis multiset states.
 
 TOPO = "(1(2(3))(2(3))(2(4)))"
 DIMS = [3, 3, 4]

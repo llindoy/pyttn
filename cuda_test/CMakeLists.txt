@@ -44,7 +44,6 @@ find_package(CUDAToolkit REQUIRED)
 find_package(CUTENSOR REQUIRED)
 message(STATUS ${CUTENSOR_LIBRARY})
 message(STATUS ${CUTENSOR_INCLUDE_PATH})
-#set_source_files_properties(${PYTHON_BINDINGS_SRC} PROPERTIES LANGUAGE CUDA)
  set(CUDA_WARNING_SUPPRESSION "-Xcudafe --diag_suppress=128 -Xcudafe --diag_suppress=2417")
 
 set(CMAKE_CUDA_FLAGS "${CUDA_WARNING_SUPPRESSION} -g -Xptxas -O3 --extended-lambda --expt-relaxed-constexpr ${CMAKE_CUDA_FLAGS}")

@@ -11,35 +11,21 @@
 # limitations under the License
 
 from abc import ABCMeta, abstractmethod
-from typing import Iterator, Optional, Union
+from typing import TYPE_CHECKING, Iterator, Optional, Union
 
 import numpy as np
 
 from pyttn.linalg import Matrix
-from pyttn.ttnpp import ttn_complex, ttn_node_complex, ttn_data_complex
-from pyttn.ttns.operators.opExt import Op
-# and attempt to import the real ttns
-try:
-    from pyttn.ttnpp import ttn_real, ttn_node_real, ttn_data_real
+from pyttn._bound_classes import bound_classes, construct, is_instance, register
 
-    _real_ttn_import = True
-except ImportError:
-    _real_ttn_import = False
+if TYPE_CHECKING:
+    from pyttn.ttns.operators.opExt import Op
 
-# and attempt to import the cuda backend
-try:
-    from pyttn.ttnpp.cuda import ttn_complex as ttn_complex_cuda
-    from pyttn.ttnpp.cuda import ttn_node_complex as ttn_node_complex_cuda
-    from pyttn.ttnpp.cuda import ttn_data_complex as ttn_data_complex_cuda
+_TTN_DATA = bound_classes("ttn_data")
+_TTN_NODE = bound_classes("ttn_node")
+_TTN = bound_classes("ttn")
+_cuda_import = ("cuda", True) in _TTN
 
-    _cuda_import = True
-    # and if we have imported real ttns we import the cuda versions
-    if _real_ttn_import:
-        from pyttn.ttnpp.cuda import ttn_real as ttn_real_cuda
-        from pyttn.ttnpp.cuda import ttn_node_real as ttn_node_real_cuda
-        from pyttn.ttnpp.cuda import ttn_data_real as ttn_data_real_cuda
-except ImportError:
-    _cuda_import = False
 
 def available_backends() -> list[str]:
     if _cuda_import:
@@ -53,66 +39,7 @@ def is_ttn_node_data(A) -> bool:
     :return: Whether or not the object is a ttnNodeData
     :rtype: bool
     """
-    ret = isinstance(A, ttn_data_complex)
-    if _real_ttn_import:
-        ret = ret or isinstance(A, ttn_data_real)
-
-    if _cuda_import:
-        ret = ret or isinstance(A, ttn_data_complex_cuda)
-
-        if _real_ttn_import:
-            ret = ret or isinstance(A, ttn_data_real_cuda)
-
-    return ret
-
-def _ttn_data_blas(*args, dtype=np.complex128):
-    if args:
-        if isinstance(args[0], ttn_data_complex):
-            return ttn_data_complex(*args)
-        elif _real_ttn_import and isinstance(args[0], ttn_data_real):
-            if dtype == np.complex128 or dtype is complex:
-                return ttn_data_complex(*args)
-            else:
-                return ttn_data_real(*args)
-        else:
-            if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-                return ttn_data_complex(*args)
-            elif dtype == np.float64 or dtype is float:
-                return ttn_data_real(*args)
-            else:
-                raise RuntimeError("Invalid dtype for ttnNodeData")
-    else:
-        if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-            return ttn_data_complex(*args)
-        elif dtype == np.float64 or dtype is float:
-            return ttn_data_real(*args)
-        else:
-            raise RuntimeError("Invalid dtype for ttnNodeData")
-
-
-def _ttn_data_cuda(*args, dtype=np.complex128):
-    if args:
-        if isinstance(args[0], ttn_data_complex_cuda):
-            return ttn_data_complex_cuda(*args)
-        elif _real_ttn_import and isinstance(args[0], ttn_data_real_cuda):
-            if dtype == np.complex128 or dtype is complex:
-                return ttn_data_complex_cuda(*args)
-            else:
-                return ttn_data_real_cuda(*args)
-        else:
-            if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-                return ttn_data_complex_cuda(*args)
-            elif dtype == np.float64 or dtype is float:
-                return ttn_data_real_cuda(*args)
-            else:
-                raise RuntimeError("Invalid dtype for ttnNodeData")
-    else:
-        if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-            return ttn_data_complex_cuda(*args)
-        elif dtype == np.float64 or dtype is float:
-            return ttn_data_real_cuda(*args)
-        else:
-            raise RuntimeError("Invalid dtype for ttnNodeData")
+    return is_instance(A, _TTN_DATA)
 
 
 class ttnNodeData(metaclass=ABCMeta):
@@ -139,12 +66,7 @@ class ttnNodeData(metaclass=ABCMeta):
         :return: The Tree Tensor Network Node Data object
         :rtype: ttnNodeData
         """
-        if backend == "blas":
-            return _ttn_data_blas(*args, dtype=dtype)
-        elif _cuda_import and backend == "cuda":
-            return _ttn_data_cuda(*args, dtype=dtype)
-        else:
-            raise RuntimeError("Invalid backend type for ttnNodeData")
+        return construct(_TTN_DATA, backend, args, {}, dtype, "ttnNodeData")
 
     @abstractmethod
     def resize(self, hrank: int, mode_dims: list[int]) -> None:
@@ -169,15 +91,6 @@ class ttnNodeData(metaclass=ABCMeta):
         :type max_mode_dims: list[int]
         """
         pass     
-
-    @abstractmethod
-    def is_orthogonalised(self) -> bool:
-        """Stores whether the node is an isometry.  That is whether it has been orthogonalised so that the orthogonality centre is above the current node. 
-
-        :return: Whether or not the data stored in this node is an isometry
-        :rtype: bool
-        """
-        pass
 
     @abstractmethod
     def complex_dtype(self) -> bool:
@@ -210,7 +123,7 @@ class ttnNodeData(metaclass=ABCMeta):
     @abstractmethod
     def nmodes(self) -> int:
         """
-        :return: The number of modes stored at this node.  That is the number of children of the node.
+        :return: The number of modes stored at this node, that is its number of children
         :rtype: int
         """
         pass
@@ -218,22 +131,26 @@ class ttnNodeData(metaclass=ABCMeta):
     @abstractmethod
     def __len__(self) -> int:
         """
-        :return: The number of modes stored at this node.  That is the number of children of the node.
+        :return: The number of modes stored at this node, that is its number of children
         :rtype: int
         """
         pass
 
     @abstractmethod
-    def hrank(self) -> int:
+    def hrank(self, use_max_dim: bool) -> int:
         """
+        :param use_max_dim: Whether to return the maximum allowed value instead of the current one
+        :type use_max_dim: bool
         :return: The upwards pointing bond dimension of the node (or alternatively the number of single particle functions)
         :rtype: int
         """
         pass
 
     @abstractmethod
-    def nspf(self) -> int:
+    def nspf(self, use_max_dim: bool) -> int:
         """
+        :param use_max_dim: Whether to return the maximum allowed value instead of the current one
+        :type use_max_dim: bool
         :return: The number of single particle functions (or alternatively the upwards pointing bond dimension of the node)
         :rtype: int
         """
@@ -251,17 +168,19 @@ class ttnNodeData(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def dim(self, i : int) -> int:
+    def dim(self, i : int, use_max_dim: bool) -> int:
         """
         :param i: The index of the child to consider
         :type i: int
+        :param use_max_dim: Whether to return the maximum allowed value instead of the current one
+        :type use_max_dim: bool
         :return: The number of single particle functions associated with the ith child of this node
         :rtype: int
         """
         pass
 
     @abstractmethod
-    def dims() -> list[int]:
+    def dims(self) -> list[int]:
         """
         :return: A list containing the number of single particle functions associated with each child of this node
         :rtype: list[int]
@@ -279,8 +198,10 @@ class ttnNodeData(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def nelems(self) -> int:
+    def nelems(self, use_max_dim: bool) -> int:
         """
+        :param use_max_dim: Whether to count the elements of the tensor at its maximum allowed size instead of its current one
+        :type use_max_dim: bool
         :return: The total number of elements in the node tensor
         :rtype: int
         """
@@ -321,7 +242,7 @@ class ttnNodeData(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def max_dims() -> list[int]:
+    def max_dims(self) -> list[int]:
         """
         :return: A list containing the maximum allowed number of single particle functions associated with each child of this node
         :rtype: list[int]
@@ -371,13 +292,7 @@ class ttnNodeData(metaclass=ABCMeta):
         pass
 
 
-ttnNodeData.register(ttn_data_complex)
-if _real_ttn_import:
-    ttnNodeData.register(ttn_data_real)
-if _cuda_import:
-    ttnNodeData.register(ttn_data_complex_cuda)
-    if _real_ttn_import:
-        ttnNodeData.register(ttn_data_real_cuda)
+register(ttnNodeData, _TTN_DATA)
 
 ttn_node_data = ttnNodeData
 
@@ -387,35 +302,7 @@ def is_ttn_node(A) -> bool:
     :return: Whether or not the object is a ttnNode
     :rtype: bool
     """
-    ret = isinstance(A, ttn_node_complex)
-    if _real_ttn_import:
-        ret = ret or isinstance(A, ttn_node_real)
-
-    if _cuda_import:
-        ret = ret or isinstance(A, ttn_node_complex_cuda)
-
-        if _real_ttn_import:
-            ret = ret or isinstance(A, ttn_node_real_cuda)
-
-    return ret
-
-def _ttn_node_blas(dtype=np.complex128):
-    if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-        return ttn_node_complex()
-    elif dtype == np.float64 or dtype is float:
-        return ttn_node_real()
-    else:
-        raise RuntimeError("Invalid dtype for ttnNode")
-
-
-
-def _ttn_node_cuda(dtype=np.complex128):
-    if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-        return ttn_node_complex_cuda()
-    elif dtype == np.float64 or dtype is float:
-        return ttn_node_real_cuda()
-    else:
-        raise RuntimeError("Invalid dtype for ttnNode")
+    return is_instance(A, _TTN_NODE)
 
 
 class ttnNode(metaclass=ABCMeta):
@@ -436,12 +323,7 @@ class ttnNode(metaclass=ABCMeta):
         :return: The Tree Tensor Network Node Data object
         :rtype: ttnNode
         """
-        if backend == "blas":
-            return _ttn_node_blas(dtype=dtype)
-        elif _cuda_import and backend == "cuda":
-            return _ttn_node_cuda(dtype=dtype)
-        else:
-            raise RuntimeError("Invalid backend type for ttnNode")
+        return construct(_TTN_NODE, backend, (), {}, dtype, "ttnNode")
         
     @abstractmethod
     def data(self) -> ttnNodeData:
@@ -510,7 +392,7 @@ class ttnNode(metaclass=ABCMeta):
     @abstractmethod
     def nmodes(self) -> int:
         """
-        :return: The number of modes stored at this node.  That is the number of children of the node.
+        :return: The number of modes stored at this node, that is its number of children
         :rtype: int
         """
         pass
@@ -518,7 +400,7 @@ class ttnNode(metaclass=ABCMeta):
     @abstractmethod
     def __len__(self) -> int:
         """
-        :return: The number of modes stored at this node.  That is the number of children of the node.
+        :return: The number of modes stored at this node, that is its number of children
         :rtype: int
         """
         pass
@@ -570,13 +452,7 @@ class ttnNode(metaclass=ABCMeta):
         """
         pass
 
-ttnNode.register(ttn_node_complex)
-if _real_ttn_import:
-    ttnNode.register(ttn_node_real)
-if _cuda_import:
-    ttnNode.register(ttn_node_complex_cuda)
-    if _real_ttn_import:
-        ttnNode.register(ttn_node_real_cuda)
+register(ttnNode, _TTN_NODE)
 
 ttn_node = ttnNode
 
@@ -586,67 +462,7 @@ def is_ttn(A) -> bool:
     :return: Whether or not the object is a ttn
     :rtype: bool
     """
-    ret = isinstance(A, ttn_complex)
-    if _real_ttn_import:
-        ret = ret or isinstance(A, ttn_real)
-
-    if _cuda_import:
-        ret = ret or isinstance(A, ttn_complex_cuda)
-
-        if _real_ttn_import:
-            ret = ret or isinstance(A, ttn_real_cuda)
-
-    return ret
-
-def _ttn_blas(*args, dtype=np.complex128, **kwargs):
-    if args:
-        if isinstance(args[0], ttn_complex):
-            return ttn_complex(*args, **kwargs)
-        elif _real_ttn_import and isinstance(args[0], ttn_real):
-            if dtype == np.complex128 or dtype is complex:
-                return ttn_complex(*args, **kwargs)
-            else:
-                return ttn_real(*args, **kwargs)
-        else:
-            if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-                return ttn_complex(*args, **kwargs)
-            elif dtype == np.float64 or dtype is float:
-                return ttn_real(*args, **kwargs)
-            else:
-                raise RuntimeError("Invalid dtype for ttn")
-    else:
-        if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-            return ttn_complex(*args, **kwargs)
-        elif dtype == np.float64 or dtype is float:
-            return ttn_real(*args, **kwargs)
-        else:
-            raise RuntimeError("Invalid dtype for ttn")
-
-
-def _ttn_cuda(*args, dtype=np.complex128, **kwargs):
-    if args:
-        if isinstance(args[0], ttn_complex_cuda):
-            return ttn_complex_cuda(*args, **kwargs)
-        elif _real_ttn_import and isinstance(args[0], ttn_real_cuda):
-            if dtype == np.complex128 or dtype is complex:
-                return ttn_complex_cuda(*args, **kwargs)
-            else:
-                return ttn_real_cuda(*args, **kwargs)
-        else:
-            if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-                return ttn_complex_cuda(*args, **kwargs)
-            elif dtype == np.float64 or dtype is float:
-                return ttn_real_cuda(*args, **kwargs)
-            else:
-                raise RuntimeError("Invalid dtype for ttn")
-    else:
-        if dtype == np.complex128 or dtype is complex or not _real_ttn_import:
-            return ttn_complex_cuda(*args, **kwargs)
-        elif dtype == np.float64 or dtype is float:
-            return ttn_real_cuda(*args, **kwargs)
-        else:
-            raise RuntimeError("Invalid dtype for ttn")
-
+    return is_instance(A, _TTN)
 
 
 class ttn(metaclass=ABCMeta):
@@ -673,7 +489,7 @@ class ttn(metaclass=ABCMeta):
 
         :param dtype: The dtype to use for the ttn.  (Default: np.complex128)
         :type dtype: {np.float64, np.complex128}, optional
-        :param backend: The computational backend to use for the ttn, that of the ttn copied when omitted and "blas" otherwise.  (Default: None)
+        :param backend: The computational backend to use for the ttn, that of the first argument with a backend when omitted and "blas" otherwise.  (Default: None)
         :type backend: {"blas", "cuda"}, optional
         :param `**kwargs`: Additional keyword arguments that are based to the ttn object constructor, including:
 
@@ -682,16 +498,7 @@ class ttn(metaclass=ABCMeta):
         :return: The Tree Tensor Network State object
         :rtype: ttn
         """
-        if backend is None:
-            # a copy stays on the backend of the ttn it copies
-            src = args[0] if len(args) == 1 else None
-            backend = src.backend() if (src is not None and callable(getattr(src, "backend", None)) and hasattr(src, "complex_dtype")) else "blas"
-        if backend == "blas":
-            return _ttn_blas(*args, dtype=dtype, **kwargs)
-        elif _cuda_import and backend == "cuda":
-            return _ttn_cuda(*args, dtype=dtype, **kwargs)
-        else:
-            raise RuntimeError("Invalid backend type for ttn")
+        return construct(_TTN, backend, args, kwargs, dtype, "ttn")
 
     @abstractmethod
     def complex_dtype(self) -> bool:
@@ -735,15 +542,6 @@ class ttn(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def bond(self) -> list[tuple[int, int]]:
-        """Return a list of all bonds in the network
-
-        :return: All bonds in the network
-        :rtype: list[tuple[int, int]]
-        """
-        pass
-
-    @abstractmethod
     def bond_dimensions(self) -> dict[tuple[int, int], int]:
         """Return a dictionary containing the bond (the two sites forming the bond) and bond dimension of all bonds in the network
 
@@ -767,7 +565,7 @@ class ttn(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def resize(self, *args, purification: bool =False) -> None:
+    def resize(self, *args, nset: int = 1, collapse_bond_matrices: bool = True, purification: bool = False, ttndo: bool = False, allocate_full: bool = False) -> None:
         """Resize the ttn object given a new set of topology information. This optionally takes a flag allowing for the state to automatically represent a purification of a wavefunction
 
         :param `*args`: A variable length list of arguments. Valid options are
@@ -776,8 +574,16 @@ class ttn(metaclass=ABCMeta):
             - **topology** (:class:`ntree` or str), **capacity** (ntree or str ) - Construct a ttn from an ntree object defining the topology and a capacity defining the maximum bond dimensions
         
         :type `*args`: [Arguments (variable number and type)]
+        :param nset: The number of set variables. (Default: 1)
+        :type nset: int, optional
+        :param collapse_bond_matrices: Whether to collapse the bond matrices into the node tensors. (Default: True)
+        :type collapse_bond_matrices: bool, optional
         :param purification: Whether or not the buffers should be resized to store a purification of the requested state size.  (Default: False)
         :type purification: bool, optional
+        :param ttndo: Whether to size the buffers for a tree tensor network density operator. (Default: False)
+        :type ttndo: bool, optional
+        :param allocate_full: Whether to allocate every node at its maximum capacity up front. (Default: False)
+        :type allocate_full: bool, optional
         """
         pass
 
@@ -791,36 +597,48 @@ class ttn(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def set_state(self, state: list[int], random_unoccupied_initialisation: bool=False) -> None:
+    def set_state(self, state: list[int], random_primitive: bool = False, random_internal: bool = True) -> None:
         """Set the coefficients in the ttn so that it represents a user specified product state
 
         :param state: The occupation number state to set the ttn to
         :type state: list[int]
-        :param random_unoccupied_initialisation: Whether or not to set all other elements of the ttn not determining the product state to random values or not. (Default: False)
-        :type random_unoccupied_initialisation: bool, optional
+        :param random_primitive: Whether to set the elements of the leaf tensors not determining the product state to random values. (Default: False)
+        :type random_primitive: bool, optional
+        :param random_internal: Whether to set the elements of the internal tensors not determining the product state to random values. (Default: True)
+        :type random_internal: bool, optional
         """
         pass
 
     @abstractmethod
-    def set_product(self, state : list[list[Union[float, complex, np.float64, np.complex128]]]) -> None:
+    def set_product(self, state : list[list[Union[float, complex, np.float64, np.complex128]]], random_internal: bool = True) -> None:
         """Set the coefficients in the ttn so that it represents a product of a set of one body states
 
         :param state: A list containing a set of vectors corresponding to the individual product states
         :type state: list[list[Union[float, complex, np.float64, np.complex128]]]
+        :param random_internal: Whether to set the elements of the internal tensors not determining the product state to random values. (Default: True)
+        :type random_internal: bool, optional
         """
         pass
 
     @abstractmethod
-    def set_identity_purification(self) -> None:
-        """Sets the state of the ttn to a purification state representing the identity"""
+    def set_identity_purification(self, random_internal: bool = True) -> None:
+        """Sets the state of the ttn to a purification state representing the identity
+
+        :param random_internal: Whether to set the elements of the internal tensors not determining the state to random values. (Default: True)
+        :type random_internal: bool, optional
+        """
         pass
 
     @abstractmethod
-    def sample_product(self, dist: list[list[Union[float, complex, np.float64, np.complex128]]]) -> None:
+    def sample_product_state(self, dist: list[list[float]], random_internal: bool = True) -> list[int]:
         """Sample a direct product of occupation states from a set of probabilities of observing each mode in a given state
 
-        :param state: A list containing a set of vectors corresponding to the probabilities of observing each occupation state
-        :type state: list[list[Union[float, complex, np.float64, np.complex128]]]
+        :param dist: A list containing a set of vectors corresponding to the probabilities of observing each occupation state
+        :type dist: list[list[float]]
+        :param random_internal: Whether to set the elements of the internal tensors not determining the sampled state to random values. (Default: True)
+        :type random_internal: bool, optional
+        :return: The sampled occupation number state
+        :rtype: list[int]
         """
         pass
 
@@ -952,7 +770,7 @@ class ttn(metaclass=ABCMeta):
 
     @abstractmethod
     def compute_maximum_bond_entropy(self) -> float:
-        """Computes the maximum SvN across any bond in the tensor network and returns the results
+        """Computes the largest von Neumann entropy across any bond of the state, leaving the state unchanged.
 
         :return: The maximum bond entropy in the tensor network
         :rtype: float
@@ -962,7 +780,7 @@ class ttn(metaclass=ABCMeta):
 
     @abstractmethod
     def maximum_bond_entropy(self) -> float:
-        """Returns the previously computed maximum SvN across any bond in the tensor network
+        """Returns the value the last call to compute_maximum_bond_entropy returned (0 after truncate).
 
         :return: The maximum bond entropy in the tensor network
         :rtype: float
@@ -972,10 +790,11 @@ class ttn(metaclass=ABCMeta):
 
     @abstractmethod
     def bond_entropy(self, i: int) -> float:
-        """Returns the SvN across the ith bond of the current orthogonality centre.
-        Where for all nodes but the root 0 corresponds to the parent of the current orthogonality centre and its children are then 1-nchild,
-        For the root i just indexes the children
+        """Returns the von Neumann entropy -sum_k p_k ln p_k, with p_k the normalised squared singular values, across bond i of the orthogonality centre, leaving the state unchanged.
+        For all nodes but the root 0 is the bond to the parent of the orthogonality centre and 1 to nchild its child bonds; for the root i indexes the children.
 
+        :param i: The bond index
+        :type i: int
         :return: The bond entropy
         :rtype: float
 
@@ -1040,9 +859,7 @@ class ttn(metaclass=ABCMeta):
 
     @abstractmethod
     def shift_orthogonality_centre(self, i: int, tol: float=0, nchi: int=0) -> None:
-        """Shift the orthogonality centre down the ith bond of the current orthogonality centre with possible truncation.
-        Where for all nodes but the root 0 corresponds to the parent of the current orthogonality centre and its children are then 1-nchild
-        For the root i just indexes the children
+        """Shift the orthogonality centre across bond i of the current centre with possible truncation, bond 0 of a non-root node being its parent and bonds 1 to nchild its children, and the bonds of the root indexing its children.
 
         :param i: The index of the bond of the current node that we will shift the orthogonality centre across
         :type i: int
@@ -1256,7 +1073,7 @@ class ttn(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def apply_op(self, op : Op, tol : float = -1.0, nchi : int = 0, zipup : bool = False) -> None:
+    def apply_op(self, op : "Op", tol : float = -1.0, nchi : int = 0, zipup : bool = False) -> None:
         """
         Apply a one- or two-body operator to the ttn
 
@@ -1397,10 +1214,4 @@ class ttn(metaclass=ABCMeta):
         """
         pass
 
-ttn.register(ttn_complex)
-if _real_ttn_import:
-    ttn.register(ttn_real)
-if _cuda_import:
-    ttn.register(ttn_complex_cuda)
-    if _real_ttn_import:
-        ttn.register(ttn_real_cuda)
+register(ttn, _TTN)

@@ -21,23 +21,7 @@ from pyttn import (
 )
 from pyttn import ttnpp as tp
 
-# Expanded regression coverage for the ttnAlgebra lazy-evaluation framework
-# (ttn_scal_op_*/sop_ttn_contraction_*/ttnExpression_*/ms_sop_ttn_contraction_*), added after the
-# `identity_added` bug (see project memory) went undetected by the existing suite: that bug only
-# misbehaved when a real-term operator (Eshift == 0) and a pure-Eshift/no-real-term operator were
-# merged together in the *same* ttnExpression/row - a combination no prior test happened to build.
-#
-# This file is organised in two parts:
-#   1. Operator "shape" coverage - systematically constructs every combination of
-#      {Eshift present/absent} x {identity present/absent among real terms} x {no real terms at
-#      all}, individually and pairwise-summed (the axis that actually caused the bug), for both
-#      plain sop_ttn_contraction and ms_sop_ttn_contraction (cross-set).
-#   2. Operator "complexity" coverage - varies what the *content* of an operator looks like
-#      (longer-range/3-site products, bosonic modes, many terms, complex coefficients, a non-MPS
-#      balanced-tree topology), independently of the shape axis above.
-#
-# Ground truth throughout is SOP.todense()/ttn.todense() (or ms_ttn.todense()) - the same
-# dense-reference convention already established in test_ttn_expression.py/test_todense.py.
+# Operator shape and complexity coverage of the ttnAlgebra lazy evaluation, checked against dense references.
 
 N = 4
 CHI = 4
@@ -63,16 +47,7 @@ def _fidelity(a, b):
     return abs(np.vdot(a, b)) / (np.linalg.norm(a) * np.linalg.norm(b))
 
 
-# ---------------------------------------------------------------------------------------------
-# Part 1: operator "shape" coverage - the axis that caused the identity_added bug.
-#
-# Each builder below returns a SOP(N) with a specific combination of:
-#   - real (non-identity) terms present or absent
-#   - an explicit identity *term* present among the real terms or not (sPOP() is the empty
-#     product, i.e. the identity operator with coefficient 1 - a genuine real term, distinct from
-#     Eshift; see project_pyttn_scalar_coeff_addition memory)
-#   - a nonzero Eshift (a bare scalar addition, e.g. `sop += 0.4`) or not
-# ---------------------------------------------------------------------------------------------
+# Part 1: operator shape coverage over real terms, identity terms and Eshift.
 
 
 def _shape_eshift_only(n=N, val=0.4):
@@ -221,14 +196,7 @@ def test_shape_pair_sum_zipup_matches_exact(shape_fixture, shape_a, shape_b):
     assert np.max(np.abs(np.asarray(C_zip.todense()) - np.asarray(C_exact.todense()))) < 1e-8
 
 
-# a small subset run through eval_mode.als too (ALS is slower, so not the full pair matrix) -
-# checks the ALS path merges differently-shaped terms correctly as well. This surfaced a genuine,
-# distinct bug (now fixed) in kronecker_product_operator_helper.hpp's bra!=ket kron_prod overloads
-# (used by ALS's single_particle_operator_engine/mean_field_operator_engine): they read spinds[0]
-# unconditionally at the top of a loop bounded by A.nmodes(), rather than spinds.size() - but a
-# term that is non-identity *overall* can still touch zero modes at one particular branch (all its
-# real action lives elsewhere in the tree), leaving spinds genuinely empty there. See
-# project_pyttn_als_gpu_and_multiset_slice_eval memory for the full derivation.
+# A subset of the shape pairs run through eval_mode.als.
 @pytest.mark.parametrize(
     "shape_a,shape_b",
     [
@@ -264,12 +232,7 @@ def test_shape_pair_sum_als_reaches_high_fidelity(shape_fixture, shape_a, shape_
     assert fid > 1.0 - 1e-6
 
 
-# ---------------------------------------------------------------------------------------------
-# Part 1b: the same shape axis, but for ms_sop_ttn_contraction (cross-set) - varying the
-# *diagonal* block's shape while keeping the cross-set coupling as a proven scalar (Eshift-only)
-# block, since that combination (one row's real-term diagonal block merged with its own
-# Eshift-only cross-set block) is precisely what surfaced the bug in the first place.
-# ---------------------------------------------------------------------------------------------
+# Part 1b: the shape axis for ms_sop_ttn_contraction, with an Eshift-only cross-set block.
 
 
 @pytest.mark.parametrize("shape_name", list(SHAPES.keys()))
@@ -339,13 +302,7 @@ def test_ms_sop_ttn_contraction_diagonal_shape_zipup_matches_exact(shape_name):
 
 
 def test_ms_sop_ttn_contraction_cbc_respects_nbond_and_reaches_reasonable_fidelity():
-    # eval_mode.cbc on ms_ttn, via a single-term msttnExpression (mirroring the old standalone,
-    # single-term-only ms_sop_ttn_contraction class this test originally exercised) - a genuinely
-    # restrictive nbond, unlike test_ms_sop_ttn_contraction_diagonal_shape_zipup_matches_exact's own
-    # nbond=1000 (lossless) check above, which would not have caught the real bug this regression
-    # test was added for: nbond/tol previously never forwarded for eval_mode.cbc at all (only
-    # eval_mode.zipup), silently ignoring both regardless of what the caller asked for - invisible
-    # unless truncation is actually restrictive.
+    # eval_mode.cbc on ms_ttn with a restrictive nbond.
     sysinf = _sysinfo()
     h = 0.6
     sop = SHAPES["real_no_identity"](N)

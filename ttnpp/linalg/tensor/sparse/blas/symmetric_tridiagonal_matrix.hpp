@@ -135,10 +135,6 @@ namespace linalg
         }
         return out;
     }
-
-    // template <typename T, typename be, typename = typename std::enable_if<!is_complex<T>::value, void>::type>
-    // using symmetric_tridiagonal_matrix = symmetric_tridiagonal_matrix<T, be>;
-
 } // namespace linalg
 
 #endif // PYTTN_LINALG_TENSOR_SPARSE_SYMMETRIC_TRIDIAGONAL_MATRIX_HPP_//

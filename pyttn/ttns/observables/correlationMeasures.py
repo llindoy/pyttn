@@ -59,31 +59,6 @@ class CorrelationMeasures:
 
         rdm_ij, rdm_i, rdm_j = self.__compute_rdms(A, i, j)
 
-    #def logNegativity(self, A : ttn, i : Optional[int] = None, j : Optional[int] = None) -> Union[float, np.ndarray]:
-    #    """Compute the log negativity between two modes in a TTN or the matrix of log negativities between all modes
-    #
-    #    :param A: The tree tensor network object
-    #    :type A: ttn
-    #    :param i: The first mode to consider.  If none we compute the full matrix of log Negativities, defaults to None
-    #    :type i: int, optional
-    #    :param j: The second mode to consider.  If none we compute the full matrix of log Negativities, defaults to None
-    #    :type j: int, optional
-    #    :return: Either the log negativity between modes i and j or the matrix of log negativities between all modes
-    #    :rtype: Union[float, np.ndarray]
-    #    """
-    #    self.__init_rdm_engine(A)
-    #    
-    #    #if either i or j are none 
-    #    if i is None or j is None:
-    #        res = np.zeros((len(A), len(A)))
-    #        for _i in range(len(A)):
-    #            for _j in range(i+1, len(A)):
-    #                res[_i, _j] = self.__compute_log_negativity(A, _i, _j)
-    #                res[_j, _i] = res[_i, _j]
-    #        return res
-    #    else:
-    #        return self.__compute_log_negativity(A, i, j)
-
 
     def __von_neumann_entropy(rho : np.ndarray) -> float:
         """Compute the von neumann entropy for a density operator

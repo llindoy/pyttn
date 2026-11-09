@@ -59,11 +59,7 @@ def test_real_time_evolution_is_unitary_and_converged_in_dt():
 
 
 def test_invariant_subspace_step_completes():
-    # The local vector is an eigenvector of the effective operator up to a residual g just below the Arnoldi breakdown
-    # threshold, so the subspace breaks down at order one.  The error estimate, from that residual, sits above the
-    # acceptance floor and does not shrink with the step at order one; before the breakdown was taken as exact the
-    # sub-steps fell to ~eps/|H| and one step never completed.  Run it in a subprocess so a regression fails instead of
-    # hanging the suite.
+    # Arnoldi breakdown at order one, run in a subprocess to catch a hang.
     code = textwrap.dedent("""
         import copy
         import numpy as np

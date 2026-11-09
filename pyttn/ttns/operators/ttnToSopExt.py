@@ -10,38 +10,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-from pyttn.ttnpp import (
-    combine as _combine_blas,
-    to_dense_ttno as _to_dense_ttno_blas,
-    to_sparse_ttno as _to_sparse_ttno_blas,
-    ms_combine as _ms_combine_blas,
-    to_dense_msttno as _to_dense_msttno_blas,
-    to_sparse_msttno as _to_sparse_msttno_blas,
-    ms_ttn_to_sop,
-    ttn_to_sop as _ttn_to_sop_blas,
-    ttn_to_sop_options_complex,
-)
+from pyttn._bound_classes import backend_modules, bound_classes, construct
+from pyttn.ttnpp import ms_ttn_to_sop
 
-# and attempt to import the cuda backend
-try:
-    from pyttn.ttnpp.cuda import combine as _combine_cuda
-    from pyttn.ttnpp.cuda import to_dense_ttno as _to_dense_ttno_cuda
-    from pyttn.ttnpp.cuda import to_sparse_ttno as _to_sparse_ttno_cuda
-    from pyttn.ttnpp.cuda import ms_combine as _ms_combine_cuda
-    from pyttn.ttnpp.cuda import to_dense_msttno as _to_dense_msttno_cuda
-    from pyttn.ttnpp.cuda import to_sparse_msttno as _to_sparse_msttno_cuda
-    from pyttn.ttnpp.cuda import ttn_to_sop as _ttn_to_sop_cuda
-
-    _cuda_import = True
-except ImportError:
-    _cuda_import = False
-
-try:
-    from pyttn.ttnpp import ttn_to_sop_options_real
-
-    _real_import = True
-except ImportError:
-    _real_import = False
+_MODULES = backend_modules()
 
 __all__ = [
     "ttn_to_sop",
@@ -56,28 +28,19 @@ __all__ = [
 ]
 
 
-def _dispatch(name, blas_fn, cuda_fn, *ops):
-    """Call the blas or cuda instantiation of a materialisation function.
+def _function(name, backend):
+    """Return the binding of a function on a backend."""
+    if backend not in _MODULES:
+        raise RuntimeError(f"Cannot call {name} on a {backend} operator - this build has no {backend} backend.")
+    return getattr(_MODULES[backend], name)
 
-    :param name: The function name, used in error messages.
-    :type name: str
-    :param blas_fn: The blas-backend binding.
-    :param cuda_fn: The cuda-backend binding, or None if unavailable.
-    :param ops: The operator arguments, which must share a backend.
-    :returns: Whatever the selected binding returns.
-    """
+
+def _dispatch(name, *ops):
+    """Call the binding of a function on the backend its operator arguments share."""
     backends = {op.backend() for op in ops}
     if len(backends) != 1:
         raise RuntimeError(f"Invalid inputs for {name}.  All terms must share the same backend, got {sorted(backends)}.")
-    backend = backends.pop()
-    if backend == "blas":
-        return blas_fn(*ops)
-    elif backend == "cuda":
-        if not _cuda_import:
-            raise RuntimeError(f"Cannot call {name} on a cuda operator - this build has no cuda backend.")
-        return cuda_fn(*ops)
-    else:
-        raise RuntimeError(f"Backend not recognised for {name}: {backend}.")
+    return _function(name, backends.pop())(*ops)
 
 
 def to_sparse_ttno(A):
@@ -88,7 +51,7 @@ def to_sparse_ttno(A):
     :returns: An equivalent, fully sparse operator.
     :rtype: sop_operator
     """
-    return _dispatch("to_sparse_ttno", _to_sparse_ttno_blas, _to_sparse_ttno_cuda if _cuda_import else None, A)
+    return _dispatch("to_sparse_ttno", A)
 
 
 def ttn_to_sop(A, *args, **kwargs):
@@ -101,11 +64,7 @@ def ttn_to_sop(A, *args, **kwargs):
     :returns: The operator.
     :rtype: sop_operator
     """
-    if A.backend() == "cuda":
-        if not _cuda_import:
-            raise RuntimeError("Failed to convert a cuda ttn to a sop_operator.  pyTTN was not built with cuda support.")
-        return _ttn_to_sop_cuda(A, *args, **kwargs)
-    return _ttn_to_sop_blas(A, *args, **kwargs)
+    return _function("ttn_to_sop", A.backend())(A, *args, **kwargs)
 
 
 def to_dense_ttno(A):
@@ -116,7 +75,7 @@ def to_dense_ttno(A):
     :returns: An equivalent, fully dense operator.
     :rtype: sop_operator
     """
-    return _dispatch("to_dense_ttno", _to_dense_ttno_blas, _to_dense_ttno_cuda if _cuda_import else None, A)
+    return _dispatch("to_dense_ttno", A)
 
 
 def to_sparse_msttno(A):
@@ -127,7 +86,7 @@ def to_sparse_msttno(A):
     :returns: An equivalent, fully sparse multiset operator.
     :rtype: multiset_sop_operator
     """
-    return _dispatch("to_sparse_msttno", _to_sparse_msttno_blas, _to_sparse_msttno_cuda if _cuda_import else None, A)
+    return _dispatch("to_sparse_msttno", A)
 
 
 def to_dense_msttno(A):
@@ -138,11 +97,11 @@ def to_dense_msttno(A):
     :returns: An equivalent, fully dense multiset operator.
     :rtype: multiset_sop_operator
     """
-    return _dispatch("to_dense_msttno", _to_dense_msttno_blas, _to_dense_msttno_cuda if _cuda_import else None, A)
+    return _dispatch("to_dense_msttno", A)
 
 
 def combine(A, B):
-    """Returns a new sop_operator representing A + B.  A and B must share the same tree topology.
+    """Return a new sop_operator representing A + B, which must share the same tree topology.
 
     :param A: The first term.
     :type A: sop_operator
@@ -151,7 +110,7 @@ def combine(A, B):
     :returns: A new operator representing A + B.
     :rtype: sop_operator
     """
-    return _dispatch("combine", _combine_blas, _combine_cuda if _cuda_import else None, A, B)
+    return _dispatch("combine", A, B)
 
 
 def ms_combine(A, B):
@@ -164,7 +123,7 @@ def ms_combine(A, B):
     :returns: A new multiset operator representing A + B.
     :rtype: multiset_sop_operator
     """
-    return _dispatch("ms_combine", _ms_combine_blas, _ms_combine_cuda if _cuda_import else None, A, B)
+    return _dispatch("ms_combine", A, B)
 
 
 def ttn_to_sop_options(dtype=complex):
@@ -175,9 +134,4 @@ def ttn_to_sop_options(dtype=complex):
     :returns: A default-constructed options object (tol=0, max_total_terms=0 - exact, unlimited).
     :rtype: ttn_to_sop_options_complex | ttn_to_sop_options_real
     """
-    if dtype is complex or not _real_import:
-        return ttn_to_sop_options_complex()
-    elif dtype is float:
-        return ttn_to_sop_options_real()
-    else:
-        raise RuntimeError("Invalid dtype for ttn_to_sop_options.")
+    return construct(bound_classes("ttn_to_sop_options"), "blas", (), {}, dtype, "ttn_to_sop_options")

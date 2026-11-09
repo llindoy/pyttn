@@ -144,11 +144,7 @@ def ado_scaling_factors(
             if strategy == "none":
                 row.append(1.0)
                 continue
-            # The threshold applies to the RATIO THE STRATEGY USES, not to
-            # |d_k| in every case.  The mode that destabilises the small-s
-            # finite-T fits has |d_k| ~ 0.8 (below any sensible |d| threshold)
-            # but |z_k| ~ 7e-4, hence |d/z| ~ 1e3: keying the test on |d_k|
-            # alone leaves precisely the offending mode unscaled.
+            # The threshold applies to the ratio the strategy uses, not always to |d_k|.
             if strategy == "shi":
                 ratio = ad
             elif strategy == "damping":

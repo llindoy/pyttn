@@ -282,7 +282,6 @@ namespace utils
         {
             ASSERT(u < _U.size() && v < _V.size(), "Failed to add edge.  Node indices out of bounds.");
             if (_Eus[u].count(v) == 0)
-            // if(std::find(_Eu[u].begin(), _Eu[u].end(), v) == _Eu[u].end())
             {
                 _Eu[u].push_back(v);
                 _Eus[u].insert({v, 0});
@@ -301,7 +300,6 @@ namespace utils
         {
             ASSERT(u < _U.size() && v < _V.size(), "Failed to add edge.  Node indices out of bounds.");
             if (_Eus[u].count(v) == 0)
-            // if(std::find(_Eu[u].begin(), _Eu[u].end(), v) == _Eu[u].end())
             {
                 _Eu[u].push_back(v);
                 _Eus[u].insert({v, 0});
@@ -861,8 +859,6 @@ namespace utils
                 }
             }
 
-            // dist[u] = -1;
-
             // now the recursive case of the dfs
             for (auto v : o.U_edges(u))
             {
@@ -873,7 +869,6 @@ namespace utils
                     return true;
                 }
             }
-            // dist[u] = -1;
 
             // and if we get to the end there is no augmenting path beginning with u
             return false;

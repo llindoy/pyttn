@@ -12,15 +12,9 @@
 
 from abc import ABCMeta, abstractmethod
 
-# import the blas backend
-import pyttn.ttnpp.linalg as la
+from pyttn._bound_classes import backend_modules
 
-try:
-    import pyttn.ttnpp.cuda.linalg as cula
-
-    _cuda_import = True
-except ImportError:
-    _cuda_import = False
+_MODULES = backend_modules("linalg")
 
 
 class RandomEngine(metaclass=ABCMeta):
@@ -32,15 +26,12 @@ class RandomEngine(metaclass=ABCMeta):
         :return: The random engine object
         :rtype: RandomEngine
         """
-        if backend == "blas":
-            return la.random_engine()
-        elif backend == "cuda" and _cuda_import:
-            return cula.random_engine()
-        else:
+        if backend not in _MODULES:
             raise RuntimeError("Backend not recognised.")
+        return _MODULES[backend].random_engine()
 
     @abstractmethod
-    def backend() -> str:
+    def backend(self) -> str:
         """Returns the backend type of the C++ random number generator.
 
         :return: The backend type of the object
@@ -49,10 +40,7 @@ class RandomEngine(metaclass=ABCMeta):
         pass
 
 
-RandomEngine.register(la.random_engine)
-# and attempt to import the cuda backend
-
-if _cuda_import:
-    RandomEngine.register(cula.random_engine)
+for _mod in _MODULES.values():
+    RandomEngine.register(_mod.random_engine)
 
 random_engine = RandomEngine

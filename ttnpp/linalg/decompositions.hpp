@@ -26,12 +26,16 @@
 #include "sparse.hpp"
 
 #include "decompositions/eigensolvers/eigensolver.hpp"
-#include "decompositions/generalised_eigensolvers/generalised_eigensolver.hpp"
 #include "decompositions/lu_decomposition/lu_decomposition.hpp"
 #include "decompositions/qr/qr.hpp"
 #include "decompositions/singular_value_decomposition/singular_value_decomposition.hpp"
 #include "decompositions/randomised_singular_value_decomposition/randomised_singular_value_decomposition.hpp"
 #include "decompositions/sparse/arnoldi_iteration.hpp"
+
+#ifdef PYTTN_BUILD_EXTRA_LINALG
+#include "decompositions/generalised_eigensolvers/generalised_eigensolver.hpp"
 #include "decompositions/tridiagonalisation/tridiagonalisation.hpp"
+#include "special_functions/determinant.hpp"
+#endif
 
 #endif // PYTTN_LINALG_DECOMPOSITIONS_HPP_

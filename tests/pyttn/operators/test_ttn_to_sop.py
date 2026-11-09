@@ -9,13 +9,7 @@ from pyttn import SOP, boson_mode, dmrg, matrix_element, sOP, sop_operator, syst
 from pyttn.ttnpp import combine, to_dense_ttno, to_sparse_ttno, ttn_to_sop
 from pyttn.ttnpp import ttn_to_sop_options_complex as ttn_to_sop_options
 
-# Python port of src/ttn_to_sop_test.cpp - the TTN->SOP promotion facility
-# (ttnpp/ttns_lib/operators/ttn_to_sop.hpp), exercised through the real
-# pybind11 bindings.  The underlying spf/mf construction formula was already
-# independently derived and verified against DMRG + dense diagonalisation
-# (with negative controls proving parent_index/sibling_indices are
-# load-bearing) - see the project's mf_index derivation notes.  This suite
-# checks the actual bound Python entry points.
+# Python port of src/ttn_to_sop_test.cpp through the pybind11 bindings.
 
 # root with 3 children (one itself a 2-child branch) - genuinely exercises
 # sibling indexing; leaf dims 3,3,3,2 (54-dimensional Hilbert space).
@@ -227,12 +221,7 @@ def test_ttn_to_sop_combine_dmrg_matches_dense_diagonalisation():
     assert abs(E - E0) < 1e-6, f"DMRG energy {E} does not match dense diagonalisation {E0}"
 
 
-# ---------------------------------------------------------------------------
-# Hybrid sparse/dense sop_operator work (Phase 6 of
-# /home/lachlan/.claude/plans/quiet-sprouting-eclipse.md): ttn_to_sop_options.dense,
-# to_sparse_ttno(), and combine()'s support for fusing one dense-mode
-# term with a fully sparse one.
-# ---------------------------------------------------------------------------
+# Hybrid sparse/dense sop_operator: ttn_to_sop_options.dense, to_sparse_ttno() and combine().
 
 
 def test_ttn_to_sop_dense_materialise_matches_sparse():
@@ -360,15 +349,7 @@ def test_dmrg_on_combined_dense_and_sparse_operator():
     H_dense = combine(op_T, op_V_dense)  # keeps its dense section
     # Reference: the SAME Hamiltonian built entirely from sparse terms.
     H_ref = combine(ttn_to_sop(V), op_T)
-    # And via to_sparse_ttno(H_dense) - this used to differ from H_ref: an
-    # earlier version of to_sparse_ttno() rebuilt mf assuming every parent
-    # product term has a factor on every child (true for ttn_to_sop's own output,
-    # false for autoSOP-built terms like op_T's), silently damaging op_T's already-
-    # correct mf.  It densified identically (densification only exercises spf) but
-    # gave DMRG a damaged mean field, converging to the wrong energy.  Fixed by
-    # preserving pre-existing sparse terms' mf verbatim (term positions never
-    # shift under materialisation) and only ever APPENDING new mf entries derived
-    # from a parent's newly materialised terms, rather than rebuilding everything.
+    # And via to_sparse_ttno(H_dense), which keeps the existing mean field terms of op_T.
     H_materialised = to_sparse_ttno(H_dense)
 
     basis = _product_basis(VTOPO, dims)
@@ -401,11 +382,7 @@ def test_dmrg_on_combined_dense_and_sparse_operator():
     assert abs(E_dense - E_mat) < 1e-8, f"dense-path DMRG energy {E_dense} != to_sparse_ttno() DMRG {E_mat}"
 
 
-# ---------------------------------------------------------------------------
-# sop_ttn_contraction's dense fast path (phase 4 of the plan, item 5 of its
-# consumer ranking): contracting a dense-bearing sop_operator directly against
-# a ttn to PRODUCE another ttn.
-# ---------------------------------------------------------------------------
+# sop_ttn_contraction's dense fast path, contracting a dense-bearing sop_operator with a ttn.
 
 
 def _node_tensors(C):

@@ -434,12 +434,7 @@ namespace linalg
         }
     } // namespace detail
 
-    // Calibrate the placement crossovers on this device, each from the host and device times (medians) of the same work on device data
-    // in a host and in a device scope, a near tie going to the host: host_svd_size from a two point fit of a dense SVD,
-    // default_gpu_threshold (all sets of a node together) from a multiset shaped chain of gemms, one batched launch over the sets and
-    // terms on the device against the same gemms one by one on the host, with a scalar read back, and node_host_elements (largest
-    // set) and node_host_qr_elements from the SVD and the QR of a node, its route to the host and back included.  A failure keeps the
-    // values in force.
+    // Calibrate the placement crossovers on this device from host and device timings.
     inline host_svd_calibration_result calibrate_placement()
     {
         using namespace detail;

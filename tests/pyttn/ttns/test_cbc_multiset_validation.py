@@ -17,44 +17,7 @@ from pyttn import (
 )
 from pyttn import ttnpp as tp
 
-# Extended Python-side validation/benchmark suite for eval_mode.cbc on ms_ttn (msttnExpression),
-# cross-checked against dense matrix-vector multiplication, eval_mode.exact, and eval_mode.als.
-#
-# Complexity comes from the *operator*, not the state: every Hamiltonian block here is a full
-# all-to-all X/Y/Z coupled model (single-site sx/sy/sz fields plus sx-sx/sy-sy/sz-sz coupling
-# between every pair of sites, not just nearest-neighbour), with independently randomised
-# coefficients, applied on *both* diagonal (row==col) and off-diagonal (row!=col, genuine cross-
-# set coupling) multiset_SOP blocks. Input states are kept at a small, fixed bond dimension
-# (chi=8) throughout.
-#
-# This split is deliberate and was arrived at empirically (see feedback memory on the incident):
-# an all-to-all Hamiltonian has a large *intrinsic* MPO-like bond dimension of its own (roughly
-# proportional to how many long-range terms cross a given bond), which multiplies with the
-# state's own bond dimension in every *intermediate*, pre-truncation tensor - so a large *input*
-# state bond dimension (e.g. chi=100) combined with this kind of rich operator caused a real,
-# reproducible multi-GB memory blowup during development, even under eval_mode.cbc (which only
-# truncates the final *output*, not the intermediate build). Keeping the input state's own bond
-# dimension small avoids this entirely while still reaching large *output* bond dimensions
-# (nbond up to 100) via cbc/zipup/als, since the complexity driving that large output rank comes
-# from the operator, exactly as intended.
-#
-#   Tier 1 (dense-matrix cross-checked): N=8 (dim=256) - builds four independent dense
-#   *operator* matrices (H00, H11, H01, H10, one per multiset block) once and reuses them across
-#   nbond in {100, 32, 16, 8}. This is the fully independent ground truth - no tensor-network code
-#   (not even eval_mode.exact) is trusted here. (N=8, not larger, purely because
-#   SOP.todense(sysinf) costs O(dim^2 * nterms) - an all-to-all Hamiltonian's nterms already
-#   grows as O(N^2), so this is the largest N that keeps four such dense builds fast.)
-#
-#   Tier 2 (large N, output bond dimension up to 100): N=14 - building the dense *operator*
-#   matrix here is infeasible (dim^2 ~ 2.7*10^8 per block), but eval_mode.exact's own output,
-#   converted to a dense *state* vector (cheap - linear in dim, unlike the operator matrix), is
-#   itself independently dense-cross-checked in Tier 1, so it's a legitimate reference here.
-#
-#   Tier 3 (nset=10, sparse vs dense cross-set coupling): N=8 (dim=256) - ten independent rich
-#   diagonal blocks, plus one shared rich off-diagonal operator applied with a distinct random
-#   scalar coefficient per (row, col) pair (sparse: nearest-neighbour ring; dense: all pairs) -
-#   this keeps the number of expensive dense-operator builds bounded (11 total) regardless of how
-#   many pairs are coupled.
+# eval_mode.cbc on ms_ttn checked against dense matrix-vector products, eval_mode.exact and eval_mode.als.
 
 
 def _sysinfo(n):
@@ -240,24 +203,7 @@ def test_tier2_truncation_quality_does_not_worsen_with_larger_nbond(tier2_state)
             prev_fid = fid
 
 
-# ---------------------------------------------------------------------------------------------
-# Tier 3: nset=10, N=8, sparse (ring) vs dense (all-to-all) cross-set coupling - ten independent
-# rich diagonal operators, one shared rich off-diagonal operator with a distinct scalar
-# coefficient per coupled pair.
-#
-# eval_mode.exact deliberately never truncates, so it cannot benefit from the pairwise-reduction
-# fix (see ttnExpression's own full_contraction member and project memory): every
-# ttnExpressionTermBase term is combined via block-diagonal placement across *every* axis of a
-# branch node simultaneously, and a node's own raw tensor size is the *product* across all its
-# axes, each of which grows by direct sum across every simultaneous term - combinatorial in term
-# count, independent of chi. For the "dense" nset=10 case here (10 simultaneous terms/row) this
-# reproducibly consumed 4GB+ and climbing within seconds at chi=8 *before* the fix (confirmed
-# empirically, a real incident during development) - so the eval_mode.exact reference test below
-# still uses a small, exact-mode-safe CHI_IN_TIER3_EXACT. zipup/cbc, however, now default to
-# pairwise (binary-tree) reduction for >2 simultaneous terms, which keeps every intermediate
-# tensor bounded by nbond regardless of term count - confirmed safe again at the same CHI_IN (8)
-# used by Tiers 1-2 (268MB peak, ~9s for both zipup and cbc at nbond=4), so the truncated-fidelity
-# test below uses that instead of a workaround chi.
+# Tier 3: nset=10, N=8, sparse (ring) versus dense (all-to-all) cross-set coupling.
 CHI_IN_TIER3_EXACT = 2
 
 N3 = 8
@@ -334,16 +280,7 @@ def test_tier3_nset10_exact_matches_dense(tier3_dense_operators, sparse):
 @pytest.mark.parametrize("sparse", [True, False], ids=["sparse_ring", "dense_all_to_all"])
 @pytest.mark.parametrize("mode", [tp.eval_mode.zipup, tp.eval_mode.cbc])
 def test_tier3_nset10_truncated_reaches_reasonable_fidelity_vs_dense(tier3_dense_operators, sparse, mode):
-    # zipup/cbc now default to pairwise (binary-tree) reduction for >2 simultaneous terms, which
-    # keeps memory bounded regardless of term count - safe again at the same CHI_IN (8) used by
-    # Tiers 1-2, no chi workaround needed (confirmed: 268MB peak, ~9s for both modes at nbond=24).
-    # nbond=24 (not a more aggressive value like 4 or 8): with chi_in=8 and 10 simultaneous
-    # coupled terms per row, the exact combined bond dimension is large (chi_in * this operator's
-    # own bond dimension, summed over 10 terms) - truncating that down to as little as 4 or 8 is
-    # so aggressive that even a good compression method reaches only a few percent fidelity
-    # (confirmed empirically), which isn't a meaningful test of "reasonable" quality; nbond=24 is
-    # still a genuine, real compression (well below the lossless scale) while remaining within
-    # reach of both zipup and cbc.
+    # Truncated zipup and cbc fidelity at nbond=24 with pairwise reduction.
     A, msop, coupling = _tier3_build(tier3_dense_operators, sparse, seed=301 if sparse else 302, chi_in=CHI_IN)
     expected = _tier3_expected(tier3_dense_operators, A, coupling)
 

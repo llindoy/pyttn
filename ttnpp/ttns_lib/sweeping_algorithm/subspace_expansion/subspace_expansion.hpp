@@ -25,14 +25,6 @@
 namespace ttns
 {
     // The subspace expansion of a single set state on the whole node.
-    //
-    // A node can hold at most the product of its other bond dimensions on a bond, so when the node on the other side of the bond holds
-    // no more (a node without a physical index whose bonds are all one, as in a product state), or the bond has dimension one, the two
-    // site variance cannot spawn on it.  The operator padding then adds one state to the receiving node: the leading left singular
-    // vector of P = [c_t T_t] over the two site terms t, T_t the projected lower term (A1 with the bond matrix) on the move up and the
-    // projected upper term times the transposed bond matrix on the move down, kept under the spawning threshold when the other node
-    // could hold the bond once its other bonds grow.  The other node is zero padded and holds the new state as its other bonds grow;
-    // if they have not when it is next decomposed across the bond, the decomposition narrows the bond again.
     template <typename T, typename backend>
     class subspace_expansion : public subspace_expansion_common<T, backend>
     {
@@ -69,7 +61,7 @@ namespace ttns
             padding_svd &operator=(const padding_svd &) { eng.clear(); shape = {{0, 0}}; return *this; }
         };
         // the stacked padding terms and their economy SVD
-        mat_type m_pad, m_pad_U, m_pad_Vh, m_pad_tmp;
+        mat_type m_pad, m_pad_U, m_pad_Vh;
         dmat_type m_pad_S;
         padding_svd m_pad_svd;
 
@@ -171,7 +163,7 @@ namespace ttns
                 this->clear_common();
                 m_allocated_neigenvalues = 0;
                 m_padding_expansions = 0;
-                m_pad.clear(); m_pad_U.clear(); m_pad_Vh.clear(); m_pad_tmp.clear(); m_pad_S.clear();
+                m_pad.clear(); m_pad_U.clear(); m_pad_Vh.clear(); m_pad_S.clear();
                 m_pad_svd = padding_svd();
             }
             catch (const std::exception &ex)
@@ -224,7 +216,6 @@ namespace ttns
 
                 auto A2tens = A2().as_rank_3(mode);
                 size_type max_dimension = A2tens.shape(0) * A2tens.shape(2);
-                // size_type curr_dim = A2().dim(mode);
 
                 // if the matricisation of the tensor we are currently trying to expand is square then we don't even attempt to expand
                 if (A2tens.shape(1) >= max_dimension)
@@ -407,7 +398,6 @@ namespace ttns
                 // determine if we should attempt subspace expansion.
 
                 size_type max_dimension = A1().shape(0);
-                // size_type curr_dim = A1().hrank();
 
                 auto A2tens = A2().as_rank_3(mode);
                 // if the matricisation of the tensor we are currently trying to expand is square then we don't even attempt to expand
@@ -471,7 +461,6 @@ namespace ttns
 
                         if (two_site)
                         {
-                            // CALL_AND_HANDLE(m_twosite.generate_orthogonal_trial_vector(A1(), A1().nmodes(), rng, m_rvec), "Failed to generate othrogonal tensor.");
                             mark_rvec_scratch();
                             CALL_AND_HANDLE(A1().generate_random_orthogonal(A1().nmodes(), buf.temp[0], rng, m_rvec), "Failed to generate othrogonal tensor.");
 
@@ -578,25 +567,25 @@ namespace ttns
             const size_type n = down ? m_2s_2[0].shape(0) * m_2s_2[0].shape(2) : m_2s_1[0].shape(0);
             if (k == 0 || n == 0){return 0;}
             CALL_AND_HANDLE(m_pad.resize(nterms * k, n), "Failed to resize the padding terms.");
-            CALL_AND_HANDLE(m_pad.fill_zeros(), "Failed to zero the padding terms.");
-            for (size_type t = 0; t < nterms; ++t)
             {
+                namespace ix = linalg::indexed;
+                const ix::index_set t{nterms};
+                const auto c = ix::coefficients(t, m_coeffs);
+                auto rows = m_pad.reinterpret_shape(nterms, k * n);
                 if (down)
                 {
-                    const auto &u = m_2s_2[t];
-                    CALL_AND_HANDLE(m_pad_tmp.resize(u.shape(1), n), "Failed to resize the padding scratch.");
-                    auto ut = m_pad_tmp.reinterpret_shape(u.shape(1), u.shape(0), u.shape(2));
-                    CALL_AND_HANDLE(ut = linalg::trans(u, {1, 0, 2}), "Failed to transpose an upper term.");
-                    CALL_AND_HANDLE(m_pad_U.resize(k, n), "Failed to resize the padding scratch.");
-                    CALL_AND_HANDLE(m_pad_U = r * m_pad_tmp, "Failed to apply the bond matrix to an upper term.");
+                    const auto U = ix::family(t, m_2s_2);
+                    std::vector<decltype(rows[0].reinterpret_shape(k, n, n))> P;
+                    for (size_type i = 0; i < nterms; ++i){P.push_back(rows[i].reinterpret_shape(k, m_2s_2[0].shape(0), m_2s_2[0].shape(2)));}
+                    CALL_AND_HANDLE(ix::evaluate(this->m_projection_context, ix::into(P)[t] = c[t] * ix::tensordot(r, U[t], std::array<int, 1>{1}, std::array<int, 1>{1})), "Failed to stack the upper padding terms.");
                 }
                 else
                 {
-                    CALL_AND_HANDLE(m_pad_U.resize(k, n), "Failed to resize the padding scratch.");
-                    CALL_AND_HANDLE(m_pad_U = linalg::trans(m_2s_1[t]), "Failed to transpose a lower term.");
+                    const auto L = ix::family(t, m_2s_1);
+                    std::vector<decltype(rows[0].reinterpret_shape(k, n))> P;
+                    for (size_type i = 0; i < nterms; ++i){P.push_back(rows[i].reinterpret_shape(k, n));}
+                    CALL_AND_HANDLE(ix::evaluate(this->m_projection_context, ix::into(P)[t] = c[t] * ix::trans(L[t])), "Failed to stack the lower padding terms.");
                 }
-                CALL_AND_HANDLE(m_pad_U *= T(m_coeffs[t]), "Failed to scale a padding term.");
-                linalg::dispatch<backend>([&](auto ops){ ops.copy(m_pad_U.read(), k * n, m_pad.read_write() + t * k * n); });
             }
 
             auto &sz = m_pad_svd.shape;

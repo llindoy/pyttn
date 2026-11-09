@@ -24,6 +24,7 @@ from ..sop.sSOPExt import coeff as _coeff, sNBO, sOP
 from ..sop.system_information import SystemInfo
 
 from .labelled_Op import lOp
+from ..._renamed import renamed_keywords
 from .opLayerExt import OpLayer
 
 __all__ = ["TrotterSequence"]
@@ -499,16 +500,17 @@ class TrotterSequence:
         for ops in self._ops:
             A.apply_operators(ops, **options)
 
-    def step(self, A, nsteps: int = 1, **apply_kwargs) -> None:
+    @renamed_keywords(nsteps="nstep")
+    def step(self, A, nstep: int = 1, **apply_kwargs) -> None:
         """Advance a state by a whole number of time steps.
 
         :param A: The state to advance
         :type A: ttn
-        :param nsteps: The number of steps to take.  (Default: 1)
-        :type nsteps: int, optional
+        :param nstep: The number of steps to take.  (Default: 1)
+        :type nstep: int, optional
         :param `**apply_kwargs`: Options forwarded to :meth:`pyttn.ttn.apply_operators`
         """
-        for _ in range(int(nsteps)):
+        for _ in range(int(nstep)):
             self.apply(A, **apply_kwargs)
 
     @staticmethod
