@@ -19,8 +19,20 @@ import numpy as np
 from numba import jit
 
 import pyttn
+from pyttn.ttnpp import krylov_initialise
 from pyttn import oqs, utils
 from pyttn.ttns.sop import OperatorBuilder, SystemInfo
+
+
+def run_initial_step(A, h, sweep, dt, nstep=10):
+    """Logarithmic timestep ramp for the first step of an adaptive run (matches TDVPSimulation's initial_ramp)."""
+    tp = 0
+    ts = np.logspace(np.log10(dt * 1e-5), np.log10(dt), nstep)
+    for i in range(nstep):
+        sweep.dt = ts[i] - tp
+        sweep.step(A, h)
+        tp = ts[i]
+    sweep.dt = dt
 
 
 def sbm_dynamics_timing(Nb, alpha, wc, s, eps, delta, chi, nbose, dt, beta=None, nstep=1, Nw=10.0, degree=2, compress=True, adaptive=False, spawning_threshold=2e-4, unoccupied_threshold=1e-4, nunoccupied=0):
@@ -49,6 +61,8 @@ def sbm_dynamics_timing(Nb, alpha, wc, s, eps, delta, chi, nbose, dt, beta=None,
     if not adaptive:
         sweep = pyttn.tdvp(A, h, krylov_dim=12)
     else:
+        # fill the unoccupied single-particle functions with the short-time Krylov directions
+        krylov_initialise(A, h, dt, order=2)
         sweep = pyttn.tdvp(A, h, krylov_dim=12, subspace_neigs=6, expansion="subspace")
         sweep.spawning_threshold, sweep.unoccupied_threshold, sweep.minimum_unoccupied = spawning_threshold, unoccupied_threshold, nunoccupied
     sweep.dt = dt
@@ -57,7 +71,10 @@ def sbm_dynamics_timing(Nb, alpha, wc, s, eps, delta, chi, nbose, dt, beta=None,
     timings = np.zeros(nstep)
     for i in range(nstep):
         t1 = time.time()
-        sweep.step(A, h)
+        if adaptive and i == 0:
+            run_initial_step(A, h, sweep, dt)
+        else:
+            sweep.step(A, h)
         t2 = time.time()
         timings[i] = t2 - t1
 

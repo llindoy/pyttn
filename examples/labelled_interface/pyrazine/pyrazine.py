@@ -21,6 +21,7 @@ import numpy as np
 from pyrazine_hamiltonian import electronic_operator_dictionary, hamiltonian, modes
 from pyrazine_tree import build_topology_mode_combination
 
+from pyttn.ttnpp import krylov_initialise
 from pyttn import boson_mode, generic_mode, matrix_element, sop_operator, system_modes, tdvp, ttn
 
 fs = 41.341374575751
@@ -101,6 +102,8 @@ def pyrazine_dynamics(N1, N2, N3, N4, N5, tmax, dt, adaptive=True, spawning_thre
 
     # setup the evolution object
     if adaptive:
+        # fill the unoccupied single-particle functions with the short-time Krylov directions
+        krylov_initialise(A, h, dt, order=2)
         sweep = tdvp(A, h, krylov_dim=12, expansion="subspace", subspace_krylov_dim=12, subspace_neigs=6)
         sweep.spawning_threshold, sweep.unoccupied_threshold, sweep.minimum_unoccupied = spawning_threshold, unoccupied_threshold, nunoccupied
     else:

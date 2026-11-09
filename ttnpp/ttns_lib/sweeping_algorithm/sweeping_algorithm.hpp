@@ -859,11 +859,7 @@ namespace ttns
                         // the populations of this decomposition are read by the expansion that follows it, when there is one
                         CALL_AND_HANDLE(A.decompose_down_and_apply_to_node(orthog, mode, real_type(0), 0, false, expand_here ? sweep_spectrum : shift_spectrum), "Failed to shift orthogonality down.");
 
-                        // expand the bond as we descend, exactly as the forward loop does: functions are appended to this (just evolved)
-                        // tensor, the child and the bond matrix are zero padded.  Unlike the forward loop this also covers the bonds of
-                        // the root, which no later expansion of this loop reaches, and the bond matrix is evolved backwards with the
-                        // child's single particle environment before the child is updated: the expansion keeps that environment valid
-                        // (the matrices of the zero padded child are the zero padded matrices).
+                        // expand the bond as we descend, exactly as the forward loop does
                         if (expand_here)
                         {
                             bool seloc = false;
@@ -883,9 +879,7 @@ namespace ttns
                     bool frozen = is_node_frozen(A);
                     if (!frozen)
                     {
-                        // with the expansion on the move up (expand_down == false, or a bond the move down had to leave) we attempt to
-                        // expand the bond dimension here, but never if the parent is frozen; otherwise this decomposition only shifts
-                        // the orthogonality centre
+                        // with the expansion on the move up we attempt to expand the bond dimension if the parent is not frozen.
                         bool parent_frozen = !A.is_root() && is_node_frozen(A.parent());
                         if (!A.is_root() && !parent_frozen)
                         {
@@ -923,8 +917,6 @@ namespace ttns
                             {
                                 if (!is_node_frozen(A[m]))
                                 {
-                                    // see the identical block in forward_loop_step for why this
-                                    // relocation is necessary, not just the MF refresh.
                                     psi.force_set_orthogonality_centre(A.id());
                                     CALL_AND_HANDLE(psi.set_orthogonality_centre(A[m].id()), "Failed to relocate the orthogonality centre into the newly active child.");
                                     CALL_AND_HANDLE(evd(op, A, h[m]), "Failed to refresh the environment tensor for the newly parent-bond-frozen child.");
@@ -964,15 +956,8 @@ namespace ttns
         CALL_AND_HANDLE(ar(cereal::make_nvp("env", m_env)), "Failed to serialise sweeping algorithm.  Failed to serialise environment.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("env_evals", m_nh_evals)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of environment evaluations.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("envset", m_env_set)), "Failed to serialise sweeping algorithm.  Failed to serialise whether the environment has been set.");
-        // the archive keeps the two thread count fields it had before the counts were merged
-        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("nthreads", m_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("validate", m_validate_inputs)), "Failed to serialise sweeping algorithm.  Failed to serialise whether or not to validate inputs.");
-        // kept for archive compatibility; policy lives on the state since Part 2a
-        size_type gpu_threshold_dummy = 0;
-        size_type gpu_return_threshold_dummy = 0;
-        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_threshold", gpu_threshold_dummy)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency device threshold.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_return_threshold", gpu_return_threshold_dummy)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency return threshold.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("ham", m_ham)), "Failed to serialise sweeping algorithm.  Failed to serialise the current Hamiltonian matrix.");
     }
 
@@ -991,16 +976,8 @@ namespace ttns
         CALL_AND_HANDLE(ar(cereal::make_nvp("env", m_env)), "Failed to serialise sweeping algorithm.  Failed to serialise environment.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("env_evals", m_nh_evals)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of environment evaluations.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("envset", m_env_set)), "Failed to serialise sweeping algorithm.  Failed to serialise whether the environment has been set.");
-        size_type setvar_nthreads = 1;
-        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", setvar_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads.");
-        m_nthreads = std::max(m_nthreads, setvar_nthreads);
+        CALL_AND_HANDLE(ar(cereal::make_nvp("nthreads", m_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("validate", m_validate_inputs)), "Failed to serialise sweeping algorithm.  Failed to serialise whether or not to validate inputs.");
-        // kept for archive compatibility; policy lives on the state since Part 2a
-        size_type gpu_threshold_dummy = 0;
-        size_type gpu_return_threshold_dummy = 0;
-        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_threshold", gpu_threshold_dummy)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency device threshold.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("gpu_return_threshold", gpu_return_threshold_dummy)), "Failed to serialise sweeping algorithm.  Failed to serialise the residency return threshold.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("ham", m_ham)), "Failed to serialise sweeping algorithm.  Failed to serialise the current Hamiltonian matrix.");
 
         CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to configure subspace-expansion parallelism after deserialisation.");

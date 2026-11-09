@@ -11,6 +11,7 @@
 # limitations under the License
 
 from abc import ABC, abstractmethod
+import copy
 from typing import ClassVar, Dict, List, Optional, Sequence, Tuple, Union
 import time
 
@@ -431,6 +432,11 @@ class IntegratorSimulation(Simulation):
 _KRYLOV_FILL_CHI = 16
 
 
+def default_krylov_init_order(integrator=None) -> int:
+    """The default krylov_init_order, 2 for a run whose integrator is built here and 0 with a pre-built integrator."""
+    return 0 if integrator is not None else 2
+
+
 def krylov_initialise(A, H, dt, order, tol, max_chi):
     """Fill the unoccupied functions of A with the Krylov initialisation of the backend A lives on."""
     module = ttnpp.cuda if A.backend() == "cuda" else ttnpp
@@ -490,13 +496,13 @@ class TDVPSimulation(IntegratorSimulation):
     :type initial_ramp_steps: int, optional
     :param initial_ramp_scale: Relative size of the first startup substep., defaults to 1e-5
     :type initial_ramp_scale: float, optional
-    :param krylov_init_order: The number of applications of ``H`` used to fill ``A``'s unoccupied single-particle functions before the integrator is built, 0 leaving ``A`` untouched. (Default: 0)
+    :param krylov_init_order: The number of applications of ``H`` used to fill ``A``'s unoccupied single-particle functions before the integrator is built, 0 leaving ``A`` untouched, defaulting to :func:`default_krylov_init_order`.  An unseeded or product state start of an adaptive run, abelian ones especially, needs this seed to open the labels its first steps reach
     :type krylov_init_order: int, optional
     :param krylov_init_tol: The singular value tolerance used by that initialisation. (Default: 1e-14)
     :type krylov_init_tol: float, optional
-    :param krylov_init_max_chi: The maximum bond dimension that initialisation grows a bond to, taken from ``krylov_init_pad`` when omitted
+    :param krylov_init_max_chi: The maximum bond dimension that initialisation grows a bond to, taken from ``expansion`` and ``krylov_init_pad`` when omitted
     :type krylov_init_max_chi: int, optional
-    :param krylov_init_pad: Whether that initialisation pads the state out to ``A``'s bond capacities, rather than only filling within its current bond dimensions. (Default: True)
+    :param krylov_init_pad: Whether a subspace expansion run's initialisation grows the bonds towards ``A``'s bond capacities and a fixed bond run's fills at most 16 functions and is padded back to ``A``'s bond dimensions, rather than both filling within ``A``'s largest bond dimension. (Default: True)
     :type krylov_init_pad: bool, optional
     """
 
@@ -508,14 +514,24 @@ class TDVPSimulation(IntegratorSimulation):
                 system_modes=None, site_map: Optional[Dict[str, int]] = None, dtype=np.complex128, output_file: Optional[str] = None,
                 output_stride: int = 10, checkpoint_file: Optional[str] = None, checkpoint_stride: Optional[int] = None,
                 initial_ramp_steps: int = 5, initial_ramp_scale: float = 1e-5, backend: Optional[str] = None,
-                krylov_init_order: int = 0, krylov_init_tol: float = 1e-14, krylov_init_max_chi: Optional[int] = None,
+                krylov_init_order: Optional[int] = None, krylov_init_tol: float = 1e-14, krylov_init_max_chi: Optional[int] = None,
                 krylov_init_pad: bool = True,
     ):
+        if krylov_init_order is None:
+            krylov_init_order = default_krylov_init_order(integrator)
         if krylov_init_order:
             if integrator is not None:
                 raise ValueError("krylov_init_order fills the unoccupied single-particle functions of A before the integrator is built, so it cannot be combined with a pre-built integrator= (its environment tensors would be sized from the state as it was); let TDVPSimulation build the integrator, or call pyttn.ttnpp.krylov_initialise yourself.")
-            max_chi = krylov_init_max_chi if krylov_init_max_chi is not None else (0 if krylov_init_pad else A.maximum_bond_dimension())
-            krylov_initialise(A, H, dt, krylov_init_order, krylov_init_tol, max_chi)
+            if krylov_init_max_chi is not None or expansion == "subspace":
+                # an adaptive run leaves its bonds unfilled, short of their caps, so that the expansion has room
+                max_chi = krylov_init_max_chi if krylov_init_max_chi is not None else (0 if krylov_init_pad else A.maximum_bond_dimension())
+                krylov_initialise(A, H, dt, krylov_init_order, krylov_init_tol, max_chi)
+            else:
+                # a fixed bond run fills its bonds, at most to _KRYLOV_FILL_CHI, and is padded back to the bonds it had
+                reference = copy.deepcopy(A) if krylov_init_pad else None
+                krylov_initialise(A, H, dt, krylov_init_order, krylov_init_tol, min(_KRYLOV_FILL_CHI, A.maximum_bond_dimension()) if krylov_init_pad else A.maximum_bond_dimension())
+                if reference is not None:
+                    A.pad_to(reference)
 
         super().__init__(A, H, integrator=integrator, expansion=expansion, integrator_kwargs=integrator_kwargs, mel=mel,
                          observables=observables, reference_states=reference_states, system_modes=system_modes, site_map=site_map,
@@ -557,7 +573,7 @@ class TDVPSimulation(IntegratorSimulation):
         :type dtype: type, optional
         :param opdict: Optional operator dictionary used to compile the observables
         :type opdict: dict, optional
-        :param krylov_init_order: The number of applications of the generator used to fill the unoccupied single-particle functions of a constructed ``A``, 0 disabling it, defaulting to 2 unless ``A`` was supplied
+        :param krylov_init_order: The number of applications of the generator used to fill the unoccupied single-particle functions of ``A``, 0 disabling it, defaulting to :func:`default_krylov_init_order`
         :type krylov_init_order: int, optional
         :param krylov_init_max_chi: The maximum bond dimension that initialisation grows a bond to before the padding, at most 16 when omitted and padding is on
         :type krylov_init_max_chi: int, optional
@@ -588,7 +604,7 @@ class TDVPSimulation(IntegratorSimulation):
             raise ValueError("from_build was given both a ready made A= and an initial_state=; pass one or the other.")
 
         if krylov_init_order is None:
-            krylov_init_order = 0 if supplied else 2
+            krylov_init_order = default_krylov_init_order(kwargs.get("integrator"))
 
         # a build with custom operators carries their dictionary, keyed by its own mode ordering
         H = sop_operator(build.generator, A, build.system_modes, *_build_opdict(build), hermitian=getattr(build, "hermitian", False))
@@ -598,6 +614,7 @@ class TDVPSimulation(IntegratorSimulation):
                               krylov_init_max_chi if krylov_init_max_chi is not None else (min(_KRYLOV_FILL_CHI, topology_max_bond(build.topology.tree, dtype=dtype)) if krylov_init_pad else A.maximum_bond_dimension()))
             if krylov_init_pad:
                 pad_to_topology(A, build)
+            krylov_init_order = 0
 
         compiled = [Observable(obs.label, op=compile_operator(obs.op, build, A=A, opdict=opdict), mode=obs.mode) for obs in (observables or [])]
 
@@ -605,7 +622,8 @@ class TDVPSimulation(IntegratorSimulation):
         mel = matrix_element(A, trace_state) if trace_state is not None else matrix_element(A)
         return cls(A, H, dt=dt, mel=mel, observables=compiled, reference_states=(trace_state,) if trace_state is not None else None,
                    system_modes=build.system_modes, site_map=build.site_map, dtype=dtype, backend=build.backend,
-                   krylov_init_order=0, **kwargs)
+                   krylov_init_order=krylov_init_order, krylov_init_tol=krylov_init_tol, krylov_init_max_chi=krylov_init_max_chi,
+                   krylov_init_pad=krylov_init_pad, **kwargs)
 
     def _advance(self) -> float:
         if self._steps_taken == 0 and self.initial_ramp_steps:

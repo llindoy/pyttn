@@ -20,6 +20,7 @@ import h5py
 import numpy as np
 
 import pyttn
+from pyttn.ttnpp import krylov_initialise
 from pyttn.oqs.bath_fitting import softmspace
 from pyttn.simulation import Ensemble, ResultsBuffer
 from sbm_metts import build_system, evolve_imaginary_time, measurement_basis_operators, thermalize_and_checkpoint
@@ -51,6 +52,8 @@ def _run_sample(index, result, checkpoint_file, beta, nbeta, dt, nstep, spawning
         for collapse in (lambda: A.collapse_basis(Uproj, nchi=2), lambda: A.collapse(nchi=2)):
             collapse()
             A.normalise()
+            # fill the collapsed state's unoccupied single-particle functions with the short-time Krylov directions
+            krylov_initialise(A, hb, beta / (2 * nbeta), order=2)
             sweep.prepare_environment(A, hb)
             evolve_imaginary_time(A, hb, sweep, beta_steps)
 

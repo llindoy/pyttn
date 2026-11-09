@@ -178,10 +178,7 @@ namespace ttns
         const bool &use_time_dependent_hamiltonian() const { return m_use_time_dependent_hamiltonian; }
         bool &use_time_dependent_hamiltonian() { return m_use_time_dependent_hamiltonian; }
 
-        // The weight each set would have after one step, from `actions` terms of the Taylor series of the step applied to the
-        // orthogonality centre, which is read in place.  With max_actions above actions the order is adaptive: terms are added, up
-        // to max_actions, until the newest one puts no more than `tolerance` into any of the candidate sets.  A set k couplings away
-        // from the populated ones is first reached by term k, so a fixed order is blind beyond that many couplings.
+        // The weight each set would have after one step
         template <bool sets = has_selection, typename = std::enable_if_t<sets>>
         size_type estimate_population_growth(ttn_type &A, const environment_type &env, env_node_type &h, env_type &op, size_type actions, std::vector<real_type> &predicted,
                                              size_type max_actions = 0, const multiset_action_selection::mask_type &candidates = {}, real_type tolerance = real_type(0))
@@ -278,9 +275,7 @@ namespace ttns
         }
 
     protected:
-        // A single set node is evolved in place as a matrix.  The sets of a multiset node are evolved in place as one vector when
-        // every set is updated; under a selection that leaves sets out, on a vector of the updated sets, which is written back
-        // afterwards.
+        // A single set node is evolved in place as a matrix.  
         template <typename action_type>
         size_type evolve_site_tensor(hnode &A, const action_type &action, const environment_type &env, env_node_type &h, env_type &op)
         {
@@ -288,7 +283,6 @@ namespace ttns
             const auto evolve = [&](auto &v)
             {
                 const size_type guess = m_order_est.guess(h.id(), size_type(2));
-                // the source a restricted action carries makes it not Hermitian
                 m_expmv.set_hermitian(op.hermitian() && !action.has_source());
                 CALL_AND_HANDLE(nevals = m_expmv(v, m_dt / real_type(2.0), m_coeff, guess, order_used, dtsteps_used, action, h, op, env.buffer()), "Failed to evolve the coefficient matrix.");
             };

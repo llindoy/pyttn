@@ -26,7 +26,7 @@ namespace ttns
 {
 
     /*
-     * A one-site DMRG-style sweeping algorithm whose local update is a shift-invert Arnoldi solve (see shift_invert_gso_engine)
+     * A one-site DMRG-style sweeping algorithm whose local update is a shift-invert Arnoldi solve 
      */
     template <typename T, typename backend, template <typename, typename> class ttn_class>
     class _one_site_shift_invert_dmrg : public sweeping_algorithm<T, backend, ttn_class, shift_invert_gso_engine, sop_environment, single_site>
@@ -68,12 +68,7 @@ namespace ttns
             CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, 1}, {nthreads, allocate_full}, {}));
         }
 
-        // Unit G-svd: the shift-invert local solves (an unpreconditioned BiCGSTAB on
-        // the nearly singular H_eff + shift) proved fragile under the round-off/phase
-        // gauge of the QR-first site decomposition (adaptive TFIM, cuda, seed 1: repeated
-        // non-finite iterates, wrong eigenvalue), so this sweep pins the state it sweeps
-        // to the whole-matrix gesvd and leaves the QR-first default to every other
-        // algorithm.
+        // shift invert local solves
         bool operator()(ttn_type &A, env_type &op, bool update_environment = false)
         {
             A.orthogonality_engine().decomposition_mode() = orthogonality::decomposition_mode::gesvd;
@@ -141,12 +136,7 @@ namespace ttns
             CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, 1}, {nthreads, allocate_full}, {eigensolver_krylov_dim, neigenvalues}));
         }
 
-        // Unit G-svd: the shift-invert local solves (an unpreconditioned BiCGSTAB on
-        // the nearly singular H_eff + shift) proved fragile under the round-off/phase
-        // gauge of the QR-first site decomposition (adaptive TFIM, cuda, seed 1: repeated
-        // non-finite iterates, wrong eigenvalue), so this sweep pins the state it sweeps
-        // to the whole-matrix gesvd and leaves the QR-first default to every other
-        // algorithm.
+        // shift-invert local solves 
         bool operator()(ttn_type &A, env_type &op, bool update_environment = false)
         {
             A.orthogonality_engine().decomposition_mode() = orthogonality::decomposition_mode::gesvd;

@@ -17,8 +17,20 @@ import numpy as np
 
 import pyttn
 from pyttn.simulation import compile_operator
+from pyttn.ttnpp import krylov_initialise
 
 from anderson_holstein import sisyphus_build, sisyphus_initial_state
+
+
+def run_initial_step(A, h, sweep, dt, nstep=10):
+    """Logarithmic timestep ramp for the first step of an adaptive run (matches TDVPSimulation's initial_ramp)."""
+    tp = 0
+    ts = np.logspace(np.log10(dt * 1e-5), np.log10(dt), nstep)
+    for i in range(nstep):
+        sweep.dt = ts[i] - tp
+        sweep.step(A, h)
+        tp = ts[i]
+    sweep.dt = dt
 
 
 def find_steady_state(A, h, trace_state, dt, max_steps, check_stride, tol, observables, adaptive=True, spawning_threshold=1e-6, unoccupied_threshold=1e-4, nunoccupied=0, verbose=True):
@@ -63,6 +75,8 @@ def find_steady_state(A, h, trace_state, dt, max_steps, check_stride, tol, obser
     :rtype: tuple[int, complex]
     """
     if adaptive:
+        # fill the unoccupied single-particle functions with the short-time Krylov directions
+        krylov_initialise(A, h, dt, order=2)
         sweep = pyttn.tdvp(A, h, krylov_dim=12, expansion="subspace", subspace_neigs=2, subspace_krylov_dim=10)
         sweep.spawning_threshold, sweep.unoccupied_threshold, sweep.minimum_unoccupied = spawning_threshold, unoccupied_threshold, nunoccupied
     else:
@@ -81,8 +95,11 @@ def find_steady_state(A, h, trace_state, dt, max_steps, check_stride, tol, obser
     prev = measure()
     steps = 0
     while steps < max_steps:
-        for _ in range(check_stride):
-            sweep.step(A, h)
+        for i in range(check_stride):
+            if adaptive and steps + i == 0:
+                run_initial_step(A, h, sweep, dt)
+            else:
+                sweep.step(A, h)
         steps += check_stride
         cur = measure()
         delta = max(abs(cur[k] - prev[k]) for k in cur)
@@ -212,6 +229,7 @@ def resonator_correlation_function(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj,
     # stage 3: evolve q rho_ss under the generator, reading the correlation function
     # off against the trace state
     if adaptive:
+        krylov_initialise(B, h, dt, order=2)
         sweep = pyttn.tdvp(B, h, krylov_dim=12, expansion="subspace", subspace_neigs=2, subspace_krylov_dim=10)
         sweep.spawning_threshold, sweep.unoccupied_threshold, sweep.minimum_unoccupied = spawning_threshold, unoccupied_threshold, nunoccupied
     else:
@@ -225,7 +243,10 @@ def resonator_correlation_function(Nimp, Nb, Gamma, W, Crf, Vrf, Ct, Vt, Cj, Vj,
     if verbose:
         print(f"C_qq(0) = {Cqq[0]:.6f} (thermal <q^2>), <q>_ss = {np.real(q_ss):+.6f}", flush=True)
     for i in range(nstep):
-        sweep.step(B, h)
+        if adaptive and i == 0:
+            run_initial_step(B, h, sweep, dt)
+        else:
+            sweep.step(B, h)
         ts[i + 1] = (i + 1) * dt
         Cqq[i + 1] = np.conj(melB(op_q, B, ref)) / Z
 

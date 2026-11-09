@@ -116,6 +116,22 @@ namespace ttns
             using int_type = typename linalg::traits<backend>::int_type;
             using device_value_type = typename linalg::device_type<T, backend>::type;
             std::vector<T> candidate(m, T(0.0));
+            // the unit vector e_j with the first c columns projected out, twice if asked, in pad_v, and its squared norm
+            auto residual = [&](size_type c, size_type j, size_type passes) -> real_type
+            {
+                CALL_AND_HANDLE(pad_v.resize(m, 1), "Failed to resize the padding vector.");
+                std::fill(candidate.begin(), candidate.end(), T(0.0));
+                candidate[j] = T(1.0);
+                CALL_AND_HANDLE(linalg::copy_from_host_pointer(pad_v.storage(), candidate.data(), m), "Failed to stage a candidate padding column.");
+                for (size_type pass = 0; c > 0 && pass < passes; ++pass)
+                {
+                    CALL_AND_HANDLE(pad_w = linalg::adjoint(pad_Q) * pad_v, "Failed to project a candidate padding column.");
+                    CALL_AND_HANDLE(pad_p = pad_Q * pad_w, "Failed to project a candidate padding column.");
+                    linalg::dispatch<backend>([&](auto ops){ ops.axpy(static_cast<int_type>(m), device_value_type(T(-1.0)), pad_p.read(), 1, pad_v.read_write(), 1); });
+                }
+                auto flat = pad_v.reinterpret_shape(m);
+                return std::abs(std::real(linalg::dot_product(linalg::conj(flat), flat)));
+            };
             // the span only grows, so a candidate rejected or placed once is never acceptable again
             size_type j = 0;
             for (size_type c = k; c < n; ++c)
@@ -126,33 +142,32 @@ namespace ttns
                     CALL_AND_HANDLE(pad_Q.resize(m, c), "Failed to resize the padding projector.");
                     linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(m, c, M.read(), n, pad_Q.write(), c); });
                 }
+                real_type nrm2 = 0;
                 for (; j < m && !placed; ++j)
                 {
-                    CALL_AND_HANDLE(pad_v.resize(m, 1), "Failed to resize the padding vector.");
-                    std::fill(candidate.begin(), candidate.end(), T(0.0));
-                    candidate[j] = T(1.0);
-                    CALL_AND_HANDLE(linalg::copy_from_host_pointer(pad_v.storage(), candidate.data(), m), "Failed to stage a candidate padding column.");
-
-                    if (c > 0)
+                    nrm2 = residual(c, j, 1);
+                    placed = nrm2 > real_type(0.25);
+                }
+                // the last directions can be spread over all unit vectors, none of which then leaves a quarter outside the span, but the
+                // largest leaves at least (m - c) / m of them, which is projected out twice
+                if (!placed)
+                {
+                    size_type best = 0;
+                    real_type rbest = 0;
+                    for (size_type i = 0; i < m; ++i)
                     {
-                        CALL_AND_HANDLE(pad_w = linalg::adjoint(pad_Q) * pad_v, "Failed to project a candidate padding column.");
-                        CALL_AND_HANDLE(pad_p = pad_Q * pad_w, "Failed to project a candidate padding column.");
-                        linalg::dispatch<backend>([&](auto ops){ ops.axpy(static_cast<int_type>(m), device_value_type(T(-1.0)), pad_p.read(), 1, pad_v.read_write(), 1); });
+                        real_type r = residual(c, i, 1);
+                        if (r > rbest){rbest = r; best = i;}
                     }
-
-                    auto flat = pad_v.reinterpret_shape(m);
-                    const real_type nrm2 = std::abs(std::real(linalg::dot_product(linalg::conj(flat), flat)));
-                    if (nrm2 > real_type(0.25))
-                    {
-                        linalg::dispatch<backend>([&](auto ops)
-                        {
-                            ops.scal(static_cast<int_type>(m), device_value_type(T(real_type(1.0) / std::sqrt(nrm2))), pad_v.read_write(), 1);
-                            ops.copy_matrix_subblock(m, 1, pad_v.read(), 1, M.read_write() + c, n);
-                        });
-                        placed = true;
-                    }
+                    nrm2 = residual(c, best, 2);
+                    placed = nrm2 > real_type(0.5) / static_cast<real_type>(m);
                 }
                 ASSERT(placed, "Failed to complete the columns of a matrix to an orthonormal set.");
+                linalg::dispatch<backend>([&](auto ops)
+                {
+                    ops.scal(static_cast<int_type>(m), device_value_type(T(real_type(1.0) / std::sqrt(nrm2))), pad_v.read_write(), 1);
+                    ops.copy_matrix_subblock(m, 1, pad_v.read(), 1, M.read_write() + c, n);
+                });
             }
         }
 

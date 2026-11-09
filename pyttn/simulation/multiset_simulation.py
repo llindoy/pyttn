@@ -34,7 +34,7 @@ from .initial_state import (
 )
 from .multiset_observable import multiset_matrix_element, multiset_observable
 from .observable import Observable
-from .simulation import _build_opdict, DMRGSimulation, TDVPSimulation
+from .simulation import _build_opdict, DMRGSimulation, TDVPSimulation, default_krylov_init_order
 
 __all__ = ["MultisetDMRGSimulation", "MultisetTDVPSimulation", "multiset_state_from_initial_state"]
 
@@ -231,7 +231,7 @@ class MultisetTDVPSimulation(_MultisetSimulationMixin, TDVPSimulation):
             raise ValueError("from_build was given both a ready made A= and an initial_state=; pass one or the other.")
 
         if krylov_init_order is None:
-            krylov_init_order = 0 if supplied else 2
+            krylov_init_order = default_krylov_init_order(kwargs.get("integrator"))
         if not supplied and krylov_init_order and kwargs.get("krylov_init_max_chi") is None and krylov_init_pad:
             kwargs["krylov_init_max_chi"] = topology_max_bond(build.topology.tree, dtype=dtype)
         kwargs["krylov_init_pad"] = krylov_init_pad

@@ -28,9 +28,7 @@
 
 namespace ttns
 {
-    // Multiset generalisation of subspace_expansion.  It has no operator padding: a bond the two site variance of a set cannot grow
-    // because the tensor on its other side holds no more states (a bond dimension one product state) grows only by the unoccupied
-    // (random) functions or a krylov_initialise of the state.
+    // Multiset generalisation of subspace_expansion. 
     template <typename T, typename backend>
     class ms_subspace_expansion : public subspace_expansion_common<T, backend>
     {
@@ -70,11 +68,8 @@ namespace ttns
         linalg::vector<size_type> m_cis;
         std::vector<real_type> m_src_amp;
         std::vector<uint8_t> m_src_r_valid;
-        // downward expansion only: the sets whose bond to the child was narrowed by the decomposition (empty when there is none)
         std::vector<uint8_t> m_src_in_transit;
-        // downward expansion only: set while the call comes from the backward loop (see down)
         bool m_preserve_child_spf = false;
-        // upward expansion only: when set, the sets with a zero entry are not expanded (they remain sources of cross-set terms)
         const std::vector<char> *m_up_set_mask = nullptr;
         size_type m_revival_neigenvalues = 0;
         std::vector<std::uint8_t> m_revived_mask;
@@ -94,7 +89,6 @@ namespace ttns
             mat_type candidate;
             bool unoccupied_ready = false;
             size_type unoccupied_add = 0;
-            // the eigensolve was skipped: its start vector is drawn before the unoccupied padding, which reads the same stream
             bool deferred_start_vector = false;
         };
         std::vector<set_expansion_plan> m_expansion_plans;
@@ -104,8 +98,6 @@ namespace ttns
         unsigned long long m_stream_base = 0;
         std::uint64_t m_stream_counter = 0;
 
-        // The random stream of one set for the current expansion call, derived from the parent engine when it is first drawn from:
-        // most sets of a call draw nothing, and seeding a stream costs more than the rest of their bookkeeping.
         struct set_stream
         {
             const linalg::random_engine<backend> *parent;
@@ -321,8 +313,6 @@ namespace ttns
         void set_up_expansion_set_mask(const std::vector<char> *mask) { m_up_set_mask = mask; }
         bool up_set_enabled(size_type alpha) const { return m_up_set_mask == nullptr || alpha >= m_up_set_mask->size() || (*m_up_set_mask)[alpha] != 0; }
 
-        // root_bond: the call is the backward loop's expansion on the move down: also expand a bond of the root (the forward loop leaves
-        // those bonds alone) and keep the child's single particle matrices valid (zero padded)
         template <typename IntegType, typename BufType>
         bool down(hnode &A1, hnode &A2, bond_matrix_type &r, const ms_dmat_type &pops, env_node_type &h, const env_type &op, linalg::random_engine<backend> &rng, IntegType &eigensolver, BufType &buf, real_type svd_scale, bool root_bond = false)
         {
@@ -358,9 +348,6 @@ namespace ttns
 
                 real_type total_norm = prepare_sources(pops, A1.nset(), selection);
 
-                // A root to leaf decomposition narrows the bond of a set whose matricisation is rank deficient (the bond was expanded
-                // past what the upper tensor supports).  Its bond matrix is then rectangular and the child, with the child's environment
-                // blocks, keeps the old dimension until it absorbs the bond matrix: such a set is no source of cross-set terms here.
                 m_src_in_transit.clear();
                 for (size_type ws = 0; down && ws < A1.nset(); ++ws)
                 {
@@ -378,13 +365,12 @@ namespace ttns
 #endif
                 refresh_set_streams(rng, A1.nset());
                 m_expanded_sets.assign(A1.nset(), 0);
-                // the plans start afresh, each keeping the storage of its candidate functions
+
                 m_expansion_plans.resize(A1.nset());
                 for (auto &p : m_expansion_plans){mat_type c = std::move(p.candidate); p = set_expansion_plan{}; p.candidate = std::move(c);}
                 auto set_of = [&](size_type active_index) { return selection ? selection->active_output_rows()[active_index] : active_index; };
                 auto skipped = [&](size_type alpha) { return !down && !up_set_enabled(alpha); };
 
-                // Decide phase: one worker object per thread, or this object
                 if (nworkers > 1)
                 {
                     ASSERT(m_worker_expansions.size() >= nworkers && m_worker_eigensolvers.size() >= nworkers && m_worker_buffers.size() >= nworkers, "Set-parallel subspace expansion workers were not initialised.");
@@ -403,10 +389,7 @@ namespace ttns
                         if (skipped(alpha)){return;}
                         m_expansion_plans[alpha] = m_worker_expansions[tid]->decide_one_set(down, alpha, A1, A2, mode, pops[alpha], r, h, hinf_node, op, stream(alpha), m_worker_eigensolvers[tid], m_worker_buffers[tid], svd_scale, total_norm);
                     });
-                    for (size_type i = 0; i < nworkers; ++i)
-                    {
-                        m_twosite_expansions += m_worker_expansions[i]->m_twosite_expansions;
-                    }
+                    for (size_type i = 0; i < nworkers; ++i){m_twosite_expansions += m_worker_expansions[i]->m_twosite_expansions;}
                 }
                 else
                 {
@@ -414,17 +397,14 @@ namespace ttns
                     {
                         const size_type alpha = set_of(active_index);
                         if (skipped(alpha)){continue;}
-                        CALL_AND_HANDLE(m_expansion_plans[alpha] = decide_one_set(down, alpha, A1, A2, mode, pops[alpha], r, h, hinf_node, op, stream(alpha), eigensolver, buf, svd_scale, total_norm),
-                                        "Failed to decide subspace expansion for one set index.");
+                        CALL_AND_HANDLE(m_expansion_plans[alpha] = decide_one_set(down, alpha, A1, A2, mode, pops[alpha], r, h, hinf_node, op, stream(alpha), eigensolver, buf, svd_scale, total_norm), "Failed to decide subspace expansion for one set index.");
                     }
                 }
-                // Apply phase: mutates A1/A2 for each set and, via resize_env_node_for_set, environment blocks shared between cross-coupled sets - kept  serial
                 for (size_type active_index = 0; active_index < nactive; ++active_index)
                 {
                     const size_type alpha = set_of(active_index);
                     bool expanded = false;
-                    CALL_AND_HANDLE(expanded = apply_one_set(down, alpha, A1, A2, mode, r[alpha], h, hinf_node, stream(alpha), buf, m_expansion_plans[alpha]),
-                                    "Failed to apply subspace expansion for one set index.");
+                    CALL_AND_HANDLE(expanded = apply_one_set(down, alpha, A1, A2, mode, r[alpha], h, hinf_node, stream(alpha), buf, m_expansion_plans[alpha]), "Failed to apply subspace expansion for one set index.");
                     m_expanded_sets[alpha] = expanded ? 1 : 0;
                     subspace_expanded = expanded || subspace_expanded;
                 }

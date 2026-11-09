@@ -158,6 +158,8 @@ namespace ttns
                 }
 
                 m_scratch_ops[ci] = sop_operator<T, backend>(std::move(cinf_copy), m_operator.mode_operators(row, ci), m_operator.Eshift_val(row, ci));
+                // a block with no terms (one whose coefficients are all zero) contributes nothing, and its contraction has zero-sized nodes
+                if (m_scratch_ops[ci].contraction_info()[0]().nterms() == 0 && std::abs(m_operator.Eshift_val(row, ci)) == 0){continue;}
 
                 m_scratch_ket_slices.push_back(m_ttn_ref.slice(col));
                 expr += sop_ttn_contraction<ket_slice_type>(m_scratch_ops[ci], m_scratch_ket_slices.back(), this->m_coeff);

@@ -593,3 +593,54 @@ def test_seeded_adaptive_dmrg_reaches_the_exact_ground_state():
     E0 = np.linalg.eigvalsh(Hd[np.ix_(sector, sector)])[0]
     tp.krylov_initialise(A, hop, 0.1, order=2)
     assert abs(_ground_state(A, hop, nsweeps=6) - E0) < 1e-10
+
+
+def _captured_product_weight(A, s, v):
+    """The weight of the product state v x v x ... that the bases of set s of A can represent (1 if they span it)."""
+    B = copy.deepcopy(A)
+
+    def rec(n):
+        if n.is_leaf():
+            x = v
+        else:
+            x = np.ones(1, dtype=complex)
+            for i in range(len(n)):
+                x = np.kron(x, rec(n[i]))
+        return x if n.is_root() else np.asarray(n.data()[s].as_matrix()).conj().T @ x
+
+    return np.linalg.norm(rec(B.node(0))) ** 2
+
+
+@pytest.mark.parametrize("order", [0, 1, 2])
+def test_ms_ttn_empty_sets_keep_their_bases(order):
+    """Sets of zero weight keep the product state they were seeded with in their bases, which one-site TDVP cannot rotate back
+    into them, and a block of zero coefficient (no terms) is skipped rather than raising."""
+    NSET, nsite = 4, 8
+    dims = [3] * nsite
+    sysinf = system_modes(nsite)
+    for i in range(nsite):
+        sysinf[i] = boson_mode(3)
+    sop = SOP(nsite)
+    for i in range(nsite):
+        sop += sOP("n", i)
+    Hms = multiset_SOP(NSET, nsite)
+    for s in range(NSET):
+        Hms[s, s] += sop
+    Hms[0, 1] += -0.3
+    Hms[1, 0] += -0.3
+    for s in range(NSET - 1):
+        Hms[NSET - 1, s] += 0.0
+        Hms[s, NSET - 1] += 0.0
+
+    v = np.array([0.6, 0.0, 0.8])
+    A = ms_ttn(NSET, ntreeBuilder.mlmctdh_tree(dims, 2, 2, lhd=2), ntreeBuilder.mlmctdh_tree(dims, 2, 8, lhd=3), dtype=np.complex128)
+    A.set_product([1.0, 0.0, 0.0, 0.0], [[v for _ in range(nsite)] for _ in range(NSET)], random_internal=False)
+    psi0 = copy.deepcopy(A)
+    Hop = multiset_sop_operator(Hms, A, sysinf)
+
+    tp.krylov_initialise(A, Hop, DT, order=order)
+
+    _check_state_exact(A, psi0)
+    for s in range(NSET):
+        assert abs(_captured_product_weight(A, s, v) - 1.0) < 1e-10
+

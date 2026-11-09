@@ -42,6 +42,7 @@ namespace ttns
 
             static void add_apply(expr_type &e, const sop_operator<T, backend> &H, const ttn_type &psi) { e += sop_ttn_contraction<ttn_type>(H, psi); }
             static void add_scaled(expr_type &e, const ttn_type &psi, T c) { e += ttn_scal_op<ttn_type>(psi, c); }
+            static void truncate(ttn_type &psi, typename linalg::get_real_type<T>::type tol) { psi.truncate(tol); }
         };
 
         template <typename T, typename backend>
@@ -52,6 +53,30 @@ namespace ttns
 
             static void add_apply(expr_type &e, const multiset_sop_operator<T, backend> &H, const ttn_type &psi) { e += ms_sop_ttn_contraction_term<T, backend>(H, psi); }
             static void add_scaled(expr_type &e, const ttn_type &psi, T c) { e += ms_ttn_scal_op<T, backend>(psi, c); }
+
+            // truncating a zero-weight set replaces its bases with arbitrary functions, so those sets keep the bases they had
+            static void truncate(ttn_type &psi, typename linalg::get_real_type<T>::type tol)
+            {
+                ttn_type ref(psi);
+                CALL_AND_HANDLE(psi.truncate(tol), "Failed to compress the initial state.");
+                auto w = psi.set_weights();
+                bool restored = false;
+                for (std::size_t s = 0; s < ref.nset(); ++s)
+                {
+                    if (w[s] > 0){continue;}
+                    for (const auto &n : ref)
+                    {
+                        const auto &sd = ref[n.id()].dataview(s);
+                        auto &dd = psi[n.id()].dataview(s);
+                        linalg::matrix<T, linalg::blas_backend> m(sd.as_matrix());
+                        std::vector<std::size_t> dims(sd.dims().begin(), sd.dims().end());
+                        CALL_AND_HANDLE(dd.resize(sd.hrank(), dims), "Failed to resize a node tensor.");
+                        CALL_AND_HANDLE(dd.as_matrix() = m, "Failed to copy a node tensor.");
+                    }
+                    restored = true;
+                }
+                if (restored){CALL_AND_HANDLE(psi.orthogonalise(true), "Failed to orthogonalise the initial state.");}
+            }
         };
 
         template <typename ttn_type>
@@ -421,7 +446,7 @@ namespace ttns
         CALL_AND_HANDLE(psi0 = krylov_initialise_detail::working_copy(A), "Failed to copy the initial state.");
         //compress psi0 to its rank, so that every state it keeps is occupied
         psi0.orthogonality_engine().set_minimum_truncated_bond(1);
-        if (compressible){CALL_AND_HANDLE(psi0.truncate(tol), "Failed to compress the initial state.");}
+        if (compressible){CALL_AND_HANDLE(tr::truncate(psi0, tol), "Failed to compress the initial state.");}
         else{CALL_AND_HANDLE(psi0.orthogonalise(true), "Failed to orthogonalise the initial state.");}
         // the bond dimension of the Krylov vectors: the largest cap of a bond with room beyond psi0's states, as their leading states
         // overlap psi0's and the new directions only follow

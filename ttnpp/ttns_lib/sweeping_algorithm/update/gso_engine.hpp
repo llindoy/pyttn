@@ -170,7 +170,7 @@ namespace ttns
             size_type ret = 0;
             size_type order_used, niters_used;
             size_type guess = m_order_est.guess(h.id(), size_type(2));
-            // update the node tensor, in place.  To do this we solve the effective eigenproblem
+            // update the node tensor.  To do this we solve the effective eigenproblem
             const auto solve = [&](const auto &action)
             {
                 action.set_pointer(&(A()));
@@ -181,7 +181,7 @@ namespace ttns
                 action.unset_pointer();
             };
             solve(env.site);
-            // an unconverged local solve is routine for a Hermitian operator, but can corrupt a non-Hermitian update
+
             if (!ret && !m_eigensolver.krylov_hermitian()){utils::note_arnoldi_unconverged();}
             m_order_est.observe(h.id(), order_used);
             return ret;
