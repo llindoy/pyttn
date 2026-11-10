@@ -152,6 +152,15 @@ namespace linalg
     inline cusolverDnHandle_t hCusolver() { return reinterpret_cast<cusolverDnHandle_t>(const_cast<void *>(cuda_backend::environment().cusolver_dn_handle())); }
     inline cutensorHandle_t hCutensor() { return reinterpret_cast<cutensorHandle_t>(const_cast<void *>(cuda_backend::environment().cutensor_handle())); }
 
+    // launch kernel over n elements with maximum width 1-D blocks on the current stream
+    template <typename K, typename... Args>
+    inline void launch_1d(std::size_t n, K kernel, Args &&...args)
+    {
+        if (n == 0){return;}
+        std::size_t nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
+        kernel<<<dim3((n + nthreads - 1) / nthreads), dim3(nthreads), 0, hCuda()>>>(std::forward<Args>(args)...);
+    }
+
 
     namespace cuda_internals
     {
@@ -231,10 +240,7 @@ namespace linalg
                 size_t nsize = (2 * _ones.size > n ? 2 * _ones.size : n);
                 T *nptr = nullptr;
                 CALL_AND_HANDLE(cuda_safe_call((cudaMalloc(&nptr, nsize * sizeof(T)))), "Error when calling cudaMalloc.");
-                size_t nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-                dim3 dg((nsize + nthreads - 1) / nthreads);
-                dim3 db(nthreads);
-                cuda_kernels::fill_n<<<dg, db, 0, hCuda()>>>(nptr, nsize, T(1.0));
+                launch_1d(nsize, cuda_kernels::fill_n<T>, nptr, nsize, T(1.0));
 
                 CALL_AND_HANDLE(cuda_safe_call(cudaStreamSynchronize(hCuda())), "Error when synchronising the ones fill.");
                 if (_ones.ptr != nullptr){_ones.retired.push_back(_ones.ptr);}

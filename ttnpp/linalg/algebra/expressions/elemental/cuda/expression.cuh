@@ -19,6 +19,7 @@
 #include "../expression.hpp"
 #include "storage_traits.cuh"
 #include "../../../../backends/cuda/cuda_backend.hpp"
+#include "../../../../backends/cuda/cuda_kernels.cuh"
 #include "../../../../backends/dispatch.hpp"
 
 #include "applicative/addition.cuh"
@@ -79,83 +80,37 @@ namespace linalg
         {
             // generic cuda wrapper
             template <typename type, typename expr>
-            struct expression_applicative<type, expr, cuda_backend>
+            struct cuda_expression_applicative
             {
                 using size_type = typename traits<cuda_backend>::size_type;
                 template <typename res>
-                static inline void apply(res &_res, const expr &_expr)
-                {
-                    static_assert(std::is_base_of<type, res>::value, "Failed to instantiate expression applicative object.  The input type is not derived from the result type.");
-                    CALL_AND_HANDLE(dispatch<cuda_backend>([&](auto ops)
-                    {
-                        // the leaves are bound to the active side before the result is accessed, as the result may also be an operand
-                        const expr e = _expr.rebound();
-                        ops.evaluate_expression_tree(_res.write(), _res.nelems(), e);
-                    }), "Failed to evaluate expression object.  The cuda backend evaluate expression tree raised an exception.");
-                }
+                static inline void apply(res &_res, const expr &_expr){evaluate<linalg::cuda_kernels::assign_op>(_res, _expr);}
                 template <typename res>
-                static inline void addition_assign(res &_res, const expr &_expr)
-                {
-                    static_assert(std::is_base_of<type, res>::value, "Failed to instantiate expression applicative object.  The input type is not derived from the result type.");
-                    CALL_AND_HANDLE(dispatch<cuda_backend>([&](auto ops)
-                    {
-                        // the leaves are bound to the active side before the result is accessed, as the result may also be an operand
-                        const expr e = _expr.rebound();
-                        ops.evaluate_add_expression_tree(_res.read_write(), _res.nelems(), e);
-                    }), "Failed to evaluate expression object.  The cuda backend evaluate expression tree raised an exception.");
-                }
+                static inline void addition_assign(res &_res, const expr &_expr){evaluate<linalg::cuda_kernels::add_assign_op>(_res, _expr);}
                 template <typename res>
-                static inline void subtraction_assign(res &_res, const expr &_expr)
+                static inline void subtraction_assign(res &_res, const expr &_expr){evaluate<linalg::cuda_kernels::sub_assign_op>(_res, _expr);}
+
+            private:
+                template <typename op, typename res>
+                static inline void evaluate(res &_res, const expr &_expr)
                 {
                     static_assert(std::is_base_of<type, res>::value, "Failed to instantiate expression applicative object.  The input type is not derived from the result type.");
                     CALL_AND_HANDLE(dispatch<cuda_backend>([&](auto ops)
                     {
                         // the leaves are bound to the active side before the result is accessed, as the result may also be an operand
                         const expr e = _expr.rebound();
-                        ops.evaluate_sub_expression_tree(_res.read_write(), _res.nelems(), e);
+                        if constexpr (std::is_same<op, linalg::cuda_kernels::assign_op>::value){ops.template evaluate_expression_tree<op>(_res.write(), _res.nelems(), e);}
+                        else{ops.template evaluate_expression_tree<op>(_res.read_write(), _res.nelems(), e);}
                     }), "Failed to evaluate expression object.  The cuda backend evaluate expression tree raised an exception.");
                 }
             };
 
-            // blas wrapper for diagonal matrix return type
+            template <typename type, typename expr>
+            struct expression_applicative<type, expr, cuda_backend> : public cuda_expression_applicative<type, expr>{};
+
+            // diagonal matrices are stored contiguously, so they evaluate as dense results do
             template <typename expr>
-            struct expression_applicative<diagonal_matrix_type, expr, cuda_backend>
-            {
-                using size_type = typename traits<cuda_backend>::size_type;
-                template <typename res>
-                static inline void apply(res &_res, const expr &_expr)
-                {
-                    static_assert(std::is_base_of<diagonal_matrix_type, res>::value, "Failed to instantiate expression applicative object.  The input type is not derived from the result type.");
-                    CALL_AND_HANDLE(dispatch<cuda_backend>([&](auto ops)
-                    {
-                        // the leaves are bound to the active side before the result is accessed, as the result may also be an operand
-                        const expr e = _expr.rebound();
-                        ops.evaluate_expression_tree_strided(_res.write(), _res.nelems(), _res.incx(), e);
-                    }), "Failed to evaluate expression object.  The cuda backend evaluate expression tree raised an exception.");
-                }
-                template <typename res>
-                static inline void addition_assign(res &_res, const expr &_expr)
-                {
-                    static_assert(std::is_base_of<diagonal_matrix_type, res>::value, "Failed to instantiate expression applicative object.  The input type is not derived from the result type.");
-                    CALL_AND_HANDLE(dispatch<cuda_backend>([&](auto ops)
-                    {
-                        // the leaves are bound to the active side before the result is accessed, as the result may also be an operand
-                        const expr e = _expr.rebound();
-                        ops.evaluate_add_expression_tree_strided(_res.read_write(), _res.nelems(), _res.incx(), e);
-                    }), "Failed to evaluate expression object.  The cuda backend evaluate expression tree raised an exception.");
-                }
-                template <typename res>
-                static inline void subtraction_assign(res &_res, const expr &_expr)
-                {
-                    static_assert(std::is_base_of<diagonal_matrix_type, res>::value, "Failed to instantiate expression applicative object.  The input type is not derived from the result type.");
-                    CALL_AND_HANDLE(dispatch<cuda_backend>([&](auto ops)
-                    {
-                        // the leaves are bound to the active side before the result is accessed, as the result may also be an operand
-                        const expr e = _expr.rebound();
-                        ops.evaluate_sub_expression_tree_strided(_res.read_write(), _res.nelems(), _res.incx(), e);
-                    }), "Failed to evaluate expression object.  The cuda backend evaluate expression tree raised an exception.");
-                }
-            };
+            struct expression_applicative<diagonal_matrix_type, expr, cuda_backend> : public cuda_expression_applicative<diagonal_matrix_type, expr>{};
         } // namespace internal
 
         /////////////////////////////////////////////////////////////////////////////////

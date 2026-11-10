@@ -309,64 +309,19 @@ namespace linalg
         }
 
 
-        template <typename T, typename expr>
-        static __global__ void eval_expression_strided_kernel(T *res, size_t n, size_t resstride, expr op)
+        // the assignments of an evaluated expression into its result
+        struct assign_op{template <typename A, typename B> __host__ __device__ void operator()(A &a, const B &b) const {a = b;}};
+        struct add_assign_op{template <typename A, typename B> __host__ __device__ void operator()(A &a, const B &b) const {a += b;}};
+        struct sub_assign_op{template <typename A, typename B> __host__ __device__ void operator()(A &a, const B &b) const {a -= b;}};
+
+        template <typename op, typename T, typename expr>
+        static __global__ void eval_expression_kernel(T *res, size_t n, expr e)
         {
             unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride){res[tidx * resstride] = op[tidx];}
-        }
-
-        template <typename T, typename expr>
-        static __global__ void eval_add_expression_strided_kernel(T *res, size_t n, size_t resstride, expr op)
-        {
-            unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
-            unsigned int stride = blockDim.x * gridDim.x;
-
-#pragma unroll
-            for (; tidx < n; tidx += stride){res[tidx * resstride] -= op[tidx];}
-        }
-
-        template <typename T, typename expr>
-        static __global__ void eval_sub_expression_strided_kernel(T *res, size_t n, size_t resstride, expr op)
-        {
-            unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
-            unsigned int stride = blockDim.x * gridDim.x;
-
-#pragma unroll
-            for (; tidx < n; tidx += stride){res[tidx * resstride] += op[tidx];}
-        }
-
-        template <typename T, typename expr>
-        static __global__ void eval_expression_kernel(T *res, size_t n, expr op)
-        {
-            unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
-            unsigned int stride = blockDim.x * gridDim.x;
-
-#pragma unroll
-            for (; tidx < n; tidx += stride){res[tidx] = op[tidx];}
-        }
-
-        template <typename T, typename expr>
-        static __global__ void eval_add_expression_kernel(T *res, size_t n, expr op)
-        {
-            unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
-            unsigned int stride = blockDim.x * gridDim.x;
-
-#pragma unroll
-            for (; tidx < n; tidx += stride){res[tidx] += op[tidx];}
-        }
-
-        template <typename T, typename expr>
-        static __global__ void eval_sub_expression_kernel(T *res, size_t n, expr op)
-        {
-            unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
-            unsigned int stride = blockDim.x * gridDim.x;
-
-#pragma unroll
-            for (; tidx < n; tidx += stride){res[tidx] -= op[tidx];}
+            for (; tidx < n; tidx += stride){op{}(res[tidx], e[tidx]);}
         }
 
         // kernel for filling an array with a value

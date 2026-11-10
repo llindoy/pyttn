@@ -298,6 +298,38 @@ public:
         }
     }
 
+    private:
+        // grid and block of an m x n launch, with a block height of n for a power of two n of at least 16 and 16 otherwise
+        static inline std::pair<dim3, dim3> grid_2d(size_type m, size_type n)
+        {
+            dim3 dg, db;
+            size_type mnt = cuda_backend::environment().maximum_threads_per_block();
+            size_type mnx = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
+            size_type mny = cuda_backend::environment().maximum_dimensions_threads_per_block()[1];
+            if (n >= mnt)
+            {
+                db.y = mnt < mny ? mnt : mny;
+                db.x = mnt / db.y;
+            }
+            else
+            {
+                if (n >= 16 && (n & (n - 1)) == 0)
+                {
+                    db.y = n < mny ? n : mny;
+                    db.x = mnt / db.y;
+                }
+                else
+                {
+                    db.y = 16 < mny ? 16 : mny;
+                    db.x = mnt / db.y;
+                }
+            }
+            db.x = db.x < mnx ? db.x : mnx;
+            dg.x = (m + db.x - 1) / db.x;
+            dg.y = (n + db.y - 1) / db.y;
+            return {dg, db};
+        }
+
     public:
         template <typename T>
         static inline bool is_equal(const T *a, const T *b, size_type N)
@@ -339,10 +371,7 @@ public:
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend vector_scalar_product call failed.  The cuda environment has not yet been initialised.");
             if (N <= 0){return;}
 
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((N + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::vector_scalar_product<<<dg, db, 0, hCuda()>>>(N, A, X, INCX, Y, INCY);
+            launch_1d(N, cuda_kernels::vector_scalar_product<T>, N, A, X, INCX, Y, INCY);
         }
         
         template <typename T>
@@ -634,11 +663,7 @@ public:
         static inline void complex_conjugate(size_type size, const cuda::std::complex<T> *const X, cuda::std::complex<T> *const Y)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend complex_conjugate call failed.  The cuda environment has not yet been initialised.");
-            if (size == 0){return;}
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((size + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::complex_conjugate<<<dg, db, 0, hCuda()>>>(X, size, Y);
+            launch_1d(size, cuda_kernels::complex_conjugate<T>, X, size, Y);
         }
 
     private:
@@ -646,70 +671,11 @@ public:
 
 
     public:
-        template <typename T, typename expr>
+        template <typename op, typename T, typename expr>
         static inline void evaluate_expression_tree(T *res, size_type n, const expr &e)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
-            if (n == 0){return;}
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::eval_expression_kernel<<<dg, db, 0, hCuda()>>>(res, n, e);
-        }
-
-        template <typename T, typename expr>
-        static inline void evaluate_add_expression_tree(T *res, size_type n, const expr &e)
-        {
-            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
-            if (n == 0){return;}
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::eval_add_expression_kernel<<<dg, db, 0, hCuda()>>>(res, n, e);
-        }
-
-        template <typename T, typename expr>
-        static inline void evaluate_sub_expression_tree(T *res, size_type n, const expr &e)
-        {
-            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
-            if (n == 0){return;}
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::eval_sub_expression_kernel<<<dg, db, 0, hCuda()>>>(res, n, e);
-        }
-
-        template <typename T, typename expr>
-        static inline void evaluate_expression_tree_strided(T *res, size_type n, size_type stride, const expr &e)
-        {
-            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
-            if (n == 0){return;}
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::eval_expression_strided_kernel<<<dg, db, 0, hCuda()>>>(res, n, stride, e);
-        }
-
-        template <typename T, typename expr>
-        static inline void evaluate_add_expression_tree_strided(T *res, size_type n, size_type stride, const expr &e)
-        {
-            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
-            if (n == 0){return;}
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::eval_add_expression_strided_kernel<<<dg, db, 0, hCuda()>>>(res, n, stride, e);
-        }
-
-        template <typename T, typename expr>
-        static inline void evaluate_sub_expression_tree_strided(T *res, size_type n, size_type stride, const expr &e)
-        {
-            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend evaluate expression tree call failed.  The cuda environment has not yet been initialised.");
-            if (n == 0){return;}
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::eval_sub_expression_strided_kernel<<<dg, db, 0, hCuda()>>>(res, n, stride, e);
+            launch_1d(n, cuda_kernels::eval_expression_kernel<op, T, expr>, res, n, e);
         }
 
     public:
@@ -792,10 +758,7 @@ public:
             else
             {
                 if (beta != T(1)){CALL_AND_RETHROW(scal(static_cast<int_type>(n), beta, dest, 1));}
-                size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-                dim3 dg((n + nthreads - 1) / nthreads);
-                dim3 db(nthreads);
-                cuda_kernels::addition_assign_array<<<dg, db, 0, hCuda()>>>(src, n, dest);
+                launch_1d(n, cuda_kernels::addition_assign_array<T>, src, n, dest);
             }
         }
 
@@ -803,12 +766,7 @@ public:
         static inline void addition_assign(const T *src, size_type n, T *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
-            if (n == 0){return;}
-
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::addition_assign_array<<<dg, db, 0, hCuda()>>>(src, n, dest);
+            launch_1d(n, cuda_kernels::addition_assign_array<T>, src, n, dest);
         }
 
 
@@ -816,45 +774,28 @@ public:
         static inline void subtraction_assign(const T *src, size_type n, T *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
-            if (n == 0){return;}
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::subtraction_assign_array<<<dg, db, 0, hCuda()>>>(src, n, dest);
+            launch_1d(n, cuda_kernels::subtraction_assign_array<T>, src, n, dest);
         }
 
         template <typename T>
         static inline void copy_real_to_complex(const T *src, size_type n, cuda::std::complex<T> *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend copy_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
-            if (n == 0){return;}
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::copy_real_to_complex_array<<<dg, db, 0, hCuda()>>>(src, n, dest);
+            launch_1d(n, cuda_kernels::copy_real_to_complex_array<T>, src, n, dest);
         }
 
         template <typename T>
         static inline void addition_assign_real_to_complex(const T *src, size_type n, cuda::std::complex<T> *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
-            if (n == 0){return;}
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::addition_assign_real_to_complex_array<<<dg, db, 0, hCuda()>>>(src, n, dest);
+            launch_1d(n, cuda_kernels::addition_assign_real_to_complex_array<T>, src, n, dest);
         }
 
         template <typename T>
         static inline void subtraction_assign_real_to_complex(const T *src, size_type n, cuda::std::complex<T> *dest)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend addition_assign_real_to_complex operation failed.  The cuda environment has not yet been initialised.");
-            if (n == 0){return;}
-            // src: read, n reals.  dest: read+write (dest -= src), n complex.
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::subtraction_assign_real_to_complex_array<<<dg, db, 0, hCuda()>>>(src, n, dest);
+            launch_1d(n, cuda_kernels::subtraction_assign_real_to_complex_array<T>, src, n, dest);
         }
 
         template <typename T>
@@ -871,25 +812,14 @@ public:
         static inline void fill_n(T *dest, size_type n, const T &val)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend fill_n operation failed.  The cuda environment has not yet been initialised.");
-            // an empty grid is an invalid launch, whose error is left for the next launch check to report
-            if (n == 0){return;}
-
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::fill_n<<<dg, db, 0, hCuda()>>>(dest, n, val);
+            launch_1d(n, cuda_kernels::fill_n<T>, dest, n, val);
         }
 
         template <typename T, typename Func, typename... Args>
         static inline void func_fill_1(T *res, size_type m, Func &&f, Args &&...args)
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend func_fill_1 operation failed.  The cuda environment has not yet been initialised.");
-            if (m == 0){return;}
-
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((m + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::fill_func_1<<<dg, db, 0, hCuda()>>>(res, m, std::forward<Func>(f), std::forward<Args>(args)...);
+            launch_1d(m, cuda_kernels::fill_func_1<T, std::decay_t<Func>, std::decay_t<Args>...>, res, m, std::forward<Func>(f), std::forward<Args>(args)...);
         }
 
         template <typename T, typename Func, typename... Args>
@@ -897,32 +827,7 @@ public:
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend func_fill_2 operation failed.  The cuda environment has not yet been initialised.");
             if (m == 0 || n == 0){return;}
-            dim3 dg, db;
-            size_type mnt = cuda_backend::environment().maximum_threads_per_block();
-            size_type mnx = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            size_type mny = cuda_backend::environment().maximum_dimensions_threads_per_block()[1];
-            if (n >= mnt)
-            {
-                db.y = mnt < mny ? mnt : mny;
-                db.x = mnt / db.y;
-            }
-            else
-            {
-                if (n >= 16 && (n & (n - 1)) == 0)
-                {
-                    db.y = n < mny ? n : mny;
-                    db.x = mnt / db.y;
-                } // if m >= 16 and m is a power of 2 then we use m as the value for db.x
-                else
-                {
-                    db.y = 16 < mny ? 16 : mny;
-                    db.x = mnt / db.y;
-                } // otherwise we will just use 16 for db.x
-            }
-            db.x = db.x < mnx ? db.x : mnx;
-            dg.x = (m + db.x - 1) / db.x;
-            dg.y = (n + db.y - 1) / db.y;
-
+            auto [dg, db] = grid_2d(m, n);
             cuda_kernels::fill_func_2<<<dg, db, 0, hCuda()>>>(res, m, n, std::forward<Func>(f), std::forward<Args>(args)...);
         }
 
@@ -997,33 +902,7 @@ public:
             ASSERT(n <= n2 && m <= m2, "fill_block call failed.  The subblock is larger than the full matrix.");
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend func_fill_2 operation failed.  The cuda environment has not yet been initialised.");
             if (m == 0 || n == 0){return;}
-
-            dim3 dg, db;
-            size_type mnt = cuda_backend::environment().maximum_threads_per_block();
-            size_type mnx = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            size_type mny = cuda_backend::environment().maximum_dimensions_threads_per_block()[1];
-            if (n >= mnt)
-            {
-                db.y = mnt < mny ? mnt : mny;
-                db.x = mnt / db.y;
-            }
-            else
-            {
-                if (n >= 16 && (n & (n - 1)) == 0)
-                {
-                    db.y = n < mny ? n : mny;
-                    db.x = mnt / db.y;
-                } // if m >= 16 and m is a power of 2 then we use m as the value for db.x
-                else
-                {
-                    db.y = 16 < mny ? 16 : mny;
-                    db.x = mnt / db.y;
-                } // otherwise we will just use 16 for db.x
-            }
-            db.x = db.x < mnx ? db.x : mnx;
-            dg.x = (m + db.x - 1) / db.x;
-            dg.y = (n + db.y - 1) / db.y;
-
+            auto [dg, db] = grid_2d(m, n);
             cuda_kernels::fill_matrix_block<<<dg, db, 0, hCuda()>>>(src, m, n, dest, m2, n2);
         }
 
@@ -1058,11 +937,6 @@ public:
             }
             size_t n = src_stride[0]*src_dims[0];
 
-            if (n == 0){return;}
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((n + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-
             meta_type meta{};
             meta.D = D;
             for(size_type k = 0; k < D; ++k)
@@ -1073,7 +947,7 @@ public:
                 meta.dst_offset[k] = skip[k];
             }
 
-            cuda_kernels::copy_tensor_subblock_nd<<<dg, db, 0, hCuda()>>>(src, dest, meta, n);
+            launch_1d(n, cuda_kernels::copy_tensor_subblock_nd<T>, src, dest, meta, n);
         }
 
         template <typename T>
@@ -1092,18 +966,13 @@ public:
                 last += (Ai_cols > 0 ? Ai_cols - 1 : 0) * dest_stride[N];
             }
 
-            if (nelem == 0){return;}
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((nelem + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-
             // Adims/dest_stride go to the kernel by value 
             meta_type meta{};
             meta.N = N;
             for (size_type k = 0; k < N; ++k){meta.Adims[k] = Adims[k];}
             for (size_type k = 0; k < N + 1; ++k){meta.dest_stride[k] = dest_stride[k];}
 
-            cuda_kernels::scatter_accumulate_block<<<dg, db, 0, hCuda()>>>(Ai, Ai_rows, Ai_cols, meta, lcoeff, coeff_index, Bv);
+            launch_1d(nelem, cuda_kernels::scatter_accumulate_block<T>, Ai, Ai_rows, Ai_cols, meta, lcoeff, coeff_index, Bv);
         }
 
         template <typename T, typename U>
@@ -1265,11 +1134,7 @@ public:
         {
             ASSERT(cuda_backend::environment().is_initialised(), "cuda backend zero_strict_lower_col_major call failed.  The cuda environment has not yet been initialised.");
             if (n < 2){return;}
-            const size_type total = n * n;
-            size_type nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-            dim3 dg((total + nthreads - 1) / nthreads);
-            dim3 db(nthreads);
-            cuda_kernels::zero_strict_lower_col_major<<<dg, db, 0, hCuda()>>>(static_cast<size_t>(n), R, static_cast<size_t>(ldr));
+            launch_1d(n * n, cuda_kernels::zero_strict_lower_col_major<T>, static_cast<size_t>(n), R, static_cast<size_t>(ldr));
         }
     public:
         template <typename T, typename arr1, typename arr2, typename arr3, typename arr4>

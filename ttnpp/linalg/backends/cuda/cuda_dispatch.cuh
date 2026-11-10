@@ -206,18 +206,15 @@ namespace linalg
         }
 
         //elemental expression trees.  Their leaves were taken on the host side, so the expression is evaluated directly.
-        template <typename T, typename expr>
-        static inline void evaluate_expression_tree(T *res, size_type n, const expr &e) { evaluate<0>(res, n, size_type(1), e); }
-        template <typename T, typename expr>
-        static inline void evaluate_add_expression_tree(T *res, size_type n, const expr &e) { evaluate<1>(res, n, size_type(1), e); }
-        template <typename T, typename expr>
-        static inline void evaluate_sub_expression_tree(T *res, size_type n, const expr &e) { evaluate<2>(res, n, size_type(1), e); }
-        template <typename T, typename expr>
-        static inline void evaluate_expression_tree_strided(T *res, size_type n, size_type stride, const expr &e) { evaluate<0>(res, n, stride, e); }
-        template <typename T, typename expr>
-        static inline void evaluate_add_expression_tree_strided(T *res, size_type n, size_type stride, const expr &e) { evaluate<1>(res, n, stride, e); }
-        template <typename T, typename expr>
-        static inline void evaluate_sub_expression_tree_strided(T *res, size_type n, size_type stride, const expr &e) { evaluate<2>(res, n, stride, e); }
+        template <typename op, typename T, typename expr>
+        static inline void evaluate_expression_tree(T *res, size_type n, const expr &e)
+        {
+            auto *hres = cuda_host::to_host(res);
+#ifdef USE_OPENMP
+#pragma omp parallel for schedule(static) if (n >= host_evaluate_parallel_min)
+#endif
+            for (size_type i = 0; i < n; ++i){op{}(hres[i], cuda_host::to_host(e[i]));}
+        }
 
         //cuTENSOR contractions are not available on the host, so the caller falls back to a gemm
         template <typename... Args>
@@ -306,21 +303,6 @@ namespace linalg
 
     private:
         static constexpr size_type host_evaluate_parallel_min = 4096;
-
-        template <int MODE, typename T, typename expr>
-        static inline void evaluate(T *res, size_type n, size_type stride, const expr &e)
-        {
-            auto *hres = cuda_host::to_host(res);
-#ifdef USE_OPENMP
-#pragma omp parallel for schedule(static) if (n >= host_evaluate_parallel_min)
-#endif
-            for (size_type i = 0; i < n; ++i)
-            {
-                if constexpr (MODE == 0){hres[i * stride] = cuda_host::to_host(e[i]);}
-                else if constexpr (MODE == 1){hres[i * stride] += cuda_host::to_host(e[i]);}
-                else{hres[i * stride] -= cuda_host::to_host(e[i]);}
-            }
-        }
     };
 
     //Operations on cuda backend objects run on the device unless the active computeScope selects the host
