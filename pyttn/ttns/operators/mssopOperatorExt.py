@@ -23,14 +23,6 @@ _MULTISET_SOP = bound_classes("multiset_SOP")
 _STATES = bound_classes("ms_ttn")
 
 
-def _construct(cls, h, A, sysinf, *args, compress, identity_opt, use_sparse, nthreads, common_diagonal):
-    if common_diagonal is None:
-        return cls(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads)
-    op = cls()
-    op.initialise(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads, common_diagonal=common_diagonal)
-    return op
-
-
 class MultisetSOPOperator(metaclass=ABCMeta):
     def __new__(cls, 
         h: multiset_SOP, A: multiset_ttn, sysinf: system_modes, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True, nthreads: int = 1, common_diagonal=None, hermitian: bool = False,
@@ -68,9 +60,7 @@ class MultisetSOPOperator(metaclass=ABCMeta):
                 )
 
         cls = select_operator(_MULTISET_SOP_OPERATOR, _STATES, _MULTISET_SOP, A, h, "MultisetSOPOperator")
-        op = _construct(cls, h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads, common_diagonal=common_diagonal)
-        op.hermitian = hermitian
-        return op
+        return cls(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads, common_diagonal=common_diagonal, hermitian=hermitian)
 
     @property
     @abstractmethod

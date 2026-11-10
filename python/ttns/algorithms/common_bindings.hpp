@@ -15,12 +15,18 @@
 #define PYTHON_BINDING_ALGORITHMS_COMMON_BINDINGS_HPP
 
 #include "../../common_bindings.hpp"
+#include "../../options_bindings.hpp"
 #include <ttns_lib/ttn/node_policy.hpp>
+#include <common/omp.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 
 namespace python_bindings
@@ -68,8 +74,9 @@ namespace python_bindings
                    << ":param subspace_neigs: The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion=\"subspace\". (Default: 2)\n"
                    << ":type subspace_neigs: int, optional\n";
             }
-            ss  << ":param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms (and, for a multiset ttn, its sets) over. (Default: 1)\n"
+            ss  << ":param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms (and, for a multiset ttn, its sets) over, the deprecated num_threads and set_var_num_threads standing in for it.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)\n"
                 << ":type nthreads: int, optional\n"
+                << ":param kwargs: Any settable property of the engine, set after construction.\n"
                 << "\n"
                 << ".. note::\n"
                 << "   This controls pyTTN's own openmp dispatch and is a per-object setting.  The thread count used *inside* the linked BLAS library is separate, genuinely process-wide state and is set with :func:`pyttn.set_blas_num_threads`.  It defaults to 1 on purpose: BLAS's own internal threading is uncoordinated with the dispatch-level parallelism above, and letting both thread at once oversubscribes the machine - for the matrix sizes typical here that is measurably slower in wall-clock time than leaving BLAS serial.\n"
@@ -129,6 +136,140 @@ namespace python_bindings
             "The sizing basis actually resolved for the environment's dependent buffers by the last initialise(): True if they were reserved at the logical maximum, False if they were sized from A's physical capacity at initialise() time (and may since have grown).  This is the resolved value of the allocate_full ctor/initialise argument, not the argument itself - passing None resolves to A.allocate_full().");
     }
 
+    // The visitor of the options an engine lists by calling g(name, doc, accessor) for each in options(g)
+    template <typename Alg, typename Options>
+    auto options_visitor(Options options)
+    {
+        return [options](Alg &o, const std::string &k, auto &&f)
+        {
+            bool found = false;
+            options([&](const char *name, const char *, auto get){ if (!found && k == name){ f(get(o)); found = true; } });
+            return found;
+        };
+    }
+
+    // Bind every option an engine lists as a read/write property
+    template <typename Alg, typename Options>
+    void bind_options(py::class_<Alg> &cls, Options options)
+    {
+        const auto visit = options_visitor<Alg>(options);
+        options([&](const char *name, const char *doc, auto){ bind_option(cls, name, doc, visit); });
+    }
+
+    template <typename ttn_type> struct state_backend;
+    template <template <typename, typename> class ttn_class, typename T, typename backend> struct state_backend<ttn_class<T, backend>> { using type = backend; };
+
+    // The thread count of an engine: nthreads, else the largest deprecated alias popped from kw, else the OpenMP thread count for a multiset ttn on the blas backend and 1
+    template <typename ttn_type>
+    size_t resolve_nthreads(std::optional<size_t> nthreads, py::kwargs &kw)
+    {
+        std::optional<size_t> legacy;
+        for (const char *name : {"num_threads", "set_var_num_threads"})
+        {
+            py::object v = kw.attr("pop")(name, py::none());
+            if (v.is_none()){continue;}
+            if (PyErr_WarnEx(PyExc_DeprecationWarning, (std::string(name) + " is deprecated, use nthreads (one thread count for both the operator terms and the sets).").c_str(), 3) != 0){throw py::error_already_set();}
+            legacy = std::max(legacy.value_or(0), py::int_(v).cast<size_t>());
+        }
+        if (nthreads){return *nthreads;}
+        if (legacy){return *legacy;}
+        const bool multiset_blas = std::string(ttns::node_policy<ttn_type>::state_kind) == "multiset" && std::is_same<typename state_backend<ttn_type>::type, linalg::blas_backend>::value;
+        return multiset_blas ? static_cast<size_t>(std::max(1, static_cast<int>(omp_get_max_threads()))) : 1;
+    }
+
+    // The constructor of an engine from A, H and Args, its thread count resolved by resolve_nthreads and every other keyword set as one of the options it lists
+    template <typename Alg, typename... Args, typename Options>
+    auto init_engine(Options options, const std::string &what)
+    {
+        using ttn_type = typename Alg::ttn_type;
+        return py::init([visit = options_visitor<Alg>(options), what](const ttn_type &A, const typename Alg::env_type &H, Args... args, std::optional<size_t> nthreads, std::optional<bool> allocate_full, py::kwargs kw)
+        {
+            const size_t n = resolve_nthreads<ttn_type>(nthreads, kw);
+            auto o = std::make_unique<Alg>(A, H, args..., n, allocate_full);
+            set_options(kw, [&](const std::string &k, auto &&f){ return visit(*o, k, f); }, what);
+            return o;
+        });
+    }
+
+    // The options of every sweeping engine
+    template <typename G>
+    void sweep_options(G &&g)
+    {
+        g("freeze_saturated_nodes", "Whether nodes whose bond dimension fully saturates the true Hilbert-space dimension of the subtree they root are treated as fixed, gauge-only basis transforms and skipped during sweeps (exact, not an approximation). (Default: True)", [](auto &o) -> auto & { return o.freeze_saturated_nodes(); });
+    }
+
+    // The options of the time step of a TDVP engine
+    template <typename G>
+    void tdvp_options(G &&g)
+    {
+        g("coefficient", "A coefficient used to scale the timestep.", [](auto &o) -> auto & { return o.coefficient(); });
+        g("t", "The current time point reached by the integrator.", [](auto &o) -> auto & { return o.t(); });
+        g("dt", "The timestep used for integration of the dynamics.", [](auto &o) -> auto & { return o.dt(); });
+        g("expmv_tol", "The tolerance used for the krylov subspace matrix exponential.", [](auto &o) -> auto & { return o.expmv_tol(); });
+        g("krylov_steps", "The number of internal substeps used by the krylov subspace integrator for each real step.", [](auto &o) -> auto & { return o.krylov_steps(); });
+        g("use_time_dependent_hamiltonian", "Whether or not to update the time variable of the Hamiltonian object throughout integration.", [](auto &o) -> auto & { return o.use_time_dependent_hamiltonian(); });
+    }
+
+    // The options of the local eigensolver of a DMRG engine
+    template <typename G>
+    void eigensolver_options(G &&g)
+    {
+        g("restarts", "The number of restarts to use in the krylov subspace eigensolver.", [](auto &o) -> auto & { return o.restarts(); });
+        g("eigensolver_tol", "The absolute tolerance of the krylov subspace eigensolver.", [](auto &o) -> auto & { return o.eigensolver_tol(); });
+        g("eigensolver_reltol", "The relative tolerance of the krylov subspace eigensolver.", [](auto &o) -> auto & { return o.eigensolver_reltol(); });
+    }
+
+    // The options of the shifted inverse of a shift-invert DMRG engine
+    template <typename G>
+    void shift_invert_options(G &&g)
+    {
+        g("shift", "The spectral shift: each local solve targets the eigenvalue of the effective operator nearest to -shift.", [](auto &o) -> auto & { return o.shift(); });
+        g("linear_solver_tol", "The relative residual tolerance of the BiCGSTAB(l) linear solver used to apply the shifted inverse: a solve is converged when ||b - A x|| <= tol ||b||.  A solve whose residual stagnates above this returns its best iterate (see require_converged_solves).", [](auto &o) -> auto & { return o.linear_solver_tol(); });
+        g("linear_solver_max_iter", "The maximum number of BiCGSTAB(l) iterations per shifted-inverse application.", [](auto &o) -> auto & { return o.linear_solver_max_iter(); });
+        g("require_converged_solves", "Whether an unconverged linear solve raises an error (True) or its best iterate is used (False).", [](auto &o) -> auto & { return o.require_converged_solves(); });
+    }
+
+    // The options of the subspace expansion of an adaptive engine, with the operator padding of a single set state
+    template <typename Alg, typename G>
+    void expansion_options(G &&g)
+    {
+        g("subspace_eigensolver_tol", "The absolute tolerance of the krylov subspace eigensolver used for subspace expansion.", [](auto &o) -> auto & { return o.subspace_eigensolver_tol(); });
+        g("subspace_eigensolver_reltol", "The relative tolerance of the krylov subspace eigensolver used for subspace expansion.", [](auto &o) -> auto & { return o.subspace_eigensolver_reltol(); });
+        g("spawning_threshold", "The singular value threshold variable used to determine whether or not to spawn a new basis vector.", [](auto &o) -> auto & { return o.spawning_threshold(); });
+        g("unoccupied_threshold", "The variable used to determine whether or not to spawn a new basis vector based on the variables being occupied.", [](auto &o) -> auto & { return o.unoccupied_threshold(); });
+        g("subspace_weighting_factor", "A coefficient used to weight the importance of the second order contributions.  Taken as 1 for the DMRG algorithm.", [](auto &o) -> auto & { return o.subspace_weighting_factor(); });
+        g("only_apply_when_no_unoccupied", "A flag to set whether or not to apply the subspace expansion scheme at all times or only when there are no unoccupied vectors.", [](auto &o) -> auto & { return o.only_apply_when_no_unoccupied(); });
+        g("eval_but_dont_apply", "A flag to set whether to evaluate the metric for subspace expansion but not to apply the results. This should only be used for timing executation of the subspace expansion scheme.", [](auto &o) -> auto & { return o.eval_but_dont_apply(); });
+        g("energy_variance_expansion_enabled", "Whether the two-site energy-variance subspace expansion criterion is applied (default: True). When False, only population/unoccupied-based expansion is used - useful for debugging bond-dimension growth, or for production runs that only want population-based expansion.", [](auto &o) -> auto & { return o.energy_variance_expansion_enabled(); });
+        g("minimum_unoccupied", "The minimum number of unoccupied variables required at each subspace expansion step.  If fewer are detected, additional vectors will be added to reach this limit.", [](auto &o) -> auto & { return o.minimum_unoccupied(); });
+        g("maximum_bond_dimension", "The maximum bond dimension we can expand to through a subspace expansion step.", [](auto &o) -> auto & { return o.maximum_bond_dimension(); });
+        g("truncation_mode", "The convention used for the subspace-expansion spawning criteria: truncation_mode.singular_values_truncation (the default) compares c*sqrt(lambda_s) against spawning_threshold/unoccupied_threshold; truncation_mode.weight_truncation compares c^2*lambda_s directly.", [](auto &o) -> auto & { return o.truncation_mode(); });
+        g("adaptive_spawn_rank", "Whether the two-site energy-variance eigenpair request grows automatically while every computed direction survives the spawning threshold (default: True).", [](auto &o) -> auto & { return o.adaptive_spawn_rank(); });
+        g("max_spawn_growth_rounds", "The maximum number of growth rounds performed by the adaptive spawn-rank loop; a round at most doubles the request, so this bounds the request at 2^max_spawn_growth_rounds times the configured value.", [](auto &o) -> auto & { return o.max_spawn_growth_rounds(); });
+        g("max_spawn_krylov_dim", "User-fixed ceiling on the krylov subspace dimension the adaptive spawn-rank growth loop may enlarge to. This bounds only that loop's enlargement, not the configured base krylov dimension.", [](auto &o) -> auto & { return o.max_spawn_krylov_dim(); });
+        if constexpr (!ttns::node_policy<typename Alg::ttn_type>::has_selection)
+        {
+            g("operator_padding", "Whether the subspace expansion adds one state from the operator acting on the receiving node to a bond that the two-site energy variance cannot grow because the node on its other side holds no more states (as in a bond dimension one product state) or the bond has dimension one (default: True).  Single set states only.", [](auto &o) -> auto & { return o.operator_padding(); });
+        }
+    }
+
+    // The options of the set freezing of a multiset adaptive TDVP engine
+    template <typename G>
+    void freeze_options(G &&g)
+    {
+        g("freeze_sets", "Enable transient multiset set freezing for adaptive TDVP (disabled by default).", [](auto &o) -> auto & { return o.freeze_sets(); });
+        g("freeze_weight_relative_tolerance", "Relative current-weight threshold, scaled by total state weight.", [](auto &o) -> auto & { return o.freeze_weight_relative_tolerance(); });
+        g("freeze_weight_absolute_tolerance", "Absolute current-weight threshold.", [](auto &o) -> auto & { return o.freeze_weight_absolute_tolerance(); });
+        g("freeze_predicted_relative_tolerance", "Relative predicted-weight growth threshold, scaled by total state weight.", [](auto &o) -> auto & { return o.freeze_predicted_relative_tolerance(); });
+        g("freeze_predicted_absolute_tolerance", "Absolute predicted-weight growth threshold.", [](auto &o) -> auto & { return o.freeze_predicted_absolute_tolerance(); });
+        g("freeze_safety_factor", "Conservative multiplier applied to predicted set weight (must be at least one).", [](auto &o) -> auto & { return o.freeze_safety_factor(); });
+        g("freeze_estimator_actions", "Number of Krylov lookahead actions used by the estimator (must be at least 1 whenever freeze_sets is enabled: weight-only freezing, with no lookahead, is not supported - a set with exactly zero current weight could never regain weight once frozen).", [](auto &o) -> auto & { return o.freeze_estimator_actions(); });
+        g("freeze_estimator_max_actions", "Largest order of the adaptive lookahead (default 0: the order is fixed at freeze_estimator_actions).  When it is above freeze_estimator_actions the estimator keeps adding Taylor terms, one effective-Hamiltonian action at the orthogonality centre each, until the newest term puts no more than the predicted-weight tolerance into any set whose weight would let it be frozen, or this many terms have been used.  A fixed order k cannot see a set more than k couplings away from the populated sets and freezes it at any tolerance.  Two caveats remain: the estimate is blind beyond this cap, and the tolerances are weights, so they bound errors in the populations only at the level of their square root.", [](auto &o) -> auto & { return o.freeze_estimator_max_actions(); });
+        g("freeze_buffer_distance", "Buffer veto depth for set freezing (default 1): a set within this many hops - over the Hamiltonian's set-coupling graph - of any weight-active set is never frozen, independent of the flux estimator, so a live ring of sets is maintained around the populated region and a transport front never runs into a frozen wall.  Depth m gives H^m connectivity without forming H^m; 0 disables the veto (the pre-buffer behaviour).", [](auto &o) -> auto & { return o.freeze_buffer_distance(); });
+        g("revival_neigenvalues", "Eigenpair budget for the revival warm-start: on the first sweep after a set revives, the subspace-expansion eigensolver request for that set is boosted to this value (0, the default, disables the boost) so the revived set catches up in one targeted expansion instead of crawling at the ordinary per-step allowance.  The spawning threshold still gates every candidate vector.",
+          [](auto &o){ return make_setter_option(o.revival_neigenvalues(), [&o](size_t n){ o.set_revival_neigenvalues(n); }); });
+    }
+
     template<typename backend, typename Alg>
     void bind_sweeping_common(py::class_<Alg>& cls, const std::string& alg_name)
     {
@@ -143,8 +284,6 @@ namespace python_bindings
             py::arg(), py::arg(), py::arg("update_env") = false, docs::step(alg_name).c_str());
         cls.def("prepare_environment", &Alg::prepare_environment, py::arg(), py::arg(), py::arg("attempt_expansion") = false, docs::prepare_environment(alg_name).c_str());
         cls.def("backend", [](const Alg &){ return linalg::traits<backend>::label(); });
-
-        BIND_RW_PROPERTY(cls, Alg, bool, freeze_saturated_nodes, "Whether nodes whose bond dimension fully saturates the true Hilbert-space dimension of the subtree they root are treated as fixed, gauge-only basis transforms and skipped during sweeps (exact, not an approximation). (Default: True)");
 
         bind_sizing_full(cls);
 

@@ -20,6 +20,13 @@
 
 namespace py = pybind11;
 
+// The constructor of an operator from Args, declared hermitian when asked
+template <typename Op, typename... Args>
+auto init_hermitian()
+{
+    return py::init([](Args... args, bool hermitian){ auto o = std::make_unique<Op>(args...); o->set_hermitian(hermitian); return o; });
+}
+
 template <typename T, typename backend>
 void init_sop_operator(py::module &m, const std::string &label)
 {
@@ -38,10 +45,10 @@ void init_sop_operator(py::module &m, const std::string &label)
     py::class_<_sop>(m, (std::string("sop_operator_") + label).c_str())
         .def(py::init())
         .def(py::init<const _sop &>())
-        .def(py::init<SOP<T> &, const ttn_type &, const system_modes &, bool, bool, bool>(),
-             py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true)
-        .def(py::init<SOP<T> &, const ttn_type &, const system_modes &, const opdict &, bool, bool, bool>(),
-             py::arg(), py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true)
+        .def(init_hermitian<_sop, SOP<T> &, const ttn_type &, const system_modes &, bool, bool, bool>(),
+             py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true, py::arg("hermitian") = false)
+        .def(init_hermitian<_sop, SOP<T> &, const ttn_type &, const system_modes &, const opdict &, bool, bool, bool>(),
+             py::arg(), py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true, py::arg("hermitian") = false)
         .def("assign", [](_sop &self, const _sop &o)
              { self = o; })
         .def("__copy__", [](const _sop &o)
@@ -93,10 +100,10 @@ void init_sop_operator(py::module &m, const std::string &label)
     py::class_<_mssop>(m, (std::string("multiset_sop_operator_") + label).c_str())
         .def(py::init())
         .def(py::init<const _mssop &>())
-        .def(py::init<multiset_SOP<T> &, const ms_ttn_type &, const system_modes &, bool, bool, bool, size_t>(),
-             py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true, py::arg("nthreads") = 1)
-        .def(py::init<multiset_SOP<T> &, const ms_ttn_type &, const system_modes &, const opdict &, bool, bool, bool, size_t>(),
-             py::arg(), py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true, py::arg("nthreads") = 1)
+        .def(init_hermitian<_mssop, multiset_SOP<T> &, const ms_ttn_type &, const system_modes &, bool, bool, bool, size_t, SOP<T> *>(),
+             py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true, py::arg("nthreads") = 1, py::arg("common_diagonal") = static_cast<SOP<T> *>(nullptr), py::arg("hermitian") = false)
+        .def(init_hermitian<_mssop, multiset_SOP<T> &, const ms_ttn_type &, const system_modes &, const opdict &, bool, bool, bool, size_t, SOP<T> *>(),
+             py::arg(), py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true, py::arg("nthreads") = 1, py::arg("common_diagonal") = static_cast<SOP<T> *>(nullptr), py::arg("hermitian") = false)
         .def("assign", [](_mssop &self, const _mssop &o)
              { self = o; })
         .def("__copy__", [](const _mssop &o)

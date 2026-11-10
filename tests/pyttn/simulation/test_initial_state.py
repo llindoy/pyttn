@@ -7,7 +7,7 @@ import pytest
 
 import pyttn
 from pyttn.simulation import DMRGSimulation, InitialState, MixedState, ModelBuilder, Observable, Simulation, TDVPSimulation, compile_operator, outer
-from pyttn.simulation.initial_state import _resolved_terms, assemble_sum_of_products, pad_bond_dimensions
+from pyttn.simulation.initial_state import _resolved_terms, assemble_sum_of_products
 from pyttn.simulation.initial_state import state_from_build
 from pyttn.ttns.sop import OperatorBuilder, SystemInfo
 
@@ -570,7 +570,7 @@ def test_pad_bond_dimensions_grows_a_state_without_changing_it():
     state = state_from_build(build, initial_state=InitialState.product({labels[0]: 1}) + 0.5 * InitialState.product({labels[1]: 1}), pad=False)
     before = np.array(state.todense()).reshape(-1)
 
-    pad_bond_dimensions(state, reference)
+    state.pad_to(reference)
     state.orthogonalise()
     assert state.bond_dimensions() == reference.bond_dimensions()
     assert np.max(np.abs(np.array(state.todense()).reshape(-1) - before)) < 1e-12
@@ -582,7 +582,7 @@ def test_pad_bond_dimensions_rejects_a_mismatched_reference():
     other, _ = _build(N=4, min_chi=4, max_chi=8)
     state = state_from_build(build, initial_state=InitialState.product(), pad=False)
     with pytest.raises(RuntimeError, match="same tree structure"):
-        pad_bond_dimensions(state, pyttn.ttn(other.topology.tree, other.capacity.tree, dtype=np.complex128))
+        state.pad_to(pyttn.ttn(other.topology.tree, other.capacity.tree, dtype=np.complex128))
 
 
 def test_krylov_init_padding_fills_out_to_the_builds_bond_dimensions():

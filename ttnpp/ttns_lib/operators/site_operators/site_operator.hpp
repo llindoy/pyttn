@@ -59,7 +59,7 @@ namespace ttns
         size_type m_mode;
 
     public:
-        site_operator() : m_op(nullptr) {}
+        site_operator() : m_op(nullptr), m_mode(0) {}
 
         site_operator(std::shared_ptr<ops::primitive<T, backend>> op) : m_op(op->clone()), m_mode(0) {}
         site_operator(std::shared_ptr<ops::primitive<T, backend>> op, size_type mode) : m_op(op->clone()), m_mode(mode) {}

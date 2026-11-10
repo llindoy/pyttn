@@ -31,14 +31,18 @@ void init_als(py::module &m, const std::string &label)
     using alg = als<T, backend>;
     using _ttn = typename alg::ttn_type;
     using _target = typename alg::env_type;
-    using size_type = typename alg::size_type;
     using real_type = typename linalg::get_real_type<T>::type;
 
+    auto options = [](auto &&g)
+    {
+        g("damping", "Damping factor for the local tensor update - 1.0 (default) performs a plain assignment; values below 1 blend the new local tensor with the previous one.", [](auto &o) -> auto & { return o.damping(); });
+        g("freeze_saturated_nodes", "Whether nodes whose bond dimension fully saturates the true Hilbert-space dimension of the subtree they root are treated as fixed, gauge-only basis transforms and skipped during sweeps - unlike dmrg/tdvp, a fit optimises a caller-supplied trial whose saturated nodes are arbitrary rather than gauge, so enabling this stalls the fit. (Default: False)", [](auto &o) -> auto & { return o.freeze_saturated_nodes(); });
+    };
     auto cls = py::class_<alg>(m, label.c_str());
 
     cls.def(py::init<>());
-    cls.def(py::init<const _ttn &, const _target &, real_type, size_type, std::optional<bool>>(),
-            py::arg(), py::arg(), py::arg("damping") = real_type(1.0), py::arg("nthreads") = 1, py::arg("allocate_full") = py::none(),
+    cls.def(python_bindings::init_engine<alg, real_type>(options, "the ALS engine"),
+            py::arg(), py::arg(), py::arg("damping") = real_type(1.0), py::arg("nthreads") = py::none(), py::arg("allocate_full") = py::none(),
             R"mydelim(
               Construct a new als object, initialising all buffers needed to fit the trial Tree
               Tensor Network A to the target ttnExpression via a DMRG-style one-site sweep, at a
@@ -50,8 +54,9 @@ void init_als(py::module &m, const std::string &label)
               :type target: ttnExpression_complex
               :param damping: Damping factor for the local tensor update - 1.0 (default) performs a plain assignment; values below 1 blend the new local tensor with the previous one.
               :type damping: float, optional
-              :param nthreads: The number of openmp threads the solver splits the expression's terms (and, for a multiset ttn, its sets) over. (Default: 1)
+              :param nthreads: The number of openmp threads the solver splits the expression's terms over, the deprecated num_threads and set_var_num_threads standing in for it. (Default: None, which selects 1)
               :type nthreads: int, optional
+              :param kwargs: Any settable property of the engine, set after construction.
               :param allocate_full: Which capacity the environment scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)
               :type allocate_full: bool, optional
               )mydelim");
@@ -75,8 +80,7 @@ void init_als(py::module &m, const std::string &label)
     cls.def("backend", [](const alg &)
             { return linalg::traits<backend>::label(); });
 
-    BIND_RW_PROPERTY(cls, alg, real_type, damping, "Damping factor for the local tensor update - 1.0 (default) performs a plain assignment; values below 1 blend the new local tensor with the previous one.");
-    BIND_RW_PROPERTY(cls, alg, bool, freeze_saturated_nodes, "Whether nodes whose bond dimension fully saturates the true Hilbert-space dimension of the subtree they root are treated as fixed, gauge-only basis transforms and skipped during sweeps - unlike dmrg/tdvp, a fit optimises a caller-supplied trial whose saturated nodes are arbitrary rather than gauge, so enabling this stalls the fit. (Default: False)");
+    python_bindings::bind_options(cls, options);
 
     python_bindings::bind_sizing_full(cls);
 

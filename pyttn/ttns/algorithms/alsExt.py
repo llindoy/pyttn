@@ -16,7 +16,6 @@ from typing import Optional
 from pyttn._bound_classes import bound_classes, of_dtype, register
 from pyttn.ttns.ttns.ttnExt import ttn
 from pyttn.ttns.ttns.ttnExpressionExt import ttnExpression
-from pyttn.ttns.algorithms._thread_kwargs import resolve_nthreads
 
 __all__ = ["ALS"]
 
@@ -25,7 +24,6 @@ _ALS = bound_classes("als")
 
 
 def _als(A, target, **kwargs):
-    resolve_nthreads(A, kwargs)
     if (A.backend(), True) not in _ALS:
         raise RuntimeError("Invalid backend arguments.")
     return of_dtype(_ALS, A.backend(), A.complex_dtype())(A, target, **kwargs)
@@ -55,6 +53,7 @@ class ALS(metaclass=ABCMeta):
         set_var_num_threads: Optional[int] = None,
         allocate_full: Optional[bool] = None,
         num_threads: Optional[int] = None,
+        **kwargs,
     ) -> "ALS":
         """A factory method for constructing an ALS object bound to A's backend/dtype.
 
@@ -72,6 +71,7 @@ class ALS(metaclass=ABCMeta):
         :type allocate_full: bool, optional
         :param num_threads: Deprecated alias of nthreads. (Default: None)
         :type num_threads: int, optional
+        :param kwargs: Any other settable property of the engine, set after construction, so that one dictionary of keywords can hold every setting.
         :returns: The ALS evaluation object
         :rtype: ALS
         """
@@ -83,6 +83,7 @@ class ALS(metaclass=ABCMeta):
             num_threads=num_threads,
             set_var_num_threads=set_var_num_threads,
             allocate_full=allocate_full,
+            **kwargs,
         )
 
     @abstractmethod

@@ -33,44 +33,6 @@ namespace python_bindings
             .value("largest_real", utils::eigenvalue_target::largest_real, "The eigenvalue with the largest real part, such as the zero eigenvalue of a generator whose other eigenvalues decay.")
             .value("largest_magnitude", utils::eigenvalue_target::largest_magnitude, "The eigenvalue of largest magnitude.");
     }
-
-    template<typename Alg>
-    void bind_dmrg_target(py::class_<Alg>& cls)
-    {
-        bind_rw_property<utils::eigenvalue_target>(cls, "target", static_cast<const utils::eigenvalue_target&(Alg::*)() const>(&Alg::mode), static_cast<utils::eigenvalue_target&(Alg::*)()>(&Alg::mode),
-            "The eigenvalue_target of the local eigensolves (default: eigenvalue_target.smallest_real).");
-    }
-
-    template<typename Alg>
-    void bind_dmrg_fixed_chi(py::class_<Alg>& cls, const std::string& alg_name)
-    {
-        using _ttn = typename Alg::ttn_type;
-        using _sop = typename Alg::env_type;
-        using size_type = typename Alg::size_type;
-        cls.def(py::init<>());
-        cls.def(py::init<const _ttn &, const _sop &, size_type, size_type, std::optional<bool>>(),
-            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nthreads") = 1, py::arg("allocate_full") = py::none(),
-            docs::constructor(alg_name, false).c_str());
-        cls.def("initialise", &Alg::initialise,
-            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nthreads") = 1, py::arg("allocate_full") = py::none(),
-            docs::initialise(alg_name, false).c_str());
-
-    }
-    template<typename Alg>
-    void bind_dmrg_adaptive_chi(py::class_<Alg>& cls, const std::string& alg_name)
-    {
-        using _ttn = typename Alg::ttn_type;
-        using _sop = typename Alg::env_type;
-        using size_type = typename Alg::size_type;
-
-        cls.def(py::init<>());
-        cls.def(py::init<const _ttn &, const _sop &, size_type, size_type, size_type, size_type, std::optional<bool>>(),
-             py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("subspace_krylov_dim") = 6, py::arg("subspace_neigs") = 2, py::arg("nthreads") = 1, py::arg("allocate_full") = py::none(),
-             docs::constructor(alg_name, true).c_str());
-        cls.def("initialise", &Alg::initialise,
-            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("subspace_krylov_dim") = 4, py::arg("subspace_neigs") = 2, py::arg("nthreads") = 1, py::arg("allocate_full") = py::none(),
-            docs::initialise(alg_name, true).c_str());
-    }
 }
 
 // Binds the DMRG engine Alg_t, with the subspace expansion properties when adaptive and the linear solver ones when shift_invert.
@@ -81,72 +43,49 @@ void init_dmrg(py::module &m, const std::string &label)
     using namespace python_bindings;
 
     using alg = Alg_t<T, backend, ttn_class>;
-    using _ttn = ttn_class<T, backend>;
     using size_type = typename alg::size_type;
-    using real_type = typename linalg::get_real_type<T>::type;
 
     const std::string name = shift_invert ? (adaptive ? "adaptive shift-invert DMRG" : "shift-invert DMRG") : "DMRG";
+    auto options = [](auto &&g)
+    {
+        sweep_options(g);
+        eigensolver_options(g);
+        if constexpr (adaptive){expansion_options<alg>(g);}
+        if constexpr (shift_invert){shift_invert_options(g);}
+        else{g("target", "The eigenvalue_target of the local eigensolves (default: eigenvalue_target.smallest_real).", [](auto &o) -> auto & { return o.mode(); });}
+    };
     auto cls = py::class_<alg>(m, label.c_str());
-    if constexpr (adaptive){bind_dmrg_adaptive_chi(cls, name);}
-    else{bind_dmrg_fixed_chi(cls, name);}
-    bind_sweeping_common<backend>(cls, name);
+    cls.def(py::init<>());
     if constexpr (adaptive)
     {
+        cls.def(init_engine<alg, size_type, size_type, size_type>(options, "the " + name + " engine"),
+            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("subspace_krylov_dim") = 6, py::arg("subspace_neigs") = 2, py::arg("nthreads") = py::none(), py::arg("allocate_full") = py::none(),
+            docs::constructor(name, true).c_str());
+        cls.def("initialise", &alg::initialise,
+            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("subspace_krylov_dim") = 4, py::arg("subspace_neigs") = 2, py::arg("nthreads") = 1, py::arg("allocate_full") = py::none(),
+            docs::initialise(name, true).c_str());
         cls.def("neigenvalues", &alg::neigenvalues, "Returns the number of eigenvalues that will be evaluated through the subspace expansion step.");
-    }
-    if constexpr (shift_invert)
-    {
-        cls.def("E", [](const alg &o){ return T(o.E()); }, "Returns the eigenvalue estimate of the targeted interior eigenstate at the last sweep.");
-    }
-    else
-    {
-        cls.def("E", [](const alg &o){ return T(o.E()); }, "Returns the current energy at the last sweep.");
-    }
-
-    BIND_RW_PROPERTY(cls, alg, size_type, restarts, "The number of restarts to use in the krylov subspace eigensolver.");
-    BIND_RW_PROPERTY(cls, alg, real_type, eigensolver_tol, "The absolute tolerance of the krylov subspace eigensolver.");
-    BIND_RW_PROPERTY(cls, alg, real_type, eigensolver_reltol, "The relative tolerance of the krylov subspace eigensolver.");
-    if constexpr (shift_invert)
-    {
-        BIND_RW_PROPERTY(cls, alg, T, shift, "The spectral shift: each local solve targets the eigenvalue of the effective operator nearest to -shift.");
-        BIND_RW_PROPERTY(cls, alg, real_type, linear_solver_tol, "The relative residual tolerance of the BiCGSTAB(l) linear solver used to apply the shifted inverse: a solve is converged when ||b - A x|| <= tol ||b||.  A solve whose residual stagnates above this returns its best iterate (see require_converged_solves).");
-        BIND_RW_PROPERTY(cls, alg, size_t, linear_solver_max_iter, "The maximum number of BiCGSTAB(l) iterations per shifted-inverse application.");
-        BIND_RW_PROPERTY(cls, alg, bool, require_converged_solves, "Whether an unconverged linear solve raises an error (True) or its best iterate is used (False).");
-    }
-    if constexpr (adaptive)
-    {
-        BIND_RW_PROPERTY(cls, alg, real_type, subspace_eigensolver_tol, "The absolute tolerance of the krylov subspace eigensolver used for subspace expansion.");
-        BIND_RW_PROPERTY(cls, alg, real_type, subspace_eigensolver_reltol, "The relative tolerance of the krylov subspace eigensolver used for subspace expansion.");
-        BIND_RW_PROPERTY(cls, alg, real_type, spawning_threshold, "The singular value threshold variable used to determine whether or not to spawn a new basis vector.");
-        BIND_RW_PROPERTY(cls, alg, real_type, unoccupied_threshold, "The variable used to determine whether or not to spawn a new basis vector based on the variables being occupied.");
-        if constexpr (shift_invert)
+        if constexpr (!node_policy<typename alg::ttn_type>::has_selection)
         {
-            BIND_RW_PROPERTY(cls, alg, real_type, subspace_weighting_factor, "A coefficient used to weight the importance of the second order contributions.");
-            BIND_RW_PROPERTY(cls, alg, size_type, minimum_unoccupied, "The minimum number of unoccupied functions to be included following the subspace expansion.");
-        }
-        else
-        {
-            BIND_RW_PROPERTY(cls, alg, real_type, subspace_weighting_factor,  "A coefficient used to weight the importance of the second order contributions.  Taken as 1 for the DMRG algorithm.");
-            BIND_RW_PROPERTY(cls, alg, bool, only_apply_when_no_unoccupied,  "A flag to set whether or not to apply the subspace expansion scheme at all times or only when there are no unoccupied vectors.");
-            BIND_RW_PROPERTY(cls, alg, bool, eval_but_dont_apply, "A flag to set whether to evaluate the metric for subspace expansion but not to apply the results. This should only be used for timing executation of the subspace expansion scheme.");
-            BIND_RW_PROPERTY(cls, alg, size_type, minimum_unoccupied, "The minimum number of unoccupied variables required at each subspace expansion step.  If fewer are detected, additional vectors will be added to reach this limit.");
-            BIND_RW_PROPERTY(cls, alg, size_type, maximum_bond_dimension, "The maximum bond dimension we can expand to through a subspace expansion step.");
-            BIND_RW_PROPERTY(cls, alg, orthogonality::truncation_mode, truncation_mode, "The convention used for the subspace-expansion spawning criteria: truncation_mode.singular_values_truncation (the default) compares c*sqrt(lambda_s) against spawning_threshold/unoccupied_threshold; truncation_mode.weight_truncation compares c^2*lambda_s directly.");
-        }
-        BIND_RW_PROPERTY(cls, alg, bool, adaptive_spawn_rank, "Whether the two-site energy-variance eigenpair request grows automatically while every computed direction survives the spawning threshold (default: True).");
-        BIND_RW_PROPERTY(cls, alg, size_type, max_spawn_growth_rounds, "The maximum number of growth rounds performed by the adaptive spawn-rank loop; a round at most doubles the request, so this bounds the request at 2^max_spawn_growth_rounds times the configured value.");
-        BIND_RW_PROPERTY(cls, alg, size_type, max_spawn_krylov_dim, "User-fixed ceiling on the krylov subspace dimension the adaptive spawn-rank growth loop may enlarge to. This bounds only that loop's enlargement, not the configured base krylov dimension.");
-        if constexpr (!node_policy<_ttn>::has_selection)
-        {
-            cls.def_property("operator_padding", [](const alg &o){ return o.operator_padding(); }, [](alg &o, bool v){ o.operator_padding() = v; }, "Whether the subspace expansion adds one state from the operator acting on the receiving node to a bond that the two-site energy variance cannot grow because the node on its other side holds no more states (as in a bond dimension one product state) or the bond has dimension one (default: True).  Single set states only.");
             cls.def_property_readonly("npadding", [](const alg &o){ return o.Npadding(); }, "The number of subspace expansions in which the operator padding added a state.");
         }
     }
+    else
+    {
+        cls.def(init_engine<alg, size_type>(options, "the " + name + " engine"),
+            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nthreads") = py::none(), py::arg("allocate_full") = py::none(),
+            docs::constructor(name, false).c_str());
+        cls.def("initialise", &alg::initialise,
+            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nthreads") = 1, py::arg("allocate_full") = py::none(),
+            docs::initialise(name, false).c_str());
+    }
+    bind_sweeping_common<backend>(cls, name);
+    cls.def("E", [](const alg &o){ return T(o.E()); }, shift_invert ? "Returns the eigenvalue estimate of the targeted interior eigenstate at the last sweep." : "Returns the current energy at the last sweep.");
+    bind_options(cls, options);
 
     bind_dtype<T>(cls);
     bind_copyable(cls);
     bind_pickleable(cls);
-    if constexpr (!shift_invert){bind_dmrg_target(cls);}
 }
 
 template <template <typename, typename> class ttn_class, typename backend>

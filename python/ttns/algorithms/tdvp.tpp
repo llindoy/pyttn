@@ -24,139 +24,26 @@
 
 namespace py = pybind11;
 
-namespace python_bindings
-{
-    template<typename Alg>
-    void bind_tdvp_fixed_chi(py::class_<Alg>& cls, const std::string& alg_name)
-    {
-        using _ttn = typename Alg::ttn_type;
-        using _sop = typename Alg::env_type;
-        using size_type = typename Alg::size_type;
-        cls.def(py::init<>());
-        cls.def(py::init<const _ttn &, const _sop &, size_type, size_type, size_type, std::optional<bool>>(),
-            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1, py::arg("nthreads") = 1, py::arg("allocate_full") = py::none(),
-            docs::constructor(alg_name, false, true).c_str());
-        cls.def("initialise", &Alg::initialise,
-            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1, py::arg("nthreads") = 1, py::arg("allocate_full") = py::none(),
-            docs::initialise(alg_name, false, true).c_str());
-
-    }
-    template<typename Alg>
-    void bind_tdvp_adaptive_chi(py::class_<Alg>& cls, const std::string& alg_name)
-    {
-        using _ttn = typename Alg::ttn_type;
-        using _sop = typename Alg::env_type;
-        using size_type = typename Alg::size_type;
-
-        cls.def(py::init<>());
-        cls.def(py::init<const _ttn &, const _sop &, size_type, size_type, size_type, size_type, size_type, std::optional<bool>>(),
-             py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1,  py::arg("subspace_krylov_dim") = 6, py::arg("subspace_neigs") = 2, py::arg("nthreads") = 1, py::arg("allocate_full") = py::none(),
-             docs::constructor(alg_name, true, true).c_str());
-        cls.def("initialise", &Alg::initialise,
-            py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1, py::arg("subspace_krylov_dim") = 4, py::arg("subspace_neigs") = 2, py::arg("nthreads") = 1, py::arg("allocate_full") = py::none(),
-            docs::initialise(alg_name, true, true).c_str());
-    }
-}
-
-
 template <typename T, template <typename, typename> class ttn_class, typename backend>
 void init_tdvp_onesite(py::module &m, const std::string &label)
 {
     using namespace ttns;
+    using namespace python_bindings;
 
     using tdvp = _one_site_tdvp<T, backend, ttn_class>;
-    using _ttn = ttn_class<T, backend>;
-    using _sop = typename tdvp::env_type;
-
     using size_type = typename tdvp::size_type;
-    using real_type = typename linalg::get_real_type<T>::type;
-    // wrapper for the sPOP type
 
-    // utils::eigenvalue_target& mode(){return m_eigensolver.mode();}
-    // const utils::eigenvalue_target& mode() const{return m_eigensolver.mode();}
+    auto options = [](auto &&g){ sweep_options(g); tdvp_options(g); };
     auto cls = py::class_<tdvp>(m, label.c_str());
-
-    using namespace python_bindings;
-    bind_tdvp_fixed_chi(cls, std::string("TDVP"));
+    cls.def(py::init<>());
+    cls.def(init_engine<tdvp, size_type, size_type>(options, "the one-site TDVP engine"),
+        py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1, py::arg("nthreads") = py::none(), py::arg("allocate_full") = py::none(),
+        docs::constructor("TDVP", false, true).c_str());
+    cls.def("initialise", &tdvp::initialise,
+        py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1, py::arg("nthreads") = 1, py::arg("allocate_full") = py::none(),
+        docs::initialise("TDVP", false, true).c_str());
     bind_sweeping_common<backend>(cls, std::string("TDVP"));
-
-    BIND_RW_PROPERTY(cls, tdvp, T, coefficient, "A coefficient used to scale the timestep.");
-    BIND_RW_PROPERTY(cls, tdvp, real_type, t, "The current time point reached by the integrator.");
-    BIND_RW_PROPERTY(cls, tdvp, real_type, dt, "The timestep used for integration of the dynamics.");
-    BIND_RW_PROPERTY(cls, tdvp, real_type, expmv_tol, "The tolerance used for the krylov subspace matrix exponential.");
-    BIND_RW_PROPERTY(cls, tdvp, size_type, krylov_steps, "The number of internal substeps used by the krylov subspace integrator for each real step.");
-    BIND_RW_PROPERTY(cls, tdvp, bool, use_time_dependent_hamiltonian, "Whether or not to update the time variable of the Hamiltonian object throughout integration.");
-
-
-    bind_dtype<T>(cls);
-    bind_copyable(cls);
-    bind_pickleable(cls);
-
-
-}
-
-template <typename T, template <typename, typename> class ttn_class, typename backend, template <typename, typename, template <typename, typename> class> class Alg_t>
-void init_tdvp_adaptive_generic(py::module &m, const std::string &label)
-{
-    using namespace ttns;
-
-    using atdvp = Alg_t<T, backend, ttn_class>;
-    using _ttn = ttn_class<T, backend>;
-    using _sop = typename atdvp::env_type;
-
-    using size_type = typename atdvp::size_type;
-    using real_type = typename linalg::get_real_type<T>::type;
-
-    auto cls = py::class_<atdvp>(m, label.c_str());
-
-    using namespace python_bindings;
-    bind_tdvp_adaptive_chi(cls, std::string("adaptive TDVP"));
-    bind_sweeping_common<backend>(cls, std::string("adaptive TDVP"));
-
-    BIND_RW_PROPERTY(cls, atdvp, T, coefficient, "A coefficient used to scale the timestep.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, t, "The current time point reached by the integrator.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, dt, "The timestep used for integration of the dynamics.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, expmv_tol, "The tolerance used for the krylov subspace matrix exponential.");
-    BIND_RW_PROPERTY(cls, atdvp, size_type, krylov_steps, "The number of internal substeps used by the krylov subspace integrator for each real step.");
-    BIND_RW_PROPERTY(cls, atdvp, bool, use_time_dependent_hamiltonian, "Whether or not to update the time variable of the Hamiltonian object throughout integration.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, subspace_eigensolver_tol, "The absolute tolerance of the krylov subspace eigensolver used for subspace expansion.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, subspace_eigensolver_reltol, "The relative tolerance of the krylov subspace eigensolver used for subspace expansion.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, spawning_threshold, "The singular value threshold variable used to determine whether or not to spawn a new basis vector.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, unoccupied_threshold, "The variable used to determine whether or not to spawn a new basis vector based on the variables being occupied.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, subspace_weighting_factor,  "A coefficient used to weight the importance of the second order contributions.  Taken as 1 for the DMRG algorithm.");
-    BIND_RW_PROPERTY(cls, atdvp, bool, only_apply_when_no_unoccupied,  "A flag to set whether or not to apply the subspace expansion scheme at all times or only when there are no unoccupied vectors.");
-    BIND_RW_PROPERTY(cls, atdvp, bool, eval_but_dont_apply, "A flag to set whether to evaluate the metric for subspace expansion but not to apply the results. This should only be used for timing executation of the subspace expansion scheme.");
-    BIND_RW_PROPERTY(cls, atdvp, size_type, minimum_unoccupied, "The minimum number of unoccupied variables required at each subspace expansion step.  If fewer are detected, additional vectors will be added to reach this limit.");
-    BIND_RW_PROPERTY(cls, atdvp, size_type, maximum_bond_dimension, "The maximum bond dimension we can expand to through a subspace expansion step.");
-    BIND_RW_PROPERTY(cls, atdvp, orthogonality::truncation_mode, truncation_mode, "The convention used for the subspace-expansion spawning criteria: truncation_mode.singular_values_truncation (the default) compares c*sqrt(lambda_s) against spawning_threshold/unoccupied_threshold; truncation_mode.weight_truncation compares c^2*lambda_s directly.");
-    BIND_RW_PROPERTY(cls, atdvp, bool, adaptive_spawn_rank, "Whether the two-site energy-variance eigenpair request grows automatically while every computed direction survives the spawning threshold (default: True).");
-    BIND_RW_PROPERTY(cls, atdvp, size_type, max_spawn_growth_rounds, "The maximum number of growth rounds performed by the adaptive spawn-rank loop; a round at most doubles the request, so this bounds the request at 2^max_spawn_growth_rounds times the configured value.");
-    BIND_RW_PROPERTY(cls, atdvp, size_type, max_spawn_krylov_dim, "User-fixed ceiling on the krylov subspace dimension the adaptive spawn-rank growth loop may enlarge to. This bounds only that loop's enlargement, not the configured base krylov dimension.");
-    if constexpr (!node_policy<_ttn>::has_selection)
-    {
-        cls.def_property("operator_padding", [](const atdvp &o){ return o.operator_padding(); }, [](atdvp &o, bool v){ o.operator_padding() = v; }, "Whether the subspace expansion adds one state from the operator acting on the receiving node to a bond that the two-site energy variance cannot grow because the node on its other side holds no more states (as in a bond dimension one product state) or the bond has dimension one (default: True).  Single set states only.");
-        cls.def_property_readonly("npadding", [](const atdvp &o){ return o.Npadding(); }, "The number of subspace expansions in which the operator padding added a state.");
-    }
-
-    if constexpr (node_policy<_ttn>::has_selection)
-    {
-        BIND_RW_PROPERTY(cls, atdvp, bool, energy_variance_expansion_enabled, "Whether the two-site energy-variance subspace expansion criterion is applied (default: True). When False, only population/unoccupied-based expansion is used - useful for debugging bond-dimension growth, or for production runs that only want population-based expansion.");
-        BIND_RW_PROPERTY(cls, atdvp, bool, freeze_sets, "Enable transient multiset set freezing for adaptive TDVP (disabled by default).");
-        BIND_RW_PROPERTY(cls, atdvp, real_type, freeze_weight_relative_tolerance, "Relative current-weight threshold, scaled by total state weight.");
-        BIND_RW_PROPERTY(cls, atdvp, real_type, freeze_weight_absolute_tolerance, "Absolute current-weight threshold.");
-        BIND_RW_PROPERTY(cls, atdvp, real_type, freeze_predicted_relative_tolerance, "Relative predicted-weight growth threshold, scaled by total state weight.");
-        BIND_RW_PROPERTY(cls, atdvp, real_type, freeze_predicted_absolute_tolerance, "Absolute predicted-weight growth threshold.");
-        BIND_RW_PROPERTY(cls, atdvp, real_type, freeze_safety_factor, "Conservative multiplier applied to predicted set weight (must be at least one).");
-        BIND_RW_PROPERTY(cls, atdvp, size_type, freeze_estimator_actions, "Number of Krylov lookahead actions used by the estimator (must be at least 1 whenever freeze_sets is enabled: weight-only freezing, with no lookahead, is not supported - a set with exactly zero current weight could never regain weight once frozen).");
-        BIND_RW_PROPERTY(cls, atdvp, size_type, freeze_estimator_max_actions, "Largest order of the adaptive lookahead (default 0: the order is fixed at freeze_estimator_actions).  When it is above freeze_estimator_actions the estimator keeps adding Taylor terms, one effective-Hamiltonian action at the orthogonality centre each, until the newest term puts no more than the predicted-weight tolerance into any set whose weight would let it be frozen, or this many terms have been used.  A fixed order k cannot see a set more than k couplings away from the populated sets and freezes it at any tolerance.  Two caveats remain: the estimate is blind beyond this cap, and the tolerances are weights, so they bound errors in the populations only at the level of their square root.");
-        BIND_RW_PROPERTY(cls, atdvp, size_type, freeze_buffer_distance, "Buffer veto depth for set freezing (default 1): a set within this many hops - over the Hamiltonian's set-coupling graph - of any weight-active set is never frozen, independent of the flux estimator, so a live ring of sets is maintained around the populated region and a transport front never runs into a frozen wall.  Depth m gives H^m connectivity without forming H^m; 0 disables the veto (the pre-buffer behaviour).");
-        cls.def_property_readonly("frozen_set_mask", &atdvp::frozen_set_mask);
-        cls.def_property_readonly("revived_set_mask", [](const atdvp &o) { return o.revived_set_mask(); }, "Mask of sets that transitioned frozen -> active on the most recent step.");
-        cls.def_property("revival_neigenvalues",
-                         [](const atdvp &o) { return o.revival_neigenvalues(); },
-                         [](atdvp &o, size_type k) { o.set_revival_neigenvalues(k); },
-                         "Eigenpair budget for the revival warm-start: on the first sweep after a set revives, the subspace-expansion eigensolver request for that set is boosted to this value (0, the default, disables the boost) so the revived set catches up in one targeted expansion instead of crawling at the ordinary per-step allowance.  The spawning threshold still gates every candidate vector.");
-    }
+    bind_options(cls, options);
 
     bind_dtype<T>(cls);
     bind_copyable(cls);
@@ -167,7 +54,42 @@ template <typename T, template <typename, typename> class ttn_class, typename ba
 void init_tdvp_adaptive(py::module &m, const std::string &label)
 {
     using namespace ttns;
-    init_tdvp_adaptive_generic<T, ttn_class, backend, _adaptive_one_site_tdvp>(m, label);
+    using namespace python_bindings;
+
+    using atdvp = _adaptive_one_site_tdvp<T, backend, ttn_class>;
+    using _ttn = ttn_class<T, backend>;
+    using size_type = typename atdvp::size_type;
+
+    auto options = [](auto &&g)
+    {
+        sweep_options(g);
+        tdvp_options(g);
+        expansion_options<atdvp>(g);
+        if constexpr (node_policy<_ttn>::has_selection){freeze_options(g);}
+    };
+    auto cls = py::class_<atdvp>(m, label.c_str());
+    cls.def(py::init<>());
+    cls.def(init_engine<atdvp, size_type, size_type, size_type, size_type>(options, "the adaptive TDVP engine"),
+        py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1, py::arg("subspace_krylov_dim") = 6, py::arg("subspace_neigs") = 2, py::arg("nthreads") = py::none(), py::arg("allocate_full") = py::none(),
+        docs::constructor("adaptive TDVP", true, true).c_str());
+    cls.def("initialise", &atdvp::initialise,
+        py::arg(), py::arg(), py::arg("krylov_dim") = 16, py::arg("nstep") = 1, py::arg("subspace_krylov_dim") = 4, py::arg("subspace_neigs") = 2, py::arg("nthreads") = 1, py::arg("allocate_full") = py::none(),
+        docs::initialise("adaptive TDVP", true, true).c_str());
+    bind_sweeping_common<backend>(cls, std::string("adaptive TDVP"));
+    bind_options(cls, options);
+    if constexpr (!node_policy<_ttn>::has_selection)
+    {
+        cls.def_property_readonly("npadding", [](const atdvp &o){ return o.Npadding(); }, "The number of subspace expansions in which the operator padding added a state.");
+    }
+    else
+    {
+        cls.def_property_readonly("frozen_set_mask", &atdvp::frozen_set_mask);
+        cls.def_property_readonly("revived_set_mask", [](const atdvp &o) { return o.revived_set_mask(); }, "Mask of sets that transitioned frozen -> active on the most recent step.");
+    }
+
+    bind_dtype<T>(cls);
+    bind_copyable(cls);
+    bind_pickleable(cls);
 }
 
 template <template <typename, typename> class ttn_class, typename backend>
@@ -186,50 +108,6 @@ void initialise_tdvp_adaptive(py::module &m)
     const std::string name = python_bindings::state_binding_prefix<ttn_class<complex_type, backend>>() + "adaptive_one_site_tdvp_";
     // the krylov exponential (expmv) is complex only, so real states have no tdvp
     init_tdvp_adaptive<complex_type, ttn_class, backend>(m, name + "complex");
-}
-
-template <typename T, template <typename, typename> class ttn_class, typename backend>
-void init_tdvp_adaptive_ts_cost(py::module &m, const std::string &label)
-{
-    using namespace ttns;
-
-
-    using atdvp = _subspace_two_site_cost_tdvp<T, backend, ttn_class>;
-    using _ttn = ttn_class<T, backend>;
-    using _sop = typename atdvp::env_type;
-
-    using size_type = typename atdvp::size_type;
-    using real_type = typename linalg::get_real_type<T>::type;
-
-    auto cls = py::class_<atdvp>(m, label.c_str());
-
-    using namespace python_bindings;
-    bind_tdvp_fixed_chi(cls, std::string("twosite TDVP"));
-    bind_sweeping_common<backend>(cls, std::string("twosite TDVP"));
-
-    BIND_RW_PROPERTY(cls, atdvp, T, coefficient, "A coefficient used to scale the timestep.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, t, "The current time point reached by the integrator.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, dt, "The timestep used for integration of the dynamics.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, expmv_tol, "The tolerance used for the krylov subspace matrix exponential.");
-    BIND_RW_PROPERTY(cls, atdvp, size_type, krylov_steps, "The number of internal substeps used by the krylov subspace integrator for each real step.");
-    BIND_RW_PROPERTY(cls, atdvp, bool, use_time_dependent_hamiltonian, "Whether or not to update the time variable of the Hamiltonian object throughout integration.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, subspace_eigensolver_tol, "The absolute tolerance of the krylov subspace eigensolver used for subspace expansion.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, subspace_eigensolver_reltol, "The relative tolerance of the krylov subspace eigensolver used for subspace expansion.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, spawning_threshold, "The singular value threshold variable used to determine whether or not to spawn a new basis vector.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, unoccupied_threshold, "The variable used to determine whether or not to spawn a new basis vector based on the variables being occupied.");
-    BIND_RW_PROPERTY(cls, atdvp, real_type, subspace_weighting_factor,  "A coefficient used to weight the importance of the second order contributions.  Taken as 1 for the DMRG algorithm.");
-    BIND_RW_PROPERTY(cls, atdvp, bool, only_apply_when_no_unoccupied,  "A flag to set whether or not to apply the subspace expansion scheme at all times or only when there are no unoccupied vectors.");
-    BIND_RW_PROPERTY(cls, atdvp, bool, eval_but_dont_apply, "A flag to set whether to evaluate the metric for subspace expansion but not to apply the results. This should only be used for timing executation of the subspace expansion scheme.");
-    BIND_RW_PROPERTY(cls, atdvp, size_type, minimum_unoccupied, "The minimum number of unoccupied variables required at each subspace expansion step.  If fewer are detected, additional vectors will be added to reach this limit.");
-    BIND_RW_PROPERTY(cls, atdvp, size_type, maximum_bond_dimension, "The maximum bond dimension we can expand to through a subspace expansion step.");
-    BIND_RW_PROPERTY(cls, atdvp, orthogonality::truncation_mode, truncation_mode, "The convention used for the subspace-expansion spawning criteria: truncation_mode.singular_values_truncation (the default) compares c*sqrt(lambda_s) against spawning_threshold/unoccupied_threshold; truncation_mode.weight_truncation compares c^2*lambda_s directly.");
-    BIND_RW_PROPERTY(cls, atdvp, bool, adaptive_spawn_rank, "Whether the two-site energy-variance eigenpair request grows automatically while every computed direction survives the spawning threshold (default: True).");
-    BIND_RW_PROPERTY(cls, atdvp, size_type, max_spawn_growth_rounds, "The maximum number of growth rounds performed by the adaptive spawn-rank loop; a round at most doubles the request, so this bounds the request at 2^max_spawn_growth_rounds times the configured value.");
-    BIND_RW_PROPERTY(cls, atdvp, size_type, max_spawn_krylov_dim, "User-fixed ceiling on the krylov subspace dimension the adaptive spawn-rank growth loop may enlarge to. This bounds only that loop's enlargement, not the configured base krylov dimension.");
-
-    bind_dtype<T>(cls);
-    bind_copyable(cls);
-    bind_pickleable(cls);
 }
 
 #endif

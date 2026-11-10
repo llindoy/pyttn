@@ -21,9 +21,8 @@ SUBSPACE_EXPANSION_DEFAULTS = {
     "minimum_unoccupied": 1,
 }
 
-# Further subspace-expansion properties exposed as plain read/write properties on the
-# constructed engine; passed through unchanged, with no default applied, when supplied.
-SUBSPACE_EXPANSION_PASSTHROUGH = (
+# The subspace-expansion keywords that raise a ValueError, rather than a TypeError, for any other expansion.
+SUBSPACE_EXPANSION_KEYWORDS = tuple(SUBSPACE_EXPANSION_DEFAULTS) + (
     "subspace_eigensolver_tol",
     "subspace_eigensolver_reltol",
     "subspace_weighting_factor",
@@ -33,39 +32,19 @@ SUBSPACE_EXPANSION_PASSTHROUGH = (
     "truncation_mode",
 )
 
-# Every keyword this module recognises as belonging to subspace expansion.
-SUBSPACE_EXPANSION_KEYWORDS = tuple(SUBSPACE_EXPANSION_DEFAULTS) + SUBSPACE_EXPANSION_PASSTHROUGH
 
-
-def pop_subspace_expansion_kwargs(kwargs: dict) -> dict:
-    """Pop the subspace-expansion keywords out of kwargs, filling in the defaults.
-
-    :param kwargs: The keyword argument dictionary to pop the subspace-expansion keywords from
-    :type kwargs: dict
-    :returns: The resolved property name to value mapping to apply to the constructed engine
-    :rtype: dict
-    """
-    values = dict(SUBSPACE_EXPANSION_DEFAULTS)
-    for name in SUBSPACE_EXPANSION_DEFAULTS:
-        if name in kwargs:
-            values[name] = kwargs.pop(name)
-    for name in SUBSPACE_EXPANSION_PASSTHROUGH:
-        if name in kwargs:
-            values[name] = kwargs.pop(name)
-    return values
-
-
-def reject_subspace_expansion_kwargs(kwargs: dict, expansion: str) -> None:
-    """Raise a ``ValueError`` if any subspace-expansion keyword is present for a non-subspace expansion.
+def reject_subspace_expansion_kwargs(kwargs: dict, expansion: str, error=ValueError) -> None:
+    """Raise an error, a ``ValueError`` by default, if any subspace-expansion keyword is present for a non-subspace expansion.
 
     :param kwargs: The keyword argument dictionary to check
     :type kwargs: dict
     :param expansion: The expansion strategy the keywords were supplied alongside
     :type expansion: str
+    :param error: The exception type to raise
     :raises ValueError: If a subspace-expansion keyword is present
     """
     present = [name for name in SUBSPACE_EXPANSION_KEYWORDS if name in kwargs]
     if present:
-        raise ValueError(
+        raise error(
             f"{present} are only valid when expansion='subspace'; expansion={expansion!r} was requested."
         )

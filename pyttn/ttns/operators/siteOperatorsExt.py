@@ -70,18 +70,15 @@ class SiteOperator(metaclass=ABCMeta):
         if optype is not None:
             try:
                 M = siteOp(*args, type=optype, dtype=dtype, backend=backend, **kwargs)
-                ret = of_dtype(_SITE_OPERATOR, backend, M.complex_dtype())(M)
+                return of_dtype(_SITE_OPERATOR, backend, M.complex_dtype())(M, mode=mode)
             except RuntimeError:
                 raise RuntimeError("Failed to construct SiteOperator object.  optype not recognized.") from None
         elif len(args) == 1:
-            ret = of_dtype(_SITE_OPERATOR, backend, args[0].complex_dtype())(args[0])
+            return of_dtype(_SITE_OPERATOR, backend, args[0].complex_dtype())(args[0], mode=mode)
         elif len(args) <= 3:
-            ret = construct(_SITE_OPERATOR, backend, args, kwargs, dtype, "SiteOperator")
-        else:
-            raise RuntimeError("Failed to construct SiteOperator object invalid arguments.")
-        if mode is not None:
-            ret.mode = mode
-        return ret
+            # a primitive operator may carry its mode as the second positional argument
+            return construct(_SITE_OPERATOR, backend, args, kwargs if mode is None else dict(kwargs, mode=mode), dtype, "SiteOperator")
+        raise RuntimeError("Failed to construct SiteOperator object invalid arguments.")
 
     @abstractmethod
     def initialise(self, op: sOP, sysinf: system_modes, *args, use_sparse: bool = True):

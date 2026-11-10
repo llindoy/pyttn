@@ -170,3 +170,41 @@ def test_ms_sop_operator_initialisation_dictionary(N):
     e1 = mel(h1, A)
     e2 = mel(h2, A)
     assert e1 == pytest.approx(e2, abs=1e-8)
+
+@pytest.mark.parametrize("use_opdict", [False, True])
+def test_sop_operator_hermitian_keyword(use_opdict):
+    N = 6
+    A = ttn(ntreeBuilder.mlmctdh_tree([2] * N, 2, 4), dtype=np.complex128)
+    sysinf = system_modes(N)
+    for i in range(N):
+        sysinf[i] = tls_mode()
+    H, opdict = tfim_hamiltonian_opdict(N) if use_opdict else (tfim_hamiltonian(N), None)
+    args = (opdict,) if use_opdict else ()
+    assert sop_operator(H, A, sysinf, *args, hermitian=True).hermitian
+    assert not sop_operator(H, A, sysinf, *args).hermitian
+
+
+@pytest.mark.parametrize("use_opdict", [False, True])
+def test_ms_sop_operator_common_diagonal_and_hermitian_keywords(use_opdict):
+    N = 6
+    A = ms_ttn(2, ntreeBuilder.mlmctdh_tree([2] * (N - 1), 2, 4), dtype=np.complex128)
+    A.random()
+    sysinf = system_modes(N - 1)
+    for i in range(N - 1):
+        sysinf[i] = tls_mode()
+    build = tfim_hamiltonian_ms_opdict if use_opdict else (lambda n: (tfim_hamiltonian_ms(n), None))
+    name = "SpinZ" if use_opdict else "sz"
+    H, opdict = build(N)
+    H_full, _ = build(N)
+    for alpha in range(2):
+        H_full[alpha, alpha] += 0.7 * sOP(name, 1)
+    common = SOP(N - 1)
+    common += 0.7 * sOP(name, 1)
+    args = (opdict,) if use_opdict else ()
+
+    h_full = multiset_sop_operator(H_full, A, sysinf, *args)
+    h_common = multiset_sop_operator(H, A, sysinf, *args, common_diagonal=common, hermitian=True)
+    assert h_common.hermitian and not h_full.hermitian
+
+    mel = matrix_element(A, nbuffers=1)
+    assert mel(h_common, A) == pytest.approx(mel(h_full, A), abs=1e-8)

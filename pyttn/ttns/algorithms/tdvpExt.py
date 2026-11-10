@@ -15,12 +15,7 @@ from typing import Union, Optional
 
 from pyttn._bound_classes import engine_table, register
 from pyttn.ttns.algorithms._state_kind import select_engine, state_kind
-from pyttn.ttns.algorithms._subspace_expansion_kwargs import (
-    SUBSPACE_EXPANSION_DEFAULTS,
-    pop_subspace_expansion_kwargs,
-    reject_subspace_expansion_kwargs,
-)
-from pyttn.ttns.algorithms._thread_kwargs import resolve_nthreads
+from pyttn.ttns.algorithms._subspace_expansion_kwargs import SUBSPACE_EXPANSION_DEFAULTS, reject_subspace_expansion_kwargs
 from pyttn.ttns.operators.mssopOperatorExt import ms_sop_operator
 from pyttn.ttns.operators.sopOperatorExt import sop_operator
 from pyttn.ttns.ttns.msttnExt import ms_ttn
@@ -33,7 +28,6 @@ _cuda_import = ("dense", "cuda") in _ONE_SITE_TDVP
 
 def _one_site_tdvp(A, H, **kwargs):
     reject_subspace_expansion_kwargs(kwargs, "onesite")
-    resolve_nthreads(A, kwargs)
     if A.backend() not in ("blas", "cuda") or A.backend() != H.backend():
         raise RuntimeError("Invalid backend arguments.")
     return select_engine(_ONE_SITE_TDVP, A, H, "Invalid inputs for one site tdvp")(A, H, **kwargs)
@@ -43,33 +37,21 @@ def _one_site_tdvp(A, H, **kwargs):
 ADAPTIVE_FREEZE_ESTIMATOR_MAX_ACTIONS = 8
 
 
-def resolve_adaptive_freeze_estimator(freeze_kwargs):
+def resolve_adaptive_freeze_estimator(kwargs):
     """Replace ``freeze_estimator_actions="adaptive"`` by the two integer settings it stands for."""
-    if freeze_kwargs.get("freeze_estimator_actions") == "adaptive":
-        freeze_kwargs["freeze_estimator_actions"] = 1
-        if not freeze_kwargs.get("freeze_estimator_max_actions"):
-            freeze_kwargs["freeze_estimator_max_actions"] = ADAPTIVE_FREEZE_ESTIMATOR_MAX_ACTIONS
-    elif isinstance(freeze_kwargs.get("freeze_estimator_actions"), str):
+    if kwargs.get("freeze_estimator_actions") == "adaptive":
+        kwargs["freeze_estimator_actions"] = 1
+        if not kwargs.get("freeze_estimator_max_actions"):
+            kwargs["freeze_estimator_max_actions"] = ADAPTIVE_FREEZE_ESTIMATOR_MAX_ACTIONS
+    elif isinstance(kwargs.get("freeze_estimator_actions"), str):
         raise ValueError('freeze_estimator_actions must be an integer or "adaptive".')
 
 
 def _subspace_tdvp(A, H, **kwargs):
-    resolve_nthreads(A, kwargs)
     if A.backend() not in ("blas", "cuda") or (A.backend() == "cuda" and not _cuda_import):
         raise RuntimeError("Backend not recognised.")
-    freeze_kwargs = {name: kwargs.pop(name) for name in (
-        "freeze_sets", "freeze_weight_relative_tolerance", "freeze_weight_absolute_tolerance",
-        "freeze_predicted_relative_tolerance", "freeze_predicted_absolute_tolerance",
-        "freeze_safety_factor", "freeze_estimator_actions", "freeze_estimator_max_actions", "freeze_buffer_distance") if name in kwargs}
-    resolve_adaptive_freeze_estimator(freeze_kwargs)
-    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
-    obj = select_engine(_SUBSPACE_TDVP, A, H, "Invalid inputs for one site tdvp")(A, H, **kwargs)
-    for name, value in subspace_kwargs.items():
-        setattr(obj, name, value)
-    if state_kind(A) == "multiset":
-        for name, value in freeze_kwargs.items():
-            setattr(obj, name, value)
-    return obj
+    resolve_adaptive_freeze_estimator(kwargs)
+    return select_engine(_SUBSPACE_TDVP, A, H, "Invalid inputs for one site tdvp")(A, H, **{**SUBSPACE_EXPANSION_DEFAULTS, **kwargs})
 
 
 class TDVP(metaclass=ABCMeta):
@@ -103,6 +85,7 @@ class TDVP(metaclass=ABCMeta):
             - **subspace_eigensolver_tol**, **subspace_eigensolver_reltol**, **subspace_weighting_factor**, **only_apply_when_no_unoccupied**, **eval_but_dont_apply**, **maximum_bond_dimension**, **truncation_mode**: Only when expansion="subspace". Further subspace-expansion engine properties, forwarded unchanged and left at the engine's own default when omitted; raises ValueError if given with any other expansion.
             - **num_threads**, **set_var_num_threads** (int, optional): Deprecated aliases of nthreads; raise a DeprecationWarning.
             - **allocate_full** (bool, optional): Whether the scratch buffers this object owns are sized at the maximum bond dimension up front (True) or from A's current bond dimension, growing at expansion events (False); None follows A's own allocate_full. (Default: None)
+            - Any other settable property of the engine (for example **dt**, **coefficient**, **expmv_tol**, **freeze_saturated_nodes**, or the **freeze_*** settings of a multiset ttn), set after construction, so that one dictionary of keywords can hold every setting.
 
         .. note::
            On the cuda backend each node runs on the host or the device by the `gpu_threshold`/`gpu_return_threshold` set on the ttn/ms_ttn before the engine is constructed; passing them here raises `TypeError`.
@@ -248,6 +231,7 @@ class OneSiteTDVP(TDVP):
         set_var_num_threads: Optional[int] = None,
         nstep: int = 1,
         num_threads: Optional[int] = None,
+        **kwargs,
     ) -> "OneSiteTDVP":
         """A factory method for constructing an object used for performing single set tdvp calculations
 
@@ -265,6 +249,7 @@ class OneSiteTDVP(TDVP):
         :type num_threads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
+        :param kwargs: Any other settable property of the engine, set after construction, so that one dictionary of keywords can hold every setting.
 
         :returns: The tdvp evaluation object
         :rtype: OneSiteTDVP
@@ -274,7 +259,9 @@ class OneSiteTDVP(TDVP):
                 "Hamiltonian and operator do not have compatible backends."
             )
 
-        return _one_site_tdvp(A, H, krylov_dim=krylov_dim, nthreads=nthreads, nstep=nstep, num_threads=num_threads, set_var_num_threads=set_var_num_threads)
+        # the subspace-expansion keywords are as unknown here as any other, so they raise a TypeError
+        reject_subspace_expansion_kwargs(kwargs, "onesite", TypeError)
+        return _one_site_tdvp(A, H, krylov_dim=krylov_dim, nthreads=nthreads, nstep=nstep, num_threads=num_threads, set_var_num_threads=set_var_num_threads, **kwargs)
 
     def initialise(
         A: Union[ttn, ms_ttn],
@@ -295,6 +282,7 @@ class OneSiteTDVP(TDVP):
         :type nthreads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
+        :param kwargs: Any other settable property of the engine, set after construction, so that one dictionary of keywords can hold every setting.
 
         :returns: The tdvp evaluation object
         :rtype: OneSiteTDVP
@@ -338,6 +326,7 @@ class SubspaceExpansionTDVP(TDVP):
         unoccupied_threshold: float = SUBSPACE_EXPANSION_DEFAULTS["unoccupied_threshold"],
         minimum_unoccupied: int = SUBSPACE_EXPANSION_DEFAULTS["minimum_unoccupied"],
         num_threads: Optional[int] = None,
+        **kwargs,
     ) -> "SubspaceExpansionTDVP":
         """A factory method for constructing an object used for performing single set tdvp calculations
 
@@ -365,6 +354,7 @@ class SubspaceExpansionTDVP(TDVP):
         :type unoccupied_threshold: float, optional
         :param minimum_unoccupied: The minimum number of unoccupied basis vectors required at each subspace expansion step. (Default: 1)
         :type minimum_unoccupied: int, optional
+        :param kwargs: Any other settable property of the engine, set after construction, so that one dictionary of keywords can hold every setting.
 
         :returns: The tdvp evaluation object
         :rtype: SubspaceExpansionTDVP
@@ -374,6 +364,17 @@ class SubspaceExpansionTDVP(TDVP):
                 "Hamiltonian and operator do not have compatible backends."
             )
 
+        freeze = dict(
+            freeze_sets=freeze_sets,
+            freeze_weight_relative_tolerance=freeze_weight_relative_tolerance,
+            freeze_weight_absolute_tolerance=freeze_weight_absolute_tolerance,
+            freeze_predicted_relative_tolerance=freeze_predicted_relative_tolerance,
+            freeze_predicted_absolute_tolerance=freeze_predicted_absolute_tolerance,
+            freeze_safety_factor=freeze_safety_factor,
+            freeze_estimator_actions=freeze_estimator_actions,
+            freeze_estimator_max_actions=freeze_estimator_max_actions,
+        )
+        # the freezing parameters are inert without freeze_sets, so a single set state takes them only with it
         return _subspace_tdvp(
             A,
             H,
@@ -383,17 +384,11 @@ class SubspaceExpansionTDVP(TDVP):
             nthreads=nthreads,
             num_threads=num_threads,
             nstep=nstep,
-            freeze_sets=freeze_sets,
-            freeze_weight_relative_tolerance=freeze_weight_relative_tolerance,
-            freeze_weight_absolute_tolerance=freeze_weight_absolute_tolerance,
-            freeze_predicted_relative_tolerance=freeze_predicted_relative_tolerance,
-            freeze_predicted_absolute_tolerance=freeze_predicted_absolute_tolerance,
-            freeze_safety_factor=freeze_safety_factor,
-            freeze_estimator_actions=freeze_estimator_actions,
-            freeze_estimator_max_actions=freeze_estimator_max_actions,
             spawning_threshold=spawning_threshold,
             unoccupied_threshold=unoccupied_threshold,
             minimum_unoccupied=minimum_unoccupied,
+            **(freeze if freeze_sets or state_kind(A) == "multiset" else {}),
+            **kwargs,
         )
 
 

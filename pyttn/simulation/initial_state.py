@@ -22,7 +22,7 @@ from pyttn.ttnpp import eval_mode
 from ..ttns.topology import collapse_bond_dimensions
 from .build_result import BuildResult
 
-__all__ = ["InitialState", "MixedState", "OuterTerm", "ProductTerm", "assemble_sum_of_products", "initial_state_terms", "local_density_matrix", "mixed_product_terms", "mixed_state_from_entries", "mixed_state_trace", "outer", "pad_bond_dimensions", "pad_to_topology", "resolve_terms", "state_from_build", "state_from_initial_state", "multiset_state_from_initial_state", "topology_max_bond", "validate_initial_state"]
+__all__ = ["InitialState", "MixedState", "OuterTerm", "ProductTerm", "assemble_sum_of_products", "initial_state_terms", "local_density_matrix", "mixed_product_terms", "mixed_state_from_entries", "mixed_state_trace", "outer", "resolve_terms", "state_from_build", "state_from_initial_state", "multiset_state_from_initial_state", "topology_max_bond", "validate_initial_state"]
 
 Entry = Union[int, Sequence[float], np.ndarray]
 # the evaluation options an assembled sum uses unless the caller overrides them, "nbond" being added from the capacity tree
@@ -653,30 +653,8 @@ def state_from_initial_state(build, state: Union[InitialState, MixedState], dtyp
     if not any(name in (options or {}) for name in _TRUNCATING_OPTIONS):
         _check_representable(state, abs(scale) * _resolved_norm(resolved))
     if pad:
-        pad_to_topology(state, build)
+        state.pad_to(build.topology.tree, build.capacity.tree)
     return state
-
-
-def pad_to_topology(state, build) -> None:
-    """Pad a state up to the bond dimensions the build proposed, so that it starts on the same manifold as a single product term.
-
-    :param state: The state to pad, modified in place
-    :type state: ttn or ms_ttn
-    :param build: The build whose topology and capacity hold the target bond dimensions
-    :type build: BuildResult
-    """
-    state.pad_to(build.topology.tree, build.capacity.tree)
-
-
-def pad_bond_dimensions(state, reference) -> None:
-    """Grow every bond of a state up to the reference state's bond dimension, with unoccupied orthonormal functions that leave the state it holds unchanged.
-
-    :param state: The state to pad, modified in place
-    :type state: ttn or ms_ttn
-    :param reference: The state whose bond dimensions are the target, of the same topology
-    :type reference: ttn or ms_ttn
-    """
-    state.pad_to(reference)
 
 
 def _largest_value(tree) -> int:
@@ -857,7 +835,7 @@ def _assemble_slices(build: BuildResult, by_slice: Dict[int, List[Tuple[complex,
 
     # only a slice assembled from a sum comes out below the proposed bond dimensions
     if pad and summed:
-        pad_to_topology(A, build)
+        A.pad_to(build.topology.tree, build.capacity.tree)
 
     return A
 

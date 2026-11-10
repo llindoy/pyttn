@@ -220,6 +220,19 @@ def test_tdvp_onesite_rejects_subspace_kwargs():
         tdvp(A, h_op, expansion="onesite", minimum_unoccupied=1)
 
 
+def test_tdvp_subspace_rejects_set_freezing_on_a_single_set_state():
+    from pyttn.ttns.algorithms.tdvpExt import SubspaceExpansionTDVP
+
+    sysinf, H = _tfim_sop()
+    A = _product_state_A(chi_cap=6)
+    h_op = sop_operator(H, A, sysinf)
+    with pytest.raises(TypeError):
+        tdvp(A, h_op, expansion="subspace", freeze_sets=True)
+    with pytest.raises(TypeError):
+        SubspaceExpansionTDVP(A, h_op, freeze_sets=True)
+    assert SubspaceExpansionTDVP(A, h_op).spawning_threshold == pytest.approx(1e-6)
+
+
 def test_dmrg_subspace_defaults_readable_and_ground_energy():
     sysinf, H = _tfim_sop()
     A = _product_state_A(chi_cap=6)

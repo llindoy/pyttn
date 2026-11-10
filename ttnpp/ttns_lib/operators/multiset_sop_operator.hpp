@@ -123,13 +123,13 @@ namespace ttns
         multiset_sop_operator() {}
         multiset_sop_operator(const multiset_sop_operator &o) = default;
         multiset_sop_operator(multiset_sop_operator &&o) = default;
-        multiset_sop_operator(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, bool compress = true, bool exploit_identity = true, bool use_sparse = true, size_type nthreads = 1)
+        multiset_sop_operator(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, bool compress = true, bool exploit_identity = true, bool use_sparse = true, size_type nthreads = 1, SOP<T> *common_diagonal = nullptr)
         {
-            CALL_AND_HANDLE(initialise(sop, A, sys, compress, exploit_identity, use_sparse, nthreads), "Failed to construct sop operator.");
+            CALL_AND_HANDLE(initialise(sop, A, sys, compress, exploit_identity, use_sparse, nthreads, common_diagonal), "Failed to construct sop operator.");
         }
-        multiset_sop_operator(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, const operator_dictionary<T, backend> &opdict, bool compress = true, bool exploit_identity = true, bool use_sparse = true, size_type nthreads = 1)
+        multiset_sop_operator(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, const operator_dictionary<T, backend> &opdict, bool compress = true, bool exploit_identity = true, bool use_sparse = true, size_type nthreads = 1, SOP<T> *common_diagonal = nullptr)
         {
-            CALL_AND_HANDLE(initialise(sop, A, sys, opdict, compress, exploit_identity, use_sparse, nthreads), "Failed to construct sop operator.");
+            CALL_AND_HANDLE(initialise(sop, A, sys, opdict, compress, exploit_identity, use_sparse, nthreads, common_diagonal), "Failed to construct sop operator.");
         }
         multiset_sop_operator(size_type nset, const std::vector<std::vector<sop_operator<T, backend>>> &blocks)
         {

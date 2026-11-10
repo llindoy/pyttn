@@ -20,6 +20,13 @@
 
 namespace py = pybind11;
 
+// The constructor of a site operator from Args, its mode set when one is given
+template <typename siteop, typename... Args>
+auto init_with_mode()
+{
+    return py::init([](Args... args, std::optional<size_t> mode){ auto o = std::make_unique<siteop>(args...); if (mode){o->mode() = *mode;} return o; });
+}
+
 template <typename T, typename backend>
 void init_site_operators(py::module &m, const std::string &label)
 {
@@ -45,20 +52,14 @@ void init_site_operators(py::module &m, const std::string &label)
     using opdict = operator_dictionary<T, backend>;
     // the base primitive operator type
     py::class_<siteop>(m, (std::string("site_operator_") + label).c_str())
-        .def(py::init())
-        .def(py::init<const siteop &>())
-        .def(py::init<const ident &>())
-        .def(py::init<const dmat &>())
-        .def(py::init<const spmat &>())
-        .def(py::init<const diagmat &>())
-
-        .def(py::init<const ident &, size_t>())
-        .def(py::init<const dmat &, size_t>())
-        .def(py::init<const spmat &, size_t>())
-        .def(py::init<const diagmat &, size_t>())
-
-        .def(py::init<const sOP &, const system_modes &, bool>(), py::arg(), py::arg(), py::arg("use_sparse") = true)
-        .def(py::init<const sOP &, const system_modes &, const opdict &, bool>(), py::arg(), py::arg(), py::arg(), py::arg("use_sparse") = true)
+        .def(init_with_mode<siteop>(), py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const siteop &>(), py::arg(), py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const ident &>(), py::arg(), py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const dmat &>(), py::arg(), py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const spmat &>(), py::arg(), py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const diagmat &>(), py::arg(), py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const sOP &, const system_modes &, bool>(), py::arg(), py::arg(), py::arg("use_sparse") = true, py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const sOP &, const system_modes &, const opdict &, bool>(), py::arg(), py::arg(), py::arg(), py::arg("use_sparse") = true, py::arg("mode") = py::none())
 
         .def("initialise", static_cast<void (siteop::*)(const sOP &, const system_modes &, bool)>(&siteop::initialise), py::arg(), py::arg(), py::arg("use_sparse") = true)
         .def("initialise", static_cast<void (siteop::*)(const sOP &, const system_modes &, const opdict &, bool)>(&siteop::initialise), py::arg(), py::arg(), py::arg(), py::arg("use_sparse") = true)

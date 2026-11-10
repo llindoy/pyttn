@@ -62,9 +62,7 @@ class SOPOperator(metaclass=ABCMeta):
                     "Attempted to construct SOPOperator with opdict but opdict backend is not compatible with ttn backend."
                 )
         cls = select_operator(_SOP_OPERATOR, _STATES, _SOP, A, h, "SOPOperator")
-        op = cls(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse)
-        op.hermitian = hermitian
-        return op
+        return cls(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, hermitian=hermitian)
 
     @property
     @abstractmethod

@@ -17,7 +17,8 @@
 
 #include <ttns_lib/operators/apply_op.hpp>
 
-#include <pybind11/pybind11.h>
+#include "../../options_bindings.hpp"
+
 #include <string>
 
 namespace py = pybind11;
@@ -57,12 +58,7 @@ namespace python_bindings
     ttns::apply_options<T> apply_options_from(const py::kwargs &kw)
     {
         ttns::apply_options<T> a;
-        for (auto item : kw)
-        {
-            const std::string k = py::cast<std::string>(item.first);
-            const bool known = visit_apply_option(a, k, [&](auto &field){ field = item.second.template cast<std::decay_t<decltype(field)>>(); });
-            if (!known){throw py::type_error("Unexpected keyword argument '" + k + "' for an operator application.");}
-        }
+        set_options(kw, [&](const std::string &k, auto &&f){ return visit_apply_option(a, k, f); }, "an operator application");
         return a;
     }
 
@@ -70,11 +66,7 @@ namespace python_bindings
     template <typename T, typename Cls>
     void bind_apply_option(Cls &cls, const char *name, const char *doc)
     {
-        using app_type = typename Cls::type;
-        cls.def_property(name,
-            [name](app_type &o){ py::object r; visit_apply_option(o.options(), name, [&](auto &field){ r = py::cast(field); }); return r; },
-            [name](app_type &o, py::object v){ visit_apply_option(o.options(), name, [&](auto &field){ field = v.template cast<std::decay_t<decltype(field)>>(); }); },
-            doc);
+        bind_option(cls, name, doc, [](typename Cls::type &o, const std::string &k, auto &&f){ return visit_apply_option(o.options(), k, f); });
     }
 }
 

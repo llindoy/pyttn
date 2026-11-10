@@ -16,12 +16,7 @@ from typing import Union, Optional
 from pyttn.ttnpp import eigenvalue_target
 from pyttn._bound_classes import engine_table, register
 from pyttn.ttns.algorithms._state_kind import select_engine
-from pyttn.ttns.algorithms._subspace_expansion_kwargs import (
-    SUBSPACE_EXPANSION_DEFAULTS,
-    pop_subspace_expansion_kwargs,
-    reject_subspace_expansion_kwargs,
-)
-from pyttn.ttns.algorithms._thread_kwargs import resolve_nthreads
+from pyttn.ttns.algorithms._subspace_expansion_kwargs import SUBSPACE_EXPANSION_DEFAULTS, reject_subspace_expansion_kwargs
 from pyttn.ttns.operators.mssopOperatorExt import ms_sop_operator
 from pyttn.ttns.operators.sopOperatorExt import sop_operator
 from pyttn.ttns.ttns.msttnExt import ms_ttn
@@ -40,47 +35,34 @@ def _check_backends(A, H):
         raise RuntimeError("Invalid backend arguments.")
 
 
-def _set_target(obj, target):
-    """Set the eigenvalue target of a DMRG engine from an eigenvalue_target or its name."""
-    obj.target = getattr(eigenvalue_target, target) if isinstance(target, str) else target
-    return obj
+def _target(target):
+    """The eigenvalue_target given by itself or by its name."""
+    return getattr(eigenvalue_target, target) if isinstance(target, str) else target
 
 
 def _one_site_dmrg(A, H, target="smallest_real", **kwargs):
     reject_subspace_expansion_kwargs(kwargs, "onesite")
-    resolve_nthreads(A, kwargs)
     _check_backends(A, H)
-    return _set_target(select_engine(_ONE_SITE_DMRG, A, H, "Invalid inputs for one site dmrg")(A, H, **kwargs), target)
+    return select_engine(_ONE_SITE_DMRG, A, H, "Invalid inputs for one site dmrg")(A, H, target=_target(target), **kwargs)
 
 
 def _subspace_dmrg(A, H, target="smallest_real", **kwargs):
-    resolve_nthreads(A, kwargs)
     if not (A.backend() == "blas" or (_cuda_import and A.backend() == "cuda")):
         raise RuntimeError("Backend not recognised.")
-    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
-    obj = select_engine(_SUBSPACE_DMRG, A, H, "Invalid inputs for one site dmrg")(A, H, **kwargs)
-    for name, value in subspace_kwargs.items():
-        setattr(obj, name, value)
-    return _set_target(obj, target)
+    return select_engine(_SUBSPACE_DMRG, A, H, "Invalid inputs for one site dmrg")(A, H, target=_target(target), **{**SUBSPACE_EXPANSION_DEFAULTS, **kwargs})
 
 
 def _shift_invert_dmrg(A, H, **kwargs):
     reject_subspace_expansion_kwargs(kwargs, "onesite")
-    resolve_nthreads(A, kwargs)
     _check_backends(A, H)
     return select_engine(_SHIFT_INVERT_DMRG, A, H, "Invalid inputs for one site shift invert dmrg")(A, H, **kwargs)
 
 
 def _subspace_shift_invert_dmrg(A, H, **kwargs):
-    resolve_nthreads(A, kwargs)
     _check_backends(A, H)
-    subspace_kwargs = pop_subspace_expansion_kwargs(kwargs)
-    obj = select_engine(
+    return select_engine(
         _SUBSPACE_SHIFT_INVERT_DMRG, A, H, "Invalid inputs for subspace expansion shift invert dmrg.  Only single set ttns are supported."
-    )(A, H, **kwargs)
-    for name, value in subspace_kwargs.items():
-        setattr(obj, name, value)
-    return obj
+    )(A, H, **{**SUBSPACE_EXPANSION_DEFAULTS, **kwargs})
 
 
 class DMRG(metaclass=ABCMeta):
@@ -114,6 +96,7 @@ class DMRG(metaclass=ABCMeta):
             - **subspace_eigensolver_tol**, **subspace_eigensolver_reltol**, **subspace_weighting_factor**, **only_apply_when_no_unoccupied**, **eval_but_dont_apply**, **maximum_bond_dimension**, **truncation_mode**: Only when expansion="subspace". Further subspace-expansion engine properties, forwarded unchanged and left at the engine's own default when omitted; raises ValueError if given with any other expansion.
             - **num_threads**, **set_var_num_threads** (int, optional): Deprecated aliases of nthreads; raise a DeprecationWarning.
             - **allocate_full** (bool, optional): Whether the scratch buffers this object owns are sized at the maximum bond dimension up front (True) or from A's current bond dimension, growing at expansion events (False); None follows A's own allocate_full. (Default: None)
+            - Any other settable property of the engine (for example **restarts**, **eigensolver_tol**, **freeze_saturated_nodes**), set after construction, so that one dictionary of keywords can hold every setting.
 
         .. note::
            On the cuda backend each node runs on the host or the device by the `gpu_threshold`/`gpu_return_threshold` set on the ttn/ms_ttn before the engine is constructed; passing them here raises `TypeError`.
@@ -248,6 +231,7 @@ class OneSiteDMRG(DMRG):
         set_var_num_threads: Optional[int] = None,
         num_threads: Optional[int] = None,
         target: Union[eigenvalue_target, str] = "smallest_real",
+        **kwargs,
     ) -> "OneSiteDMRG":
         """A factory method for constructing an object used for performing single set DMRG calculations
 
@@ -265,6 +249,7 @@ class OneSiteDMRG(DMRG):
         :type num_threads: int, optional
         :param target: Which eigenvalue of the local effective operator each update targets: "smallest_real", "largest_real" or "largest_magnitude". (Default: "smallest_real")
         :type target: eigenvalue_target | str, optional
+        :param kwargs: Any other settable property of the engine, set after construction, so that one dictionary of keywords can hold every setting.
         :returns: The DMRG evaluation object
         :rtype: OneSiteDMRG
         """
@@ -273,7 +258,9 @@ class OneSiteDMRG(DMRG):
                 "Hamiltonian and operator do not have compatible backends."
             )
 
-        return _one_site_dmrg(A, H, target=target, krylov_dim=krylov_dim, nthreads=nthreads, num_threads=num_threads, set_var_num_threads=set_var_num_threads)
+        # the subspace-expansion keywords are as unknown here as any other, so they raise a TypeError
+        reject_subspace_expansion_kwargs(kwargs, "onesite", TypeError)
+        return _one_site_dmrg(A, H, target=target, krylov_dim=krylov_dim, nthreads=nthreads, num_threads=num_threads, set_var_num_threads=set_var_num_threads, **kwargs)
 
     def initialise(
         A: Union[ttn, ms_ttn],
@@ -329,6 +316,7 @@ class SubspaceExpansionDMRG(DMRG):
         minimum_unoccupied: int = SUBSPACE_EXPANSION_DEFAULTS["minimum_unoccupied"],
         num_threads: Optional[int] = None,
         target: Union[eigenvalue_target, str] = "smallest_real",
+        **kwargs,
     ) -> "SubspaceExpansionDMRG":
         """A factory method for constructing an object used for performing single set DMRG calculations
 
@@ -352,6 +340,7 @@ class SubspaceExpansionDMRG(DMRG):
         :type minimum_unoccupied: int, optional
         :param target: Which eigenvalue of the local effective operator each update targets: "smallest_real", "largest_real" or "largest_magnitude". (Default: "smallest_real")
         :type target: eigenvalue_target | str, optional
+        :param kwargs: Any other settable property of the engine, set after construction, so that one dictionary of keywords can hold every setting.
 
         :returns: The DMRG evaluation object
         :rtype: SubspaceExpansionDMRG
@@ -373,6 +362,7 @@ class SubspaceExpansionDMRG(DMRG):
             unoccupied_threshold=unoccupied_threshold,
             minimum_unoccupied=minimum_unoccupied,
             target=target,
+            **kwargs,
         )
 
     def initialise(
@@ -479,7 +469,7 @@ class ShiftInvertDMRG(DMRG):
         :type set_var_num_threads: int, optional
         :param num_threads: Deprecated alias of nthreads. (Default: None)
         :type num_threads: int, optional
-        :param `**kwargs`: Allocation kwargs, forwarded to the constructed engine - see :class:`DMRG` for the full semantics:
+        :param `**kwargs`: Allocation kwargs and any settable property of the engine, forwarded to the constructed engine - see :class:`DMRG` for the full semantics:
 
             - **allocate_full** (bool, optional): Which capacity the environment/Krylov/orthogonality scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front; False sizes from A's current physical bond dimension and grows at expansion events; None (the default) follows A's own allocate_full. (Default: None)
 
@@ -531,7 +521,7 @@ class SubspaceExpansionShiftInvertDMRG(DMRG):
         :type set_var_num_threads: int, optional
         :param num_threads: Deprecated alias of nthreads. (Default: None)
         :type num_threads: int, optional
-        :param `**kwargs`: Allocation and subspace-expansion kwargs, forwarded to the constructed engine - see :class:`DMRG` for the full semantics:
+        :param `**kwargs`: Allocation kwargs and any settable property of the engine, forwarded to the constructed engine - see :class:`DMRG` for the full semantics:
 
             - **allocate_full** (bool, optional): Which capacity the environment/Krylov/subspace-expansion/orthogonality scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front; False sizes from A's current physical bond dimension and grows at expansion events; None (the default) follows A's own allocate_full. (Default: None)
             - **spawning_threshold** (float, optional): The singular value threshold used to spawn a new basis vector from the two-site energy variance criterion. (Default: 1e-6)

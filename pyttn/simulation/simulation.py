@@ -24,7 +24,7 @@ from pyttn.ttns.sop import lCSOP, lSOP
 from pyttn.ttns.operators.build import build_operator
 
 from .build_result import BuildResult
-from .initial_state import pad_to_topology, state_from_build, topology_max_bond
+from .initial_state import state_from_build, topology_max_bond
 from .observable import Observable
 from .operators import compile_operator
 from .results import ResultsBuffer
@@ -485,7 +485,7 @@ def _seed(A, H, dt, order, tol, max_chi, pad_target=None) -> None:
     """Fill the unoccupied functions of A by Krylov initialisation, then pad it to the bond dimensions of a reference state or a build."""
     krylov_initialise(A, H, dt, order, tol, max_chi)
     if isinstance(pad_target, BuildResult):
-        pad_to_topology(A, pad_target)
+        A.pad_to(pad_target.topology.tree, pad_target.capacity.tree)
     elif pad_target is not None:
         A.pad_to(pad_target)
 
