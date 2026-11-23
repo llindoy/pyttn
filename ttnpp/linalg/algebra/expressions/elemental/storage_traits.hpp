@@ -150,10 +150,6 @@ namespace linalg
             static inline eval_type data(type a) { return static_cast<eval_type>(a.read()); }
         };
 
-        ///////////////////////////////////////////////////////////////////////////////////////////////////
-        //  Binding the leaves of an expression.  Pointers to the elements of the tensors in an expression //
-        //  are only taken when the expression is evaluated, on the side the active computeScope selects.  //
-        ///////////////////////////////////////////////////////////////////////////////////////////////////
         // whether a leaf of an expression is itself an expression
         template <typename T>
         struct is_expression_tree_store : std::false_type {};

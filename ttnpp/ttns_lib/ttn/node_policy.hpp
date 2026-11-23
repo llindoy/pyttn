@@ -33,16 +33,6 @@ namespace ttns
     template <typename T, typename backend>
     class multiset_sop_operator;
 
-    // What the algorithms need to know about a kind of state, resolved at compile time.
-    //   state_kind        the tag the python layer dispatches on: "dense" or "multiset"
-    //   has_selection     whether updates can be restricted to a selection of the sets
-    //   freezing_type     the set freezing mixin of the sweep
-    //   operator_type     the sum of product operator that acts on the state
-    //   nset(A)           the number of sets
-    //   data(A, ni, s)    set s of node ni as single set node data
-    //   lazy(A, t, c)     an empty state with the sets of A on topology t with capacities c
-    //   set_nthreads(A,n) the number of threads the decompositions of A split its sets over
-    //   solver_view(a)    the tensor of a node as the iterative solvers update it in place: a matrix, or one vector of every set
     template <typename ttn_type>
     struct node_policy;
 

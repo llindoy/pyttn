@@ -101,11 +101,7 @@ def evaluate_bosonic_bath_correlation_function(
 
 
 def _singular_exponent(f, x0, direction, hmax, nsamp=14):
-    """Local power law of |f| approaching x0, from a geometric probe ladder.
-
-    Returns 0.0 (i.e. "regular") if too few usable samples are obtained, so a
-    failed estimate can only fall back to ordinary quadrature.
-    """
+    """Local power law of |f| approaching x0, from a geometric probe ladder."""
     lh, lf = [], []
     for i in range(nsamp):
         h = hmax * 10.0 ** (-i)
@@ -127,13 +123,7 @@ def _singular_exponent(f, x0, direction, hmax, nsamp=14):
 
 
 def _regular_region(Sw, a, b, ts, epsabs, epsrel, limit):
-    """Oscillatory-weighted quadrature over an interval free of singularities.
-
-    Written out rather than delegating to
-    evaluate_bosonic_bath_correlation_function, whose region logic assumes the
-    interval straddles or sits above the origin and so cannot be applied to a
-    purely negative stretch.
-    """
+    """Oscillatory-weighted quadrature over an interval free of singularities."""
     r = np.zeros(ts.shape, dtype=float)
     i = np.zeros(ts.shape, dtype=float)
     for k in range(ts.shape[0]):
@@ -144,18 +134,8 @@ def _regular_region(Sw, a, b, ts, epsabs, epsrel, limit):
     return (r - 1.0j * i) / np.pi
 
 
-def _bath_correlation_with_singularities(
-    Sw, wmin, wmax, t, singular_points, epsabs=1.49e-12, epsrel=1.49e-12,
-    limit=2000, epsomega=1e-6):
-    """C(t) with integrable algebraic singularities removed by substitution.
-
-    A neighbourhood of half-width delta is peeled off each singular point and
-    mapped by w = w0 +- delta u^q with q = 1/(1+p), which flattens |w-w0|^p
-    exactly.  delta is chosen so the phase across the peeled region stays below
-    ~0.1 rad at the largest time requested, so exp(-i w t) is smooth there and
-    the oscillatory rule is not needed.  Everything outside is integrated by the
-    ordinary weighted quadrature.
-    """
+def _bath_correlation_with_singularities(Sw, wmin, wmax, t, singular_points, epsabs=1.49e-12, epsrel=1.49e-12, limit=2000, epsomega=1e-6):
+    """C(t) with integrable algebraic singularities removed by substitution."""
     ts = np.asarray(t, dtype=float)
     tmax = max(float(np.max(np.abs(ts))), 1.0)
 
@@ -447,20 +427,6 @@ class BosonicBath(Bath):
     def singular_points(self) -> list:
         """Locations at which the spectral function has an integrable divergence
 
-        At finite temperature :math:`S(\\omega) = J(\\omega)(\\coth(\\beta\\omega/2)+1)/2`
-        behaves as :math:`J(\\omega)/(\\beta\\omega)` near the origin, so it diverges
-        for any sub-ohmic bath.  The divergence is integrable and the moments
-        exist, but an adaptive quadrature cannot resolve it by subdivision
-        alone, so the location is advertised here for discretisation engines
-        that are able to remove it by a change of variable.
-
-        Only the location is reported: the exponent is measured from the
-        integrand itself, which is necessary because the same point carries
-        different exponents for different modified moments.  Consequently
-        :math:`\\omega=0` is reported for every finite-temperature bath, and a
-        bath that does not actually diverge there (ohmic or super-ohmic) simply
-        measures as regular and follows the ordinary quadrature path.
-
         :return: The frequencies at which S(w) diverges
         :rtype: list
         """
@@ -486,9 +452,7 @@ class BosonicBath(Bath):
             discretisation_engine.wmin = -self.wmax if self.wmin is None else self.wmin
         if discretisation_engine.wmax is None:
             discretisation_engine.wmax = self.wmax
-        # tell the engine where S(w) diverges, unless the caller has already
-        # said so explicitly.  Without this a finite-temperature sub-ohmic bath
-        # fails outright in the orthogonal-polynomial construction.
+
         if hasattr(discretisation_engine, "singular_points") and not discretisation_engine.singular_points:
             discretisation_engine.singular_points = self.singular_points
         # a spectral function vanishing exactly on a node can evaluate to a small negative value, whose coupling would be NaN
@@ -532,9 +496,7 @@ class BosonicBath(Bath):
             dk, zk, deltak = fitting_engine.bosonic(self.Jw, self.beta)
 
         else:
-            raise RuntimeError(
-                "Failed to fit Bosonic bath. Invalid fitting engine object."
-            )
+            raise RuntimeError("Failed to fit Bosonic bath. Invalid fitting engine object.")
     
         if deltak is None:
             return dk, zk

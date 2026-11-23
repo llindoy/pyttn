@@ -361,7 +361,7 @@ class OrthopolDiscretisation:
         :type S: Callable[[Union[np.ndarray, float]], np.ndarray]
         :param scalar_func: The scalar function used to fit density, defaults to None
         :type scalar_func: Callable[ [ Union[np.ndarray, float]], Union[np.ndarray, float]]
-            :param N: The number of correlated degrees of freedom
+        :param N: The number of correlated degrees of freedom
         :type N: int 
         :return: The coupling constants and frequencies of the discrete bath modes
         :rtype: tuple[np.ndarray, np.ndarray]
@@ -437,9 +437,6 @@ def _correlated_couplings(S, scalar_func, g, w):
 
 class StieltjesDiscretisation(BathDiscretisation):
     """A Gaussian quadrature discretisation built by the discretised Stieltjes procedure: a Lanczos tridiagonalisation of the frequency on a fine quadrature of S(w).
-
-    This gives the nodes and weights of :class:`OrthopolDiscretisation` without evaluating moments, so it also works for a strongly oscillating spectral function.
-    The discrete correlation function is essentially exact up to a sharp time, and wrong after it.
 
     :param Nb: The number of discrete points to find
     :type Nb: int
@@ -525,8 +522,6 @@ class StieltjesDiscretisation(BathDiscretisation):
 
 class UniformDiscretisation(BathDiscretisation):
     """A discretisation into Nb equal frequency cells, each coupling holding the integral of S(w) over its cell.
-
-    Modes at the cell centres recur exactly at 2 pi / dw, which reaches about twice as far per mode as a Gaussian rule, at lower accuracy before then.
 
     :param Nb: The number of discrete points to find
     :type Nb: int

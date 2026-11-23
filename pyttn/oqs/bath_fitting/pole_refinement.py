@@ -10,51 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-"""Detection and refinement of the slow classical poles of a sum-of-exponential
-bath correlation function.
-
-A sub-ohmic bath at finite temperature carries a nearly static, nearly
-non-oscillatory relaxation channel: the thermal weight piles up as
-:math:`\\omega^{s-1}` near zero, so :math:`C(t)` retains a large real part far
-beyond the correlation time of every other component.  A numerical fit
-:math:`C(t) = \\sum_k d_k e^{-z_k t}` represents that channel as a pole with
-:math:`\\mathrm{Re}\\,z_k` very small and :math:`\\mathrm{Im}\\,z_k` a small
-fraction of it -- a *classical* pole, in the sense that it describes
-relaxation rather than an oscillating system-bath exchange.
-
-Left as fitted, such a pole is a spurious weakly-oscillating mode rather than
-the real relaxation it approximates.  Two consequences follow, and both hurt:
-
-* Downstream the pole is expanded into a forward/backward pair carrying
-  :math:`z_k` and :math:`\\bar z_k` (see
-  :class:`~pyttn.oqs.baths.exponential_fit_bath.ExpFitBosonicBath`, whose
-  ``combine_real`` path fires only for an exactly real exponent).  For a pole
-  whose imaginary part is a rounding-level artefact this doubles the
-  representation of the worst-conditioned mode into two nearly degenerate
-  ladders.
-* In HEOM the tier ladder of a pole is damped at :math:`n_k \\mathrm{Re}\\,z_k`.
-  A pole with :math:`|d_k / \\mathrm{Re}\\,z_k| \\gg 1` has an effectively
-  undamped ladder that fills until the hierarchy truncation saturates, which is
-  measurable as unbounded growth of the propagated state's 2-norm.
-
-This module detects those poles, forces their EXPONENTS to be exactly real,
-and then re-fits so that the decomposition remains an accurate representation
-of :math:`C(t)` after the perturbation.
-
-Only the exponent is projected; the coefficient :math:`d_k` stays complex, and
-there is deliberately no option to force it real.  It is the exponent that
-describes oscillation, not the weight: :math:`C(t)` is complex, its real part
-carrying the fluctuation (:math:`\\coth`) term and its imaginary part the
-dissipation term, so a mode with a purely real decay rate still needs a complex
-:math:`d_k` to carry both.  Forcing :math:`d_k` real does not remove that
-imaginary weight, it merely displaces it: the refit puts it onto whatever other
-small-:math:`\\mathrm{Re}\\,z` modes remain, recreating the very pathology the
-refinement exists to remove.  The HEOM generator assumes complex weights in any
-case -- its single-mode branch is :math:`(d_k S^- - \\bar d_k S^+)a^\\dagger`,
-whose two halves are distinguished only by the phase of :math:`d_k`.
-
-The convention throughout is :math:`C(t) = \\sum_k d_k e^{-z_k t}`, so a
-decaying mode has :math:`\\mathrm{Re}\\,z_k > 0`.
+"""Detection and refinement of the slow classical poles of a sum-of-exponential bath correlation function.
 """
 
 from typing import Callable, Optional, Union
@@ -75,26 +31,13 @@ def classical_pole_mask(
 
     :param zk: Exponents of the sum-of-exponential decomposition.
     :type zk: np.ndarray
-    :param dks: Coefficients, required only when ``weight_tol`` is given,
-        defaults to None.
+    :param dks: Coefficients, defaults to None.
     :type dks: np.ndarray, optional
-    :param imag_tol: A pole counts as non-oscillatory when
-        :math:`|\\mathrm{Im}\\,z_k| \\le` ``imag_tol``
-        :math:`\\times |\\mathrm{Re}\\,z_k|`, defaults to 0.25.  The test is
-        RELATIVE: an absolute threshold cannot separate a slow real pole
-        (:math:`\\mathrm{Im}\\,z \\sim 10^{-5}`) from a fast physical one, since
-        both are small in absolute terms.
+    :param imag_tol: A pole counts as non-oscillatory when :math:`|\\mathrm{Im}\\,z_k| \\le` ``imag_tol`` :math:`\\times |\\mathrm{Re}\\,z_k|`, defaults to 0.25.
     :type imag_tol: float, optional
-    :param window: Propagation window; when given, a pole additionally has to
-        satisfy :math:`\\mathrm{Re}\\,z_k \\times` ``window`` :math:`\\le 1`,
-        i.e. it must not decay appreciably over the times being simulated.
-        Defaults to None (no slowness requirement).
+    :param window: Propagation window, Defaults to None (no slowness requirement).
     :type window: float, optional
-    :param weight_tol: When given, a pole additionally has to satisfy
-        :math:`|d_k / \\mathrm{Re}\\,z_k| \\ge` ``weight_tol``; this is the
-        quantity that discriminates the unstable HEOM fits, so it selects
-        specifically the poles that cause trouble rather than every slow one.
-        Defaults to None.
+    :param weight_tol: A pole  has to satisfy :math:`|d_k / \\mathrm{Re}\\,z_k| \\ge` ``weight_tol``.  Defaults to None.
     :type weight_tol: float, optional
     :return: Boolean array, True where the pole is a slow classical one.
     :rtype: np.ndarray
@@ -119,10 +62,6 @@ def classical_pole_mask(
 
 def _fit_coefficients(zk: np.ndarray, t: np.ndarray, C: np.ndarray) -> np.ndarray:
     """Least-squares coefficients for fixed exponents.
-
-    With the exponents held fixed the model is LINEAR in the coefficients, so
-    this is a single well-conditioned lstsq rather than an optimisation -- the
-    step that repairs the fit after a pole has been moved onto the real axis.
     """
     A = np.exp(-np.outer(t, zk))
     d, *_ = np.linalg.lstsq(A, C, rcond=None)
@@ -134,38 +73,13 @@ def _max_error(dk: np.ndarray, zk: np.ndarray, t: np.ndarray, C: np.ndarray) -> 
 
 
 def _joint_refit(dk, zk, mask, t, C):
-    """Refit EVERY coefficient and EVERY exponent, with Re z constrained >= 0.
-
-    Two things make this the load-bearing step rather than a polish.
-
-    First, the non-classical poles are not innocent: they were fit by ESPRIT in
-    the presence of the near-DC mode, so they carry its error.  Relaxing only
-    the classical exponents caps the achievable accuracy no matter how free the
-    coefficients are -- measured, that cap is ~1e-5 against a raw fit of 1e-13.
-
-    Second, the bound Re z_k >= 0 applies to ALL poles, not just the ones being
-    forced real.  Nothing in an unconstrained exponential fit prevents a pole
-    from landing on the negative real axis; in HEOM such a pole is an ADO
-    ladder that AMPLIFIES rather than damps, which is a worse defect than the
-    spurious oscillation this module exists to remove.
-
-    NOTE the bound is not free: a pole that wants to be negative is pinned at
-    Re z = 0 instead, where |d/Re z| diverges -- an ADO ladder with no damping
-    at all.  Measured, this makes the conditioning WORSE than the unrefined fit
-    (2.3e3 -> 2.6e3 at beta=1).  A strictly positive floor is the fix; see the
-    caller's discussion of the minimum decay rate.
-
-    The classical poles stay exactly real: their imaginary parts are not
-    parameters at all, rather than being penalised towards zero.
-    """
+    """Refit EVERY coefficient and EVERY exponent, with Re z constrained >= 0."""
     from scipy.optimize import least_squares
 
     n = len(dk)
     free = np.flatnonzero(~mask)          # poles allowed a complex exponent
     nf = len(free)
 
-    # parameter layout: [Re z (n)] [Re d (n)] [Im z (nf)] [Im d (n)].
-    # EVERY coefficient keeps its imaginary part -- see the module docstring.
     imd = np.arange(n)
 
     def unpack(p):
@@ -176,8 +90,7 @@ def _joint_refit(dk, zk, mask, t, C):
         return d, z
 
     def pack(d, z):
-        return np.concatenate([np.real(z), np.real(d),
-                               np.imag(z[free]), np.imag(d[imd])])
+        return np.concatenate([np.real(z), np.real(d), np.imag(z[free]), np.imag(d[imd])])
 
     def resid(p):
         d, z = unpack(p)
@@ -202,7 +115,6 @@ def _joint_refit(dk, zk, mask, t, C):
     lo = np.full(len(p0), -np.inf)
     lo[:n] = 0.0                                    # Re z_k >= 0, every pole
     p0[:n] = np.maximum(p0[:n], 0.0)
-    # Least squares fit with Jacobian scaled steps, capped at 1000 evaluations.
     sol = least_squares(resid, p0, jac=jac,
                         bounds=(lo, np.full(len(p0), np.inf)),
                         x_scale="jac", ftol=1e-15, xtol=1e-15, gtol=1e-15,
@@ -223,43 +135,25 @@ def refine_poles(
 ) -> Union[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, dict]]:
     """Force the slow classical poles of a decomposition real, and re-fit.
 
-    The detected poles have their EXPONENTS projected onto the real axis; the
-    coefficients stay complex (see the module docstring).  That projection
-    perturbs the fit, so unless ``refine="none"`` the decomposition is then
-    re-fitted against the correlation function to absorb the perturbation --
-    with the exponents fixed this is a linear least-squares problem, and
-    ``refine="full"`` additionally relaxes the real exponents themselves.
-
     :param dk: Coefficients of the sum-of-exponential decomposition.
     :type dk: np.ndarray
-    :param zk: Exponents of the decomposition, convention
-        :math:`C(t) = \\sum_k d_k e^{-z_k t}`.
+    :param zk: Exponents of the decomposition, :math:`C(t) = \\sum_k d_k e^{-z_k t}`.
     :type zk: np.ndarray
-    :param Ct: The correlation function being represented; required for any
-        refinement, defaults to None.
+    :param Ct: The correlation function being represented; required for any refinement, defaults to None.
     :type Ct: callable, optional
-    :param t: Support points on which to refine.  Defaults to None, in which
-        case a 2000-point uniform grid over ``window`` is used.
+    :param t: Support points on which to refine.  Defaults to None (a 2000-point uniform grid over ``window``).
     :type t: np.ndarray, optional
-    :param imag_tol: Relative imaginary-part threshold for detection, defaults
-        to 0.25.  See :func:`classical_pole_mask`.
+    :param imag_tol: Relative imaginary-part threshold for detection, defaults to 0.25.
     :type imag_tol: float, optional
-    :param window: Propagation window used both for the slowness test and, if
-        ``t`` is not given, to build the refinement grid.  Defaults to None.
+    :param window: Propagation window used both for  slowness test to build the refinement grid.  Defaults to None.
     :type window: float, optional
-    :param weight_tol: Optional :math:`|d_k/\\mathrm{Re}\\,z_k|` floor for
-        detection, defaults to None.
+    :param weight_tol: Optional :math:`|d_k/\\mathrm{Re}\\,z_k|` floor for  detection, defaults to None.
     :type weight_tol: float, optional
-    :param refine: One of ``"none"`` (project only), ``"coefficients"``
-        (re-fit all coefficients at fixed exponents, the default) or
-        ``"full"`` (additionally relax the real exponents by nonlinear least
-        squares).
+    :param refine: One of ``"none"`` (project only), ``"coefficients"`` (re-fit all coefficients at fixed exponents) or ``"full"`` (relax the real exponents by nonlinear least squares).
     :type refine: str, optional
-    :param return_info: Whether to also return a diagnostic dictionary,
-        defaults to False.
+    :param return_info: Whether to also return a diagnostic dictionary, defaults to False.
     :type return_info: bool, optional
-    :return: The refined ``(dk, zk)``, and the info dictionary when
-        ``return_info`` is set.
+    :return: The refined ``(dk, zk)``, and the info dictionary when ``return_info`` is set.
     :rtype: tuple[np.ndarray, np.ndarray] or tuple[np.ndarray, np.ndarray, dict]
     """
     if refine not in ("none", "coefficients", "full"):
@@ -292,8 +186,7 @@ def refine_poles(
         C = np.asarray(Ct(grid), dtype=np.complex128)
         info["error_before"] = _max_error(dk, zk, grid, C)
 
-    # nothing classified: the decomposition is returned untouched, but the
-    # info still reports the (unchanged) error so callers can log uniformly
+
     if not mask.any():
         info["error_after"] = info["error_before"]
         info["zk_after"] = zk.copy()
@@ -305,8 +198,6 @@ def refine_poles(
     if grid is None:
         return (dk, zk, info) if return_info else (dk, zk)
 
-    # Fixed exponents => the model is linear in the coefficients.  Cheap, and
-    # a good starting point for the joint solve below.
     dk = _fit_coefficients(zk, grid, C)
 
     if refine == "full":

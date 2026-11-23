@@ -24,13 +24,6 @@
 
 namespace linalg
 {
-    // How a dense singular value decomposition engine is asked to factorise a tall matrix;
-    // only the cuda engine distinguishes the modes.
-    //
-    //   gesvd    - gesvd
-    //   qr_first - Householder QR, SVD of the small R, U = Q U_R. 
-    //   qr_only  - QR alone: U <- Q, the V^H slot <- R and S <- norm preserving placeholder
-    //   qr_no_values - as qr_only with S zeroed, for a caller that reads nothing of the spectrum (the placeholder is a read back on a device)
     enum class svd_mode
     {
         gesvd = 0,
@@ -73,13 +66,6 @@ namespace linalg
         double b_heevd_host = 1.727e-5;
         double p_heevd_host = 0.846;
 
-        // The placement crossovers, calibrated on the device by calibrate_placement.  Setting the last two to 0 keeps every
-        // decomposition of a device node on the device.
-        //   default_gpu_threshold - the gpu_threshold of a state that has not set one (elements of a node's largest set)
-        //   node_host_elements - a device node whose largest set has at most this many elements has its SVDs done on the host
-        //   node_host_qr_elements - the same for its QRs (the decompositions that read no singular values)
-        //   host_svd_size - a dense SVD or Hermitian eigendecomposition on the device whose matrix (the R factor of the QR first
-        //                   route) has no dimension above this is done by LAPACK on the host
         double default_gpu_threshold = 4096.0;
         double node_host_elements = 8000.0;
         double node_host_qr_elements = 2000.0;

@@ -25,10 +25,6 @@
 
 namespace ttns
 {
-    // One buffer split into consecutive blocks: block i spans [offset(i), offset(i + 1)).
-    //
-    // The owner says how many elements of each block are in use.  A block may use less than its span, which leaves a gap that
-    // relayout closes.  Moving blocks is serial only, and any view into the buffer taken before a relayout is stale after it.
     template <typename T, typename backend>
     class blocked_buffer
     {

@@ -62,14 +62,14 @@ cuda_test/test/
 !docs/source
 !docs/source/*
 !docs/source/**
-# sphinx imports conf.py on every build, and the allow rules above would
-# otherwise pull the resulting bytecode cache into the repo
 docs/source/__pycache__/
 
 #now we include the examples folder
 !examples
 !examples/*.py
 !examples/*/
+!examples/AMTTN/
+!examples/AMTTN/*.py
 !examples/anderson_impurity_model/
 !examples/anderson_impurity_model/*.py
 !examples/vibronic/

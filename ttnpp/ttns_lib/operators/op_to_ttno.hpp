@@ -613,12 +613,6 @@ namespace ttns
 
     namespace op_ttno_detail
     {
-
-        //! Kronecker-merge two node cores that act on disjoint sets of leaves.
-        //!
-        //! Disjoint supports commute, so this is an outer product on every axis and never an
-        //! operator product - which is why the order operators were appended in does not matter
-        //! across clusters, only within one.  Axis `i` of the result indexes `a` slower than `b`.
         template <typename T>
         void kron_merge_core(node_core<T> &a, const node_core<T> &b, std::size_t nchild)
         {

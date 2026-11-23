@@ -51,11 +51,6 @@ def ESPRIT(Ct: np.ndarray, K: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nd
     return weights, -np.log(expnu), A @ weights
 
 
-# Here we have not made use of any of the knowledge of the form of the Y matrix.
-# This will seriously limit the number of points in Ct that can be efficiently
-# fit using this approach.
-
-
 def ESPRIT_frequencies(Ct: np.ndarray, K: np.ndarray) -> np.ndarray:
     """Extract the frequencies to be used in the ESPRIT algorithm
 
@@ -89,12 +84,6 @@ def ESPRIT_frequencies(Ct: np.ndarray, K: np.ndarray) -> np.ndarray:
 def _hankel_matvec_factory(c: np.ndarray, m: int, n: int):
     """FFT-accelerated matrix-vector products for the Hankel matrix :math:`Y_{ij} = c_{i+j}`.
 
-    The product :math:`(Yx)_i = \\sum_j c_{i+j} x_j` is a correlation, evaluated as a
-    single length-:math:`L` FFT convolution, so both :math:`Yx` and :math:`Y^H x` cost
-    :math:`O(L\\log L)` with :math:`L = m + n - 1` rather than the :math:`O(mn)` of a
-    dense product - the structure exploitation the dense-SVD implementation above
-    explicitly leaves on the table.
-
     :param c: The defining sequence of the Hankel matrix, of length at least m + n - 1
     :type c: np.ndarray
     :param m: The number of rows
@@ -116,8 +105,6 @@ def _hankel_matvec_factory(c: np.ndarray, m: int, n: int):
     cfc = np.fft.fft(np.conj(c[: m + n - 1]), L)
 
     def rmatvec(x):
-        # (Y^H x)_j = sum_i conj(c_{i+j}) x_i: the same correlation with conj(c)
-        # and the roles of the row and column dimensions exchanged
         x = np.ravel(x)
         xf = np.fft.fft(x[::-1], L)
         full = np.fft.ifft(cfc * xf)
@@ -128,13 +115,6 @@ def _hankel_matvec_factory(c: np.ndarray, m: int, n: int):
 
 def fast_ESPRIT_frequencies(Ct: np.ndarray, K: int, tol: float = 0.0) -> np.ndarray:
     """Extract the ESPRIT frequencies using a partial SVD of the Hankel matrix.
-
-    Follows the fast-ESPRIT approach of Potts and Tasche (Appl. Numer. Math. 88, 31
-    (2015)): only the K leading left singular vectors of the Hankel matrix are
-    required to span the signal subspace, so a Lanczos partial SVD driven by
-    FFT-accelerated Hankel products replaces the full dense SVD, reducing the cost
-    from :math:`O(N^3)` to :math:`O(NK\\log N)` per fit.  The remaining rotational
-    invariance steps are identical to :func:`ESPRIT_frequencies`.
 
     :param Ct: An array containing the values to be fit
     :type Ct: np.ndarray
@@ -170,9 +150,7 @@ def fast_ESPRIT_frequencies(Ct: np.ndarray, K: int, tol: float = 0.0) -> np.ndar
 
 
 def fast_ESPRIT(Ct: np.ndarray, K: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The ESPRIT decomposition of :func:`ESPRIT` computed with the fast partial-SVD
-    frequency extraction of :func:`fast_ESPRIT_frequencies`; identical output
-    conventions.
+    """The ESPRIT decomposition of :func:`ESPRIT`, using the fast partial SVD of :func:`fast_ESPRIT_frequencies`.
 
     :param Ct: An array containing the values to be fit
     :type Ct: np.ndarray

@@ -55,43 +55,6 @@ class DepthTruncation(TruncationBase):
 class DisplacementTruncation(TruncationBase):
     """A class for truncating bosonic modes by the displacement they actually reach
 
-    Assigns each mode the number of levels its occupation requires within a
-    finite propagation window, rather than by mode energy alone.  A bath mode
-    :math:`(g_k, \\omega_k)` switched on at :math:`t=0` behaves as a displaced
-    oscillator reaching
-
-    .. math::
-        n_k(t) = \\left(\\frac{g_k}{\\omega_k}\\right)^2 2 (1 - \\cos\\omega_k t)
-
-    so a quasi-static mode (:math:`\\omega_k t \\ll 1`) never reaches its
-    asymptotic displacement :math:`(g_k/\\omega_k)^2` but only
-    :math:`(g_k t)^2`.  :class:`EnergyTruncation` assigns
-    :math:`\\lfloor E_{\\mathrm{cut}}/\\omega_k \\rfloor`, which is blind to
-    both the coupling and the propagation window, so it over-serves weakly
-    coupled low-frequency modes and can under-serve strongly coupled ones.
-    That distinction matters most for finite-temperature (thermofield) baths,
-    where the extended spectral function piles weight up as
-    :math:`\\omega^{s-1}` near zero.
-
-    The dimension is :math:`n + n_\\sigma \\sqrt{n} + 1`, the Poissonian tail
-    of a coherent state of mean occupation :math:`n`, clipped to
-    :math:`[L_{\\mathrm{min}}, L_{\\mathrm{max}}]`.
-
-    The occupation is a leading-order estimate: it treats the system operator
-    as a c-number, whereas a mode coupled to a driven system sees a fluctuating
-    rather than a static force, so the true occupation can exceed it.  The
-    ``safety`` factor multiplies :math:`n` before sizing to guard against that.
-    It is applied to the mean, so the retained tail widens with it as
-    :math:`\\sqrt{n}`; ``safety=1`` is the bare estimate.  It defaults to 5,
-    which is cheap because the rule is self-limiting: raising it only enlarges
-    the handful of modes that are actually strongly displaced, unlike an energy
-    cut, where a larger cap inflates every low-frequency mode.
-
-    This estimate is specific to a STAR geometry, where each mode is displaced
-    independently by the system.  It does not apply to a chain (TEDOPA)
-    mapping, in which only the first site couples to the system and excitations
-    propagate along the chain; use :class:`EnergyTruncation` there.
-
     Constructor arguments
 
     :param tmax: The propagation time the truncation should be valid over
@@ -159,8 +122,7 @@ class DisplacementTruncation(TruncationBase):
         :returns: A list containing the local Hilbert space dimension of each mode
         :rtype: list
         """
-        # occupation() stays the bare physical estimate so it remains usable as
-        # a diagnostic; the safety factor is applied here, at sizing time
+
         n = self.safety * self.occupation(gk, wk)
         d = np.ceil(n + self.nsigma * np.sqrt(n)) + 1
         d = np.clip(d, self.Lmin, self.Lmax)

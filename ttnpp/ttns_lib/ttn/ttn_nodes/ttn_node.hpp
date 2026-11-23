@@ -83,8 +83,6 @@ namespace ttns
         friend tree_node<tree_base<ttn_node_data<T, backend>>>;
         friend tree_node<tree_base<multiset_node_data<T, backend>>>;
 
-        // The multiset node this object is a set of (nullptr otherwise).  Such a set does not own its storage: m_tensor borrows a
-        // block of the node's buffer, and every request for more room goes to the node, which moves the other sets to make it.
         multiset_node_data<T, backend> *m_owner = nullptr;
         friend class multiset_node_data<T, backend>;
 
@@ -971,9 +969,6 @@ namespace ttns
             }
         }
 
-        // sets the node to the normalised psi0 padded with orthonormal unoccupied vectors, so that it is an isometry however
-        // psi0 is scaled (a saturated leaf is never revisited by orthogonalise), and returns the norm of psi0 for the caller to
-        // carry on the root
         template <typename U, typename be>
         real_type set_node_vector(const linalg::vector<U, be> &psi0, linalg::random_engine<backend> &rng)
         {

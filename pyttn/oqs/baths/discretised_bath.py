@@ -75,10 +75,7 @@ class DiscreteBath(metaclass=abc.ABCMeta):
             else:
                 ntreeBuilder.mps_subtree(node, lmode_dims, chi)
         elif degree > 1:
-            # ntreeBuilder.mlmctdh_subtree roots the degree-ary tree at the node it is
-            # given (appending `degree` children to it), so insert a dedicated child to
-            # root the bath subtree at - preserving this method's append-as-child
-            # contract and keeping multi-channel baths on separate branches.
+
             if callable(chi):
                 node.insert(chi(0))
             elif isinstance(chi, list):

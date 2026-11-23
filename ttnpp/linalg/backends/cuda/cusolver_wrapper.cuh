@@ -299,12 +299,6 @@ namespace linalg
             CALL_AND_RETHROW(cusolver_safe_call(cusolverDnZgesvdj_bufferSize(handle, jobz, econ, m, n, (cuDoubleComplex *)A, lda, S, (cuDoubleComplex *)U, ldu, (cuDoubleComplex *)VT, ldvt, &lwork, params)));
         }
 
-
-        ///////////////////////////////////////////////////////////////////////
-        //  Householder QR (geqrf), explicit Q (orgqr/ungqr) and the implicit //
-        //  product with Q (ormqr/unmqr): the pieces of the QR-first tall     //
-        //  skinny SVD in singular_value_decomposition_cuda.cuh (unit G-svd).  //
-        ///////////////////////////////////////////////////////////////////////
         static inline void geqrf_error_handling(int INFO, const char *what)
         {
             if (INFO != 0)
