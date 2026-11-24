@@ -15,6 +15,7 @@ from abc import ABCMeta, abstractmethod
 from typing import Callable, Dict, List, Union
 
 from pyttn._bound_classes import bound_classes, of_dtype, register
+from pyttn.ttns.ttns.ttnExt import ttn
 from pyttn.ttnpp import pivot_strategy
 
 _TCI = bound_classes("tci")
@@ -22,11 +23,6 @@ _MS_TCI = bound_classes("ms_tci")
 _TCI_OPTIONS = bound_classes("tci_options")
 _MS_TTN_MATRIX = bound_classes("ms_ttn_matrix")
 
-from pyttn.ttns.ttns.ttnExt import ttn
-
-# TCI is blas-only for now (no native CUDA implementation exists yet) -
-# unlike dmrg/tdvp's Ext.py wrappers, there is deliberately no cuda branch
-# here to dispatch to.
 
 _TCI_OPTION_FIELDS = (
     "tol",

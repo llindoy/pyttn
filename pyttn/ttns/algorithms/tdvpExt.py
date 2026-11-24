@@ -364,16 +364,9 @@ class SubspaceExpansionTDVP(TDVP):
                 "Hamiltonian and operator do not have compatible backends."
             )
 
-        freeze = dict(
-            freeze_sets=freeze_sets,
-            freeze_weight_relative_tolerance=freeze_weight_relative_tolerance,
-            freeze_weight_absolute_tolerance=freeze_weight_absolute_tolerance,
-            freeze_predicted_relative_tolerance=freeze_predicted_relative_tolerance,
-            freeze_predicted_absolute_tolerance=freeze_predicted_absolute_tolerance,
-            freeze_safety_factor=freeze_safety_factor,
-            freeze_estimator_actions=freeze_estimator_actions,
-            freeze_estimator_max_actions=freeze_estimator_max_actions,
-        )
+        freeze = { "freeze_sets": freeze_sets, "freeze_weight_relative_tolerance": freeze_weight_relative_tolerance, "freeze_weight_absolute_tolerance": freeze_weight_absolute_tolerance, 
+                   "freeze_predicted_relative_tolerance": freeze_predicted_relative_tolerance, "freeze_predicted_absolute_tolerance": freeze_predicted_absolute_tolerance,
+                   "freeze_safety_factor": freeze_safety_factor, "freeze_estimator_actions": freeze_estimator_actions, "freeze_estimator_max_actions": freeze_estimator_max_actions}
         # the freezing parameters are inert without freeze_sets, so a single set state takes them only with it
         return _subspace_tdvp(
             A,

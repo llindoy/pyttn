@@ -129,20 +129,6 @@ def _scan_grouped_gemm(A, H, dt, coefficient, kwargs):
 def profile_placement(A, H, dt, chis=None, nchi=3, coefficient=-1.0j, margin=0.1, scan_grouped_gemm=True, **kwargs):
     """Measure where each node of a cuda workload runs fastest and register the result on its state.
 
-    The workload is the state A swept by ``tdvp(A, H, **kwargs)`` with time step dt.  For each class of nodes (those of the same size)
-    the time of a node's sweep step (its updates, environment updates and decompositions) is measured on the device and on the
-    host, and the time of its decompositions on the device and on the host route that copies a device node over and back, in steps
-    run on copies of A, so that A is left as it is.  A node too large to be a candidate for the host (all of its sets together above 16 times ``default_gpu_threshold``) is
-    measured on the device only, and a mix of host and device nodes that loses to both sides in a further step is not kept.  When a
-    bond of A is below its capacity, copies grown to several bond dimensions are measured as well (``chis``, or ``nchi - 1`` of them
-    spaced geometrically from A's median bond up to its largest capacity, each bond grown up to its own capacity at most), so that
-    the sizes a node can grow into are known.  From these each node gets the size of its largest set from which it is placed on the
-    device, and up to which its decompositions on the device are done on the host, the host having to win by the margin, with the
-    crossings between measured sizes interpolated.  They are installed as ``A.placement_profile``, which A and its copies use while
-    their ``gpu_threshold`` is unset, so that an explicit threshold still wins.  With ``scan_grouped_gemm`` a sweep step of a copy of A
-    under the profile is then timed for several grouped gemm limits (see :func:`pyttn.ttnpp.cuda.set_grouped_gemm_limits`), and the
-    fastest are set for the process.
-
     :param A: The state of the workload, on the cuda backend
     :type A: ttn | ms_ttn
     :param H: Its operator
@@ -178,7 +164,7 @@ def profile_placement(A, H, dt, chis=None, nchi=3, coefficient=-1.0j, margin=0.1
             lo, cap = int(np.median(list(chi.values()))), max(int(np.max(v)) for v in caps.values())
             chis += sorted({int(round(c)) for c in np.geomspace(max(lo, 1), cap, nchi)[1:]})
 
-    samples = [dict() for _ in range(n)]
+    samples = [{} for _ in range(n)]    
     for chi in chis:
         B = copy.copy(A)
         B.gpu_threshold = None

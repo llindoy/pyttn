@@ -460,6 +460,15 @@ class ms_ttn_scal_op(metaclass=ABCMeta):
             backend=backend,
         )
 
+    @abstractmethod
+    def backend(self) -> str:
+        """Returns the backend this term uses.
+
+        :return: The backend label.
+        :rtype: {"blas", "cuda"}
+        """
+        pass
+
 
 class ms_sop_ttn_contraction_term(metaclass=ABCMeta):
     """A single ``coeff * multiset_sop_operator @ A`` contraction term"""
@@ -487,6 +496,15 @@ class ms_sop_ttn_contraction_term(metaclass=ABCMeta):
             dtype=dtype,
             backend=backend,
         )
+
+    @abstractmethod
+    def backend(self) -> str:
+        """Returns the backend this term uses.
+
+        :return: The backend label.
+        :rtype: {"blas", "cuda"}
+        """
+        pass
 
 
 register(msttnExpression, _CLASSES["msttnExpression"])

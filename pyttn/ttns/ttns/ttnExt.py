@@ -1129,7 +1129,8 @@ class ttn(metaclass=ABCMeta):
         :type randomised_cap_factor: float, optional
         """
         pass
-
+    
+    @abstractmethod
     def apply_operators(self, ops, **kwargs) -> None:
         """Apply a product of operators as a single tree tensor network operator.
 

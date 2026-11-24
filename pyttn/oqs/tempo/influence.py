@@ -12,7 +12,7 @@
 
 """Discretised influence functional coefficients for TEMPO, the double time integrals of the bath correlation function over the squares and triangles of a uniform time grid."""
 
-from typing import Callable, Optional, Tuple, Union
+from typing import Callable
 
 import numpy as np
 

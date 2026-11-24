@@ -168,4 +168,4 @@ def heom_stability_preflight(modes, dims, s_left=1.0, s_right=-1.0, y0_norm=1.0,
         warnings.warn(f"HEOM preflight: the truncated hierarchy has max Re eigenvalue {max_re:.3g} > 0 with the system frozen, dims {list(dims)}; ADO scaling cannot fix this, change the depth or the fit.", HEOMStabilityWarning, stacklevel=2)
     elif warn and kappa * unit_roundoff > gain_threshold:
         warnings.warn(f"HEOM preflight: round-off gain kappa = {kappa:.3g}, kappa eps = {kappa * unit_roundoff:.3g} > {gain_threshold:g}, dims {list(dims)}; a different ADO scaling may help.", HEOMStabilityWarning, stacklevel=2)
-    return dict(mode_max_re=mode_max_re, max_re=max_re, mode_kappa=np.exp(np.minimum(log_norms.max(axis=1), 700.0)), kappa=kappa, wall=time.perf_counter() - t0)
+    return {"mode_max_re": mode_max_re, "max_re": max_re, "mode_kappa": np.exp(np.minimum(log_norms.max(axis=1), 700.0)), "kappa": kappa, "wall": time.perf_counter() - t0}

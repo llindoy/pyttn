@@ -17,7 +17,7 @@ sums the oldest leg out, rolls the rest a place into the past, and applies the p
 influence functional as a single sum-of-products operator in a truncated sweep.
 """
 
-from typing import Optional, Sequence, Union
+from typing import Union
 
 import numpy as np
 
@@ -25,7 +25,6 @@ from pyttn.ttns import (
     SOP,
     matrix_element,
     generic_mode,
-    ntreeBuilder,
     operator_dictionary,
     sOP,
     site_operator,

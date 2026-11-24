@@ -63,10 +63,10 @@ def _liouville_propagator(U: np.ndarray, dims: Sequence[int]) -> np.ndarray:
     return _interleave(np.kron(U, U.conj()), dims)
 
 
-def _left_superoperator(O: np.ndarray, dims: Sequence[int]) -> np.ndarray:
+def _left_superoperator(Op: np.ndarray, dims: Sequence[int]) -> np.ndarray:
     """The paired-Liouville matrix of O rho, interleaved onto one leaf of dimension d^2 per mode."""
-    identity = np.eye(O.shape[0], dtype=complex)
-    return _interleave(np.kron(O, identity), dims)
+    identity = np.eye(Op.shape[0], dtype=complex)
+    return _interleave(np.kron(Op, identity), dims)
 
 
 def _dense_operator(op, sysinfo: SystemInfo, labels: Sequence[str]) -> np.ndarray:
@@ -164,7 +164,7 @@ class _TrotterPropagator:
                 "not provide; use propagator='dense' on a system small enough to exponentiate."
             ) from exc
 
-        kwargs = dict(order=order, ordering=list(ordering), liouville=True, coefficient=-1j, backend=backend)
+        kwargs = {"order": order, "ordering": list(ordering), "liouville": True, "coefficient": -1j, "backend": backend}
         self._full = TrotterSequence(generator, sysinfo, dt, **kwargs)
         self._edge = TrotterSequence(generator, sysinfo, 0.5 * dt, **kwargs) if splitting == "symmetric" else self._full
         self._first = self._edge if splitting == "symmetric" else None
@@ -319,7 +319,7 @@ class TreeTempo:
         # only the whole-tree contraction threads the truncation criterion through to its decompositions
         self._gate_propagation = propagation == "gates" and truncation == "singular_values" and not relative
         self._profile = bool(profile)
-        self._timings = {key: 0.0 for key in ("advance", "copy", "influence", "truncate", "propagate", "centre")}
+        self._timings = dict.fromkeys(("advance", "copy", "influence", "truncate", "propagate", "centre"), 0.0)
         self._propagator_ops: Dict[str, list] = {}
 
         self._build_tree(topology)
