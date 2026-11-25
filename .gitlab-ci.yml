@@ -57,7 +57,10 @@ test:
     - python -m pip install "$(ls dist/pyttn-*.whl)[lint,test]"
     - ruff check .
     - export OMP_NUM_THREADS=1
-    - python -m pytest -n 2
+    # run from tests/ so the installed wheel, not the uncompiled source tree, provides pyttn
+    - cd tests
+    - python -c "import pyttn, pyttn.ttnpp; print(pyttn.__file__)"
+    - python -m pytest -n 2 .
 
 pages:
   stage: pages
