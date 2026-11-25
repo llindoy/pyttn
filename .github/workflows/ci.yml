@@ -70,6 +70,8 @@ jobs:
           # CMakeLists picks up CMAKE_CXX_COMPILER_LAUNCHER automatically when
           # ccache is on PATH, so nothing else is needed to get cached objects.
           PYTTN_PARALLELISE_COMPILATION: "3"
+          # the wheel is installed on other runners (docs), so it must not use this runner's CPU extensions
+          CMAKE_ARGS: "-DPYTTN_NATIVE_ARCH=OFF"
         run: python -m pip -v install .[test]
 
       - name: Run tests

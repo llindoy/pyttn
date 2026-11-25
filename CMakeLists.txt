@@ -22,6 +22,7 @@ option(BUILD_REAL_TTN "Build real-valued TTN objects" OFF)
 option(DEBUG "Enable debug messages" OFF)
 option(USE_SPDLOG "Enable spdlog" ON)
 option(USE_GEMM3M "Enable GEMM3M optimization" OFF)
+option(PYTTN_NATIVE_ARCH "Compile for the build machine's CPU (-march=native); turn off for wheels run on other machines" ON)
 option(PYTTN_BUILD_EXTRA_LINALG "Also compile the unused linear algebra code (general and generalised eigensolvers, tridiagonalisation, LQ, rank 3 contractions and permutations, determinants)" OFF)
 
 if(PYTTN_BUILD_EXTRA_LINALG)
