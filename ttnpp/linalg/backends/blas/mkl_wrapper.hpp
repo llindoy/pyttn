@@ -30,7 +30,7 @@ namespace linalg
     {
         using blas_int_type = blas::blas_int_type;
 
-        CBLAS_TRANSPOSE get_cblas_transpose(char a)
+        inline CBLAS_TRANSPOSE get_cblas_transpose(char a)
         {
             switch (a)
             {
@@ -51,31 +51,31 @@ namespace linalg
             };
         }
 
-        void gemm3m(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, float ALPHA, const float *A,
+        inline void gemm3m(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, float ALPHA, const float *A,
                     blas_int_type LDA, const float *B, blas_int_type LDB, float BETA, float *C, blas_int_type LDC)
         {
             blas::gemm(&TRANSA, &TRANSB, &M, &N, &K, &ALPHA, A, &LDA, B, &LDB, &BETA, C, &LDC);
         }
 
-        void gemm3m(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, double ALPHA, const double *A,
+        inline void gemm3m(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, double ALPHA, const double *A,
                     blas_int_type LDA, const double *B, blas_int_type LDB, double BETA, double *C, blas_int_type LDC)
         {
             blas::gemm(&TRANSA, &TRANSB, &M, &N, &K, &ALPHA, A, &LDA, B, &LDB, &BETA, C, &LDC);
         }
 
-        void gemm3m(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, std::complex<float> ALPHA, const std::complex<float> *A,
+        inline void gemm3m(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, std::complex<float> ALPHA, const std::complex<float> *A,
                     blas_int_type LDA, const std::complex<float> *B, blas_int_type LDB, std::complex<float> BETA, std::complex<float> *C, blas_int_type LDC)
         {
             cgemm3m(&TRANSA, &TRANSB, &M, &N, &K, &ALPHA, A, &LDA, B, &LDB, &BETA, C, &LDC);
         }
 
-        void gemm3m(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, std::complex<double> ALPHA, const std::complex<double> *A,
+        inline void gemm3m(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, std::complex<double> ALPHA, const std::complex<double> *A,
                     blas_int_type LDA, const std::complex<double> *B, blas_int_type LDB, std::complex<double> BETA, std::complex<double> *C, blas_int_type LDC)
         {
             zgemm3m(&TRANSA, &TRANSB, &M, &N, &K, &ALPHA, A, &LDA, B, &LDB, &BETA, C, &LDC);
         }
 
-        void batched_strided_gemm(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, float ALPHA, const float *A,
+        inline void batched_strided_gemm(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, float ALPHA, const float *A,
                                   blas_int_type LDA, blas_int_type strideA, const float *B, blas_int_type LDB, blas_int_type strideB, float BETA, float *C, blas_int_type LDC,
                                   blas_int_type strideC, blas_int_type batchCount)
         {
@@ -84,7 +84,7 @@ namespace linalg
             cblas_sgemm_batch_strided(CblasColMajor, transa, transb, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount);
         }
 
-        void batched_strided_gemm(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, double ALPHA, const double *A,
+        inline void batched_strided_gemm(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, double ALPHA, const double *A,
                                   blas_int_type LDA, blas_int_type strideA, const double *B, blas_int_type LDB, blas_int_type strideB, double BETA, double *C, blas_int_type LDC,
                                   blas_int_type strideC, blas_int_type batchCount)
         {
@@ -93,7 +93,7 @@ namespace linalg
             cblas_dgemm_batch_strided(CblasColMajor, transa, transb, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount);
         }
 
-        void batched_strided_gemm(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, std::complex<float> ALPHA, const std::complex<float> *A,
+        inline void batched_strided_gemm(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, std::complex<float> ALPHA, const std::complex<float> *A,
                                   blas_int_type LDA, blas_int_type strideA, const std::complex<float> *B, blas_int_type LDB, blas_int_type strideB, std::complex<float> BETA, std::complex<float> *C, blas_int_type LDC,
                                   blas_int_type strideC, blas_int_type batchCount)
         {
@@ -102,7 +102,7 @@ namespace linalg
             cblas_cgemm_batch_strided(CblasColMajor, transa, transb, M, N, K, reinterpret_cast<const void *>(&ALPHA), reinterpret_cast<const void *>(A), LDA, strideA, reinterpret_cast<const void *>(B), LDB, strideB, reinterpret_cast<const void *>(&BETA), reinterpret_cast<void *>(C), LDC, strideC, batchCount);
         }
 
-        void batched_strided_gemm(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, std::complex<double> ALPHA, const std::complex<double> *A,
+        inline void batched_strided_gemm(char TRANSA, char TRANSB, blas_int_type M, blas_int_type N, blas_int_type K, std::complex<double> ALPHA, const std::complex<double> *A,
                                   blas_int_type LDA, blas_int_type strideA, const std::complex<double> *B, blas_int_type LDB, blas_int_type strideB, std::complex<double> BETA, std::complex<double> *C, blas_int_type LDC,
                                   blas_int_type strideC, blas_int_type batchCount)
         {

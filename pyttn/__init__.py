@@ -10,191 +10,97 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-from .ttns import (  # noqa: I001
-    SOP,
-    NodeIncrementSetter,
-    NodeSumSetter,
-    OPBase,
-    available_backends,
-    boson_mode,
-    coeff,
-    combine_systems,
-    convert_nx_to_subtree,
-    convert_nx_to_tree,
-    convert_to_dense,
-    CorrelationMeasures,
-    dmrg,
-    DMRG,
-    fermion_mode,
-    fermion_operator,
-    fOP,
-    generate_hierarchical_clustering_tree,
-    generate_spanning_tree,
-    generic_mode,
-    is_ms_ttn,
-    is_ttn,
-    #isKet,
-    #isSepState,
-    #ket,
-    liouville_space_superoperator,
-    matrix_element,
-    MatrixElement,
-    mode_data,
-    mode_type,
-    ms_SOP,
-    ms_sop_operator,
-    MultisetSOPOperator,
-    msttn,
-    ms_ttn,
-    multiset_SOP,
-    multiset_sop_operator,
-    multiset_ttn,
-    ms_ttn_slice,
-    multiset_ttn_slice,
-    msttnSlice,
-    msttnNode,
-    ms_ttn_node,
-    multiset_ttn_node,
-    nlevel_mode,
-    ntree,
-    ntreeBuilder,
-    ntreeNode,
-    OneSiteDMRG,
-    OneSiteTDVP,
-    operator_dictionary,
-    OperatorDictionary,
-    ops,
-    op,
-    Op,
-    primitive_mode_data,
-    product_operator,
-    ProductOperator,
-    qubit_mode,
-    rdm,
-    #sepState,
-    set_bond_dimensions,
-    set_dims,
-    set_topology_properties,
-    site_operator,
-    SiteOperator,
-    sNBO,
-    sOP,
-    sop_operator,
-    SOPOperator,
-    spin_mode,
-    sPOP,
-    sSOP,
-    #stateStr,
-    SubspaceExpansionDMRG,
-    SubspaceExpansionTDVP,
-    system_modes,
-    tdvp,
-    TDVP,
-    tls_mode,
-    ttn,
-    ttnNode,
-    ttnNodeData,
-    ttn_node_data,
-    ttn_node,
-)
-from . import linalg, models, oqs, utils
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
 
-from pyttn.ttnpp import set_logging_level, set_logger, get_logger, init_logger
+try:
+    __version__ = _pkg_version("pyttn")
+except PackageNotFoundError:  # running from a source tree with no install
+    __version__ = "0.1.0"
+
+# The add-on alias finder must be in place before anything else is imported, so
+# that `pyttn.circuit` etc. resolve to the pyttn_<name> distributions (see
+# pyttn/_addons.py).
+from . import _addons as _addons  # noqa: E402,I001
+
+_addons.install_finder()
+
+from . import ttns  # noqa: E402
+from .ttns import *  # noqa: F401,F403,E402
+from . import linalg, models, oqs, utils  # noqa: E402
+from .ttns.algorithms.placementExt import profile_placement  # noqa: E402
+
+from .lazy import lazy  # noqa: E402
+
+from pyttn.ttnpp import set_logging_level, set_logger, get_logger, init_logger  # noqa: E402
+from pyttn.ttnpp import (  # noqa: E402
+    set_blas_num_threads,
+    get_blas_num_threads,
+    set_internal_dispatch_num_threads,
+    get_internal_dispatch_num_threads,
+    get_openmp_num_threads,
+    set_host_svd,
+    get_host_svd,
+    set_host_svd_costs,
+    get_host_svd_costs,
+    calibrate_placement,
+    set_placement_calibration,
+    compute_scope,
+    compute_side,
+    active_compute_side,
+    set_dense_core_block_bytes,
+    get_dense_core_block_bytes,
+)
 
 __all__: list[str] = [
+    *ttns.__all__,
+    "set_dense_core_block_bytes",
+    "get_dense_core_block_bytes",
+    "set_blas_num_threads",
+    "get_blas_num_threads",
+    "set_internal_dispatch_num_threads",
+    "get_internal_dispatch_num_threads",
+    "get_openmp_num_threads",
+    "set_host_svd",
+    "get_host_svd",
+    "set_host_svd_costs",
+    "get_host_svd_costs",
+    "calibrate_placement",
+    "set_placement_calibration",
+    "profile_placement",
+    "compute_scope",
+    "compute_side",
+    "active_compute_side",
     "set_logging_level",
     "set_logger",
     "get_logger",
     "init_logger",
-    "oqs",
     "models",
+    "oqs",
     "linalg",
     "utils",
-    "OneSiteDMRG",
-    "SubspaceExpansionDMRG",
-    "dmrg",
-    "DMRG",
-    "OneSiteTDVP",
-    "SubspaceExpansionTDVP",
-    "tdvp",
-    "TDVP",
-    "matrix_element",
-    "MatrixElement",
-    "rdm",
-    "CorrelationMeasures",
-    "Op",
-    "op",
-    "ops",
-    "SiteOperator",
-    "site_operator",
-    "ProductOperator",
-    "product_operator",
-    "SOPOperator",
-    "sop_operator",
-    "MultisetSOPOperator",
-    "multiset_sop_operator",
-    "ms_sop_operator",
-    "SOP",
-    "multiset_SOP",
-    "ms_SOP",
-    "SOP",
-    "ms_SOP",
-    "coeff",
-    "sNBO",
-    "sSOP",
-    "OPBase",
-    #"stateStr",
-    #"sepState",
-    #"ket",
-    #"isSepState",
-    #"isKet",
-    "operator_dictionary",
-    "OperatorDictionary",
-    "liouville_space_superoperator",
-    "sOP",
-    "sPOP",
-    "fOP",
-    "fermion_operator",
-    "mode_type",
-    "mode_data",
-    "primitive_mode_data",
-    "fermion_mode",
-    "boson_mode",
-    "qubit_mode",
-    "tls_mode",
-    "nlevel_mode",
-    "spin_mode",
-    "generic_mode",
-    "system_modes",
-    "combine_systems",
-    "convert_to_dense",
-    "NodeSumSetter",
-    "NodeIncrementSetter",
-    "set_topology_properties",
-    "set_bond_dimensions",
-    "set_dims",
-    "generate_spanning_tree",
-    "generate_hierarchical_clustering_tree",
-    "convert_nx_to_subtree",
-    "convert_nx_to_tree",
-    "ttn",
-    "ttnNode",
-    "ttnNodeData",
-    "ttn_node_data",
-    "ttn_node",
-    "msttn",
-    "ms_ttn",
-    "multiset_ttn",
-    "ms_ttn_slice",
-    "multiset_ttn_slice",
-    "msttnSlice",
-    "msttnNode",
-    "ms_ttn_node",
-    "multiset_ttn_node",
-    "ntree",
-    "ntreeBuilder",
-    "ntreeNode",
-    "is_ttn",
-    "is_ms_ttn",
-    "available_backends",
+    "lazy",
+    "__version__",
 ]
+
+# Add-on aliases are appended only when importable: an absent one in __all__
+# would make `from pyttn import *` raise through __getattr__ below.
+__all__ += [name for name in _addons.installed() if name not in __all__]
+
+
+def __getattr__(name: str):
+    """Resolve the add-on subpackages lazily on first attribute access.
+
+    ``pyttn.circuit`` is optional and comparatively
+    heavy, so ``import pyttn`` does not import it; PEP 562 defers it to first
+    use.  An absent add-on raises :class:`ModuleNotFoundError` naming the
+    distribution and how to obtain it, rather than a bare AttributeError.
+    """
+    if name in _addons.REGISTRY:
+        module = _addons.load(name)
+        globals()[name] = module  # cache so __getattr__ runs once per name
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list:
+    return sorted(set(globals()) | set(_addons.REGISTRY))

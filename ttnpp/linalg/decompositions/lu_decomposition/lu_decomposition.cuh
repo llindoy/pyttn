@@ -18,6 +18,7 @@
 #include "../decompositions_common.hpp"
 #include "lu_decomposition.hpp"
 #include "../../backends/cuda/cusolver_wrapper.cuh"
+#include "../../backends/dispatch.hpp"
 
 namespace linalg
 {
@@ -37,12 +38,17 @@ namespace linalg
         tensor<int, 1> m_cpu_info;
 
     protected:
+        //the workspace size depends on the side the factorisation runs on, so it is queried in the same dispatch
         template <typename mat_type>
-        typename std::enable_if<internal::valid_decomposition_matrix<mat_type, value_type, backend_type>::value, int>::type query_worksize(mat_type &A)
+        typename std::enable_if<internal::valid_decomposition_matrix<mat_type, value_type, backend_type>::value, void>::type getrf(mat_type &A, vector<typename traits<backend_type>::int_type, backend_type> &ipiv)
         {
-            int_type lwork;
-            CALL_AND_HANDLE(backend_algebra<backend_type>::getrf_buffersize(A.size(1), A.size(0), A.buffer(), A.size(1), &lwork), "Failed to query worksize for LU decomposition.");
-            return lwork;
+            dispatch<backend_type>([&](auto ops)
+            {
+                int_type lwork;
+                CALL_AND_HANDLE(ops.getrf_buffersize(A.size(1), A.size(0), A.read_write(), A.size(1), &lwork), "Failed to query worksize for LU decomposition.");
+                CALL_AND_HANDLE(d_work.resize(lwork), "Failed to resize workspace array.");
+                CALL_AND_HANDLE(ops.getrf(A.size(1), A.size(0), A.read_write(), A.size(1), d_work.write(), ipiv.write(), m_gpu_info.write()), "Lapack call failed.");
+            });
         }
 
     public:
@@ -57,10 +63,7 @@ namespace linalg
                 m_gpu_info.resize(1);
                 CALL_AND_HANDLE(internal::lu_result_validation::validate_ipiv(A, ipiv), "Failed to validate pivot array.");
                 CALL_AND_HANDLE(LU = A, "Failed to copy matrix.");
-                size_type lwork;
-                CALL_AND_HANDLE(lwork = query_worksize(LU), "Failed to query worksize");
-                CALL_AND_HANDLE(d_work.resize(lwork), "Failed to resize workspace array.");
-                CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(LU.size(1), LU.size(0), LU.buffer(), LU.size(1), d_work.buffer(), ipiv.buffer(), m_gpu_info.buffer()), "Lapack call failed.");
+                CALL_AND_HANDLE(getrf(LU, ipiv), "Lapack call failed.");
                 m_cpu_info = m_gpu_info;
                 CALL_AND_RETHROW(cusolver::getrf_error_handling(m_cpu_info(0), 'a'));
             }
@@ -84,10 +87,7 @@ namespace linalg
             {
                 m_gpu_info.resize(1);
                 CALL_AND_HANDLE(internal::lu_result_validation::validate_ipiv(A, ipiv), "Failed to validate pivot array.");
-                size_type lwork;
-                CALL_AND_HANDLE(lwork = query_worksize(A), "Failed to query worksize");
-                CALL_AND_HANDLE(d_work.resize(lwork), "Failed to resize workspace array.");
-                CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(A.size(1), A.size(0), A.buffer(), A.size(1), d_work.buffer(), ipiv.buffer(), m_gpu_info.buffer()), "Lapack call failed.");
+                CALL_AND_HANDLE(getrf(A, ipiv), "Lapack call failed.");
                 m_cpu_info = m_gpu_info;
                 CALL_AND_RETHROW(cusolver::getrf_error_handling(m_cpu_info(0), 'a'));
             }
@@ -116,14 +116,14 @@ namespace linalg
                 if (is_wide)
                 {
                     CALL_AND_HANDLE(U = A, "Failed to copy matrix.");
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(U.size(1), U.size(0), U.buffer(), U.size(1), ipiv.buffer()), "Lapack call failed.");
+                    CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.getrf(U.size(1), U.size(0), U.read_write(), U.size(1), ipiv.write()); }), "Lapack call failed.");
 
                     // transfer the lower triangular part across to the L array.
                 }
                 else
                 {
                     CALL_AND_HANDLE(L = A, "Failed to copy matrix.");
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(L.size(1), L.size(0), L.buffer(), L.size(1), ipiv.buffer()), "Lapack call failed.");
+                    CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.getrf(L.size(1), L.size(0), L.read_write(), L.size(1), ipiv.write()); }), "Lapack call failed.");
 
                     // transfer the upper triangular part across to the U array.
                 }

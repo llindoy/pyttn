@@ -15,11 +15,30 @@
 #ifndef PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SUBSPACE_EXPANSION_TWO_SITE_ENERGY_VARIATIONS_HPP_
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SUBSPACE_EXPANSION_TWO_SITE_ENERGY_VARIATIONS_HPP_
 
-#include "../../common/kronecker_product_operator_helper.hpp"
+#include <algorithm>
+#include <type_traits>
+
+#include "../../core/sop_family.hpp"
+#include "../../ttn/ttn_nodes/capacity_policy.hpp"
 #include "../environment/sum_of_product_operator_env.hpp"
+#include "../../ttn/orthogonality/decomposition_engine.hpp"
+#include <common/work_dispatcher.hpp>
+#include "../../core/prepare_inputs.hpp"
+#include <linalg/backends/dispatch.hpp>
+#include <linalg/algebra/opexpr/pair_sum.hpp>
 
 namespace ttns
 {
+    // Relative breakdown threshold of the expansion eigensolver.
+    static constexpr double subspace_expansion_breakdown_relative_threshold = 1e-8;
+
+    template <typename solver_type>
+    inline void configure_expansion_krylov(solver_type &solver)
+    {
+        using real_type = std::remove_reference_t<decltype(solver.breakdown_relative_threshold())>;
+        solver.breakdown_relative_threshold() = static_cast<real_type>(subspace_expansion_breakdown_relative_threshold);
+        solver.deflated_restart() = true;
+    }
 
     template <typename T, typename backend = linalg::blas_backend>
     class two_site_variations
@@ -30,8 +49,8 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
 
         using environment_type = sop_environment<T, backend>;
-        using spo_core = typename environment_type::spo_core;
-        using mfo_core = typename environment_type::mfo_core;
+        // the plans of the energy terms of each bond, by its child and set row
+        using plans_type = plan_storage<T, backend, plan_kind::lower, plan_kind::upper>;
 
         using env_container_type = typename environment_type::container_type;
         using env_node_type = typename env_container_type::node_type;
@@ -45,6 +64,15 @@ namespace ttns
         using mat = linalg::matrix<value_type, backend>;
         using triad = std::vector<mat>;
         using rank_4 = std::vector<linalg::tensor<value_type, 3, backend>>;
+        using dmat_type = linalg::diagonal_matrix<real_type, backend>;
+        using context_type = linalg::indexed::context<T, backend>;
+        using buffer_type = matrix_element_buffer<T, backend>;
+
+    protected:
+        size_type m_nthreads = 1;
+        // evaluation context of the indexed matvec and its intermediate t1
+        mutable linalg::indexed::context<T, backend> m_context;
+        mutable mat m_t1;
 
     public:
         two_site_variations() {}
@@ -55,12 +83,18 @@ namespace ttns
         two_site_variations &operator=(two_site_variations &&o) = default;
 
     public:
-        static inline size_type get_nterms(const sttn_node_data<T> &h)
+        void set_nthreads(size_type n) { m_nthreads = n < 1 ? 1 : n; m_context.set_nthreads(m_nthreads); }
+        size_type nthreads() const { return m_nthreads; }
+        // preallocate the matvec scratch for nodes of up to capacity elements (twice that: the operands of a contraction at that size)
+        void reserve_scratch(size_type capacity) { m_context.reserve(2 * capacity); }
+
+    public:
+        static inline size_type get_nterms(const sttn_node_data<T, backend> &h)
         {
             size_type two_site_energy_terms = 0;
             for (size_type ind = 0; ind < h.nterms(); ++ind)
             {
-                if (!h[ind].is_identity_mf() && !h[ind].is_identity_spf())
+                if (!h.is_identity_mf_at(ind) && !h.is_identity_spf_at(ind))
                 {
                     ++two_site_energy_terms;
                 }
@@ -68,76 +102,77 @@ namespace ttns
             return two_site_energy_terms;
         }
 
-        static inline void set_indices(const sttn_node_data<T> &h, linalg::vector<size_type> &hinds, linalg::vector<T> &coeffs)
+        static inline void set_indices(const sttn_node_data<T, backend> &h, linalg::vector<size_type> &hinds, linalg::vector<T> &coeffs)
         {
             size_type two_site_energy_terms = 0;
             for (size_type ind = 0; ind < h.nterms(); ++ind)
             {
-                if (!h[ind].is_identity_mf() && !h[ind].is_identity_spf())
+                if (!h.is_identity_mf_at(ind) && !h.is_identity_spf_at(ind))
                 {
                     hinds[two_site_energy_terms] = ind;
-                    coeffs[two_site_energy_terms] = h[ind].coeff();
+                    coeffs[two_site_energy_terms] = h.coeff_at(ind);
                     ++two_site_energy_terms;
                 }
             }
         }
 
-        // computes the action of the Hamiltonian acting on the SPFs associated with the lower of the two nodes used in the two-site expansion and stores
-        // each of the terms in the array res.  Here we also include the r-term contracted into this term as generally the lower terms will have smaller
-        // bond dimension
-        static inline void construct_two_site_energy_terms_lower(hnode &A, const sop_node_type &hinf, const env_node_type &h, const env_type &hprim, triad &res, triad &HA, triad &temp, const linalg::vector<size_type> &hinds, const mat &rmat, bool apply_projector = true)
+        // R_r = (1 - a a^dagger) R_r over the first nterms terms: a the ket matrix (lower terms), or a rank 3 tensor open at the bond (upper
+        // terms).  ctx null: a temporary context.
+        template <typename atype, typename rtype>
+        static void project(context_type *ctx, const atype &a, rtype &res, size_type nterms, size_type nworkers)
         {
-#ifdef TRACE_LOG
-            logging::trace("constructing terms required to evaluate the two site energy terms on the node further from the root of the ttn.");
-#endif
+            using namespace linalg::opexpr;
+            context_type local;
+            context_type &c = ctx != nullptr ? *ctx : local;
+            c.set_nthreads(nworkers);
+            const auto R = items(res, nterms);
+            into(R) = perp(a) * R | with(c);
+        }
+
+        // The two site energy terms hinds (of the blocks cis of set row) of node A whose environment node is h, with the plans np (null:
+        // a transient one): of the lower node, R_r = sum_i c_i K_i(A F) with kets AF (by the operator hprim); or of the upper one (h the
+        // parent of the child the bond leads to, leg open to it, hprim the parent's operator node), R_r = sum_i c_i K_i(A) M_i^T.
+        template <bool upper, typename C, typename E, typename N, typename H, typename R>
+        static void energy_terms(const buffer_type &buf, typename plans_type::node_type *np, std::size_t open, const C &cinf, E &h, const N &A, std::size_t row, const linalg::vector<size_type> &hinds,
+                                 const linalg::vector<size_type> *cis, const H &hprim, const triad *AF, std::vector<R> &res, size_type nworkers)
+        {
+            using namespace linalg::opexpr;
+            const auto &pairs = sop_terms<T, backend>::selected_pairs(row, cis, buf.flat.pairs);
+            if constexpr (upper)
+            {
+                const auto S = sop<T, backend>(cinf, h, A, A, pairs, no_site_ops, {{}, nworkers, open, &hprim, &hinds, cis, AF}, &res);
+                auto [a, b, t, r] = S.index();
+                auto [c, hs, M, W] = S.families();
+                [[maybe_unused]] auto [B, K] = S.blocks();
+                CALL_AND_HANDLE(into(S.terms())(a, b)[t] = sum(r[t], c[r] * kron(hs[r], M[r]) * K[b]) + tucker(W, hs, M) * K[b] | with(buf, np), "Failed to construct the two site energy terms.");
+            }
+            else
+            {
+                const auto S = sop<T, backend>(cinf, h, A, A, pairs, hprim, {{}, nworkers, open, nullptr, &hinds, cis, AF}, &res);
+                auto [a, b, t, r] = S.index();
+                [[maybe_unused]] auto [c, hs, M, W] = S.families();
+                [[maybe_unused]] auto [B, K] = S.blocks();
+                CALL_AND_HANDLE(into(S.terms())(a, b)[t] = sum(r[t], c[r] * kron(hs[r]) * K[b]) + tucker(W, hs) * K[b] | with(buf, np), "Failed to construct the two site energy terms.");
+            }
+        }
+
+        // The terms hinds of the node A further from the root (environment node h), each times the bond matrix rmat, projected onto the
+        // complement of A when asked.  AF is scratch for A rmat; buf and plans (null: none kept) run the terms; ctx the evaluation context
+        // of the projection (a temporary one when null).
+        static inline void construct_two_site_energy_terms_lower(hnode &A, const sop_node_type &hinf, const env_node_type &h, const env_type &hprim, triad &res, triad &AF, const linalg::vector<size_type> &hinds,
+                                                                  const mat &rmat, const buffer_type &buf, plans_type *plans, size_type nworkers, bool apply_projector = true, context_type *ctx = nullptr)
+        {
             try
             {
                 const auto &a = A().as_matrix();
-                // compute the action of the Hamiltonian on the lower of the two nodes and store the result in res
-#ifdef USE_OPENMP
-#pragma omp parallel for default(shared) schedule(static) num_threads(HA.size())
-#endif
-                for (size_type r = 0; r < hinds.size(); ++r)
-                {
-                    size_type ind = hinds[r];
-                    ASSERT(!hinf()[ind].is_identity_mf() && !hinf()[ind].is_identity_spf(), "Invalid index.");
-
-                    size_type ti = omp_get_thread_num();
-                    CALL_AND_HANDLE(HA[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    CALL_AND_HANDLE(temp[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
-
-                    if (A.is_leaf())
-                    {
-                        for (size_type i = 0; i < hinf()[ind].nspf_terms(); ++i)
-                        {
-                            auto &indices = hinf()[ind].spf_indexing()[i][0];
-                            CALL_AND_HANDLE(hprim(indices[0], indices[1]).apply(a, HA[ti]), "Failed to apply leaf operator.");
-                            CALL_AND_HANDLE(res[r] += hinf()[ind].spf_coeff(i) * HA[ti], "Failed to apply matrix product to obtain result.");
-                        }
-                    }
-                    else
-                    {
-                        for (size_type i = 0; i < hinf()[ind].nspf_terms(); ++i)
-                        {
-                            CALL_AND_HANDLE(spo_core::kron_prod(h, hinf(), ind, i, A(), temp[ti], HA[ti]), "Failed to apply kronecker product operator.");
-                            CALL_AND_HANDLE(res[r] += hinf()[ind].spf_coeff(i) * HA[ti], "Failed to apply matrix product to obtain result.");
-                        }
-                    }
-
-                    // now we multiply res[r] by rmat to get the correct factor in place
-                    CALL_AND_HANDLE(HA[ti] = res[r] * rmat, "Failed to apply r-tensor.");
-                    CALL_AND_HANDLE(res[r] = HA[ti], "Failed to copy HA ti back to res.");
-
-                    if (apply_projector)
-                    {
-                        // now apply the orthogonal complement projector to this result and reaccumulate it in res
-                        CALL_AND_HANDLE(temp[ti].resize(A().size(1), A().size(1)), "Failed to resize temporary array.");
-                        CALL_AND_HANDLE(temp[ti] = adjoint(a) * res[r], "Failed to compute matrix element.");
-                        CALL_AND_HANDLE(res[r] -= a * temp[ti], "Failed to subtract off the projected contribution to the Hamiltonian.");
-                        CALL_AND_HANDLE(temp[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    }
-                }
+                // the statements prepare their own operands; the projection reads A on every worker
+                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
+                if (AF.empty()){AF.resize(1);}
+                CALL_AND_HANDLE(capacity_policy::reserve(AF[0], a.shape(0) * rmat.shape(1)), "Failed to grow the product of a node and its bond matrix.");
+                CALL_AND_HANDLE(AF[0].resize(a.shape(0), rmat.shape(1)), "Failed to resize the product of a node and its bond matrix.");
+                CALL_AND_HANDLE(AF[0] = a * rmat, "Failed to apply the bond matrix.");
+                CALL_AND_RETHROW(energy_terms<false>(buf, plans_at(plans, h.id()), size_type(-1), hinf(), h, A(), 0, hinds, nullptr, hprim, &AF, res, nworkers));
+                if (apply_projector){CALL_AND_HANDLE(project(ctx, a, res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
             }
             catch (const std::exception &ex)
             {
@@ -146,70 +181,17 @@ namespace ttns
             }
         }
 
-        static inline void construct_two_site_energy_terms_upper(hnode &A, const sop_node_type &hinf, const env_node_type &h, rank_4 &res, triad &HA, triad &temp, triad &temp2, const linalg::vector<size_type> &hinds, bool apply_projector = true)
+        // The terms hinds of the node A closer to the root, h the environment node of its child the bond leads to (see the lower terms).
+        static inline void construct_two_site_energy_terms_upper(hnode &A, const sop_node_type &hinf, const env_node_type &h, rank_4 &res, const linalg::vector<size_type> &hinds, const buffer_type &buf,
+                                                                  plans_type *plans, size_type nworkers, bool apply_projector = true, context_type *ctx = nullptr)
         {
-#ifdef TRACE_LOG
-            logging::trace("constructing terms required to evaluate the two site energy terms on the node closer to the root of the ttn.");
-#endif
             try
             {
-                size_type mode = h.child_id();
+                const size_type mode = h.child_id();
                 const auto &h_p = h.parent();
-                const auto &hinf_p = hinf.parent();
-                // compute the action of the Hamiltonian on the upper of the two nodes and store the result in res
-#ifdef USE_OPENMP
-#pragma omp parallel for default(shared) schedule(static) num_threads(HA.size())
-#endif
-                for (size_type r = 0; r < hinds.size(); ++r)
-                {
-                    size_type ind = hinds[r];
-                    ASSERT(!hinf()[ind].is_identity_mf() && !hinf()[ind].is_identity_spf(), "Invalid index.");
-
-                    size_type ti = omp_get_thread_num();
-                    CALL_AND_HANDLE(HA[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    CALL_AND_HANDLE(temp[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                    CALL_AND_HANDLE(res[r].fill_zeros(), "Failed to fill array with zeros.");
-
-                    auto rmat = res[r].reinterpret_shape(A().shape(0), A().shape(1));
-
-                    for (size_type it = 0; it < hinf()[ind].nmf_terms(); ++it)
-                    {
-                        size_type pi = hinf()[ind].mf_indexing()[it].parent_index();
-
-                        CALL_AND_HANDLE(mfo_core::kron_prod(h, hinf(), ind, it, A(), HA[ti], temp[ti]), "Failed to evaluate action of kronecker product operator.");
-                        if (!hinf_p()[pi].is_identity_mf())
-                        {
-                            CALL_AND_HANDLE(rmat += hinf()[ind].mf_coeff(it) * temp[ti] * trans(h_p().mf(pi)), "Failed to apply action of parent mean field operator.");
-                        }
-                        else
-                        {
-                            rmat += hinf()[ind].mf_coeff(it) * temp[ti];
-                        }
-                    }
-
-                    if (apply_projector)
-                    {
-                        // now apply the orthogonal complement projector to this result and reaccumulate it in res
-                        CALL_AND_HANDLE(temp[ti] = conj(A().as_matrix()), "Failed to compute conjugate of the A matrix.");
-
-                        // check that this is the correct projection
-                        try
-                        {
-                            auto _A = A().as_rank_3(mode);
-                            auto _temp = temp[ti].reinterpret_shape(_A.shape(0), _A.shape(1), _A.shape(2));
-
-                            CALL_AND_HANDLE(HA[ti].resize(_A.shape(1), _A.shape(1)), "Failed to resize temporary array.");
-                            CALL_AND_HANDLE(HA[ti] = (contract(res[r], 0, 2, _temp, 0, 2).bind_workspace(temp2[ti])), "Failed when evaluating the final contraction.");
-                            CALL_AND_HANDLE(res[r] -= contract(HA[ti], 1, _A, 1), "Failed to contract the final res array with matrix.");
-                            CALL_AND_HANDLE(HA[ti].resize(A().size(0), A().size(1)), "Failed to resize temporary array.");
-                        }
-                        catch (const std::exception &ex)
-                        {
-                            logging::error(ex.what());
-                            RAISE_EXCEPTION("Failed to form temporary reinterpreted tensors and perform contraction over the outer indices to form the mean field Hamiltonian.");
-                        }
-                    }
-                }
+                CALL_AND_RETHROW(prepare_inputs<backend>(nworkers, A()));
+                CALL_AND_RETHROW(energy_terms<true>(buf, plans_at(plans, h.id()), mode, hinf(), h_p, A(), 0, hinds, nullptr, hinf.parent()(), nullptr, res, nworkers));
+                if (apply_projector){CALL_AND_HANDLE(project(ctx, A().as_rank_3(mode), res, hinds.size(), nworkers), "Failed to project the two site energy terms.");}
             }
             catch (const std::exception &ex)
             {
@@ -218,6 +200,7 @@ namespace ttns
             }
         }
 
+        // res = M = sum_r c_r h2s1_r (x) h2s2_r densely, temp the scratch
         static inline void construct_two_site_energy(const linalg::vector<T> &hcoeff, const triad &h2s1, const rank_4 &h2s2, mat &temp, mat &res)
         {
 #ifdef TRACE_LOG
@@ -225,23 +208,9 @@ namespace ttns
 #endif
             try
             {
-                ASSERT(h2s1.size() == h2s2.size(), "Incorrect site terms.");
-                ASSERT(h2s1.size() == hcoeff.size(), "Incorrect site terms.");
-                if (h2s1.size() == 0)
-                {
-                    CALL_AND_HANDLE(res.fill_zeros(), "Failed to fill the two site energy object with zeros.");
-                    return;
-                }
-
-                CALL_AND_HANDLE(temp.fill_zeros(), "Failed to fill the two site energy object with zeros.");
-                auto ttens = temp.reinterpret_shape(h2s2[0].size(0), h2s1[0].size(0), h2s2[0].size(2));
-                auto rtens = res.reinterpret_shape(h2s1[0].size(0), h2s2[0].size(0), h2s2[0].size(2));
-                for (size_type r = 0; r < h2s1.size(); ++r)
-                {
-                    auto contraction = contract(hcoeff[r] * h2s1[r], 1, h2s2[r], 1);
-                    CALL_AND_HANDLE(ttens += contraction, "Failed to contract element into res.");
-                }
-                rtens = linalg::transpose(ttens, {1, 0, 2});
+                using namespace linalg::opexpr;
+                ASSERT(h2s1.size() == h2s2.size() && h2s1.size() == hcoeff.size(), "Incorrect site terms.");
+                into(res) = pair_sum(hcoeff, h2s1, h2s2, h2s1.size()) | scratch(temp);
             }
             catch (const std::exception &ex)
             {
@@ -250,96 +219,123 @@ namespace ttns
             }
         }
 
-        // function for evaluating the two matrices required to evaluate the singular vectors (either left or right) of the projected two site Hamiltonian onto
-        // TODO: set up openmp parallelisation of this function call.
+        // res = M^dagger M v (MconjM) or conj(M M^dagger) v, with M = sum_r c_r op1_r (x) op2_r: Eq. (M-apply), through the scratch m_t1
         template <typename vtype, typename rtype>
-        inline void operator()(const vtype &v, const linalg::vector<T> &hcoeff, triad &op1, rank_4 &op2, size_type nterms, mat &t1, mat &t2, mat &temp2, mat& temp3, bool MconjM, rtype &res) const
+        inline void operator()(const vtype &v, const linalg::vector<T> &hcoeff, triad &op1, rank_4 &op2, size_type nterms, bool MconjM, rtype &res) const
         {
-#ifdef TRACE_LOG
-            logging::trace("evaluating the action of the projected two site hamiltonian on a vector.");
-#endif
+            using namespace linalg::opexpr;
             try
             {
-                if (op2.size() == 0 || nterms == 0)
-                {
-                    res = 0.0 * v;
-                }
-                else
-                {
-                    res = 0.0 * v;
-                    CALL_AND_HANDLE(t2.resize(op2[0].shape(1), 1), "Failed to resize t1 vector to the required size");
-                    auto t2vec = t2.reinterpret_shape(t2.shape(0));
-                    if (MconjM)
-                    {
-                        CALL_AND_HANDLE(t1.resize(op1[0].shape(0), 1), "Failed to resize t2 vector to the required size");
-                        t1.fill_zeros();
-                        auto t1vec = t1.reinterpret_shape(t1.shape(0));
-
-                        auto vtens = v.reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
-                        auto rtens = res.reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
-                        // t1 = M v
-
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            auto contract_val = contract(op2[r], 0, 2, vtens, 0, 2);
-                            if(contract_val.requires_workspace())
-                            {
-                                CALL_AND_HANDLE(temp3.resize(1, contract_val.working_size()), "Failed to resize working buffer.");
-                            }
-
-                            // first apply op2 to the v matrix
-                            CALL_AND_HANDLE(t2 = contract_val.bind_workspace(temp3), "Failed to contract op2 with the tensor representation of the input array.");
-
-                            // now apply op1 to the t2 vector. This is simply a matrix vector product and we add the result to t1
-                            CALL_AND_HANDLE(t1vec += hcoeff[r] * op1[r] * t2vec, "Failed to compute the t1 vector.");
-                        }
-
-                        CALL_AND_HANDLE(temp2.resize(op1[0].shape(0), op1[0].shape(1)), "Failed to reshape temp array.");
-                        // res = Mconj t1
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            CALL_AND_HANDLE(t2vec = linalg::conj(hcoeff[r]) * (linalg::trans(op1[r]) * linalg::conj(t1vec)).bind_conjugate_workspace(temp2), "Failed to compute the t2prime vector.");
-                            CALL_AND_HANDLE(rtens += contract(op2[r], 1, t2, 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
-                        }
-                        res = linalg::conj(res);
-                    }
-                    // M Mconj
-                    else
-                    {
-                        CALL_AND_HANDLE(t1.resize(op2[0].shape(0) * op2[0].shape(2), 1), "Failed to resize t2 vector to the required size");
-                        CALL_AND_HANDLE(temp2.resize(op2[0].shape(0) * op2[0].shape(1), op2[0].shape(2)), "Failed to reshape temp array.");
-                        auto t1tens = t1.reinterpret_shape(op2[0].shape(0), 1, op2[0].shape(2));
-
-                        t1.fill_zeros();
-
-                        // t1 = v M
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            CALL_AND_HANDLE(t2vec = hcoeff[r] * linalg::trans(op1[r]) * v, "Failed to apply op1 to the input vector.");
-                            CALL_AND_HANDLE(t1tens += contract(op2[r], 1, t2, 0), "Failed to contract op2 with the matrix representation of the t2 vector.");
-                        }
-
-                        // r = t1 Mconj
-                        for (size_type r = 0; r < nterms; ++r)
-                        {
-                            auto contract_val =  contract(linalg::conj(op2[r]), 0, 2, t1tens, 0, 2, temp2);
-                            if(contract_val.requires_workspace())
-                            {
-                                CALL_AND_HANDLE(temp3.resize(1, contract_val.working_size()), "Failed to resize working buffer.");
-                            }
-                            // first apply op2 to the v matrix
-                            CALL_AND_HANDLE(t2 = contract_val.bind_workspace(temp3), "Failed to contract op2 with the tensor representation of the input array.");
-
-                            // now apply op1 to the t2 vector. This is simply a matrix vector product and we add the result to t1
-                            CALL_AND_HANDLE(res += linalg::conj(hcoeff[r]) * (linalg::conj(op1[r]) * t2vec), "Failed to contract op1 with temporary array.");
-                        }
-                    }
-                }
+                const auto M = pair_sum(hcoeff, op1, op2, nterms);
+                if (MconjM){into(res) = dag(M) * (M * v) | scratch(m_t1) | with(m_context);}
+                else{into(res) = conj(M) * (trans(M) * v) | scratch(m_t1) | with(m_context);}
             }
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to apply two-site energy variance object.");
+            }
+        }
+
+        static inline real_type sum_of_squares(const dmat_type &pops)
+        {
+            pops.from_host();
+            real_type total = real_type(0);
+            for (size_type i = 0; i < pops.size(); ++i)
+            {
+                total += pops.at(i) * pops.at(i);
+            }
+            return total;
+        }
+
+        // refresh: read the populations back from the device first (not needed again while they are unchanged since the last read)
+        static inline size_type count_below_threshold(const dmat_type &pops, real_type norm, real_type threshold, orthogonality::truncation_mode trunc_mode, bool refresh = true)
+        {
+            if (refresh){pops.from_host();}
+            size_type count = 0;
+            for (size_type i = 0; i < pops.size(); ++i)
+            {
+                if (trunc_mode == orthogonality::truncation_mode::singular_values_truncation)
+                {
+                    if (pops.at(i) / norm < threshold)
+                    {
+                        ++count;
+                    }
+                }
+                else
+                {
+                    if (pops.at(i) * pops.at(i) / norm < threshold)
+                    {
+                        ++count;
+                    }
+                }
+            }
+            return count;
+        }
+
+        // The number of two site variance directions a bond takes.
+        static inline size_type limit_spawned_directions(size_type nadd, size_type max_add, size_type other_support, size_type bond_dim)
+        {
+            const size_type room = other_support > bond_dim ? other_support - bond_dim : 0;
+            if (nadd > max_add){nadd = max_add;}
+            return nadd > room ? room : nadd;
+        }
+
+        static inline size_type count_truncation_survivors(const linalg::diagonal_matrix<T, linalg::blas_backend> &S, size_type neigs_evaluated, orthogonality::truncation_mode trunc_mode, real_type scale, real_type threshold)
+        {
+            size_type nadd = 0;
+            for (size_type i = 0; i < neigs_evaluated; ++i)
+            {
+                real_type sv = 0;
+                CALL_AND_HANDLE(sv = std::real(S.at(i)), "Failed to access two site energy variance eigenvalues.");
+                if (trunc_mode == orthogonality::truncation_mode::singular_values_truncation)
+                {
+                    if (sv > 0)
+                    {
+                        sv = std::sqrt(sv) * scale;
+                    }
+                }
+                else
+                {
+                    if (sv > 0)
+                    {
+                        sv = sv * scale * scale;
+                    }
+                }
+
+                if (std::isfinite(sv) && sv < real_type(1e50) && sv > threshold){++nadd;}
+            }
+            return nadd;
+        }
+
+        // Whether the norms of the two site terms rule out a spawn, whatever the eigensolver would return.  T = sum_r |c_r| |op1_r|_F
+        // |op2_r|_F bounds the largest singular value of the two site matrix M = sum_r c_r op1_r op2_r (the squared norms go to one
+        // tensor that is read back once), and every Ritz value is at most T^2 (1 + eps), with eps of the order of the rounding of
+        // the term by term matvec, which the margin covers: count_truncation_survivors then returns zero.
+        bool bound_rules_out_spawn(const linalg::vector<T> &hcoeff, const triad &op1, const rank_4 &op2, size_type nterms, linalg::tensor<T, 3, backend> &norms,
+                                   linalg::tensor<T, 3, linalg::blas_backend> &norms_host, orthogonality::truncation_mode trunc_mode, real_type scale, real_type threshold) const
+        {
+            using namespace linalg::opexpr;
+            CALL_AND_HANDLE(norms.resize(2, nterms, 1), "Failed to resize the term norm buffer.");
+            norms.set_scratch();
+            CALL_AND_HANDLE(into(norms) = factor_norm2(pair_sum(hcoeff, op1, op2, nterms)) | with(m_context), "Failed to evaluate the term norms.");
+            CALL_AND_HANDLE(norms_host = norms, "Failed to copy the term norms to the host.");
+            real_type bound = 0;
+            for (size_type i = 0; i < nterms; ++i)
+            {
+                bound += std::abs(hcoeff[i]) * std::sqrt(std::abs(std::real(norms_host(0, i, 0)))) * std::sqrt(std::abs(std::real(norms_host(1, i, 0))));
+            }
+            const real_type sv = (trunc_mode == orthogonality::truncation_mode::singular_values_truncation) ? bound * scale : bound * bound * scale * scale;
+            return sv <= threshold * (real_type(1) - real_type(1e-6));
+        }
+
+        static inline void resize_two_site_buffers(triad &two_site_1, rank_4 &two_site_2, size_type n, const hdata &a1, const hdata &a2, size_type mode)
+        {
+            auto atens = a2.as_rank_3(mode);
+            for (size_type _n = 0; _n < n; ++_n)
+            {
+                CALL_AND_HANDLE(two_site_1[_n].resize(a1.shape(0), a1.shape(1)), "Failed to reshape two-site energy buffer object.");
+                CALL_AND_HANDLE(two_site_2[_n].resize(atens.shape(0), atens.shape(1), atens.shape(2)), "Failed to reshape two-site energy buffer object.");
             }
         }
 

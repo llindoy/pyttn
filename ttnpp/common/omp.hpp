@@ -17,7 +17,6 @@
 
 #ifdef USE_OPENMP
 #include <omp.h>
-#define parallel_for
 #else
 typedef int omp_int_t;
 inline omp_int_t omp_get_thread_num() { return 0; }

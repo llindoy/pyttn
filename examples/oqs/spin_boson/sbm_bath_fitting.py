@@ -48,7 +48,6 @@ def fit_bath(Nb, alpha, wc, s, dt, beta=None, nstep=1, method="orthopol", tol=1e
     :type tol: float, optional
     :param Nw: A factor (that multiplies wc) to define a hard frequency limit for the discretisation approach.  (default: 10)
     :type Nw: float, optional
-
     """
 
     t = np.arange(nstep + 1) * dt

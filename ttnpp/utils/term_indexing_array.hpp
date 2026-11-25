@@ -373,12 +373,42 @@ namespace utils
             set(l);
         }
 
+        template <typename Iter>
+        void assign(Iter first, Iter last, size_type maxr)
+        {
+            m_maxr = maxr;
+            m_r.clear();
+            size_type k = static_cast<size_type>(std::distance(first, last));
+            ASSERT(k <= maxr, "Cannot assign term indexing array.  More indices than the array capacity.");
+            if (k <= (maxr + 1) / 2)
+            {
+                m_store_complement = false;
+                for (Iter it = first; it != last; ++it)
+                {
+                    ASSERT(*it < maxr, "Cannot assign term indexing array.  Index out of bounds.");
+                    m_r.insert(m_r.end(), *it);
+                }
+            }
+            else
+            {
+                m_store_complement = true;
+                size_type expect = 0;
+                for (Iter it = first; it != last; ++it)
+                {
+                    ASSERT(*it < maxr, "Cannot assign term indexing array.  Index out of bounds.");
+                    for (; expect < *it; ++expect){m_r.insert(m_r.end(), expect);}
+                    expect = *it + 1;
+                }
+                for (; expect < maxr; ++expect){m_r.insert(m_r.end(), expect);}
+            }
+        }
+
         std::vector<size_type> get() const
         {
             if (m_store_complement)
             {
                 std::vector<size_type> ret;
-                ret.resize(m_maxr - m_r.size());
+                ret.reserve(m_maxr - m_r.size());
                 invert(m_r, ret, m_maxr);
                 return ret;
             }
@@ -627,7 +657,6 @@ namespace utils
     template <typename size_type>
     std::ostream &operator<<(std::ostream &os, const term_indexing_array<size_type> &op)
     {
-        // for(const size_type& i : op){os << i << " ";}
         if (!op.m_store_complement)
         {
             for (auto &i : op.m_r)

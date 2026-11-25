@@ -68,7 +68,6 @@ namespace ttns
             }
         };
 
-        // resize traits for the ttn node data object
         template <typename T, typename U, typename backend1, typename backend2>
         struct reallocate_traits<ttn_node_data<T, backend1>, ttn_node_data<U, backend2>>
         {
@@ -79,7 +78,7 @@ namespace ttns
 
             inline void operator()(hdata<T, backend1> &o, const hdata<U, backend2> &i)
             {
-                CALL_AND_RETHROW(o.reallocate(i.max_hrank(), i.max_dims()));
+                CALL_AND_RETHROW(o.reallocate_like(i));
             }
         };
 

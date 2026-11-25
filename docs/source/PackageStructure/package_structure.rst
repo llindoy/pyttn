@@ -132,7 +132,7 @@ a convenient interface for defining connectivities of tree tensor
 networks, and additionally defining the bond dimension associated with
 the bonds connecting the nodes. For further details on the use of
 ``ntree`` objects within the pyTTN Python interface please see the
-tutorial on `tree topologies <tutorials/tree_topologies.ipynb>`__.
+tutorial on :doc:`tree topologies </Tutorials/tree_topologies_v2>`.
 
 The ``system_modes`` class
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -154,7 +154,7 @@ map string representations of operators to operators are provided. For
 ``generic_mode``\ s the user must define an ``operator_dictionary``
 object that maps string labels to operators. For further details on the
 use of these tools within the python interface see the tutorial on
-`operator generation <tutorials/operator_generation.ipynb>`__.
+:doc:`operator generation </Tutorials/operator_generation_v2>`.
 
 The ``SOP`` class
 ~~~~~~~~~~~~~~~~~
@@ -181,7 +181,7 @@ calculations. An analogous class exists for defining Hamiltonian objects
 that are to be applied to multiset Tree Tensor Networks, namely the
 ``multiset_SOP``. For further details on the generation of operators
 using the python interface to the ``SOP`` class see the tutorial on
-`operator generation <tutorials/operator_generation.ipynb>`__.
+:doc:`operator generation </Tutorials/operator_generation_v2>`.
 
 The ``ttn_base`` class
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -212,6 +212,41 @@ This object optimise the representation of a ``SOP`` object given a
 that is implemented within the ``autoSOP`` class. An analogous class
 exists for handling multiset Hamiltonian objects, namely the
 ``multiset_sop_operator`` class.
+
+Applying dense operators: the ``op_layer`` class
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``sop_operator`` class covers operators that are naturally written as a sum of products of
+single-mode terms. A dense matrix acting jointly on several modes - a gate, a rotation, a small
+numerically-computed propagator - is not of that form, and is represented instead by the ``Op``
+class, which holds the matrix together with the modes it acts on and their local dimensions. Its
+row and column indices are a compressed multi-index over those modes.
+
+Such an operator is applied by first decomposing it into a tree tensor network operator laid out on
+the state's own tree, and then contracting that with the state through the same machinery any other
+operator uses. The decomposition fuses each mode's row and column legs and reorders the modes into
+the tree's depth-first order in a single pass, after which every split is a contiguous bipartition
+and the operator can be built by recursive singular value decomposition. The resulting bond
+dimensions are exact and minimal, so an operator that is already a product across modes decomposes
+to bond dimension one.
+
+Two properties of this construction are what make it worth using for more than one operator at a
+time, and are exposed through the ``op_layer`` class:
+
+-  Nodes of the tree with no acted-on mode beneath them carry a single identity term at bond
+   dimension one. Their tensors cannot change, so the application never has to descend into them
+   and its cost scales with the support of the operators rather than with the size of the tree.
+   ``op_layer.active_nodes`` reports this classification.
+-  Operators whose supports are disjoint commute, so they can be merged into one operator by an
+   outer product at each node, with no ordering to respect and no cost beyond the bond dimension
+   they genuinely need. Ordering matters only within a group of operators that share a mode, and
+   such a group is fused densely over the union of its supports before being decomposed.
+
+Together these mean that a whole layer of local gates can be applied to a state in a single sweep.
+``op_layer`` accumulates the layer as an ordered product and builds the operator representing it;
+the ``op_application`` class defers the application itself, accumulating operators as they are
+composed and evaluating them all at once. This is the mechanism a circuit simulation is built on,
+where each layer of the circuit becomes one application.
 
 The ``sweeping_algorithm`` class
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -250,8 +285,8 @@ single-body interactions this is essential for efficiency, leading to
 asymptotic improvements in cost over direct contractions.
 
 For details on the use of this class within the pyTTN Python library
-please see the tutorial on `ttn
-operations <tutorials/ttn_operations.ipynb>`__ that provides an overview
+please see the tutorial on :doc:`ttn operations </Tutorials/ttn_operations_v2>`
+that provides an overview
 of the evaluation of generic expectation values within pyTTN.
 
 The ``pyTTN`` Wrapper (Code Design)

@@ -25,12 +25,10 @@
 #define blas_set_num_threads(x)
 #endif
 
-#ifdef USE_LIBXSMM
-#include <libxsmm.h>
-#endif
 
 #include "extended_blas_functions.hpp"
 #include "blas_wrapper.hpp"
+#include <common/force_inline.hpp>
 #include "mkl_wrapper.hpp"
 #include "lapack_wrapper.hpp"
 #include "blas_backend.hpp"
@@ -90,17 +88,11 @@ namespace linalg
         {
             if (A != T(1.0))
             {
-                for (size_type i = 0; i < N; ++i)
-                {
-                    Y[i * INCY] = A * X[i * INCX];
-                }
+                for (size_type i = 0; i < N; ++i){Y[i * INCY] = A * X[i * INCX];}
             }
             else
             {
-                for (size_type i = 0; i < N; ++i)
-                {
-                    Y[i * INCY] = X[i * INCX];
-                }
+                for (size_type i = 0; i < N; ++i){Y[i * INCY] = X[i * INCX];}
             }
         }
 
@@ -114,21 +106,21 @@ namespace linalg
         template <typename T>
         static inline typename std::enable_if<is_valid_value_type<T>::value, T>::type dot(bool _conj, int_type N, const T *X, int_type INCX, const T *Y, int_type INCY)
         {
-            if (!_conj)
+            if (INCX == 1 && N >= 64)
             {
-                return eblas_kernels::dot(N, X, INCX, Y, INCY);
+                T ret(0);
+                gemv(_conj ? blas_backend::op_h : blas_backend::op_t, N, int_type(1), T(1), X, N, Y, INCY, T(0), &ret, int_type(1));
+                return ret;
             }
-            else
-            {
-                return eblas_kernels::conj_dot(N, X, INCX, Y, INCY);
-            }
+            if (!_conj){return eblas_kernels::dot(N, X, INCX, Y, INCY);}
+            else{return eblas_kernels::conj_dot(N, X, INCX, Y, INCY);}
         }
 
         template <typename T>
         static inline typename std::enable_if<is_valid_value_type<T>::value, T>::type trace(int_type N, const T *X, int_type INCX) { return eblas_kernels::trace(N, X, INCX); }
 
         template <typename T>
-        static inline typename std::enable_if<is_valid_value_type<T>::value, void>::type
+        static PYTTN_FORCE_INLINE typename std::enable_if<is_valid_value_type<T>::value, void>::type
         gemv(transform_type TRANSA, int_type M, int_type N, T ALPHA, const T *A, int_type LDA, const T *X, int_type INCX, T BETA, T *Y, int_type INCY)
         {
             blas::gemv(&TRANSA, &M, &N, &ALPHA, A, &LDA, X, &INCX, &BETA, Y, &INCY);
@@ -136,7 +128,7 @@ namespace linalg
 
     protected:
         template <typename T>
-        static inline typename std::enable_if<is_valid_value_type<T>::value, void>::type
+        static PYTTN_FORCE_INLINE typename std::enable_if<is_valid_value_type<T>::value, void>::type
         default_gemm(transform_type TRANSA, transform_type TRANSB, int_type M, int_type N, int_type K, T ALPHA, const T *A, int_type LDA, const T *B, int_type LDB, T BETA, T *C, int_type LDC)
         {
 #if defined(USE_MKL) && defined(USE_GEMM3M)
@@ -146,68 +138,43 @@ namespace linalg
 #endif
         }
 
+#ifdef USE_MKL
+        // default_gemm without the small matrix path, for products the small matrix path has already declined
+        template <typename T>
+        static PYTTN_FORCE_INLINE typename std::enable_if<is_valid_value_type<T>::value, void>::type
+        default_gemm_no_small(transform_type TRANSA, transform_type TRANSB, int_type M, int_type N, int_type K, T ALPHA, const T *A, int_type LDA, const T *B, int_type LDB, T BETA, T *C, int_type LDC)
+        {
+#if defined(USE_GEMM3M)
+            mkl_extensions::gemm3m(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
+#else
+            blas::gemm_no_small(&TRANSA, &TRANSB, &M, &N, &K, &ALPHA, A, &LDA, B, &LDB, &BETA, C, &LDC);
+#endif
+        }
+#endif
+
     public:
         template <typename T>
-        static inline typename std::enable_if<is_valid_value_type<T>::value, void>::type
+        static PYTTN_FORCE_INLINE typename std::enable_if<is_valid_value_type<T>::value, void>::type
         gemm(transform_type TRANSA, transform_type TRANSB, int_type M, int_type N, int_type K, T ALPHA, const T *A, int_type LDA, const T *B, int_type LDB, T BETA, T *C, int_type LDC)
         {
-            // currently we do not bother support libxsmm as it currently doesn't treat complex matrices.  If this is added in the future it will potentially
-            // be worth using it, the majority of the matrix operations involved are small matri operations and this could therefore benefit significantly
-            // from LIBXSMM
-#ifdef USE_LIBXSMM
-            // if we are in one of the regimes
-            if (ALPHA == T(1) && BETA == T(0) && TRANSA == op_n)
-            {
-#ifdef USE_OPENMP
-                // libxsmm_gemm_omp()
-#else
-                // libxsmm_gemm()
-#endif
-            }
-            else
-            {
-                default_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
-            }
-#else
             default_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
-#endif
         }
 
     protected:
         template <typename T>
-        static inline typename std::enable_if<is_valid_value_type<T>::value, void>::type
+        static typename std::enable_if<is_valid_value_type<T>::value, void>::type
         default_batched_gemm(transform_type TRANSA, transform_type TRANSB, int_type M, int_type N, int_type K, T ALPHA, const T *A,
                              int_type LDA, size_t strideA, const T *B, int_type LDB, size_t strideB, T BETA, T *C, int_type LDC,
-                             size_t strideC, size_t batchCount)
-        {
-#ifdef USE_MKL
-            // here we perform the batched_gemm using the MKL implementation of it.  Due to the fact that we are attempting to keep all of the operations consistent with a column major
-            // representation we need to specify that the matrices are in column major order
-            mkl_extensions::batched_strided_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount);
-#else
-            if (static_cast<int_type>(batchCount) >= K)
-            {
-#ifdef USE_OPENMP
-#ifdef PARALLELISE_EXTENDED_BLAS
-#pragma omp parallel for schedule(static)
-#endif
-#endif
-                for (size_t i = 0; i < batchCount; ++i)
-                {
-                    gemm(TRANSA, TRANSB, M, N, K, ALPHA, A + i * strideA, LDA, B + i * strideB, LDB, BETA, C + i * strideC, LDC);
-                }
-            }
-            else
-            {
-                for (size_t i = 0; i < batchCount; ++i)
-                {
-                    gemm(TRANSA, TRANSB, M, N, K, ALPHA, A + i * strideA, LDA, B + i * strideB, LDB, BETA, C + i * strideC, LDC);
-                }
-            }
-#endif
-        }
+                             size_t strideC, size_t batchCount);
 
     public:
+        // The smallest product (M*N*K) for MKL's strided batched gemm
+        static size_t &mkl_batched_gemm_min_work()
+        {
+            static size_t work = 32768;
+            return work;
+        }
+
         // batched matrix matrix product
         template <typename T>
         static inline typename std::enable_if<is_valid_value_type<T>::value, void>::type
@@ -215,26 +182,7 @@ namespace linalg
                      int_type LDA, size_t strideA, const T *B, int_type LDB, size_t strideB, T BETA, T *C, int_type LDC,
                      size_t strideC, size_t batchCount)
         {
-            // currently we do not bother support libxsmm as it currently doesn't treat complex matrices.  If this is added in the future it will potentially
-            // be worth using it, the majority of the matrix operations involved are small matri operations and this could therefore benefit significantly
-            // from LIBXSMM
-#ifdef USE_LIBXSMM
-            // if we are in one of the regimes
-            if (ALPHA == T(1) && BETA == T(0) && TRANSA == op_n)
-            {
-#ifdef USE_OPENMP
-                // libxsmm_gemm_batch_omp()
-#else
-                // libxsmm_gemm_bath()
-#endif
-            }
-            else
-            {
-                default_batched_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount);
-            }
-#else
             default_batched_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount);
-#endif
         }
 
         // rank 3-rank 3 to rank 2 tensor contraction implementation
@@ -301,16 +249,10 @@ namespace linalg
         template <typename T>
         static inline void assign(const T *src, size_type n, T *dest, T beta = T(0))
         {
-            if (beta == T(0))
-            {
-                copy(src, n, dest);
-            }
+            if (beta == T(0)){copy(src, n, dest);}
             else
             {
-                for (size_type i = 0; i < n; ++i)
-                {
-                    dest[i] = beta * dest[i] + src[i];
-                }
+                for (size_type i = 0; i < n; ++i){dest[i] = beta * dest[i] + src[i];}
             }
         }
 
@@ -319,64 +261,46 @@ namespace linalg
         {
             if (beta == T(0))
             {
-                for (size_type i = 0; i < n; ++i)
-                {
-                    dest[i] = std::complex<T>(src[i], 0.0);
-                }
+                for (size_type i = 0; i < n; ++i){dest[i] = std::complex<T>(src[i], 0.0);}
             }
             else
             {
-                for (size_type i = 0; i < n; ++i)
-                {
-                    dest[i] = beta * src[i] + std::complex<T>(src[i], 0.0);
-                }
+                for (size_type i = 0; i < n; ++i){dest[i] = beta * src[i] + std::complex<T>(src[i], 0.0);}
             }
         }
 
         template <typename T>
         static inline void addition_assign(const T *src, size_type n, T *dest)
         {
-            for (size_type i = 0; i < n; ++i)
-            {
-                dest[i] += src[i];
-            }
+            for (size_type i = 0; i < n; ++i){dest[i] += src[i];}
         }
 
         template <typename T>
         static inline void subtraction_assign(const T *src, size_type n, T *dest)
         {
-            for (size_type i = 0; i < n; ++i)
-            {
-                dest[i] -= src[i];
-            }
+            for (size_type i = 0; i < n; ++i){dest[i] -= src[i];}
         }
 
         template <typename T>
         static inline void copy_real_to_complex(const T *src, size_type n, std::complex<T> *dest)
         {
-            for (size_type i = 0; i < n; ++i)
-            {
-                dest[i] = std::complex<T>(src[i], 0.0);
-            }
+            for (size_type i = 0; i < n; ++i){dest[i] = std::complex<T>(src[i], 0.0);}
         }
 
         template <typename T>
         static inline void addition_assign_real_to_complex(const T *src, size_type n, std::complex<T> *dest)
         {
-            for (size_type i = 0; i < n; ++i)
-            {
-                dest[i] += std::complex<T>(src[i], 0.0);
-            }
+            for (size_type i = 0; i < n; ++i){dest[i] += std::complex<T>(src[i], 0.0);}
         }
 
         template <typename T>
         static inline void subtraction_assign_real_to_complex(const T *src, size_type n, std::complex<T> *dest)
         {
-            for (size_type i = 0; i < n; ++i)
-            {
-                dest[i] -= std::complex<T>(src[i], 0.0);
-            }
+            for (size_type i = 0; i < n; ++i){dest[i] -= std::complex<T>(src[i], 0.0);}
         }
+        template <typename T>
+        static inline void fill_n(T *dest, size_type n, const T &val) { std::fill_n(dest, n, val); }
+
         template <typename T, typename Func, typename... Args>
         static void func_fill_1(T *res, size_type m, Func &&f, Args &&...args)
         {
@@ -435,21 +359,12 @@ namespace linalg
             ASSERT(n1 <= n2 && m1 <= m2, "fill_block call failed.  The subblock is larger than the full matrix.");
             for (size_t i = 0; i < m1; ++i)
             {
-                for (size_t j = 0; j < n1; ++j)
-                {
-                    dest[i * n2 + j] = src[i * n1 + j];
-                }
-                for (size_t j = n1; j < n2; ++j)
-                {
-                    dest[i * n2 + j] = T(0);
-                }
+                for (size_t j = 0; j < n1; ++j){dest[i * n2 + j] = src[i * n1 + j];}
+                for (size_t j = n1; j < n2; ++j){dest[i * n2 + j] = T(0);}
             }
             for (size_t i = m1; i < m2; ++i)
             {
-                for (size_t j = 0; j < n2; ++j)
-                {
-                    dest[i * n2 + j] = T(0);
-                }
+                for (size_t j = 0; j < n2; ++j){dest[i * n2 + j] = T(0);}
             }
         }
 
@@ -474,7 +389,6 @@ namespace linalg
                 size_type kd = D-(k+1);
                 dest_stride[kd] = dest_stride[kd+1]*dest_dims[kd+1];
             }
-
 
             //now iterate over the source dims array
             for(size_type ind = 0; ind < n_to_add; ++ind)
@@ -520,21 +434,32 @@ namespace linalg
             ASSERT(n1 <= n2 && m1 <= m2, "fill_block call failed.  The subblock is larger than the full matrix.");
             for (size_t i = 0; i < m1; ++i)
             {
-                for (size_t j = 0; j < n1; ++j)
-                {
-                    dest[i * n2 + j] = src[i * n1 + j];
-                }
-                for (size_t j = n1; j < n2; ++j)
-                {
-                    dest[i * n2 + j] = T(0);
-                }
+                for (size_t j = 0; j < n1; ++j){dest[i * n2 + j] = src[i * n1 + j];}
+                for (size_t j = n1; j < n2; ++j){dest[i * n2 + j] = T(0);}
             }
             for (size_t i = m1; i < m2; ++i)
             {
-                for (size_t j = 0; j < n2; ++j)
+                for (size_t j = 0; j < n2; ++j){dest[i * n2 + j] = T(0);}
+            }
+        }
+
+        template <typename T>
+        static inline void scatter_accumulate_block(const T &lcoeff, size_type coeff_index, const T *Ai, size_type Ai_rows, size_type Ai_cols, T *Bv, const std::vector<size_type> &Adims, const std::vector<size_type> &dest_stride)
+        {
+            const size_type N = Adims.size() - 1;
+            std::vector<size_type> coord(N, 0);
+            for (size_type ad = 0; ad < Ai_rows; ++ad)
+            {
+                size_type tmp = ad;
+                for (size_type id = 0; id < N; ++id)
                 {
-                    dest[i * n2 + j] = T(0);
+                    const size_type d = N - 1 - id;
+                    coord[d] = tmp % Adims[d];
+                    tmp /= Adims[d];
                 }
+                size_type base = coeff_index;
+                for (size_type d = 0; d < N; ++d){base += coord[d] * dest_stride[d];}
+                for (size_type ah = 0; ah < Ai_cols; ++ah){Bv[base + ah * dest_stride[N]] += lcoeff * Ai[ad * Ai_cols + ah];}
             }
         }
 
@@ -543,37 +468,7 @@ namespace linalg
         // all for use of mkl implementation of the sparse matrix multiplications
 
         template <typename T1, typename T2, typename T3, typename T4, typename T5>
-        static inline void dgmv(bool conjA, bool conjB, int_type m, int_type n, T1 alpha, const T2 *A, int_type inca, const T3 *X, int_type incx, T4 beta, T5 *Y, int_type incy)
-        {
-            ASSERT(m >= 0 && n >= 0 && inca >= 0 && incx >= 0 && incy >= 0, "dgmv Call Failed. Input indices must all be positive.");
-            if (conjA)
-            {
-                if (conjB)
-                {
-                    eblas_kernels::elementwise_multiplication(m, alpha, A, inca, X, incx, beta, Y, incy, eCop<T2>(), eCop<T3>());
-                }
-                else
-                {
-                    eblas_kernels::elementwise_multiplication(m, alpha, A, inca, X, incx, beta, Y, incy, eCop<T2>(), eNop<T3>());
-                }
-            }
-            else
-            {
-                if (conjB)
-                {
-                    eblas_kernels::elementwise_multiplication(m, alpha, A, inca, X, incx, beta, Y, incy, eNop<T2>(), eCop<T3>());
-                }
-                else
-                {
-                    eblas_kernels::elementwise_multiplication(m, alpha, A, inca, X, incx, beta, Y, incy, eNop<T2>(), eNop<T3>());
-                }
-            }
-            // now pad the remaining elements of Y with 0 zeros
-            for (size_t i = m; i < static_cast<size_t>(n); ++i)
-            {
-                Y[i * incy] = T5(0);
-            }
-        }
+        static void dgmv(bool conjA, bool conjB, int_type m, int_type n, T1 alpha, const T2 *A, int_type inca, const T3 *X, int_type incx, T4 beta, T5 *Y, int_type incy);
 
     public:
         template <typename T1, typename T2, typename T3, typename T4, typename T5>
@@ -596,162 +491,98 @@ namespace linalg
     private:
         // helper functions for selecting the block size used for the dgmm call if the dense matrix must be transposed to evaluate the kernel.
         template <typename T1, typename T2, typename T3, typename T4, typename T5>
-        static inline void dgmm_kernel_selector(size_t MDMi, size_t MDNi, bool sparse_left, transform_type opA, transform_type opB, size_type m, size_type n, size_type k, T1 alpha, const T2 *A, size_type inca, const T3 *B, size_type ldb, T4 beta, T5 *C, size_type ldc)
+        static void dgmm_kernel_selector(size_t MDMi, size_t MDNi, bool sparse_left, transform_type opA, transform_type opB, size_type m, size_type n, size_type k, T1 alpha, const T2 *A, size_type inca, const T3 *B, size_type ldb, T4 beta, T5 *C, size_type ldc);
+
+    public:
+        //y = alpha * op(A)^T x + beta * y for a CSR matrix A
+        template <typename T, typename OPA, typename OPB>
+        static inline void csrmv_transposed(int_type m, int_type n, T alpha, const T *A, const int *rowptr, const int *colind, const T *X, int_type incx, T beta, T *Y, int_type incy, OPA &&opa, OPB &&opb)
         {
-            bool conjA = false;
-            bool conjB = false;
-            bool transDense = false;
-
-            size_t TDM = 1 << MDMi;
-            if (m == 1)
+            if (beta == T(0))
             {
-                TDM = 1;
-            }
-            else
-            {
-                while (m < TDM)
+                for (int_type i = 0; i < n; ++i)
                 {
-                    TDM = TDM >> 1;
+                    Y[i * incy] = T(0);
                 }
             }
-            size_t TDN = 1 << MDNi;
-            if (n == 1)
+            else if (beta != T(1))
             {
-                TDN = 1;
-            }
-            else
-            {
-                while (n < TDN)
+                for (int_type i = 0; i < n; ++i)
                 {
-                    TDN = TDN >> 1;
+                    Y[i * incy] *= beta;
                 }
             }
 
-            if (sparse_left)
+            for (int_type r = 0; r < m; ++r)
             {
-                if (opA == op_c || opA == op_h)
+                const T xr = alpha * opb(X[r * incx]);
+                if (xr == T(0))
                 {
-                    conjA = true;
+                    continue;
                 }
-                if (opB == op_c || opB == op_h)
+                for (int k = rowptr[r]; k < rowptr[r + 1]; ++k)
                 {
-                    conjB = true;
-                }
-                if (opB == op_t || opB == op_h)
-                {
-                    transDense = true;
-                }
-
-                if (!transDense)
-                {
-                    if (conjA && conjB)
-                    {
-                        eblas_kernels::dgm_dm_m::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eCop<T2>(), eCop<T3>());
-                    }
-                    else if (conjA && !conjB)
-                    {
-                        eblas_kernels::dgm_dm_m::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eCop<T2>(), eNop<T3>());
-                    }
-                    else if (!conjA && conjB)
-                    {
-                        eblas_kernels::dgm_dm_m::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eNop<T2>(), eCop<T3>());
-                    }
-                    else
-                    {
-                        eblas_kernels::dgm_dm_m::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eNop<T2>(), eNop<T3>());
-                    }
-                }
-                else
-                {
-                    if (conjA && conjB)
-                    {
-                        eblas_kernels::dgm_dm_mt::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eCop<T2>(), eCop<T3>());
-                    }
-                    else if (conjA && !conjB)
-                    {
-                        eblas_kernels::dgm_dm_mt::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eCop<T2>(), eNop<T3>());
-                    }
-                    else if (!conjA && conjB)
-                    {
-                        eblas_kernels::dgm_dm_mt::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eNop<T2>(), eCop<T3>());
-                    }
-                    else
-                    {
-                        eblas_kernels::dgm_dm_mt::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eNop<T2>(), eNop<T3>());
-                    }
-                }
-            }
-            // if the sparse matrix is on the right then we need to call the dm_dgm_m? kernels
-            else
-            {
-                if (opB == op_c || opB == op_h)
-                {
-                    conjA = true;
-                }
-                if (opA == op_c || opA == op_h)
-                {
-                    conjB = true;
-                }
-                if (opA == op_t || opA == op_h)
-                {
-                    transDense = true;
-                }
-
-                if (!transDense)
-                {
-                    if (conjA && conjB)
-                    {
-                        eblas_kernels::dm_dgm_m::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eCop<T3>(), eCop<T2>());
-                    }
-                    else if (conjA && !conjB)
-                    {
-                        eblas_kernels::dm_dgm_m::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eCop<T3>(), eNop<T2>());
-                    }
-                    else if (!conjA && conjB)
-                    {
-                        eblas_kernels::dm_dgm_m::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eNop<T3>(), eCop<T2>());
-                    }
-                    else
-                    {
-                        eblas_kernels::dm_dgm_m::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eNop<T3>(), eNop<T2>());
-                    }
-                }
-                else
-                {
-                    if (conjA && conjB)
-                    {
-                        eblas_kernels::dm_dgm_mt::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eCop<T3>(), eCop<T2>());
-                    }
-                    else if (conjA && !conjB)
-                    {
-                        eblas_kernels::dm_dgm_mt::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eCop<T3>(), eNop<T2>());
-                    }
-                    else if (!conjA && conjB)
-                    {
-                        eblas_kernels::dm_dgm_mt::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eNop<T3>(), eCop<T2>());
-                    }
-                    else
-                    {
-                        eblas_kernels::dm_dgm_mt::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eNop<T3>(), eNop<T2>());
-                    }
+                    Y[static_cast<int_type>(colind[k]) * incy] += opa(A[k]) * xr;
                 }
             }
         }
 
-    public:
         template <typename T>
-        static inline void csrmv(transform_type opA, bool /* conjB */, int_type m, int_type /*n*/, size_type /*nnz*/, T alpha, const T *A, const int *rowptr, const int *colind, const T *X, int_type incx, T beta, T *Y, int_type incy)
+        static inline void csrmv(transform_type opA, bool /* conjB */, int_type m, int_type n, size_type /*nnz*/, T alpha, const T *A, const int *rowptr, const int *colind, const T *X, int_type incx, T beta, T *Y, int_type incy)
         {
-            ASSERT(opA == op_c || opA == op_n, "Failed to compute csrmv.  Transposed csr matrices are currently not supported.");
+            if (opA == op_t || opA == op_h)
+            {
+                // real values, so conjugation is the identity either way
+                CALL_AND_RETHROW(csrmv_transposed(m, n, alpha, A, rowptr, colind, X, incx, beta, Y, incy, [](const T &a)
+                                                  { return a; }, [](const T &a)
+                                                  { return a; }));
+                return;
+            }
             eblas_kernels::csrmv::eval(m, alpha, A, rowptr, colind, X, incx, beta, Y, incy, [](const T &a)
                                        { return a; }, [](const T &a)
                                        { return a; });
         }
 
         template <typename T>
-        static inline void csrmv(transform_type opA, bool conjB, int_type m, int_type /*n*/, size_type /*nnz*/, std::complex<T> alpha, const std::complex<T> *A, const int *rowptr, const int *colind, const std::complex<T> *X, int_type incx, std::complex<T> beta, std::complex<T> *Y, int_type incy)
+        static inline void csrmv(transform_type opA, bool conjB, int_type m, int_type n, size_type /*nnz*/, std::complex<T> alpha, const std::complex<T> *A, const int *rowptr, const int *colind, const std::complex<T> *X, int_type incx, std::complex<T> beta, std::complex<T> *Y, int_type incy)
         {
-            ASSERT(opA == op_c || opA == op_n, "Failed to compute csrmv.  Transposed csr matrices are currently not supported.");
+            using ct = std::complex<T>;
+            if (opA == op_t || opA == op_h)
+            {
+                // op_h conjugates A as well as transposing it; op_t does not
+                const bool conjA = (opA == op_h);
+                if (conjA)
+                {
+                    if (conjB)
+                    {
+                        CALL_AND_RETHROW(csrmv_transposed(m, n, alpha, A, rowptr, colind, X, incx, beta, Y, incy, [](const ct &a)
+                                                          { return conj(a); }, [](const ct &a)
+                                                          { return conj(a); }));
+                    }
+                    else
+                    {
+                        CALL_AND_RETHROW(csrmv_transposed(m, n, alpha, A, rowptr, colind, X, incx, beta, Y, incy, [](const ct &a)
+                                                          { return conj(a); }, [](const ct &a)
+                                                          { return a; }));
+                    }
+                }
+                else
+                {
+                    if (conjB)
+                    {
+                        CALL_AND_RETHROW(csrmv_transposed(m, n, alpha, A, rowptr, colind, X, incx, beta, Y, incy, [](const ct &a)
+                                                          { return a; }, [](const ct &a)
+                                                          { return conj(a); }));
+                    }
+                    else
+                    {
+                        CALL_AND_RETHROW(csrmv_transposed(m, n, alpha, A, rowptr, colind, X, incx, beta, Y, incy, [](const ct &a)
+                                                          { return a; }, [](const ct &a)
+                                                          { return a; }));
+                    }
+                }
+                return;
+            }
             if (opA == op_c)
             {
                 if (conjB)
@@ -896,7 +727,6 @@ namespace linalg
             }
         }
 
-        // #ifndef USE_MKL
     private:
         template <int_type MAX_M, int_type MIN_M, typename... Args>
         static inline void itranspose_kps(int_type m, Args &&...args)
@@ -904,7 +734,6 @@ namespace linalg
             if (MAX_M == MIN_M || m > MAX_M)
             {
                 eblas_kernels::itranspose<MAX_M>::eval(m, std::forward<Args>(args)...);
-                ;
             }
             else
             {
@@ -918,13 +747,11 @@ namespace linalg
         {
             if (!_conj)
             {
-                itranspose_kps<64, 8>(m, alpha, mat, beta, [](const T &a)
-                                      { return a; });
+                itranspose_kps<64, 8>(m, alpha, mat, beta, [](const T &a){ return a; });
             }
             else
             {
-                itranspose_kps<64, 8>(m, alpha, mat, beta, [](const T &a)
-                                      { return conj(a); });
+                itranspose_kps<64, 8>(m, alpha, mat, beta, [](const T &a){ return conj(a); });
             }
         }
 
@@ -959,28 +786,7 @@ namespace linalg
     public:
         // matrix transpose implementations
         template <typename T>
-        static inline void transpose(bool _conj, int_type m, int_type n, const T &alpha, const T *in, const T &beta, T *out)
-        {
-            if (in == out)
-            {
-                ASSERT(n == m, "Failed to evaluate blas_backend::transpose.  If an inplace transpose is requested both m and n must be the same.");
-                itranspose(_conj, m, alpha, out, beta);
-            }
-            else
-            {
-                ASSERT(in != out, "Failed to evaluate blas_backend::transpose.  The input and output buffers must not be the same.");
-                if (!_conj)
-                {
-                    transpose_kfps<64, 8, 64, 8>(m, n, alpha, in, beta, out, [](const T &a)
-                                                 { return a; });
-                }
-                else
-                {
-                    transpose_kfps<64, 8, 64, 8>(m, n, alpha, in, beta, out, [](const T &a)
-                                                 { return conj(a); });
-                }
-            }
-        }
+        static void transpose(bool _conj, int_type m, int_type n, const T &alpha, const T *in, const T &beta, T *out);
 
         template <typename T>
         static inline void batched_transpose(bool _conj, int_type m, int_type n, const T &alpha, const T *in, const T &beta, T *out, int_type batchCount)
@@ -989,19 +795,13 @@ namespace linalg
 
             if (!_conj)
             {
-                transpose_kfps<64, 8, 64, 8>(m, n, batchCount, alpha, in, beta, out, [](const T &a)
-                                             { return a; });
+                transpose_kfps<64, 8, 64, 8>(m, n, batchCount, alpha, in, beta, out, [](const T &a){ return a; });
             }
             else
             {
-                transpose_kfps<64, 8, 64, 8>(m, n, batchCount, alpha, in, beta, out, [](const T &a)
-                                             { return conj(a); });
+                transpose_kfps<64, 8, 64, 8>(m, n, batchCount, alpha, in, beta, out, [](const T &a){ return conj(a); });
             }
         }
-
-        // #else
-
-        // #endif
 
     public:
         template <typename T>
@@ -1026,6 +826,7 @@ namespace linalg
             }
         }
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
         ////////////////////////////////////////////////////////////////////////////////////////////////////////////
         //                         Wrappers of the tridiagonalisation routines                                    //
         ////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1170,6 +971,7 @@ namespace linalg
             zggev_(&JOBVL, &JOBVR, &N, A, &LDA, B, &LDB, W, beta, VL, &LDVL, VR, &LDVR, WORK, &LWORK, RWORK, &INFO);
             CALL_AND_RETHROW(ggev_error_handling(INFO, 'z'));
         }
+#endif
 
         ////////////////////////////////////////////////////////////////////////////////////////////////////////////
         //                         Wrappers of the lapack eigendecomposition routines                             //
@@ -1181,14 +983,8 @@ namespace linalg
             if (INFO != 0)
             {
                 std::string method_name;
-                if (type == 's' || type == 'd')
-                {
-                    method_name = "stev";
-                }
-                else
-                {
-                    method_name = "stedc";
-                }
+                if (type == 's' || type == 'd'){method_name = "stev";}
+                else{method_name = "stedc";}
                 std::ostringstream oss;
                 if (INFO < 0)
                 {
@@ -1217,10 +1013,6 @@ namespace linalg
             dstev_(&COMPZ, &N, D, E, Z, &LDZ, WORK, &INFO);
             CALL_AND_RETHROW(stev_error_handling(INFO, 'd'));
         }
-        //    static inline void stev(const char COMPZ, const int_type N, std::complex<float>* D, std::complex<float>* E, std::complex<float>* Z, const int_type LDZ, std::complex<float>* WORK, const int_type LWORK, float* RWORK, const int_type LRWORK, int* IWORK, const int_type LIWORK)
-        //    {int_type INFO;   using namespace lapack; cstedc_(&COMPZ, &N, D, E, Z, &LDZ, WORK, &LWORK, RWORK, &LRWORK, IWORK, &LIWORK, &INFO);     CALL_AND_RETHROW(stev_error_handling(INFO, 'c'));}
-        //    static inline void stev(const char COMPZ, const int_type N, std::complex<double>* D, std::complex<double>* E, std::complex<double>* Z, const int_type LDZ, std::complex<double>* WORK, const int_type LWORK, double* RWORK, const int_type LRWORK, int* IWORK, const int_type LIWORK)
-        //    {int_type INFO;   using namespace lapack; zstedc_(&COMPZ, &N, D, E, Z, &LDZ, WORK, &LWORK, RWORK, &LRWORK, IWORK, &LIWORK, &INFO);     CALL_AND_RETHROW(stev_error_handling(INFO, 'z'));}
 
     private:
         // hermitian matrices
@@ -1280,6 +1072,7 @@ namespace linalg
             CALL_AND_RETHROW(heev_error_handling(INFO, 'z'));
         }
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
     private:
         // general matrices
         static inline void geev_error_handling(int_type INFO, const char type)
@@ -1328,6 +1121,7 @@ namespace linalg
             zgeev_(&JOBVL, &JOBVR, &N, A, &LDA, W, VL, &LDVL, VR, &LDVR, WORK, &LWORK, RWORK, &INFO);
             CALL_AND_RETHROW(geev_error_handling(INFO, 'z'));
         }
+#endif
 
         // upper hessenberg matrices
     private:
@@ -1637,14 +1431,8 @@ namespace linalg
                 {
                     int_type ia = i * ni;
                     int_type iw = i * nf;
-                    for (int_type j = 0; j < ni; ++j)
-                    {
-                        work[iw + j] = A[ia + j];
-                    }
-                    for (int_type j = ni; j < nf; ++j)
-                    {
-                        work[iw + j] = T(0.0);
-                    }
+                    for (int_type j = 0; j < ni; ++j){work[iw + j] = A[ia + j];}
+                    for (int_type j = ni; j < nf; ++j){work[iw + j] = T(0.0);}
                 }
                 copy(work, nt * nf, A);
             }
@@ -1993,6 +1781,256 @@ namespace linalg
             }
         }
     };
+
+    // The heaviest kernels are defined out of the class body, so that a build can compile their common instantiations once
+    // (python/linalg_blas_instantiation.cpp) and declare them extern everywhere else.
+    template <typename T>
+    typename std::enable_if<is_valid_value_type<T>::value, void>::type
+    backend_algebra<blas_backend>::default_batched_gemm(transform_type TRANSA, transform_type TRANSB, int_type M, int_type N, int_type K, T ALPHA, const T *A,
+                                                     int_type LDA, size_t strideA, const T *B, int_type LDB, size_t strideB, T BETA, T *C, int_type LDC,
+                                                     size_t strideC, size_t batchCount)
+    {
+#ifdef USE_MKL
+        const size_t work = static_cast<size_t>(M) * static_cast<size_t>(N) * static_cast<size_t>(K);
+        if (work >= mkl_batched_gemm_min_work() && !small_gemm::serves(work))
+        {
+            mkl_extensions::batched_strided_gemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount);
+            return;
+        }
+#endif
+#ifdef PARALLELISE_EXTENDED_BLAS
+        if (static_cast<int_type>(batchCount) >= K)
+        {
+            linalg::blas_backend::parallel_for(batchCount, linalg::blas_backend::get_internal_dispatch_num_threads(), size_t(0), [&](size_t i, size_t)
+            {
+                gemm(TRANSA, TRANSB, M, N, K, ALPHA, A + i * strideA, LDA, B + i * strideB, LDB, BETA, C + i * strideC, LDC);
+            });
+        }
+        else
+#endif
+        {
+#ifdef USE_MKL
+            // small products look up the per thread kernel cache once for the whole batch
+            if (small_gemm::try_gemm_batched(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, strideA, B, LDB, strideB, BETA, C, LDC, strideC, batchCount, [&](size_t i)
+            {
+                default_gemm_no_small(TRANSA, TRANSB, M, N, K, ALPHA, A + i * strideA, LDA, B + i * strideB, LDB, BETA, C + i * strideC, LDC);
+            }))
+            {
+                return;
+            }
+#endif
+            for (size_t i = 0; i < batchCount; ++i)
+            {
+                gemm(TRANSA, TRANSB, M, N, K, ALPHA, A + i * strideA, LDA, B + i * strideB, LDB, BETA, C + i * strideC, LDC);
+            }
+        }
+    }
+
+    template <typename T1, typename T2, typename T3, typename T4, typename T5>
+    void backend_algebra<blas_backend>::dgmv(bool conjA, bool conjB, int_type m, int_type n, T1 alpha, const T2 *A, int_type inca, const T3 *X, int_type incx, T4 beta, T5 *Y, int_type incy)
+    {
+        ASSERT(m >= 0 && n >= 0 && inca >= 0 && incx >= 0 && incy >= 0, "dgmv Call Failed. Input indices must all be positive.");
+        if (conjA)
+        {
+            if (conjB)
+            {
+                eblas_kernels::elementwise_multiplication(m, alpha, A, inca, X, incx, beta, Y, incy, eCop<T2>(), eCop<T3>());
+            }
+            else
+            {
+                eblas_kernels::elementwise_multiplication(m, alpha, A, inca, X, incx, beta, Y, incy, eCop<T2>(), eNop<T3>());
+            }
+        }
+        else
+        {
+            if (conjB)
+            {
+                eblas_kernels::elementwise_multiplication(m, alpha, A, inca, X, incx, beta, Y, incy, eNop<T2>(), eCop<T3>());
+            }
+            else
+            {
+                eblas_kernels::elementwise_multiplication(m, alpha, A, inca, X, incx, beta, Y, incy, eNop<T2>(), eNop<T3>());
+            }
+        }
+        // now pad the remaining elements of Y with 0 zeros
+        for (size_t i = m; i < static_cast<size_t>(n); ++i)
+        {
+            Y[i * incy] = T5(0);
+        }
+    }
+
+    template <typename T1, typename T2, typename T3, typename T4, typename T5>
+    void backend_algebra<blas_backend>::dgmm_kernel_selector(size_t MDMi, size_t MDNi, bool sparse_left, transform_type opA, transform_type opB, size_type m, size_type n, size_type k, T1 alpha, const T2 *A, size_type inca, const T3 *B, size_type ldb, T4 beta, T5 *C, size_type ldc)
+    {
+        bool conjA = false;
+        bool conjB = false;
+        bool transDense = false;
+
+        size_t TDM = 1 << MDMi;
+        if (m == 1)
+        {
+            TDM = 1;
+        }
+        else
+        {
+            while (m < TDM)
+            {
+                TDM = TDM >> 1;
+            }
+        }
+        size_t TDN = 1 << MDNi;
+        if (n == 1)
+        {
+            TDN = 1;
+        }
+        else
+        {
+            while (n < TDN)
+            {
+                TDN = TDN >> 1;
+            }
+        }
+
+        if (sparse_left)
+        {
+            if (opA == op_c || opA == op_h)
+            {
+                conjA = true;
+            }
+            if (opB == op_c || opB == op_h)
+            {
+                conjB = true;
+            }
+            if (opB == op_t || opB == op_h)
+            {
+                transDense = true;
+            }
+
+            if (!transDense)
+            {
+                if (conjA && conjB)
+                {
+                    eblas_kernels::dgm_dm_m::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eCop<T2>(), eCop<T3>());
+                }
+                else if (conjA && !conjB)
+                {
+                    eblas_kernels::dgm_dm_m::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eCop<T2>(), eNop<T3>());
+                }
+                else if (!conjA && conjB)
+                {
+                    eblas_kernels::dgm_dm_m::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eNop<T2>(), eCop<T3>());
+                }
+                else
+                {
+                    eblas_kernels::dgm_dm_m::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eNop<T2>(), eNop<T3>());
+                }
+            }
+            else
+            {
+                if (conjA && conjB)
+                {
+                    eblas_kernels::dgm_dm_mt::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eCop<T2>(), eCop<T3>());
+                }
+                else if (conjA && !conjB)
+                {
+                    eblas_kernels::dgm_dm_mt::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eCop<T2>(), eNop<T3>());
+                }
+                else if (!conjA && conjB)
+                {
+                    eblas_kernels::dgm_dm_mt::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eNop<T2>(), eCop<T3>());
+                }
+                else
+                {
+                    eblas_kernels::dgm_dm_mt::eval(TDM, TDN, m, n, k, alpha, A, inca, B, ldb, beta, C, ldc, eNop<T2>(), eNop<T3>());
+                }
+            }
+        }
+        // if the sparse matrix is on the right then we need to call the dm_dgm_m? kernels
+        else
+        {
+            if (opB == op_c || opB == op_h)
+            {
+                conjA = true;
+            }
+            if (opA == op_c || opA == op_h)
+            {
+                conjB = true;
+            }
+            if (opA == op_t || opA == op_h)
+            {
+                transDense = true;
+            }
+
+            if (!transDense)
+            {
+                if (conjA && conjB)
+                {
+                    eblas_kernels::dm_dgm_m::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eCop<T3>(), eCop<T2>());
+                }
+                else if (conjA && !conjB)
+                {
+                    eblas_kernels::dm_dgm_m::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eCop<T3>(), eNop<T2>());
+                }
+                else if (!conjA && conjB)
+                {
+                    eblas_kernels::dm_dgm_m::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eNop<T3>(), eCop<T2>());
+                }
+                else
+                {
+                    eblas_kernels::dm_dgm_m::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eNop<T3>(), eNop<T2>());
+                }
+            }
+            else
+            {
+                if (conjA && conjB)
+                {
+                    eblas_kernels::dm_dgm_mt::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eCop<T3>(), eCop<T2>());
+                }
+                else if (conjA && !conjB)
+                {
+                    eblas_kernels::dm_dgm_mt::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eCop<T3>(), eNop<T2>());
+                }
+                else if (!conjA && conjB)
+                {
+                    eblas_kernels::dm_dgm_mt::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eNop<T3>(), eCop<T2>());
+                }
+                else
+                {
+                    eblas_kernels::dm_dgm_mt::eval(TDM, TDN, m, n, k, alpha, B, ldb, A, inca, beta, C, ldc, eNop<T3>(), eNop<T2>());
+                }
+            }
+        }
+    }
+
+    template <typename T>
+    void backend_algebra<blas_backend>::transpose(bool _conj, int_type m, int_type n, const T &alpha, const T *in, const T &beta, T *out)
+    {
+        if (in == out)
+        {
+            ASSERT(n == m, "Failed to evaluate blas_backend::transpose.  If an inplace transpose is requested both m and n must be the same.");
+            itranspose(_conj, m, alpha, out, beta);
+        }
+        else
+        {
+            ASSERT(in != out, "Failed to evaluate blas_backend::transpose.  The input and output buffers must not be the same.");
+            if (!_conj)
+            {
+                transpose_kfps<64, 8, 64, 8>(m, n, alpha, in, beta, out, [](const T &a){ return a; });
+            }
+            else
+            {
+                transpose_kfps<64, 8, 64, 8>(m, n, alpha, in, beta, out, [](const T &a){ return conj(a); });
+            }
+        }
+    }
+
+#ifdef PYTTN_EXTERN_LINALG
+    extern template void backend_algebra<blas_backend>::transpose<std::complex<double>>(bool, int_type, int_type, const std::complex<double> &, const std::complex<double> *, const std::complex<double> &, std::complex<double> *);
+    extern template void backend_algebra<blas_backend>::dgmv<std::complex<double>, std::complex<double>, std::complex<double>, std::complex<double>, std::complex<double>>(bool, bool, int_type, int_type, std::complex<double>, const std::complex<double> *, int_type, const std::complex<double> *, int_type, std::complex<double>, std::complex<double> *, int_type);
+    extern template void backend_algebra<blas_backend>::dgmm_kernel_selector<std::complex<double>, std::complex<double>, std::complex<double>, std::complex<double>, std::complex<double>>(size_t, size_t, bool, transform_type, transform_type, size_type, size_type, size_type, std::complex<double>, const std::complex<double> *, size_type, const std::complex<double> *, size_type, std::complex<double>, std::complex<double> *, size_type);
+    extern template void backend_algebra<blas_backend>::dgmm_kernel_selector<std::complex<double>, double, std::complex<double>, std::complex<double>, std::complex<double>>(size_t, size_t, bool, transform_type, transform_type, size_type, size_type, size_type, std::complex<double>, const double *, size_type, const std::complex<double> *, size_type, std::complex<double>, std::complex<double> *, size_type);
+    extern template void backend_algebra<blas_backend>::default_batched_gemm<std::complex<double>>(transform_type, transform_type, int_type, int_type, int_type, std::complex<double>, const std::complex<double> *, int_type, size_t, const std::complex<double> *, int_type, size_t, std::complex<double>, std::complex<double> *, int_type, size_t, size_t);
+#endif
 } // namespace linalg
 
 #endif // PYTTN_LINALG_BACKENDS_BLAS_BACKEND_HPP_

@@ -36,6 +36,11 @@ namespace ttns
      * A class for handling individual site operators. Here we use type erasure to construct a type that is easier to work with for the
      * python side of the code.
      * */
+
+    template <typename T, typename backend>
+    class operator_dictionary;
+    template <typename T, typename backend>
+    class operator_from_default_dictionaries;
     template <typename T, typename backend>
     class site_operator
     {
@@ -54,7 +59,7 @@ namespace ttns
         size_type m_mode;
 
     public:
-        site_operator() : m_op(nullptr) {}
+        site_operator() : m_op(nullptr), m_mode(0) {}
 
         site_operator(std::shared_ptr<ops::primitive<T, backend>> op) : m_op(op->clone()), m_mode(0) {}
         site_operator(std::shared_ptr<ops::primitive<T, backend>> op, size_type mode) : m_op(op->clone()), m_mode(mode) {}
@@ -101,10 +106,7 @@ namespace ttns
             else
             {
                 std::vector<size_t> mode_dims(sys[mode].nmodes());
-                for (size_t lmi = 0; lmi < sys[mode].nmodes(); ++lmi)
-                {
-                    mode_dims[lmi] = sys[mode][lmi].lhd();
-                }
+                for (size_t lmi = 0; lmi < sys[mode].nmodes(); ++lmi){mode_dims[lmi] = sys[mode][lmi].lhd();}
                 std::vector<std::vector<std::shared_ptr<ops::primitive<T, backend>>>> ops(sys[mode].nmodes());
                 ops[lmode].push_back(op);
                 m_op = std::make_shared<ops::site_product_operator<T, backend>>(mode_dims, ops);
@@ -132,7 +134,7 @@ namespace ttns
             std::string label = sop.op();
             using opdictype = operator_from_default_dictionaries<T, backend>;
             std::shared_ptr<ops::primitive<T, backend>> op;
-            CALL_AND_HANDLE(op = opdictype::query(label, basis, sys.primitive_mode(nu).type(), use_sparse), "Failed to insert new element in mode operator.");
+            CALL_AND_HANDLE(op = opdictype::query(label, basis, sys.primitive_mode(nu), use_sparse), "Failed to insert new element in mode operator.");
 
             ASSERT(op != nullptr, "Failed to construct site operator object.");
 
@@ -163,15 +165,12 @@ namespace ttns
                 // first start to access element from opdict
                 CALL_AND_HANDLE(op = opdict.query(nu, label), "Failed to query operator from user defined dictionary.");
 
-                if (op != nullptr)
-                {
-                    ASSERT(op->size() == hilbert_space_dimension, "Invalid operator size in default operator dictionary.");
-                }
+                if (op != nullptr){ASSERT(op->size() == hilbert_space_dimension, "Invalid operator size in default operator dictionary.");}
             }
 
             if (op == nullptr)
             {
-                CALL_AND_HANDLE(op = opdictype::query(label, basis, sys.primitive_mode(nu).type(), use_sparse), "Failed to insert new element in mode operator.");
+                CALL_AND_HANDLE(op = opdictype::query(label, basis, sys.primitive_mode(nu), use_sparse), "Failed to insert new element in mode operator.");
                 ASSERT(op != nullptr, "Failed to construct site operator object.");
             }
 
@@ -249,6 +248,13 @@ namespace ttns
             CALL_AND_RETHROW(m_op->apply(A, HA, t, dt));
         }
 
+        template <typename Atype, typename HAtype>
+        void apply(const Atype &A, HAtype &HA, vector_type &scratch) const
+        {
+            ASSERT(m_op != nullptr, "Cannot apply empty site operator.");
+            CALL_AND_RETHROW(m_op->apply(A, HA, scratch));
+        }
+
         // function for allowing you to update time-dependent Hamiltonians
         void update(real_type t, real_type dt)
         {
@@ -275,9 +281,12 @@ namespace ttns
         size_type mode_dimension() const { return m_op->size(); }
         size_type size() const { return m_op->size(); }
         bool is_identity() const { return m_op->is_identity(); }
+        void prepare_read(linalg::compute_side side) const { if (m_op){CALL_AND_RETHROW(m_op->prepare_read(side));} }
 
         std::shared_ptr<ops::primitive<T, backend>> op() { return m_op; }
         std::shared_ptr<ops::primitive<T, backend>> op() const { return m_op->clone(); }
+        // the operator itself, not a copy
+        const std::shared_ptr<ops::primitive<T, backend>> &shared_op() const { return m_op; }
 
         size_t mode() const { return m_mode; }
         size_t &mode() { return m_mode; }
@@ -295,24 +304,15 @@ namespace ttns
             std::vector<linalg::matrix<T>> mats(mode_dims.size());
             for(size_type i=0; i<mode_dims.size(); ++i)
             {
-                if (i != m_mode)
-                {
-                    mats[i] = linalg::matrix<T>(mode_dims[i], mode_dims[i], [](size_t x, size_t y){return x==y ? T(1.0) : T(0.0);});
-                }
-                else
-                {
-                    mats[m_mode] = m_op->todense();
-                }
+                if (i != m_mode){mats[i] = linalg::matrix<T>(mode_dims[i], mode_dims[i], [](size_t x, size_t y){return x==y ? T(1.0) : T(0.0);});}
+                else{mats[m_mode] = m_op->todense();}
             }
             T coeff(1.0);
             //now construct the dense matrix from these operators
-            CALL_AND_HANDLE(kron::eval(coeff, mats, ret), "Failed to evaluate kron prod");
+            CALL_AND_HANDLE(kron_prod::eval(coeff, mats, ret), "Failed to evaluate kron prod");
         }
 
-        void todense(linalg::matrix<T>& ret) const
-        {
-            ret = m_op->todense();
-        }
+        void todense(linalg::matrix<T>& ret) const{ret = m_op->todense();}
 
         linalg::matrix<T> todense(const std::vector<size_type>& mode_dims) const
         {
@@ -321,20 +321,14 @@ namespace ttns
             std::vector<linalg::matrix<T>> mats(mode_dims.size());
             for(size_type i=0; i<mode_dims.size(); ++i)
             {
-                if (i != m_mode)
-                {
-                    mats[i] = linalg::matrix<T>(mode_dims[i], mode_dims[i], [](size_t x, size_t y){return x==y ? T(1.0) : T(0.0);});
-                }
-                else
-                {
-                    mats[m_mode] = m_op->todense();
-                }
+                if (i != m_mode){mats[i] = linalg::matrix<T>(mode_dims[i], mode_dims[i], [](size_t x, size_t y){return x==y ? T(1.0) : T(0.0);});}
+                else{mats[m_mode] = m_op->todense();}
             }
             linalg::matrix<T> ret;
 
             T coeff(1.0);
             //now construct the dense matrix from these operators
-            CALL_AND_HANDLE(kron::eval(coeff, mats, ret), "Failed to evaluate kron prod");
+            CALL_AND_HANDLE(kron_prod::eval(coeff, mats, ret), "Failed to evaluate kron prod");
             return ret;
         }
 

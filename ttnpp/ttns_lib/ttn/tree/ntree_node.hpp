@@ -627,6 +627,78 @@ namespace ttns
         }
 
     protected:
+        void recompute_levels_internal(size_type lvl)
+        {
+            m_level = lvl;
+            for (auto &ch : m_children)
+            {
+                ch->recompute_levels_internal(lvl + 1);
+            }
+        }
+
+        void recompute_size_and_nleaves_internal()
+        {
+            if (this->empty())
+            {
+                m_size = 1;
+                m_nleaves = 1;
+                return;
+            }
+            size_type total_size = 1;
+            size_type total_leaves = 0;
+            for (auto &ch : m_children)
+            {
+                ch->recompute_size_and_nleaves_internal();
+                total_size += ch->m_size;
+                total_leaves += ch->m_nleaves;
+            }
+            m_size = total_size;
+            m_nleaves = total_leaves;
+        }
+
+    public:
+        // Re-root the tree at this node, reversing the edges on the path from the old root.
+        void reroot()
+        {
+            if (this->is_root())
+            {
+                return;
+            }
+            ASSERT(m_tree != nullptr, "Failed to reroot ntree.  The node is not associated with a tree.");
+
+            node_type *new_root = static_cast<node_type *>(this);
+            node_type *child = new_root;
+            node_type *parent = child->m_parent;
+
+            value_type carry = child->m_data;
+            child->m_data = value_type(1);
+
+            while (parent != nullptr)
+            {
+                node_type *grandparent = parent->m_parent;
+                value_type parent_old_value = parent->m_data;
+
+                auto it = std::find(parent->m_children.begin(), parent->m_children.end(), child);
+                ASSERT(it != parent->m_children.end(), "Failed to reroot ntree.  Internal tree structure is inconsistent.");
+                parent->m_children.erase(it);
+
+                parent->m_parent = child;
+                child->m_children.push_back(parent);
+                parent->m_data = carry;
+                carry = parent_old_value;
+
+                child = parent;
+                parent = grandparent;
+            }
+
+            new_root->m_parent = nullptr;
+            new_root->m_tree->m_root = new_root;
+
+            new_root->recompute_levels_internal(0);
+            new_root->recompute_size_and_nleaves_internal();
+        }
+
+    protected:
         void remove_child(child_iterator it)
         {
             size_type _size = (*it)->m_size;
@@ -720,7 +792,6 @@ namespace ttns
         for (size_t i = 0; i < t.size(); ++i)
         {
             os << t[i];
-            // if(i+1 != t.size()){os << ",";}
         }
         os << ")";
         return os;

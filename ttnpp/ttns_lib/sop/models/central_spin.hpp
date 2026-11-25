@@ -146,7 +146,6 @@ public:
   // functions for building the different sop representations of the Hamiltonian
   virtual void hamiltonian(sSOP<value_type> &H, real_type tol = 1e-14) final {
     H.clear();
-    // H.resize(N+1);
     build_sop_repr(H, tol);
   }
 

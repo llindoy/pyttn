@@ -15,280 +15,44 @@ from typing import Optional, Union
 
 import numpy as np
 
-# import the blas backend
-import pyttn.ttnpp.linalg as la
+from pyttn._bound_classes import backend_modules, bound_classes, is_instance, register
 from pyttn.ttnpp import convert_to_dense
 
-# and attempt to import the cuda backend
-try:
-    import pyttn.ttnpp.cuda.linalg as cula
-
-    _cuda_import = True
-except ImportError:
-    _cuda_import = False
+_TENSORS = {ndim: bound_classes(kind, "linalg") for ndim, kind in ((1, "vector"), (2, "matrix"), (3, "tensor_3"), (4, "tensor_4"))}
 
 
 def available_backends():
-    if _cuda_import:
-        return ["blas", "cuda"]
-    else:
-        return ["blas"]
-
-
-def _is_vector(Op):
-    is_bla_vector = isinstance(Op, (la.vector_real, la.vector_complex))
-    if _cuda_import:
-        is_vector = is_bla_vector or isinstance(
-            Op, (cula.vector_real, cula.vector_complex)
-        )
-    else:
-        is_vector = is_bla_vector
-    return is_vector
-
-
-def _is_matrix(Op):
-    is_bla_matrix = isinstance(Op, (la.matrix_real, la.matrix_complex))
-    if _cuda_import:
-        is_matrix = is_bla_matrix or isinstance(
-            Op, (cula.matrix_real, cula.matrix_complex)
-        )
-    else:
-        is_matrix = is_bla_matrix
-    return is_matrix
-
-
-def _is_tensor_3(Op):
-    is_bla_tensor_3 = isinstance(Op, (la.tensor_3_real, la.tensor_3_complex))
-    if _cuda_import:
-        is_tensor_3 = is_bla_tensor_3 or isinstance(
-            Op, (cula.tensor_3_real, cula.tensor_3_complex)
-        )
-    else:
-        is_tensor_3 = is_bla_tensor_3
-    return is_tensor_3
-
-
-def _is_tensor_4(Op):
-    is_bla_tensor_4 = isinstance(Op, (la.tensor_4_real, la.tensor_4_complex))
-    if _cuda_import:
-        is_tensor_4 = is_bla_tensor_4 or isinstance(
-            Op, (cula.tensor_4_real, cula.tensor_4_complex)
-        )
-    else:
-        is_tensor_4 = is_bla_tensor_4
-    return is_tensor_4
+    return list(backend_modules("linalg"))
 
 
 def _is_tensor(Op):
-    return _is_vector(Op) or _is_matrix(Op) or _is_tensor_3(Op) or _is_tensor_4(Op)
+    return any(is_instance(Op, classes) for classes in _TENSORS.values())
 
 
-def _build_vector(mod, dtype, *args):
+def _build(ndim, what, *args, dtype=None, backend="blas"):
+    """Construct the tensor class of a rank, backend and dtype from no argument, a numpy array or a tensor, complex unless dtype or the array or tensor is real."""
+    classes = _TENSORS[ndim]
+    if (backend, True) not in classes:
+        raise RuntimeError("Invalid backend type for " + what)
+    if len(args) > 1:
+        raise RuntimeError("Invalid arguments for " + what + " constructor")
+    if args:
+        v = np.asarray(args[0]) if ndim == 1 and isinstance(args[0], list) else args[0]
+        if isinstance(v, np.ndarray):
+            v = np.array(v, dtype=np.float64) if v.dtype == int else v
+            dtype = v.dtype if dtype is None else dtype
+        elif not is_instance(v, classes):
+            raise RuntimeError("Invalid type for " + what)
+        elif dtype is None:
+            dtype = np.complex128 if v.complex_dtype() else np.float64
+        args = (v,)
+    if dtype is None or dtype == np.complex128 or dtype is complex:
+        return classes[(backend, True)](*args)
     if dtype == np.float64 or dtype is float:
-        return mod.vector_real(*args)
-    elif dtype == np.complex128 or dtype is complex:
-        return mod.vector_complex(*args)
-    elif dtype is None:
-        return mod.vector_complex(*args)    
-    else:
-        raise RuntimeError("Invalid dtype for tensor build obj"+str(dtype))
+        return classes[(backend, False)](*args)
+    raise RuntimeError("Invalid dtype for tensor build obj" + str(dtype))
 
 
-def _build_matrix(mod, dtype, *args):
-    if dtype == np.float64 or dtype is float:
-        return mod.matrix_real(*args)
-    elif dtype == np.complex128 or dtype is complex:
-        return mod.matrix_complex(*args)
-    elif dtype is None:
-        return mod.matrix_complex(*args)
-    else:
-        raise RuntimeError("Invalid dtype for tensor build obj"+str(dtype))
-
-
-def _build_tensor_3(mod, dtype, *args):
-    if dtype == np.float64 or dtype is float:
-        return mod.tensor_3_real(*args)
-    elif dtype == np.complex128 or dtype is complex:
-        return mod.tensor_3_complex(*args)
-    elif dtype is None:
-        return mod.tensor_3_complex(*args)
-    else:
-        raise RuntimeError("Invalid dtype for tensor build obj"+str(dtype))
-
-
-def _build_tensor_4(mod, dtype, *args):
-    if dtype == np.float64 or dtype is float:
-        return mod.tensor_4_real(*args)
-    elif dtype == np.complex128 or dtype is complex:
-        return mod.tensor_4_complex(*args)
-    elif dtype is None:
-        return mod.tensor_4_complex(*args)
-    else:
-        raise RuntimeError("Invalid dtype for tensor build obj"+str(dtype))
-
-
-def _setup_numpy(v):
-    if v.dtype == int:
-        return np.array(v, dtype=np.float64)
-    else:
-        return v
-
-
-def _get_dtype_numpy(v, dtype=None):
-    if dtype is None:
-        return v.dtype
-    return dtype
-
-
-def _get_dtype_la(v, dtype=None):
-    if dtype is None:
-        if v.complex_dtype:
-            return np.complex128
-        else:
-            return np.float64
-    return dtype
-
-
-def _build_vector_full(*args, dtype = None,backend = "blas"):
-    if len(args) == 0:
-        if backend == "blas":
-            return _build_vector(la, dtype)
-        elif _cuda_import and backend == "cuda":
-            return _build_vector(cula, dtype)
-        else:
-            raise RuntimeError("Invalid backend type for linalg.vector")
-    elif(len(args) == 1):
-        v = args[0]
-        if backend == "blas":
-            if isinstance(v, (list, np.ndarray)):
-                if isinstance(v, list):
-                    v = np.ndarray(v)
-                v = _setup_numpy(v)
-                dtype = _get_dtype_numpy(v, dtype)
-                return _build_vector(la, dtype, v)
-            elif _is_vector(v):
-                dtype = _get_dtype_la(v, dtype)
-                return _build_vector(la, dtype, v)
-            else:
-                raise RuntimeError("Invalid type for vector")
-        elif _cuda_import and backend == "cuda":
-            if isinstance(v, (list, np.ndarray)):
-                if isinstance(v, list):
-                    v = np.ndarray(v)
-                v = _setup_numpy(v)
-                dtype = _get_dtype_numpy(v, dtype)
-                return _build_vector(cula, dtype, v)
-            elif _is_vector(v):
-                dtype = _get_dtype_la(v, dtype)
-                return _build_vector(cula, dtype, v)
-            else:
-                raise RuntimeError("Invalid type for vector")
-        else:
-            raise RuntimeError("Invalid backend type for linalg.vector")
-    else:
-        raise RuntimeError("Invalid arguments for Vector")
-    
-def _build_matrix_full(*args, dtype = None,backend = "blas"):
-    if len(args) == 0:
-        if backend == "blas":
-            return _build_matrix(la, dtype)
-        elif _cuda_import and backend == "cuda":
-            return _build_matrix(cula, dtype)
-    elif len(args) == 1:
-        M = args[0]
-        if backend == "blas":
-            if isinstance(M, np.ndarray):
-                M = _setup_numpy(M)
-                dtype = _get_dtype_numpy(M, dtype)
-                return _build_matrix(la, dtype, M)
-            elif _is_matrix(M):
-                dtype = _get_dtype_la(M, dtype)
-                return _build_matrix(la, dtype, M)
-            else:
-                raise RuntimeError("Invalid type for Matrix")
-        elif _cuda_import and backend == "cuda":
-            if isinstance(M, np.ndarray):
-                M = _setup_numpy(M)
-                dtype = _get_dtype_numpy(M, dtype)
-                return _build_matrix(cula, dtype, M)
-            elif _is_matrix(M):
-                dtype = _get_dtype_la(M, dtype)
-                return _build_matrix(cula, dtype, M)
-            else:
-                raise RuntimeError("Invalid type for Matrix")
-        else:
-            raise RuntimeError("Invalid backend type for Matrix")
-    elif len(args) == 2:
-        return convert_to_dense(args[0], args[1])
-    else:
-        raise RuntimeError("Invalid arguments for Matrix constructor")    
-
-def _build_tensor_3_full(*args, dtype = None,backend = "blas"):
-    if(len(args))==0:
-        if backend == "blas":
-            return _build_tensor_3(la, dtype)
-        elif _cuda_import and backend == "cuda":
-            return _build_tensor_3(cula, dtype)
-    elif len(args) == 1:
-        T = args[0]
-        if backend == "blas":
-            if isinstance(T, np.ndarray):
-                T = _setup_numpy(T)
-                dtype = _get_dtype_numpy(T, dtype)
-                return _build_tensor_3(la, dtype, T)
-            elif _is_tensor_3(T):
-                dtype = _get_dtype_la(T, dtype)
-                return _build_tensor_3(la, dtype, T)
-            else:
-                raise RuntimeError("Invalid type for Tensor3")
-        elif _cuda_import and backend == "cuda":
-            if isinstance(T, np.ndarray):
-                T = _setup_numpy(T)
-                dtype = _get_dtype_numpy(T, dtype)
-                return _build_tensor_3(cula, dtype, T)
-            elif _is_tensor_3(T):
-                dtype = _get_dtype_la(T, dtype)
-                return _build_tensor_3(cula, dtype, T)
-            else:
-                raise RuntimeError("Invalid type for Tensor3")
-        else:
-            raise RuntimeError("Invalid backend type for Tensor3")
-    else:
-        raise RuntimeError("Invalid arguments for Tensor3 constructor")
-
-
-def _build_tensor_4_full(*args, dtype = None,backend = "blas"):
-    if(len(args))==0:
-        if backend == "blas":
-            return _build_tensor_4(la, dtype)
-        elif _cuda_import and backend == "cuda":
-            return _build_tensor_4(cula, dtype)
-    elif len(args) == 1:
-        T = args[0]
-        if backend == "blas":
-            if isinstance(T, np.ndarray):
-                T = _setup_numpy(T)
-                dtype = _get_dtype_numpy(T, dtype)
-                return _build_tensor_4(la, dtype, T)
-            elif _is_tensor_4(T):
-                dtype = _get_dtype_la(T, dtype)
-                return _build_tensor_4(la, dtype, T)
-            else:
-                raise RuntimeError("Invalid type for Tensor4")
-        elif _cuda_import and backend == "cuda":
-            if isinstance(T, np.ndarray):
-                T = _setup_numpy(T)
-                dtype = _get_dtype_numpy(T, dtype)
-                return _build_tensor_4(cula, dtype, T)
-            elif _is_tensor_4(T):
-                dtype = _get_dtype_la(T, dtype)
-                return _build_tensor_4(cula, dtype, T)
-            else:
-                raise RuntimeError("Invalid type for Tensor4")
-        else:
-            raise RuntimeError("Invalid backend type for Tensor4")
-    else:
-        raise RuntimeError("Invalid arguments for Tensor4 constructor")
 class Tensor(metaclass=ABCMeta):
 
     def __new__(cls,
@@ -311,26 +75,10 @@ class Tensor(metaclass=ABCMeta):
         :rtype: Vector | Matrix | Tensor3 | Tensor4
         """
 
-        if isinstance(T, np.ndarray):
-            if T.ndim == 1:
-                return _build_vector_full(T, dtype=dtype, backend=backend)
-            elif T.ndim == 2:
-                return _build_matrix_full(T, dtype=dtype, backend=backend)
-            elif T.ndim == 3:
-                return _build_tensor_3_full(T, dtype=dtype, backend=backend)
-            elif T.ndim == 4:
-                return _build_tensor_4_full(T, dtype=dtype, backend=backend)
-        elif _is_tensor(T):
-            if T.ndim() == 1:
-                return _build_vector_full(T, dtype=dtype, backend=backend)
-            elif T.ndim() == 2:
-                return _build_matrix_full(T, dtype=dtype, backend=backend)
-            elif T.ndim() == 3:
-                return _build_tensor_3_full(T, dtype=dtype, backend=backend)
-            elif T.ndim() == 4:
-                return _build_tensor_4_full(T, dtype=dtype, backend=backend)
-        else:
+        ndim = T.ndim if isinstance(T, np.ndarray) else (T.ndim() if _is_tensor(T) else None)
+        if ndim not in _TENSORS:
             raise RuntimeError("Incompatible matrix dimensions")
+        return _build(ndim, "Tensor", T, dtype=dtype, backend=backend)
 
 
 
@@ -417,7 +165,7 @@ class Vector(Tensor):
         :returns: A pybind11 wrapped linalg::tensor<T, 1> object
         :rtype: Vector
         """
-        return _build_vector_full(*args, dtype=dtype, backend=backend)
+        return _build(1, "Vector", *args, dtype=dtype, backend=backend)
 
 
 class Matrix(Tensor):
@@ -428,9 +176,7 @@ class Matrix(Tensor):
         dtype: Optional[Union[float, complex, np.float64, np.complex128]] = None,
         backend: str = "blas",
     ) -> "Matrix":
-        """
-        A function for constructing a Matrix object.  This function can accept as input a numpy array, Matrix object or an 
-        OPBase object and specification of the system_modes object.
+        """Construct a Matrix from a numpy array, a Matrix, or an OPBase and its system_modes.
 
         :param `*args`: A variable list for specifying the Matrix object.  Valid options are
 
@@ -445,7 +191,9 @@ class Matrix(Tensor):
         :returns: A pybind11 wrapped linalg::tensor<T, 2> object
         :rtype: Matrix
         """
-        return _build_matrix_full(*args, dtype=dtype, backend=backend)
+        if len(args) == 2:
+            return convert_to_dense(args[0], args[1])
+        return _build(2, "Matrix", *args, dtype=dtype, backend=backend)
         
     def transpose(self, inds: Optional[list[int]]) -> 'Matrix':
         """Either return the matrix transpose or the transposed tensor with new ordered inds[0], inds[1]
@@ -488,7 +236,7 @@ class Tensor3(Tensor):
         :returns: A pybind11 wrapped linalg::tensor<T, 3> object
         :rtype: Tensor3
         """
-        return _build_tensor_3_full(*args, dtype=dtype, backend=backend)
+        return _build(3, "Tensor3", *args, dtype=dtype, backend=backend)
 
 class Tensor4(Tensor):
     def __new__(
@@ -513,33 +261,13 @@ class Tensor4(Tensor):
         :returns: A pybind11 wrapped linalg::tensor<T, 4> object
         :rtype: Tensor4
         """
-        return _build_tensor_4_full(*args, dtype=dtype, backend=backend)
+        return _build(4, "Tensor4", *args, dtype=dtype, backend=backend)
 
 
-Vector.register(la.vector_real)
-Vector.register(la.vector_complex)
-
-Matrix.register(la.matrix_real)
-Matrix.register(la.matrix_complex)
-
-Tensor3.register(la.tensor_3_real)
-Tensor3.register(la.tensor_3_complex)
-
-Tensor4.register(la.tensor_4_real)
-Tensor4.register(la.tensor_4_complex)
-
-if _cuda_import:
-    Vector.register(cula.vector_real)
-    Vector.register(cula.vector_complex)
-
-    Matrix.register(cula.matrix_real)
-    Matrix.register(cula.matrix_complex)
-
-    Tensor3.register(cula.tensor_3_real)
-    Tensor3.register(cula.tensor_3_complex)
-
-    Tensor4.register(cula.tensor_4_real)
-    Tensor4.register(cula.tensor_4_complex)
+register(Vector, _TENSORS[1])
+register(Matrix, _TENSORS[2])
+register(Tensor3, _TENSORS[3])
+register(Tensor4, _TENSORS[4])
 
 vector = Vector
 matrix = Matrix

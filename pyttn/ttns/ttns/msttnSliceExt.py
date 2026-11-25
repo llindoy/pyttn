@@ -11,112 +11,32 @@
 # limitations under the License
 
 from abc import ABCMeta, abstractmethod
+import numpy as np
 
-
-from pyttn.ttnpp import ms_ttn_slice_complex
-
-# and attempt to import the real ttns
-try:
-    from pyttn.ttnpp import ms_ttn_slice_real
-
-    _real_ttn_import = True
-except ImportError:
-    _real_ttn_import = False
-
-
-# and attempt to import the cuda backend
-try:
-    from pyttn.ttnpp.cuda import ttn_complex as ms_ttn_slice_complex_cuda
-
-    _cuda_import = True
-    # and if we have imported real ttns we import the cuda versions
-    if _real_ttn_import:
-        from pyttn.ttnpp.cuda import ttn_real as ms_ttn_slice_real_cuda
-
-except ImportError:
-    _cuda_import = False
+from pyttn._bound_classes import bound_classes, is_instance, of_dtype, register
 
 from .msttnExt import is_ms_ttn
 from .ttnExt import ttn
 
+_MS_TTN_SLICE = bound_classes("ms_ttn_slice")
+
 
 def is_ms_ttn_slice(A) -> bool:
     """A function for determining whether a given object is a multiset ttn
+
     :param A: The object to test
     :returns: Whether or not the object is a ms_ttn
     :rtype: bool
     """
-    ret = isinstance(A, ms_ttn_slice_complex)
-    if _real_ttn_import:
-        ret = ret or isinstance(A, ms_ttn_slice_real)
+    return is_instance(A, _MS_TTN_SLICE)
 
-    if _cuda_import:
-        ret = ret or isinstance(A, ms_ttn_slice_complex_cuda)
 
-        if _real_ttn_import:
-            ret = ret or isinstance(A, ms_ttn_slice_real_cuda)
+def _msttn_slice(A, *args):
+    """Construct the slice class of an ms_ttn's backend and dtype."""
+    if not is_ms_ttn(A) or (A.backend(), True) not in _MS_TTN_SLICE:
+        raise RuntimeError("Invalid arguments for msttn_slice")
+    return of_dtype(_MS_TTN_SLICE, A.backend(), A.complex_dtype())(A, *args)
 
-    return ret
-
-def _msttn_slice_1(slice):
-    if is_ms_ttn_slice(slice):
-        if slice.complex_dtype():
-            if slice.backend() == "blas":
-                return ms_ttn_slice_complex(slice)
-            elif slice.backend() == "cuda" and _cuda_import:
-                return ms_ttn_slice_complex_cuda(slice)
-            else:
-                raise RuntimeError("Invalid arguments for msttn_slice_1")
-        elif _real_ttn_import:    
-            if slice.backend() == "blas":
-                return ms_ttn_slice_real(slice)
-            elif slice.backend() == "cuda":
-                return ms_ttn_slice_real_cuda(slice)      
-            else:
-                raise RuntimeError("Invalid arguments for msttn_slice_1")
-    else:
-        raise RuntimeError("Invalid arguments for msttn_slice_1")
-    
-def _msttn_slice_2(mstree, ind):
-    try:
-        if is_ms_ttn(mstree) and isinstance(ind, int):
-            if mstree.complex_dtype():
-                if mstree.backend() == "blas":
-                    return ms_ttn_slice_complex(mstree, ind)
-                elif mstree.backend() == "cuda" and _cuda_import:
-                    return ms_ttn_slice_complex_cuda(mstree, ind)
-                else:
-                    raise RuntimeError("Invalid arguments for msttn_slice_1")
-            elif _real_ttn_import:    
-                if mstree.backend() == "blas":
-                    return ms_ttn_slice_real(mstree, ind)
-                elif mstree.backend() == "cuda":
-                    return ms_ttn_slice_real_cuda(mstree, ind)      
-                else:
-                    raise RuntimeError("Invalid arguments for msttn_slice_1")
-        else:
-            raise RuntimeError("Invalid arguments for msttn_slice_1")
-    except Exception as ex:
-        raise ex
-
-def _msttn_slice_1(slice):
-    if is_ms_ttn(slice):
-        if slice.complex_dtype():
-            if slice.backend() == "blas":
-                return ms_ttn_slice_complex(slice)
-            elif slice.backend() == "cuda" and _cuda_import:
-                return ms_ttn_slice_complex_cuda(slice)
-            else:
-                raise RuntimeError("Invalid arguments for msttn_slice_1")
-        elif _real_ttn_import:    
-            if slice.backend() == "blas":
-                return ms_ttn_slice_real(slice)
-            elif slice.backend() == "cuda":
-                return ms_ttn_slice_real_cuda(slice)      
-            else:
-                raise RuntimeError("Invalid arguments for msttn_slice_1")
-    else:
-        raise RuntimeError("Invalid arguments for msttn_slice_1")
 
 class msttnSlice(metaclass=ABCMeta):
     """Class for handling multiset tree tensor network state operator
@@ -133,10 +53,8 @@ class msttnSlice(metaclass=ABCMeta):
         :returns: The Multiset Tree Tensor Network State Slice object
         :rtype: `msttnSlice`
         """   
-        if len(args) == 1:
-            return _msttn_slice_1(args[0])
-        elif len(args) == 2:
-            return _msttn_slice_2(args[0], args[1])
+        if len(args) == 1 or (len(args) == 2 and isinstance(args[1], int)):
+            return _msttn_slice(*args)
         else:
             raise RuntimeError("Invalid arguments for msttnSlice constructor.")
 
@@ -158,6 +76,20 @@ class msttnSlice(metaclass=ABCMeta):
         """
         pass
 
+    @property
+    @abstractmethod
+    def dtype(self) -> np.dtype:
+        """
+        Returns the NumPy dtype of the underlying ttn representation.
+
+        This corresponds to the scalar type used internally, e.g.
+        ``np.float64`` or ``np.complex128``.
+
+        :return: The dtype of the operator
+        :rtype: numpy.dtype
+        """
+        pass
+
     @abstractmethod
     def backend(self) -> str:
         """Returns a string labelling the backend of the multiset ttn slice object
@@ -175,13 +107,7 @@ class msttnSlice(metaclass=ABCMeta):
         """
         pass
 
-msttnSlice.register(ms_ttn_slice_complex)
-if _real_ttn_import:
-    msttnSlice.register(ms_ttn_slice_real)
-if _cuda_import:
-    msttnSlice.register(ms_ttn_slice_complex_cuda)
-    if _real_ttn_import:
-       msttnSlice.register(ms_ttn_slice_real_cuda)
+register(msttnSlice, _MS_TTN_SLICE)
 
 ms_ttn_slice = msttnSlice
 multiset_ttn_slice = msttnSlice

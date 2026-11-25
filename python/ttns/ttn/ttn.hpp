@@ -17,9 +17,10 @@
 
 #include <ttns_lib/ttn/ttn.hpp>
 #include <ttns_lib/ttn/multiset_ttn_slice.hpp>
+#include <ttns_lib/ttn/ttn_to_dense.hpp>
 #include <ttns_lib/operators/site_operators/site_operator.hpp>
 #include <ttns_lib/operators/sop_operator.hpp>
-#include <ttns_lib/ttn/sop_ttn_contraction.hpp>
+#include <ttns_lib/ttn/ttnAlgebra/ttnExpression.hpp>
 #include "../../utils.hpp"
 
 #include <pybind11/operators.h>
@@ -29,6 +30,7 @@
 #include <pybind11/pytypes.h>
 #include <pybind11/complex.h>
 #include <pybind11/functional.h>
+#include <pybind11/numpy.h>
 
 void initialise_ttn(py::module &m);
 

@@ -40,6 +40,9 @@
 #include <pybind11/stl_bind.h>
 
 #include "pyttn_typedef.hpp"
+#include "lazy_context.hpp"
+
+#include <linalg/algebra/indexed/dense_core.hpp>
 
 #include "linalg/backend.hpp"
 #include "linalg/orthogonal_vector_gen.hpp"
@@ -52,6 +55,8 @@
 #include "ttns/sop/state.hpp"
 #include "ttns/sop/SOP.hpp"
 #include "ttns/sop/liouville_space.hpp"
+#include "ttns/sop/symbolic_transpose.hpp"
+
 #include "ttns/sop/operator_dictionary.hpp"
 #include "ttns/sop/sSOP.hpp"
 #include "ttns/sop/system_information.hpp"
@@ -66,14 +71,21 @@
 
 #include "ttns/observables/matrix_element.hpp"
 #include "ttns/observables/rdm.hpp"
+#include "ttns/observables/ttndo_trace.hpp"
 
 #include "ttns/operators/product_operator.hpp"
 #include "ttns/operators/siteOperators.hpp"
 #include "ttns/operators/sop_operator.hpp"
+#include "ttns/operators/ttn_to_sop.hpp"
+#include "ttns/ttn/ttnAlgebra/ttnExpression.hpp"
 #include "ttns/operators/Op.hpp"
+#include "ttns/operators/applyOp.hpp"
 
 #include "ttns/algorithms/dmrg.hpp"
 #include "ttns/algorithms/tdvp.hpp"
+#include "ttns/algorithms/als.hpp"
+#include "ttns/algorithms/krylov_initialise.hpp"
+#include "ttns/algorithms/tci.hpp"
 
 #ifdef SPDLOG_LIBRARY_FOUND
     #include <spdlog/spdlog.h>
@@ -85,6 +97,17 @@ namespace py = pybind11;
 
 template <typename... Args>
 using overload_cast_ = pybind11::detail::overload_cast_impl<Args...>;
+
+// The algorithms bound for each kind of state: one binding template per algorithm, instantiated per state and backend.
+template <template <typename, typename> class ttn_class, typename backend>
+void initialise_state_algorithms(py::module &m)
+{
+    initialise_dmrg_onesite<ttn_class, backend>(m);
+    initialise_dmrg_adaptive<ttn_class, backend>(m);
+    initialise_tdvp_onesite<ttn_class, backend>(m);
+    initialise_tdvp_adaptive<ttn_class, backend>(m);
+    initialise_krylov_initialise<ttn_class, backend>(m);
+}
 
 PYBIND11_MODULE(ttnpp, m)
 {
@@ -105,6 +128,8 @@ PYBIND11_MODULE(ttnpp, m)
     auto m_ops = m.def_submodule("ops", R"mydelimiter(
         Operator submodule for TTNS library.
         )mydelimiter");
+
+    python_bindings::bind_lazy_context(m);
 
 #ifdef PYTTN_BUILD_CUDA
     auto m_cuda = m.def_submodule("cuda", R"mydelimiter(
@@ -152,12 +177,39 @@ PYBIND11_MODULE(ttnpp, m)
         .value("off", spdlog::level::level_enum::off);
 #endif
 
+    m.def("set_dense_core_block_bytes", [](long long bytes)
+          { linalg::indexed::dense_core_block_bytes() = bytes < 1 ? std::size_t(1) : static_cast<std::size_t>(bytes); }, py::arg("bytes"), R"mydelim(
+        Set the size in bytes that the running tensor of a dense TTNO core contraction may reach before the core is
+        contracted a block at a time.
+
+        :param bytes: The byte budget. Values below 1 are clamped to 1, which contracts one core index at a time.
+        :type bytes: int
+        )mydelim");
+
+    m.def("get_dense_core_block_bytes", []()
+          { return linalg::indexed::dense_core_block_bytes(); }, R"mydelim(
+        Get the byte budget of the running tensor of a dense TTNO core contraction.
+
+        :returns: The byte budget (Default: 256 MiB)
+        :rtype: int
+        )mydelim");
+
     //
     // Wrap the required linear algebra types to enable python based instantiation
     // of operators.
     //
     // initialise the blas backend objects
     initialise_blas_backend(m_linalg);
+
+    // Bound on the top level module, and pushes the default BLAS thread count
+    // (1) down to the linked BLAS at import time.
+    initialise_blas_thread_control(m);
+
+    // Process-wide singular value decomposition settings, also on the top level module.
+    initialise_host_svd_controls(m);
+
+    // The compute side selection, also on the top level module.
+    initialise_compute_scope(m);
 
     // The CPU implementations
     initialise_tensors(m_linalg);
@@ -167,6 +219,8 @@ PYBIND11_MODULE(ttnpp, m)
 #ifdef PYTTN_BUILD_CUDA
     // initialise the cuda environment objects
     initialise_cuda_backend(m_linalg_gpu);
+    initialise_plan_cache_cuda(m_cuda);
+    initialise_grouped_gemm_cuda(m_cuda);
 
     // the GPU implementations
     initialise_tensors_cuda(m_linalg_gpu);
@@ -186,11 +240,12 @@ PYBIND11_MODULE(ttnpp, m)
     //
     initialise_sSOP(m);
     initialise_system_info(m);
-    //initialise_state(m);
     initialise_SOP(m);
 
     initialise_operator_dictionary(m);
     initialise_liouville_space(m);
+    initialise_symbolic_transpose(m);
+
     initialise_convert_to_dense(m);
 
     //
@@ -207,6 +262,9 @@ PYBIND11_MODULE(ttnpp, m)
     // Wrap core ttns functionality
     //
     initialise_ntree(m);
+    // must precede initialise_ttn: ttn::apply_operator has eval_mode default arguments
+    initialise_eval_mode_enum(m);
+
     initialise_ttn(m);
     initialise_msttn(m);
 
@@ -217,16 +275,20 @@ PYBIND11_MODULE(ttnpp, m)
 
     initialise_matrix_element(m);
     initialise_rdm(m);
+    initialise_ttndo_trace(m);
 
 #ifdef PYTTN_BUILD_CUDA
     initialise_matrix_element_cuda(m_cuda);
     initialise_rdm_cuda(m_cuda);
+    initialise_ttndo_trace_cuda(m_cuda);
 #endif
 
     initialise_site_operators(m_ops);
     initialise_product_operator(m);
     initialise_sop_operator(m);
     initialise_Op(m);
+    initialise_apply_op(m);
+    initialise_ttn_expression(m);
 
 #ifdef PYTTN_BUILD_CUDA
 
@@ -234,28 +296,38 @@ PYBIND11_MODULE(ttnpp, m)
     initialise_product_operator_cuda(m_cuda);
     initialise_sop_operator_cuda(m_cuda);
     initialise_Op_cuda(m_cuda);
+    initialise_apply_op_cuda(m_cuda);
+    initialise_ttn_expression_cuda(m_cuda);
 
 #endif
 
     //
     // Wrap the core algorithms for operating on ttns
     //
-    initialise_dmrg_onesite_ttn(m);
-    initialise_dmrg_adaptive_ttn(m);
-    initialise_dmrg_onesite_msttn(m);
+    initialise_truncation_mode(m);
+    initialise_state_algorithms<ttns::ttn, linalg::blas_backend>(m);
+    initialise_state_algorithms<ttns::ms_ttn, linalg::blas_backend>(m);
+    initialise_shift_invert_dmrg_ttn(m);
 
-    initialise_tdvp_onesite_ttn(m);
-    initialise_tdvp_adaptive_ttn(m);
-    initialise_tdvp_onesite_msttn(m);
+    initialise_als_ttn(m);
+
+    initialise_tci_ttn(m);
+
+    // ttn_to_sop's ms_ttn_to_sop binding takes ms_ttn_matrix (registered by
+    // initialise_tci_ttn above) as a parameter type, so this must run after it.
+    initialise_ttn_to_sop_ttn(m);
 #ifdef PYTTN_BUILD_CUDA
 
-    initialise_dmrg_onesite_ttn_cuda(m_cuda);
-    //initialise_dmrg_adaptive_ttn_cuda(m_cuda);
-    initialise_dmrg_onesite_msttn_cuda(m_cuda);
+    initialise_state_algorithms<ttns::ttn, linalg::cuda_backend>(m_cuda);
+    initialise_state_algorithms<ttns::ms_ttn, linalg::cuda_backend>(m_cuda);
 
-    initialise_tdvp_onesite_ttn_cuda(m_cuda);
-    //initialise_tdvp_adaptive_ttn_cuda(m_cuda);
-    initialise_tdvp_onesite_msttn_cuda(m_cuda);
+    initialise_als_ttn_cuda(m_cuda);
+
+    initialise_shift_invert_dmrg_ttn_cuda(m_cuda);
+
+    // Registers only the backend-generic materialisation surface - see the comment in
+    // cuda/ttns/operators/ttn_to_sop_ttn.cu for why ttn_to_sop itself stays blas-only.
+    initialise_ttn_to_sop_ttn_cuda(m_cuda);
 
 #endif
 

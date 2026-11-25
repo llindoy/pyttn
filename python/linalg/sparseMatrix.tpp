@@ -109,7 +109,7 @@ void init_diagonal_matrix(py::module &m, const std::string &label)
 
         .def_buffer([](ttype &mi) -> py::buffer_info
                     { return py::buffer_info(
-                          mi.buffer(),                        // pointer to buffer
+                          mi.read_write(),                    // pointer to buffer
                           sizeof(T),                          // size of one scalar
                           py::format_descriptor<T>::format(), // Python struct-style format descriptor
                           1,                                  // Number of dimensions D

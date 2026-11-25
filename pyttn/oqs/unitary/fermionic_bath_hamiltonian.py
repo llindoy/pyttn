@@ -12,7 +12,7 @@
 
 import numpy as np
 
-from pyttn import fOP
+from pyttn.ttns import fOP
 
 from .chain_map import chain_map
 

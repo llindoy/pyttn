@@ -14,8 +14,9 @@ from typing import Optional, Union
 
 import numpy as np
 
-from pyttn import SOP, OPBase, sOP, sSOP
+from pyttn.ttns import SOP, OPBase, sOP, sSOP
 
+from .ado_scaling import ado_scaling_factors
 from .utils import generate_binds
 
 
@@ -27,13 +28,12 @@ def add_bosonic_heom_bath_generator(
     Sm: Optional[OPBase] = None,
     binds: Optional[list[int]] = None,
     bskip: Optional[int] = 2,
+    ado_scaling: str = "balance",
+    ado_scaling_power: float = 0.5,
+    ado_scaling_threshold: float = 1.0,
+    ado_scaling_maximum: float = 1e8,
 ) -> Union[sSOP, SOP]:
-    """A function for adding the HEOM dynamics system+bath terms to the SOP object generator.  This function
-    optionally allows for separate system raising and lowering operators, however, in the instance that the
-    lowering operator is not defined it uses the raising operator for both.
-
-    Additionally this function allows for user specified indices for the bath modes, or by default uses
-    contiguous set of bath modes starting at index bskip.
+    """Add the HEOM system-bath terms of a bath to the generator H, using Sp for both coupling operators when Sm is None and contiguous bath modes from bskip when binds is None.
 
     :param H: The input sum-of-product operator that the generator is to be added to
     :type H: Union[sSOP, SOP]
@@ -49,9 +49,19 @@ def add_bosonic_heom_bath_generator(
     :type binds: list, optional
     :param bskip: The number of sites to skip when define a contiguous set of bath mode indices, defaults to 2
     :type bskip: int, optional
+    :param ado_scaling: Strategy for rescaling the ADO basis, one of ``"shi"``, ``"balance"``, ``"damping"``, ``"none"``, see :mod:`pyttn.oqs.heom.ado_scaling`; defaults to ``"balance"``.
+    :type ado_scaling: str, optional
+    :param ado_scaling_power: Exponent applied to the scaling ratio, defaults to 0.5.
+    :type ado_scaling_power: float, optional
+    :param ado_scaling_threshold: Only rescale modes with :math:`|d_k|` above this, defaults to 1.0.
+    :type ado_scaling_threshold: float, optional
     :return: The HEOM system bath generator
     :rtype: Union[sSOP, SOP]
     """
+    lams = ado_scaling_factors(dks, zks, strategy=ado_scaling,
+                               power=ado_scaling_power,
+                               threshold=ado_scaling_threshold,
+                               maximum=ado_scaling_maximum)
     Nb = 0
     for dk in dks:
         Nb = Nb + len(dk)
@@ -61,22 +71,26 @@ def add_bosonic_heom_bath_generator(
 
     # set up the system bath operator
     c = 0
-    for dk, zk in zip(dks, zks):
+    for dk, zk, lam in zip(dks, zks, lams):
         # if we are dealing with a single terms.  This corresponds to the case that we have a single real value frequency
         if len(dk) == 1:
             # add on the bath terms
             H += -1.0j * zk[0] * sOP("n", binds[c])
 
+            # a single mode stands for the forward and backward ADOs together, which only holds for a Hermitian coupling
+            if isinstance(Sm, list) and Sm is not Sp:
+                raise ValueError("A bosonic HEOM bath with an asymmetric coupling needs separate forward and backward ADOs: disable combine_real.")
+
             # add on the bath annihilation terms
-            H += complex(dk[0]) * (Sp[0] - Sp[1]) * sOP("a", binds[c])
+            H += complex(dk[0]) * lam[0] * (Sp[0] - Sp[1]) * sOP("a", binds[c])
 
             # add on the bath creation terms
             if isinstance(Sm, list) and len(Sm) == 2:
-                H += (dk[0] * Sm[0] - np.conj(dk[0]) * Sm[1])* sOP("adag", binds[c])
+                H += ((dk[0] / lam[0]) * Sm[0] - (np.conj(dk[0]) / lam[0]) * Sm[1]) * sOP("adag", binds[c])
 
             # otherwise just use the Sp operators
             else:
-                H += (dk[0] * Sp[0] - np.conj(dk[0]) * Sp[1])* sOP("adag", binds[c])
+                H += ((dk[0] / lam[0]) * Sp[0] - (np.conj(dk[0]) / lam[0]) * Sp[1]) * sOP("adag", binds[c])
                 
             c = c + 1
         # otherwise we need to add on modes corresponding to forward and backward paths
@@ -85,20 +99,20 @@ def add_bosonic_heom_bath_generator(
             H += -1.0j * zk[0] * sOP("n", binds[c])
             H += -1.0j * zk[1] * sOP("n", binds[c + 1])
 
-            # add on the bath annihilation terms
-            H += complex(dk[0]) * (Sp[0] - Sp[1]) * sOP("a", binds[c])
-            H += complex(dk[1]) * (Sp[0] - Sp[1]) * sOP("a", binds[c + 1])
-
-            # add on the bath creation terms
-            # if the Sm operator is correctly defined use it
+            # for Sp A + Sm A^dag at zero temperature the forward ADO is Tr_B[A rho], lowered by [Sp, .] and raised by Sm rho,
+            # and the backward ADO is Tr_B[A^dag rho], lowered by [Sm, .] and raised by rho Sp.  Sm = Sp recovers the Hermitian coupling
             if isinstance(Sm, list) and len(Sm) == 2:
-                H += dk[0] * Sm[0] * sOP("adag", binds[c])
-                H += -dk[1] * Sm[1] * sOP("adag", binds[c + 1])
+                H += complex(dk[0]) * lam[0] * (Sp[0] - Sp[1]) * sOP("a", binds[c])
+                H += complex(dk[1]) * lam[1] * (Sm[0] - Sm[1]) * sOP("a", binds[c + 1])
+                H += (dk[0] / lam[0]) * Sm[0] * sOP("adag", binds[c])
+                H += (-dk[1] / lam[1]) * Sp[1] * sOP("adag", binds[c + 1])
 
             # otherwise just use the Sp operators
             else:
-                H += dk[0] * Sp[0] * sOP("adag", binds[c])
-                H += -dk[1] * Sp[1] * sOP("adag", binds[c + 1])
+                H += complex(dk[0]) * lam[0] * (Sp[0] - Sp[1]) * sOP("a", binds[c])
+                H += complex(dk[1]) * lam[1] * (Sp[0] - Sp[1]) * sOP("a", binds[c + 1])
+                H += (dk[0] / lam[0]) * Sp[0] * sOP("adag", binds[c])
+                H += (-dk[1] / lam[1]) * Sp[1] * sOP("adag", binds[c + 1])
             c = c + 2
 
     return H
@@ -113,12 +127,7 @@ def add_bosonic_pseudomode_bath_generator(
     binds: Optional[list[int]] = None,
     bskip: Optional[int] = 2,
 ) -> Union[sSOP, SOP]:
-    """A function for adding the pseudomode dynamics system+bath terms to the SOP object generator.  This function
-    optionally allows for separate system raising and lowering operators, however, in the instance that the
-    lowering operator is not defined it uses the raising operator for both.
-
-    Additionally this function allows for user specified indices for the bath modes, or by default uses
-    contiguous set of bath modes starting at index bskip.
+    """Add the pseudomode system-bath terms of a bath to the generator H, using Sp for both coupling operators when Sm is None and contiguous bath modes from bskip when binds is None.
 
     :param H: The input sum-of-product operator that the generator is to be added to
     :type H: Union[sSOP, SOP]
@@ -147,6 +156,9 @@ def add_bosonic_pseudomode_bath_generator(
     binds = generate_binds(binds, bskip, Nb)
 
     c = 0
+    # No ADO rescaling here: the pseudomode representation carries the bath in
+    # physical damped modes rather than a hierarchy, so there is no tier basis
+    # to regauge -- the ado_scaling machinery is HEOM-only.
     for dk, zk in zip(dks, zks):
         gk = np.real(zk[0])
         Ek = np.imag(zk[0])
@@ -190,13 +202,12 @@ def add_bosonic_bath_generator(
     binds: Optional[list[int]] = None,
     bskip: Optional[int] = 2,
     method: str = "heom",
+    ado_scaling: str = "balance",
+    ado_scaling_power: float = 0.5,
+    ado_scaling_threshold: float = 1.0,
+    ado_scaling_maximum: float = 1e8,
 ) -> Union[sSOP, SOP]:
-    """A function for adding either HEOM or pseudomode dynamics system+bath terms to the SOP object generator.  This function
-    optionally allows for separate system raising and lowering operators, however, in the instance that the
-    lowering operator is not defined it uses the raising operator for both.
-
-    Additionally this function allows for user specified indices for the bath modes, or by default uses
-    contiguous set of bath modes starting at index bskip.
+    """Add the HEOM or pseudomode system-bath terms of a bath to the generator H, using Sp for both coupling operators when Sm is None and contiguous bath modes from bskip when binds is None.
 
     :param H: The input sum-of-product operator that the generator is to be added to
     :type H: SOP
@@ -220,7 +231,11 @@ def add_bosonic_bath_generator(
     if not isinstance(Sp, list):
         raise RuntimeError("Invalid Sp operator for heom.add_bosonic_bath_generator")
     if method == "heom":
-        return add_bosonic_heom_bath_generator(H, Sp, dks, zks, Sm=Sm, binds=binds, bskip=bskip)
+        return add_bosonic_heom_bath_generator(
+            H, Sp, dks, zks, Sm=Sm, binds=binds, bskip=bskip,
+            ado_scaling=ado_scaling, ado_scaling_power=ado_scaling_power,
+            ado_scaling_threshold=ado_scaling_threshold,
+            ado_scaling_maximum=ado_scaling_maximum)
     elif method == "pseudomode":
         return add_bosonic_pseudomode_bath_generator(
             H, Sp, dks, zks, Sm=Sm, binds=binds, bskip=bskip

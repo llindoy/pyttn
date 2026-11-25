@@ -16,9 +16,7 @@ import numpy as np
 def softmspace(
     start: float, stop: float, N: int, beta: float = 1, endpoint: bool = True
 ) -> np.ndarray:
-    """A function for generating a set of points with separations defined by a softmspace function.
-    This ensures that at small values we points near a logspace and at large values we get something closer to linspace, allowing for
-    logspace resolution at low frequencies but retaining moderate resolution at high frequencies
+    """Return N points spaced close to logarithmically at small values and close to linearly at large values.
 
     :param start: The starting value for the softmspace
     :type start: float
@@ -32,13 +30,10 @@ def softmspace(
     :type endpoint: bool, optional
     """
     start = (np.log(1 - (np.exp(-beta * start))) + beta * start) / beta
-    # start = np.log(np.exp(beta*start)-1)/beta
     stop = (np.log(1 - (np.exp(-beta * stop))) + beta * stop) / beta
-    # stop = np.log(np.exp(beta*stop)-1)/beta
 
     dx = (stop - start) / N
     if endpoint:
         dx = (stop - start) / (N - 1)
 
     return np.logaddexp(beta * (np.arange(N) * dx + start), 0) / beta
-    # return np.log(np.exp(beta*(np.arange(N)*dx  + start))+1)/beta

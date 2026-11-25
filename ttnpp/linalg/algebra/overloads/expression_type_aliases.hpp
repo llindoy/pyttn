@@ -28,24 +28,18 @@ namespace linalg
     using gemm_type =
         typename std::conditional<
             is_dense<T1>::value,
-            typename std::conditional<
-                is_dense<T2>::value,
-                expression_templates::matrix_matrix_product<T1, T2>,
-                expression_templates::matrix_matrix_product<T2, T1>>::type,
+            typename std::conditional<is_dense<T2>::value,expression_templates::matrix_matrix_product<T1, T2>,expression_templates::matrix_matrix_product<T2, T1>>::type,
             expression_templates::matrix_matrix_product<T1, T2>>::type;
 
     template <typename T, bool conj>
     using trans_type = expression_templates::transpose_expression<T, conj>;
 
-    template <typename T, bool conj>
-    using perm3_type = expression_templates::tensor_permutation_3_expression<T, conj>;
-
     template <typename T1, typename T2>
     struct validate_axpy_binary_type
     {
-        using axpy_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value &&
-                                                             expression_templates::addition_allowed<T1>::value && expression_templates::addition_allowed<T2>::value,
-                                                         expression_templates::binary_expression<T1, T2, expression_templates::addition_op, typename traits<T2>::backend_type>>::type;
+        using axpy_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value && expression_templates::addition_allowed<T1>::value && expression_templates::addition_allowed<T2>::value,
+                                                         expression_templates::binary_expression<T1, T2, expression_templates::addition_op, typename traits<T2>::backend_type>
+                                                        >::type;
     };
     template <typename T1, typename T2>
     using axpy_binary_type = typename validate_axpy_binary_type<T1, T2>::axpy_binary_type;
@@ -55,9 +49,9 @@ namespace linalg
     template <typename T1, typename T2>
     struct validate_hadamard_binary_type
     {
-        using hadamard_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value &&
-                                                                 expression_templates::hadamard_allowed<T1>::value && expression_templates::hadamard_allowed<T2>::value,
-                                                             expression_templates::binary_expression<T1, T2, expression_templates::hadamard_op, typename traits<T2>::backend_type>>::type;
+        using hadamard_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value && expression_templates::hadamard_allowed<T1>::value && expression_templates::hadamard_allowed<T2>::value,
+                                                             expression_templates::binary_expression<T1, T2, expression_templates::hadamard_op, typename traits<T2>::backend_type>
+                                                            >::type;
     };
     template <typename T1, typename T2>
     using hadamard_binary_type = typename validate_hadamard_binary_type<T1, T2>::hadamard_binary_type;
@@ -67,9 +61,9 @@ namespace linalg
     template <typename T1, typename T2>
     struct validate_complex_binary_type
     {
-        using complex_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value &&
-                                                                expression_templates::complex_allowed<T1>::value && expression_templates::complex_allowed<T2>::value,
-                                                            expression_templates::binary_expression<T1, T2, expression_templates::complex_op, typename traits<T2>::backend_type>>::type;
+        using complex_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value && expression_templates::complex_allowed<T1>::value && expression_templates::complex_allowed<T2>::value,
+                                                            expression_templates::binary_expression<T1, T2, expression_templates::complex_op, typename traits<T2>::backend_type>
+                                                        >::type;
     };
     template <typename T1, typename T2>
     using complex_binary_type = typename validate_complex_binary_type<T1, T2>::complex_binary_type;
@@ -79,9 +73,9 @@ namespace linalg
     template <typename T1, typename T2>
     struct validate_polar_binary_type
     {
-        using polar_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value &&
-                                                              expression_templates::polar_allowed<T1>::value && expression_templates::polar_allowed<T2>::value,
-                                                          expression_templates::binary_expression<T1, T2, expression_templates::polar_op, typename traits<T2>::backend_type>>::type;
+        using polar_binary_type = typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value && expression_templates::polar_allowed<T1>::value && expression_templates::polar_allowed<T2>::value,
+                                                          expression_templates::binary_expression<T1, T2, expression_templates::polar_op, typename traits<T2>::backend_type>
+                                                        >::type;
     };
     template <typename T1, typename T2>
     using polar_binary_type = typename validate_polar_binary_type<T1, T2>::polar_binary_type;
@@ -143,12 +137,6 @@ namespace linalg
             traits<T>::rank == 2,
             trans_type<T, conjugate>>::type;
 
-    template <typename T, bool conjugate>
-    using perm3_return_type =
-        typename std::enable_if<
-            traits<T>::rank == 3,
-            perm3_type<T, conjugate>>::type;
-
     template <typename T1, typename T2>
     using scalconj_return_type =
         typename std::enable_if<
@@ -161,13 +149,6 @@ namespace linalg
             is_number<T1>::value &&
                 std::is_convertible<T1, typename trans_type<T2, conjugate>::value_type>::value,
             trans_type<T2, conjugate>>::type;
-
-    template <typename T1, typename T2, bool conjugate>
-    using scal_perm3_return_type =
-        typename std::enable_if<
-            is_number<T1>::value &&
-                std::is_convertible<T1, typename perm3_type<T2, conjugate>::value_type>::value,
-            perm3_type<T2, conjugate>>::type;
 
     template <typename T1, typename T2>
     using scal_return_type =
@@ -252,6 +233,23 @@ namespace linalg
                 std::is_convertible<decltype(T1() * T3()), typename mtc1_type<T2, T4>::value_type>::value, // check that the scalar type is convertible to the matrix value type
             mtc1_type<T2, T4>>::type;
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
+    template <typename T, bool conj>
+    using perm3_type = expression_templates::tensor_permutation_3_expression<T, conj>;
+
+    template <typename T, bool conjugate>
+    using perm3_return_type =
+        typename std::enable_if<
+            traits<T>::rank == 3,
+            perm3_type<T, conjugate>>::type;
+
+    template <typename T1, typename T2, bool conjugate>
+    using scal_perm3_return_type =
+        typename std::enable_if<
+            is_number<T1>::value &&
+                std::is_convertible<T1, typename perm3_type<T2, conjugate>::value_type>::value,
+            perm3_type<T2, conjugate>>::type;
+
     template <typename T1, typename T2>
     using ttc2_type = expression_templates::tensor_contraction_332<T1, T2>;
 
@@ -277,6 +275,7 @@ namespace linalg
                 expression_templates::is_valid_ttc2<T2, T4>::value &&                                      // check that the two matrices form a valid matrix tensor product
                 std::is_convertible<decltype(T1() * T3()), typename ttc2_type<T2, T4>::value_type>::value, // check that the scalar type is convertible to the matrix value type
             ttc2_type<T2, T4>>::type;
+#endif
 
     // functions for treating complex numbers
     template <typename T>

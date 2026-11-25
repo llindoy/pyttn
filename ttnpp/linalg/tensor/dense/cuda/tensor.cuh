@@ -17,12 +17,11 @@
 
 #include "../../../utils/serialisation.cuh"
 #include "../../../backends/cuda/cuda_backend.hpp"
-#include "../../../backends/cuda/host_access.cuh"
+#include "../../../backends/cuda/buffer.cuh"
 #include "../../../linalg_forward_decl.hpp"
 #include "../tensor.hpp"
 #include "../utils.hpp"
 
-// TODO: Implement stl allocators (and potentially an aligned allocator) to handle memory rather than the hacky approach I have currently taken.
 namespace linalg
 {
     ///////////////////////////////////////////////////////////////////////////////////////
@@ -30,7 +29,7 @@ namespace linalg
     //                                     backend                                       //
     ///////////////////////////////////////////////////////////////////////////////////////
     template <typename T, size_t D>
-    class tensor<T, D, cuda_backend> : public tensor_base<tensor<T, D, cuda_backend>>, public host_access<T>
+    class tensor<T, D, cuda_backend> : public tensor_base<tensor<T, D, cuda_backend>>
     {
     public:
         using self_type = tensor<T, D, cuda_backend>;
@@ -70,27 +69,25 @@ namespace linalg
             return *this;
         }
 
-        void from_host() const
-        {
-            this->_from_host(this->m_buffer, this->m_totsize);
-        }
+        //element access reads the host side of the buffer, transferring from the device if required
+        void from_host() const {}
+        void clear_host() const {}
+        const T *host_data() const { return reinterpret_cast<const T *>(this->host_elements()); }
 
         template <typename... Inds>
         inline const_reference operator()(Inds... indices) const
         {
-            if(!this->m_copied_from_host){this->from_host();}
             static_assert(sizeof...(Inds) == D, "Failed to access element of tensor object.  The input index list does not have the correct size.");
-            return this->m_host_buffer[NDIndex<D>::flatten(m_stride, indices...)];
+            return host_data()[NDIndex<D>::flatten(m_stride, indices...)];
         }
 
         template <typename... Inds>
         inline const_reference at(Inds... indices) const
         {
-            if(!this->m_copied_from_host){this->from_host();}
             static_assert(sizeof...(Inds) == D, "Failed to access element of tensor object.  The input index list does not have the correct size.");
             size_type index;
             CALL_AND_HANDLE(index = NDIndex<D>::flatten_check(m_shape, m_stride, indices...), "Unable to access tensor element.  Failed to determine flattened index.");
-            return this->m_host_buffer[index];
+            return host_data()[index];
         }
 
         // slice accessor operator[]
@@ -110,7 +107,7 @@ namespace linalg
     }; // class tensor
 
     template <typename T>
-    class tensor<T, 1, cuda_backend> : public tensor_base<tensor<T, 1, cuda_backend>>, public host_access<T>
+    class tensor<T, 1, cuda_backend> : public tensor_base<tensor<T, 1, cuda_backend>>
     {
     public:
         using self_type = tensor<T, 1, cuda_backend>;
@@ -142,15 +139,14 @@ namespace linalg
             return *this;
         }
     
-        void from_host() const
-        {
-            this->_from_host(this->m_buffer, this->m_totsize);
-        }
+        //element access reads the host side of the buffer, transferring from the device if required
+        void from_host() const {}
+        void clear_host() const {}
+        const T *host_data() const { return reinterpret_cast<const T *>(this->host_elements()); }
 
         inline const_reference operator()(size_t i) const
         {
-            if(!this->m_copied_from_host){this->from_host();}
-            return this->m_host_buffer[i];
+            return host_data()[i];
         }
         inline const_reference slice(size_t i) const
         {
@@ -174,15 +170,12 @@ namespace linalg
 
 namespace linalg
 {
-    template <typename array_type, typename = typename std::enable_if<is_dense_tensor<array_type>::value && std::is_same<cuda_backend, typename traits<array_type>::backend_type>::value, void>::type>
+    template <typename array_type, typename = typename std::enable_if<is_dense_tensor<array_type>::value && !is_dynamic_rank<array_type>::value && std::is_same<cuda_backend, typename traits<array_type>::backend_type>::value, void>::type>
     std::ostream &operator<<(std::ostream &os, const array_type &t)
     {
         tensor<typename array_type::value_type, traits<array_type>::rank, blas_backend> _t(t);
         os << _t;
         return os;
-        // os << "shape: ["; for(size_t i=0; i < t.rank; ++i){os << t.shape(i) << (i+1 == t.rank ? "]": ", ");}
-        // os << "cuda buffer" << std::endl;
-        // return os;
     }
 }
 

@@ -67,7 +67,7 @@ namespace ttns
                     auto rowptr = mat.rowptr();
                     rowptr[0] = 0;
                     auto colind = mat.colind();
-                    auto buffer = mat.buffer();
+                    auto buffer = mat.write();
 
                     size_t counter = 0;
                     for (size_t i = 0; i < op->nstates(); ++i)
@@ -87,32 +87,6 @@ namespace ttns
                 {
                     logging::error(ex.what());
                     RAISE_EXCEPTION("Failed to construct S_+ as csr.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                size_t S = op->dim(index);
-                ASSERT(index < op->nmodes(), "Index out of bounds.");
-                mat.resize(op->nstates(), op->nstates());
-                mat.fill_zeros();
-
-                try
-                {
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        if (op->contains_raised_state(i, index))
-                        {
-                            size_t n = op->get_occupation(i, index);
-                            size_t m = op->get_raised_index(i, index);
-                            mat(i, m) = val(S, n, n + 1);
-                        }
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct S_+ as dense.");
                 }
             }
 
@@ -166,7 +140,7 @@ namespace ttns
                     auto rowptr = mat.rowptr();
                     rowptr[0] = 0;
                     auto colind = mat.colind();
-                    auto buffer = mat.buffer();
+                    auto buffer = mat.write();
 
                     size_t counter = 0;
                     for (size_t i = 0; i < op->nstates(); ++i)
@@ -186,32 +160,6 @@ namespace ttns
                 {
                     logging::error(ex.what());
                     RAISE_EXCEPTION("Failed to construct S_- as csr.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    size_t S = op->dim(index);
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        if (op->contains_lowered_state(i, index))
-                        {
-                            size_t n = op->get_occupation(i, index);
-                            size_t m = op->get_lowered_index(i, index);
-                            mat(i, m) = val(S, n, n - 1);
-                        }
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct S_- as dense.");
                 }
             }
             virtual std::pair<T, std::string> transpose() const
@@ -268,7 +216,7 @@ namespace ttns
                     auto rowptr = mat.rowptr();
                     rowptr[0] = 0;
                     auto colind = mat.colind();
-                    auto buffer = mat.buffer();
+                    auto buffer = mat.write();
 
                     size_t counter = 0;
                     for (size_t i = 0; i < op->nstates(); ++i)
@@ -298,38 +246,6 @@ namespace ttns
                     RAISE_EXCEPTION("Failed to construct S_x as csr.");
                 }
             }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    size_t S = op->dim(index);
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        if (op->contains_lowered_state(i, index))
-                        {
-                            size_t n = op->get_occupation(i, index);
-                            size_t m = op->get_lowered_index(i, index);
-                            mat(i, m) = val(S, n, n - 1);
-                        }
-                        if (op->contains_raised_state(i, index))
-                        {
-                            size_t n = op->get_occupation(i, index);
-                            size_t m = op->get_raised_index(i, index);
-                            mat(i, m) = val(S, n, n + 1);
-                        }
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct S_x as dense.");
-                }
-            }
             virtual std::pair<T, std::string> transpose() const
             {
                 std::pair<T, std::string> ret = std::make_pair(T(1), std::string("sx"));
@@ -354,11 +270,6 @@ namespace ttns
             }
 
             virtual void as_csr(const std::shared_ptr<utils::occupation_number_basis> & /* op */, size_t /* index */, linalg::csr_matrix<T> & /* mat */) const
-            {
-                RAISE_EXCEPTION("Cannot form S_y as a real valued operator.");
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> & /* op */, size_t /* index */, linalg::matrix<T> & /* mat */) const
             {
                 RAISE_EXCEPTION("Cannot form S_y as a real valued operator.");
             }
@@ -429,7 +340,7 @@ namespace ttns
                     auto rowptr = mat.rowptr();
                     rowptr[0] = 0;
                     auto colind = mat.colind();
-                    auto buffer = mat.buffer();
+                    auto buffer = mat.write();
 
                     size_t counter = 0;
                     for (size_t i = 0; i < op->nstates(); ++i)
@@ -457,38 +368,6 @@ namespace ttns
                 {
                     logging::error(ex.what());
                     RAISE_EXCEPTION("Failed to construct S_y as csr.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    size_t S = op->dim(index);
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        if (op->contains_lowered_state(i, index))
-                        {
-                            size_t n = op->get_occupation(i, index);
-                            size_t m = op->get_lowered_index(i, index);
-                            mat(i, m) = val_l(S, n, n - 1);
-                        }
-                        if (op->contains_raised_state(i, index))
-                        {
-                            size_t n = op->get_occupation(i, index);
-                            size_t m = op->get_raised_index(i, index);
-                            mat(i, m) = val_r(S, n, n + 1);
-                        }
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct S_y as dense.");
                 }
             }
             virtual std::pair<T, std::string> transpose() const
@@ -544,7 +423,7 @@ namespace ttns
                     auto rowptr = mat.rowptr();
                     rowptr[0] = 0;
                     auto colind = mat.colind();
-                    auto buffer = mat.buffer();
+                    auto buffer = mat.write();
 
                     size_t counter = 0;
                     for (size_t i = 0; i < op->nstates(); ++i)
@@ -560,29 +439,6 @@ namespace ttns
                 {
                     logging::error(ex.what());
                     RAISE_EXCEPTION("Failed to construct S_z as csr.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                try
-                {
-                    size_t S = op->dim(index);
-                    ASSERT(index < op->nmodes(), "Index out of bounds.");
-                    mat.resize(op->nstates(), op->nstates());
-                    mat.fill_zeros();
-
-                    for (size_t i = 0; i < op->nstates(); ++i)
-                    {
-                        size_t n = op->get_occupation(i, index);
-
-                        mat(i, i) = m(S, n);
-                    }
-                }
-                catch (const std::exception &ex)
-                {
-                    logging::error(ex.what());
-                    RAISE_EXCEPTION("Failed to construct S_z as dense.");
                 }
             }
             virtual std::pair<T, std::string> transpose() const

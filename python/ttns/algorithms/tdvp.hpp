@@ -31,16 +31,12 @@
 
 namespace py = pybind11;
 
-void initialise_tdvp_onesite_ttn(py::module &m);
-void initialise_tdvp_adaptive_ttn(py::module &m);
+// The bindings of each algorithm for one kind of state (ttns::ttn or ttns::ms_ttn) on one backend.  Every combination is
+// explicitly instantiated in its own translation unit, which bounds the memory of a single compile.
+template <template <typename, typename> class ttn_class, typename backend>
+void initialise_tdvp_onesite(py::module &m);
 
-void initialise_tdvp_onesite_msttn(py::module &m);
-
-#ifdef PYTTN_BUILD_CUDA
-void initialise_tdvp_onesite_ttn_cuda(py::module &m);
-void initialise_tdvp_adaptive_ttn_cuda(py::module &m);
-
-void initialise_tdvp_onesite_msttn_cuda(py::module &m);
-#endif
+template <template <typename, typename> class ttn_class, typename backend>
+void initialise_tdvp_adaptive(py::module &m);
 
 #endif

@@ -129,12 +129,12 @@ TEST_CASE("tree", "[topology]")
                 SECTION("We can access elements in the tree specifying a traversal path")
                 {
                     //test the node at call
-                    REQUIRE(tree.root().at({0,1, 0}).is_leaf());
-                    REQUIRE(tree.at({0,1,0})() == 6);
+                    REQUIRE(tree.root().at(std::vector<size_t>{0,1, 0}).is_leaf());
+                    REQUIRE(tree.at(std::vector<size_t>{0,1,0})() == 6);
 
                     //test the tree at call
-                    REQUIRE(tree.at({0,1,0}).is_leaf());
-                    REQUIRE(tree.at({0,1,0})() == 6);
+                    REQUIRE(tree.at(std::vector<size_t>{0,1,0}).is_leaf());
+                    REQUIRE(tree.at(std::vector<size_t>{0,1,0})() == 6);
                 }
 
                 SECTION("A node knows if it is the root or a leaf.")

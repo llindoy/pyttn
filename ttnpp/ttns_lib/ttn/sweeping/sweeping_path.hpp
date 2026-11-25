@@ -67,25 +67,16 @@ namespace ttns
 
                         size_type n_times_visited = times_visited[curr_node_id];
 
-                        if (n_times_visited == 0 && curr_node->is_leaf())
-                        {
-                        }
+                        if (n_times_visited == 0 && curr_node->is_leaf()){}
                         else if (n_times_visited < curr_node->size())
                         {
-                            CALL_AND_HANDLE(
-                                curr_node = curr_node->child_pointer(times_visited[curr_node_id]),
-                                "Failed to access a child of a node when constructing the traversal order array.");
+                            CALL_AND_HANDLE(curr_node = curr_node->child_pointer(times_visited[curr_node_id]), "Failed to access a child of a node when constructing the traversal order array.");
                         }
                         else if (!curr_node->is_root())
                         {
-                            CALL_AND_HANDLE(
-                                curr_node = curr_node->parent_pointer(),
-                                "Failed to access parent of node when constructing the traversal order array.");
+                            CALL_AND_HANDLE(curr_node = curr_node->parent_pointer(), "Failed to access parent of node when constructing the traversal order array.");
                         }
-                        else if (i + 1 != ntraversal_sites)
-                        {
-                            RAISE_EXCEPTION("Critical Error: This condition should never be meet");
-                        }
+                        else if (i + 1 != ntraversal_sites){RAISE_EXCEPTION("Critical Error: This condition should never be meet");}
 
                         ++times_visited[curr_node_id];
                     }
@@ -102,10 +93,7 @@ namespace ttns
         public:
             traversal_path() {}
 
-            traversal_path(const std::vector<size_type> &traversal_order)
-            {
-                initialise(traversal_order);
-            }
+            traversal_path(const std::vector<size_type> &traversal_order){initialise(traversal_order);}
 
             traversal_path(const traversal_path &o) = default;
             traversal_path(traversal_path &&o) = default;
@@ -130,10 +118,7 @@ namespace ttns
                 size_type nterms = 0;
                 for (const auto &ind : m_traversal_order)
                 {
-                    if (ind > nterms)
-                    {
-                        nterms = ind;
-                    }
+                    if (ind > nterms){nterms = ind;}
                 }
 
                 m_times_visited.resize(nterms + 1);
@@ -141,10 +126,7 @@ namespace ttns
                 m_visits.resize(nterms + 1);
                 std::fill(m_times_visited.begin(), m_times_visited.end(), 0);
 
-                for (const auto &ind : m_traversal_order)
-                {
-                    ++m_visits[ind];
-                }
+                for (const auto &ind : m_traversal_order){++m_visits[ind];}
             }
 
             void clear()

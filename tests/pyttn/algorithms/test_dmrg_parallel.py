@@ -96,7 +96,7 @@ def test_dmrg_mps_tfim_parallel(nthreads):
             expansion="subspace",
             subspace_krylov_dim=12,
             subspace_neigs=6,
-            num_threads=nthreads,
+            nthreads=nthreads,
         )
         sweep.spawning_threshold = 1e-6
         sweep.minimum_unoccupied = 0
@@ -115,21 +115,8 @@ def test_dmrg_mps_tfim_parallel(nthreads):
 
 
 
-@pytest.mark.parametrize(
-    "nthreads, nset_threads",
-    [
-        (1, 1),
-        #(1, 2),
-        #(1, 4),
-        #(2, 1),
-        #(2, 2),
-        #(2, 4),
-        #(4, 1),
-        #(4, 2),
-        #(4, 4),
-    ],
-)
-def test_dmrg_ms_mps_tfim_parallel(nthreads, nset_threads):
+@pytest.mark.parametrize("nthreads", [1, 2, 4])
+def test_dmrg_ms_mps_tfim_parallel(nthreads):
     expected_result = -1.2510242438
 
     nsteps = 10
@@ -174,7 +161,7 @@ def test_dmrg_ms_mps_tfim_parallel(nthreads, nset_threads):
 
     # set up the sop operator
     h = ms_sop_operator(H, A, sysinf)
-    sweep = dmrg(A, h, krylov_dim=12, num_threads=nthreads, set_var_num_threads=nset_threads)
+    sweep = dmrg(A, h, krylov_dim=12, nthreads=nthreads)
 
     for _ in range(nsteps):
         sweep(A, h)

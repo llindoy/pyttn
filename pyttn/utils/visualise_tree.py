@@ -17,14 +17,7 @@ from pyttn.ttns.ttns.msttnExt import ms_ttn
 from pyttn.ttns.ttns.ttnExt import ttn
 
 
-def visualise_ntree(
-    tree: ntree,
-    prog: str = "dot",
-    ax=None,
-    node_size: int = 300,
-    linewidth: int = 3,
-    add_labels: bool = True,
-) -> None:
+def visualise_ntree(tree: ntree, prog: str = "dot", ax=None, node_size: int = 300, linewidth: int = 3, add_labels: bool = True) -> None:
     """A function for plotting an ntree object
 
     :param tree: The tree to be visualised
@@ -61,20 +54,11 @@ def visualise_ntree(
 
         pos = graphviz_layout(G, prog=prog, root=tree())
         nx.draw(G, pos, labels=labeldict, node_size=node_size, width=linewidth, ax=ax)
-    except Exception:
-        raise RuntimeError("Failed to visualise tree structure.") from None
+    except Exception as e:
+        raise RuntimeError("Failed to visualise tree structure.") from e
 
 
-def visualise_ttn(
-    tree: ttn,
-    prog: str = "dot",
-    ax=None,
-    node_size: int = 300,
-    linewidth: int = 3,
-    bond_prop: Optional[str] = None,
-    colourmap: str = "viridis",
-    label_all_bonds: bool = False,
-) -> None:
+def visualise_ttn(tree: ttn, prog: str = "dot", ax=None, node_size: int = 300, linewidth: int = 3, bond_prop: Optional[str] = None, colourmap: str = "viridis", label_all_bonds: bool = False, ) -> None:
     """A function for plotting an ttn object
 
     :param tree: The tree to be visualised
@@ -162,21 +146,11 @@ def visualise_ttn(
                 nx.draw(G, pos, node_size=node_size, width=linewidth, ax=ax)
                 nx.draw_networkx_edge_labels(G, pos, edge_labels=edge_labels)
 
-    except Exception:
-        raise RuntimeError("Failed to visualise tree structure.") from None
+    except Exception as e:
+        raise RuntimeError("Failed to visualise tree structure.") from e
 
 
-def visualise_tree(
-    tree: Union[ntree, ttn, ms_ttn],
-    prog: str = "dot",
-    ax=None,
-    node_size: int = 300,
-    linewidth: int = 3,
-    add_labels: bool = True,
-    bond_prop: Optional[str] = None,
-    colourmap: str = "viridis",
-    label_all_bonds: bool = False,
-) -> None:
+def visualise_tree(tree: Union[ntree, ttn, ms_ttn], prog: str = "dot", ax=None, node_size: int = 300, linewidth: int = 3, add_labels: bool = True, bond_prop: Optional[str] = None, colourmap: str = "viridis", label_all_bonds: bool = False, ) -> None:
     """A function for plotting a tree structured object
 
     :param tree: The tree to be visualised

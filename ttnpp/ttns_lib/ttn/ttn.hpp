@@ -19,18 +19,24 @@
 #include <common/tmp_funcs.hpp>
 #include <common/exception_handling.hpp>
 #include <common/logging.hpp>
+#include <linalg/backends/dispatch.hpp>
 
 #include "ttn_nodes/ms_ttn_node.hpp"
 #include "ttn_nodes/ttn_node.hpp"
+#include "multiset_helpers/multiset_action_selection.hpp"
 #include "../op.hpp"
 #include "../operators/site_operators/site_operator.hpp"
 #include "../operators/product_operator.hpp"
 
 #include "ttnbase.hpp"
 #include "ms_ttn.hpp"
+#include "ttnTraits.hpp"
 
 namespace ttns
 {
+    // forward declaration only 
+    template <typename T, typename backend>
+    class ttnExpression;
 
     template <typename T, typename backend>
     using ttn_node = typename tree<ttn_node_data<T, backend>>::node_type;
@@ -98,15 +104,33 @@ namespace ttns
             RAISE_EXCEPTION("Failed to construct TTN object.");
         }
 
+        // construct from a ttn held on another backend (host <-> device)
+        template <typename U, typename be, typename = typename std::enable_if<not std::is_same<be, backend>::value, void>::type>
+        ttn(const ttn<U, be> &other)
+        try : base_type(other) {}
+        catch (const std::exception &ex)
+        {
+            logging::error(ex.what());
+            RAISE_EXCEPTION("Failed to construct TTN object.");
+        }
+
+    protected:
+        template <typename U, typename be, bool CONST>
+        void copy_slice_node(size_type id, const multiset_ttn_slice<U, be, CONST> &other)
+        {
+            linalg::side_scope<backend> _side(other.obj()[id].compute_side());
+            CALL_AND_HANDLE(m_nodes[id]() = other.obj()[id]()[other.slice_index()], "Failed when assigning slice index.");
+            if constexpr (base_type::residency_backend()){m_nodes[id].set_compute_side(other.obj()[id].compute_side());}
+        }
+
+    public:
         template <typename U, typename be, bool CONST>
         ttn(multiset_ttn_slice<U, be, CONST> other) : base_type()
         {
             logging::debug("constructing ttn from multiset slice.");
+            this->copy_residency_policy(other.obj());
             CALL_AND_RETHROW(tree_type::construct_topology(static_cast<const typename ms_ttn<U, be>::tree_type &>(other.obj())));
-            for (auto z : common::zip(m_nodes, other.obj()))
-            {
-                CALL_AND_HANDLE(std::get<0>(z)() = std::get<1>(z)()[other.slice_index()], "Failed when assigning slice index.");
-            }
+            for (size_type id = 0; id < other.obj().size(); ++id){CALL_AND_RETHROW(copy_slice_node(id, other));}
 
             this->m_dim_sizes = other.obj().mode_dimensions();
             this->m_leaf_indices = other.obj().leaf_indices();
@@ -121,15 +145,9 @@ namespace ttns
             this->m_euler_tour_initialised = other.obj().euler_tour_initialised();
         }
 
-        // template <typename U>
-        // ttn(const tree<sttn_node_data>& sTTN) : base_type();
-        //{
-        //     CALL_AND_HANDLE(this->operator=(sTTN), "Failed to construct ttn object from sparse ttn node information.");
-        // }
-
         template <typename INTEGER, typename Alloc>
-        ttn(const ntree<INTEGER, Alloc> &topology, bool collapse_bond_matrices=true, bool purification = false)
-        try : base_type(topology, 1, collapse_bond_matrices, purification) {}
+        ttn(const ntree<INTEGER, Alloc> &topology, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = false)
+        try : base_type(topology, 1, collapse_bond_matrices, purification, ttndo, allocate_full) {}
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
@@ -137,24 +155,24 @@ namespace ttns
         }
 
         template <typename INTEGER, typename Alloc>
-        ttn(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, bool collapse_bond_matrices=true, bool purification = false)
-        try : base_type(topology, capacity, 1, collapse_bond_matrices, purification) {}
+        ttn(const ntree<INTEGER, Alloc> &topology, const ntree<INTEGER, Alloc> &capacity, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = false)
+        try : base_type(topology, capacity, 1, collapse_bond_matrices, purification, ttndo, allocate_full) {}
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
             RAISE_EXCEPTION("Failed to construct TTN object.");
         }
 
-        ttn(const std::string &_topology, bool collapse_bond_matrices=true, bool purification = false)
-        try : base_type(_topology, 1, collapse_bond_matrices, purification) {}
+        ttn(const std::string &_topology, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = false)
+        try : base_type(_topology, 1, collapse_bond_matrices, purification, ttndo, allocate_full) {}
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
             RAISE_EXCEPTION("Failed to construct TTN object.");
         }
 
-        ttn(const std::string &_topology, const std::string &_capacity, bool collapse_bond_matrices=true, bool purification = false)
-        try : base_type(_topology, _capacity, 1, collapse_bond_matrices, purification) {}
+        ttn(const std::string &_topology, const std::string &_capacity, bool collapse_bond_matrices=true, bool purification = false, bool ttndo = false, bool allocate_full = false)
+        try : base_type(_topology, _capacity, 1, collapse_bond_matrices, purification, ttndo, allocate_full) {}
         catch (const std::exception &ex)
         {
             logging::error(ex.what());
@@ -162,6 +180,35 @@ namespace ttns
         }
 
         size_type nset() const noexcept { return 1; }
+
+        template <typename U, typename be>
+        void construct_structure(const ttn<U, be> &other)
+        {
+            CALL_AND_HANDLE(tree_type::construct_topology(other), "Failed to construct structure from ttn.");
+        }
+
+        template <typename U, typename be, bool CONST>
+        void construct_structure(const multiset_ttn_slice<U, be, CONST> &other)
+        {
+            CALL_AND_HANDLE(tree_type::construct_topology(static_cast<const typename ms_ttn<U, be>::tree_type &>(other.obj())), "Failed to construct structure from multiset ttn slice.");
+        }
+
+        using base_type::copy_mode_structure;
+
+        template <typename U, typename be, bool CONST>
+        void copy_mode_structure(const multiset_ttn_slice<U, be, CONST> &other)
+        {
+            this->m_dim_sizes = other.obj().mode_dimensions();
+            this->m_dim_sizes_lhd = other.obj().mode_dimensions_lhd();
+            this->m_leaf_indices = other.obj().leaf_indices();
+            this->m_nset = 1;
+            this->m_nset_lhd = 1;
+            if (other.obj().euler_tour_initialised())
+            {
+                this->m_euler_tour = other.obj().euler_tour();
+                this->m_euler_tour_initialised = other.obj().euler_tour_initialised();
+            }
+        }
 
     public:
         ttn &operator=(const ttn &other) = default;
@@ -178,6 +225,7 @@ namespace ttns
         ttn &operator=(multiset_ttn_slice<U, be, CONST> other)
         {
             logging::debug("assigning ttn from multiset slice.");
+            this->copy_residency_policy(other.obj());
             // if these are all the same size then we just do the simple assignment operator
             if (has_same_structure(other.obj(), *this) && other.obj().mode_dimensions() == this->mode_dimensions())
             {
@@ -191,10 +239,7 @@ namespace ttns
                     }
                 }
 
-                for (auto z : common::zip(m_nodes, other.obj()))
-                {
-                    CALL_AND_HANDLE(std::get<0>(z)() = std::get<1>(z)()[other.slice_index()], "Failed when assigning slice index.");
-                }
+                for (size_type id = 0; id < other.obj().size(); ++id){CALL_AND_RETHROW(copy_slice_node(id, other));}
                 if (!all_fit)
                 {
                     this->m_orthog.clear();
@@ -207,10 +252,7 @@ namespace ttns
             {
                 this->clear();
                 CALL_AND_RETHROW(tree_type::construct_topology(static_cast<const typename ms_ttn<U, be>::tree_type &>(other.obj())));
-                for (auto z : common::zip(m_nodes, other.obj()))
-                {
-                    CALL_AND_HANDLE(std::get<0>(z)() = std::get<1>(z)()[other.slice_index()], "Failed when assigning slice index.");
-                }
+                for (size_type id = 0; id < other.obj().size(); ++id){CALL_AND_RETHROW(copy_slice_node(id, other));}
 
                 this->m_dim_sizes = other.obj().mode_dimensions();
                 this->m_leaf_indices = other.obj().leaf_indices();
@@ -226,6 +268,9 @@ namespace ttns
             }
             return *this;
         }
+
+        // assign ttn from a ttnExpression - evaluates expr directly into *this
+        ttn &operator=(const ttnExpression<T, backend> &expr);
 
         size_type maximum_bond_dimension() const
         {
@@ -289,116 +334,6 @@ namespace ttns
         }
 
     public:
-        real_type bond_entropy(size_t /* bond_index */)
-        {
-            /*
-                    try
-                    {
-                        if(!m_orthog.is_initialised()){m_orthog.init(*this, m_maxsize, m_maxcapacity);}
-
-                        ASSERT(this->has_orthogonality_centre(), "The orthogonality centre must be specified in order to allow for it to be shifted.");
-                        ASSERT(bond_index < m_nodes[m_orthogonality_centre].nbonds(), "Failed to shift orthogonality centre along bond.  Bond index out of bounds.");
-
-                        bool bond_shifted = false;
-                        //if we aren't at the root node - then we first check whether the bond_index is 0 in which case we should shift the
-                        if(!m_nodes[m_orthogonality_centre].is_root())
-                        {
-                            //if the bond index is zero then we shift the orthogonality centre up the tree
-                            if(bond_index == 0)
-                            {
-                                //perform the svd of this node
-                                CALL_AND_HANDLE(l2r_core::evaluate(m_ortho_engine, m_nodes[m_orthogonality_centre]), "Failed to evaluate the leaf_to_root_decomposition for a given node.");
-                                bond_shifted = true;
-                            }
-                            else
-                            {
-                                --bond_index;
-                            }
-                        }
-                        if(!bond_shifted)
-                        {
-                            //evaluate the root to leaf decomposition provided we aren't at the leaf node and update the mean field hamiltonian
-                            CALL_AND_HANDLE(r2l_core::evaluate(m_ortho_engine, m_nodes[m_orthogonality_centre], m_U, bond_index), "Failed to compute the root to leaf decomposition for a node.");
-                        }
-
-                        real_type be = 0.0;
-                        for(size_type i = 0; i < m_orthog.eng().Shost().size(); ++i)
-                        {
-                            real_type si = m_orthog.eng().Shost()(i, i);
-                            be += si*si*std::log(si*si);
-                        }
-                        return be;
-                    }
-                    catch(const std::exception& ex)
-                    {
-                        logging::error(ex.what());
-                        RAISE_EXCEPTION("Failed to shift orthogonality centre.");
-                    }
-            */
-            return 0;
-        }
-
-        real_type compute_maximum_bond_entropy()
-        {
-            /*
-                    try
-                    {
-                        //first we ensure that the ttn is orthogonalised to the root node
-                        CALL_AND_HANDLE(this->orthogonalise(), "Failed to orthogonalise ttn object.");
-
-                        //now we perform an euler tour of the tree structure and truncate each bond on our first pass through ultimately shifting the orthogonality centre to the root of the tree.
-                        if(!m_euler_tour_initialised)
-                        {
-                            traversal_path::initialise_euler_tour(*this, m_euler_tour);
-                        }
-
-                        m_maximum_bond_entropy = 0;
-
-                        m_euler_tour.reset_visits();
-                        //now perform the euler tour
-                        for(size_type id : m_euler_tour)
-                        {
-                            size_type times_visited = m_euler_tour.times_visited(id);
-                            m_euler_tour.visit(id);
-
-                            const auto& A = m_nodes[id];
-                            //now provided this isn't the first time we've traversed the node we will need to apply a root to leaf node decomposition to
-                            //it so that we can propagate factors down the tree structure to its children.
-                            if(!m_euler_tour.last_visit(id))
-                            {
-                                //get the index of the child we will be performing the decomposition for
-                                size_type mode = times_visited;
-
-                                //if we aren't at the leaf node we shift the orthogonality centre down the correct node
-                                if(!A.is_leaf())
-                                {
-                                    ASSERT(id == m_orthogonality_centre, "Something went wrong when performing euler tour.");
-                                    this->shift_orthogonality_centre(mode + (id == 0 ? 0 : 1), 0.0, 0, false, true);
-                                }
-                            }
-                            //if it is our final time accessing the node we shift the orthogonality centre back up the tree
-                            else
-                            {
-                                if(!A.is_root())
-                                {
-                                    ASSERT(id == m_orthogonality_centre, "Something went wrong when performing euler tour final.");
-                                    this->shift_orthogonality_centre(0, 0.0, 0, false, true);
-                                }
-                            }
-                        }
-                        m_euler_tour.reset_visits();
-                        return m_maximum_bond_entropy;
-                    }
-                    catch(const std::exception& ex)
-                    {
-                        logging::error(ex.what());
-                        RAISE_EXCEPTION("Failed to truncate ttn object.");
-                    }
-            */
-            return 0;
-        }
-
-    public:
         // scalar inplace multiplication and division
         template <typename U>
         typename std::enable_if<linalg::is_number<U>::value, ttn &>::type operator*=(const U &u)
@@ -451,6 +386,7 @@ namespace ttns
                 // now we apply the operator to the state
                 linalg::matrix<T, backend> temp = M * m_nodes[index]().as_matrix();
                 m_nodes[index]().as_matrix() = temp;
+                this->mark_modified();
             }
             catch (const std::exception &ex)
             {
@@ -464,7 +400,7 @@ namespace ttns
         _apply_one_body_operator(OpType &op, size_type index, bool shift_orthogonality = true)
         {
 #ifdef TRACE_LOG
-            logging::trace("applying operator valued one body operator."); 
+            logging::trace("applying operator valued one body operator.");
 #endif
             CALL_AND_RETHROW(_setup_orthogonality_1bop(index, shift_orthogonality));
 
@@ -472,7 +408,9 @@ namespace ttns
             {
                 // now we apply the operator to the state
                 linalg::matrix<T, backend> temp = m_nodes[index]().as_matrix();
-                op.apply(temp, m_nodes[index]().as_matrix());
+                auto tempview = temp.reinterpret_shape(temp.shape(0), temp.shape(1));
+                op.apply(tempview, m_nodes[index]().as_matrix());
+                this->mark_modified();
             }
             catch (const std::exception &ex)
             {
@@ -483,7 +421,7 @@ namespace ttns
         void _apply_one_body_operator(std::shared_ptr<ops::primitive<T, backend>> op, size_type index, bool shift_orthogonality = true)
         {
 #ifdef TRACE_LOG
-            logging::trace("applying primitive one body operator."); 
+            logging::trace("applying primitive one body operator.");
 #endif
             CALL_AND_RETHROW(_setup_orthogonality_1bop(index, shift_orthogonality));
 
@@ -491,7 +429,9 @@ namespace ttns
             {
                 // now we apply the operator to the state
                 linalg::matrix<T, backend> temp = m_nodes[index]().as_matrix();
-                op->apply(temp, m_nodes[index]().as_matrix());
+                auto tempview = temp.reinterpret_shape(temp.shape(0), temp.shape(1));
+                op->apply(tempview, m_nodes[index]().as_matrix());
+                this->mark_modified();
             }
             catch (const std::exception &ex)
             {
@@ -501,9 +441,8 @@ namespace ttns
         }
 
     protected:
-        //a function for applying a two-body operator to a tensor network.  The implementation provided here
-        //performs this contraction using a two site approach
-        void _apply_two_body_operator(const linalg::tensor<T, 4, backend>& _A, const linalg::tensor<T, 4, backend>& _B, size_type i1, size_type i2, real_type tol = real_type(-1), size_type nchi=0, bool zipup = false)
+        //a function for applying a two-body operator to a tensor network
+        void _apply_two_body_operator(const linalg::tensor<T, 4, backend>& _A, const linalg::tensor<T, 4, backend>& _B, size_type i1, size_type i2)
         {
 #ifdef TRACE_LOG
             logging::trace("applying two body operator."); 
@@ -621,12 +560,15 @@ namespace ttns
                     std::array<size_type, 5> skip{{0, 0, 0, 0, 0}};
 
                     //now we go ahead and set the blocks needed in a rank 5 view of the active tensor using the set_tensor_block function provided
-                    for(size_type ind = 0; ind < chi; ++ind)   
-                    {                 
-                        skip[1] = d2[1]*ind;
-                        skip[3] = d2[3]*ind;
-                        linalg::backend_algebra<backend>::set_tensor_block(m_nodes[curr]().buffer(), d2, active_tensor.buffer(), dest_dims, skip);
-                    }
+                    linalg::dispatch<backend>([&](auto ops)
+                    {
+                        for(size_type ind = 0; ind < chi; ++ind)   
+                        {                 
+                            skip[1] = d2[1]*ind;
+                            skip[3] = d2[3]*ind;
+                            ops.set_tensor_block(m_nodes[curr]().read(), d2, active_tensor.read_write(), dest_dims, skip);
+                        }
+                    });
 
                     //now we resize the current node object so that it can fit the active tensor and copy the results
                     std::vector<size_type> dims = m_nodes[curr]().dims();
@@ -644,37 +586,20 @@ namespace ttns
                         CALL_AND_HANDLE(m_nodes[curr]().resize(m_nodes[curr]().hrank()*chi, dims), "Failed to resize node object");
                     }
                     ASSERT(active_tensor.size() == m_nodes[curr]().as_matrix().size(), "Invalid size for active tensor object.");
-                    CALL_AND_HANDLE(m_nodes[curr]().as_matrix().set_buffer(active_tensor.buffer(), active_tensor.size()), "Failed to set current tensor buffer");
+                    CALL_AND_HANDLE(m_nodes[curr]().set_buffer(active_tensor.storage(), active_tensor.size()), "Failed to set current tensor buffer");
                     
                     prev = curr;
-                    if(zipup)
-                    {
-                        CALL_AND_HANDLE(this->set_orthogonality_centre(curr, tol, nchi), "Failed to reorthogonalise tensor");
-                    }
                 }
                 CALL_AND_HANDLE(active_tensor = linalg::tensordot(A, m_nodes[i1]().as_matrix(), std::array<int, 1>{{1}}, std::array<int, 1>{{0}}), "Failed to apply two body operator.  Failed to apply operator mpo to tensor.")
                 d = active_tensor.shape();
-                //now set the value of active_tensor so that it can set the leaf tensor value.  
-                //Here we make it so that the dangling bond becomes the first index pointing upwards
-                //of the bond
+
 #ifdef TRACE_LOG
                 logging::trace("applying final tensor to path."); 
 #endif
                 CALL_AND_HANDLE(m_nodes[i1]().resize_bond(m_nodes[i1]().nmodes(), d[1]*d[2]), "Failed to resize tensor node so that it can fit the required node");
                 CALL_AND_HANDLE(m_nodes[i1]().as_matrix() = active_tensor.reinterpret_shape(d[0], d[1]*d[2]), "Failed to set node of tensor given active tensor");
-                if(zipup)
-                {
-                    CALL_AND_HANDLE(this->set_orthogonality_centre(i1), "Failed to reorthogonalise tensor");
-                }
-
-                if(!zipup)
-                {
-                    CALL_AND_HANDLE(this->set_orthogonality_centre(i1), "Failed to reorthogonalise tensor");
-                    if(tol > real_type(0) || nchi > 0)
-                    {
-                        CALL_AND_HANDLE(this->set_orthogonality_centre(i2, tol, nchi), "Failed to turncate tensor");
-                    }
-                }
+                this->reset_orthogonality();
+                CALL_AND_HANDLE(this->set_orthogonality_centre(i1), "Failed to reorthogonalise tensor");
                 
             }
             catch(const std::exception& ex)
@@ -777,8 +702,7 @@ namespace ttns
         }
 
         // allow for a generic operator type object.
-        // ttn& apply_one_body_operator
-        ttn &apply_operator(const Op<T, backend> &op, real_type tol = real_type(0), size_type nchi = 0, bool zipup=false)
+        ttn &apply_operator(const Op<T, backend> &op)
         {
             logging::debug("applying generic operator to ttn."); 
 
@@ -792,9 +716,7 @@ namespace ttns
                 ASSERT(op.dims()[i] == m_dim_sizes[op.indices()[i]], "Failed to apply operator to ttn. Incompatible dimensions.");
             }
 
-            // currently we only support the application of one and two body operator.  3 body and above operators
-            // will require decomposition of a general operator into a TTNO with the structure of the subtree
-            // containing the nodes it acts on and the entire path up to their lowest common ancestor
+            // Handles the one- and two-body cases in place.  
             if (op.ndim() == 1)
             {
                 CALL_AND_RETHROW(_apply_one_body_operator(op(), m_leaf_indices[op.indices()[0]], true));
@@ -802,11 +724,11 @@ namespace ttns
             else if (op.ndim() == 2)
             {
                 auto opmpo = op.as_mpo();
-                CALL_AND_RETHROW(_apply_two_body_operator(opmpo[0], opmpo[1], m_leaf_indices[op.indices()[0]], m_leaf_indices[op.indices()[1]], tol, nchi, zipup));
+                CALL_AND_RETHROW(_apply_two_body_operator(opmpo[0], opmpo[1], m_leaf_indices[op.indices()[0]], m_leaf_indices[op.indices()[1]]));
             }
             else
             {
-                RAISE_EXCEPTION("N>2 body operator applications are currently not supported.");
+                RAISE_EXCEPTION("This overload applies one- and two-body operators in place.  Use ttns::apply_operator (operators/apply_op.hpp) for operators acting on more modes.");
             }
             return *this;
         }
@@ -853,15 +775,9 @@ namespace ttns
                 for (size_t j = 0; j < m_dim_sizes[i]; ++j)
                 {
                     // if we aren't in the measured state send to zero
-                    if (j != ind)
-                    {
-                        a[j] *= 0.0;
-                    }
+                    if (j != ind){a[j] *= 0.0;}
                     // otherwise divide by the probability of observing this state to ensure correct normalisation.
-                    else
-                    {
-                        a[j] /= std::sqrt(pi[j]);
-                    }
+                    else{a[j] /= std::sqrt(pi[j]);}
                 }
                 pitot *= (pi[ind] / pisum);
                 this->force_set_orthogonality_centre(m_leaf_indices[i]);
@@ -954,16 +870,6 @@ namespace ttns
                 res[j] = std::real(linalg::dot_product(linalg::conj(a[j]), a[j]));
             }
         }
-
-        // function for performing a measurement on all modes.
-        // void measure_all_without_collapse(std::vector<std::vector<real_type>>& res)
-        //{
-        //     res.resize(m_nleaves);
-        //     for(size_t i = 0; i < m_nleaves; ++i)
-        //     {
-        //         measure_without_collapse(i, res[i]);
-        //     }
-        // }
     };
 
     template <typename T, typename backend, typename real_type = typename linalg::get_real_type<T>::type>
@@ -991,6 +897,17 @@ namespace ttns
 
     template <typename T, typename backend>
     using httensor = ttn<T, backend>;
+
+    template <typename T, typename backend>
+    class ttn_traits<ttn<T, backend>>
+    {
+    public:
+        using value_type = T;
+        using backend_type = backend;
+        using ref = ttn<T, backend> &;
+        using const_ref = const ttn<T, backend> &;
+        static constexpr bool is_resizeable() { return true; }
+    };
 } // namespace ttns
 
 #endif // PYTTN_TTNS_LIB_TTN_TTN_HPP_ //

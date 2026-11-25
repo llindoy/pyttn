@@ -1,0 +1,81 @@
+/**
+ * This files is part of the pyTTN package.
+ * (C) Copyright 2025 NPL Management Limited
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License
+ */
+
+#ifndef PYTTN_TTNS_LIB_OPERATORS_MS_TTN_TO_SOP_HPP_
+#define PYTTN_TTNS_LIB_OPERATORS_MS_TTN_TO_SOP_HPP_
+
+#include "ttn_to_sop.hpp"
+#include "multiset_sop_operator.hpp"
+#include "../ttn/ms_ttn_matrix.hpp"
+
+#include <vector>
+
+namespace ttns
+{
+
+    // Multiset generalisation of ttn_to_sop
+    template <typename T, typename backend>
+    multiset_sop_operator<T, backend> ms_ttn_to_sop(const ms_ttn_matrix<T, backend> &V, const ttn_to_sop_options<T> &opt = ttn_to_sop_options<T>())
+    {
+        using size_type = std::size_t;
+        size_type nset = V.nset();
+        ASSERT(nset > 0, "Failed to promote ms_ttn_matrix to multiset_sop_operator.  The matrix is empty.");
+
+        std::vector<std::vector<sop_operator<T, backend>>> blocks(nset, std::vector<sop_operator<T, backend>>(nset));
+
+        for (size_type i = 0; i < nset; ++i)
+        {
+            for (size_type j = 0; j < nset; ++j)
+            {
+                blocks[i][j] = ttn_to_sop(V(i, j), opt);
+            }
+        }
+
+        return multiset_sop_operator<T, backend>(nset, blocks);
+    }
+
+    // Multiset counterparts of ttn_to_sop.hpp's to_sparse_ttno() / to_dense_ttno().  
+    template <typename T, typename backend>
+    multiset_sop_operator<T, backend> to_sparse_msttno(const multiset_sop_operator<T, backend> &A)
+    {
+        using size_type = std::size_t;
+        multiset_sop_operator<T, backend> res(A);
+        for (size_type i = 0; i < A.nset(); ++i)
+        {
+            for (size_type ci = 0; ci < A.nrow(i); ++ci)
+            {
+                CALL_AND_HANDLE(res.set_block(i, ci, to_sparse_ttno(A.block(i, ci))), "Failed to materialise a multiset sop_operator block to sparse form.");
+            }
+        }
+        return res;
+    }
+
+    template <typename T, typename backend>
+    multiset_sop_operator<T, backend> to_dense_msttno(const multiset_sop_operator<T, backend> &A)
+    {
+        using size_type = std::size_t;
+        multiset_sop_operator<T, backend> res(A);
+        for (size_type i = 0; i < A.nset(); ++i)
+        {
+            for (size_type ci = 0; ci < A.nrow(i); ++ci)
+            {
+                CALL_AND_HANDLE(res.set_block(i, ci, to_dense_ttno(A.block(i, ci))), "Failed to convert a multiset sop_operator block to dense form.");
+            }
+        }
+        return res;
+    }
+
+} // namespace ttns
+
+#endif // PYTTN_TTNS_LIB_OPERATORS_MS_TTN_TO_SOP_HPP_

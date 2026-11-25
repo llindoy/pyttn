@@ -14,7 +14,7 @@ from typing import Optional, Union
 
 import numpy as np
 
-from pyttn import (
+from pyttn.ttns import (
     SOP,
     OPBase,
     boson_mode,

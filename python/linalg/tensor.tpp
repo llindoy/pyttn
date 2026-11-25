@@ -75,7 +75,7 @@ void init_matrix_cpu(py::module &m, const std::string &label)
                         }
                         return py::buffer_info
                         (
-                            mi.buffer(),                             //pointer to buffer
+                            mi.read_write(),                         //pointer to buffer
                             sizeof(T),                              //size of one scalar
                             py::format_descriptor<_T>::format(),     //Python struct-style format descriptor
                             2,                                      //Number of dimensions D
@@ -184,7 +184,7 @@ void init_tensor_cpu(py::module &m, const std::string &label)
                         }
                         return py::buffer_info
                         (
-                            mi.buffer(),                             //pointer to buffer
+                            mi.read_write(),                         //pointer to buffer
                             sizeof(T),                              //size of one scalar
                             py::format_descriptor<_T>::format(),     //Python struct-style format descriptor
                             D,                                      //Number of dimensions D

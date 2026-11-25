@@ -122,9 +122,6 @@ namespace ttns
             opinfo m_opdef;
             utils::term_indexing_array<size_t> m_inds;
 
-            // the coefficients used when accumulating the terms together to form a composite operator.
-            // If the m_opdef only contains a single element then this is simply set to vector of length 1
-            // containing static_cast<T>(1.0), as we never need to accumulate this term
             std::vector<literal::coeff<T>> m_accum_coeff;
 
         public:
@@ -155,16 +152,6 @@ namespace ttns
                 m_inds.clear();
             }
 
-            /*
-            void stash()
-            {
-            }
-
-            void fetch()
-            {
-            }
-            */
-
 #ifdef CEREAL_LIBRARY_FOUND
         public:
             template <typename archive>
@@ -192,7 +179,14 @@ namespace ttns
             std::vector<operator_data<T>> m_spf;
             std::vector<operator_data<T>> m_mf;
             std::vector<literal::coeff<T>> m_coeff;
-            
+
+            std::vector<size_t> m_mfr_cache;
+            bool m_mfr_cached = false;
+
+            bool m_compact_mf = false;
+            size_t m_compact_mf_count = 0;
+            std::vector<bool> m_compact_mf_identity;
+
         public:
             node_op_info() {}
             node_op_info(const std::vector<operator_data<T>> &spf, const std::vector<operator_data<T>> &mf) : m_spf(spf), m_mf(mf) {}
@@ -212,25 +206,48 @@ namespace ttns
 
             size_t nterms() const { return m_spf.size(); }
 
-            bool valid_bipartition() const
-            {
-                return (m_spf.size() == m_mf.size() && m_coeff.size() == m_mf.size());
-            }
+            bool valid_bipartition() const{return (m_spf.size() == m_mf.size() && m_coeff.size() == m_mf.size());}
 
             void clear()
             {
-                for (auto &sp : m_spf)
-                {
-                    sp.clear();
-                }
+                for (auto &sp : m_spf){sp.clear();}
                 m_spf.clear();
                 m_spf.shrink_to_fit();
-                for (auto &m : m_mf)
-                {
-                    m.clear();
-                }
+
+                for (auto &m : m_mf){m.clear();}
                 m_mf.clear();
                 m_mf.shrink_to_fit();
+
+                clear_mf_r_cache();
+                clear_compact_mf();
+            }
+
+            size_t nmf() const { return m_compact_mf ? m_compact_mf_count : m_mf.size(); }
+
+            bool mf_is_identity(size_t i) const
+            {
+                if (m_compact_mf)
+                {
+                    ASSERT(i < m_compact_mf_count, "Failed to access mean-field identity flag.  Index out of bounds.");
+                    return m_compact_mf_identity[i];
+                }
+                ASSERT(i < m_mf.size(), "Failed to access mean-field identity flag.  Index out of bounds.");
+                return m_mf[i].is_identity();
+            }
+
+            void set_compact_mf(std::vector<bool> &&identity)
+            {
+                m_compact_mf = true;
+                m_compact_mf_count = identity.size();
+                m_compact_mf_identity = std::move(identity);
+            }
+
+            void clear_compact_mf()
+            {
+                m_compact_mf = false;
+                m_compact_mf_count = 0;
+                m_compact_mf_identity.clear();
+                m_compact_mf_identity.shrink_to_fit();
             }
 
 #ifdef CEREAL_LIBRARY_FOUND
@@ -252,10 +269,7 @@ namespace ttns
             static inline void generate_r_array(const std::vector<operator_data<T>> &op, size_t nterms, std::vector<size_t> &rs)
             {
                 ASSERT(op.size() > 0, "Cannot generate r array object if this object has no operators bound.")
-                if (rs.size() != nterms)
-                {
-                    rs.resize(nterms);
-                }
+                if (rs.size() != nterms){rs.resize(nterms);}
 
                 for (size_t ind = 0; ind < op.size(); ++ind)
                 {
@@ -268,25 +282,53 @@ namespace ttns
 
             static inline void setup_r_indexing(const std::vector<size_t> &rs, std::vector<operator_data<T>> &op)
             {
-                for (auto &o : op)
+                size_t nterms = rs.size();
+                std::vector<size_t> offsets(op.size() + 1, 0);
+                for (size_t r = 0; r < nterms; ++r)
                 {
-                    o.m_inds.reserve(rs.size());
+                    ASSERT(rs[r] < op.size(), "Failed to setup r indexing.  Operator index out of bounds.");
+                    ++offsets[rs[r] + 1];
                 }
-                for (size_t r = 0; r < rs.size(); ++r)
+                for (size_t i = 0; i < op.size(); ++i){offsets[i + 1] += offsets[i];}
+                std::vector<size_t> sorted(nterms);
+                std::vector<size_t> fill(offsets.begin(), offsets.end() - 1);
+                for (size_t r = 0; r < nterms; ++r){sorted[fill[rs[r]]++] = r;}
+                for (size_t i = 0; i < op.size(); ++i)
                 {
-                    op[rs[r]].m_inds.insert(r);
+                    op[i].m_inds.assign(sorted.begin() + offsets[i], sorted.begin() + offsets[i + 1], nterms);
                 }
             }
 
         public:
             void generate_mfr(std::vector<size_t> &rs, size_t nterms) const
             {
+                if (m_mfr_cached)
+                {
+                    ASSERT(m_mfr_cache.size() == nterms, "Failed to generate mf r array.  Cached array has the wrong size.");
+                    rs = m_mfr_cache;
+                    return;
+                }
                 CALL_AND_RETHROW(generate_r_array(m_mf, nterms, rs));
             }
 
             void setup_mf_r_indexing(const std::vector<size_t> &rs)
             {
+                clear_mf_r_cache();
                 setup_r_indexing(rs, m_mf);
+            }
+
+            // keep the dense term -> mean-field index map instead of building the per-operator index sets
+            void set_mf_r_cache(std::vector<size_t> &&rs)
+            {
+                m_mfr_cache = std::move(rs);
+                m_mfr_cached = true;
+            }
+
+            void clear_mf_r_cache()
+            {
+                m_mfr_cached = false;
+                m_mfr_cache.clear();
+                m_mfr_cache.shrink_to_fit();
             }
 
             void generate_spfr(std::vector<size_t> &rs, size_t nterms) const
@@ -294,10 +336,7 @@ namespace ttns
                 CALL_AND_RETHROW(generate_r_array(m_spf, nterms, rs));
             }
 
-            void setup_spf_r_indexing(const std::vector<size_t> &rs)
-            {
-                setup_r_indexing(rs, m_spf);
-            }
+            void setup_spf_r_indexing(const std::vector<size_t> &rs){setup_r_indexing(rs, m_spf);}
         };
 
     }
@@ -331,10 +370,7 @@ namespace ttns
             ref_vec operator*() const
             {
                 ref_vec ret;
-                for (auto v : m_state)
-                {
-                    ret.push_back(std::reference_wrapper<dtype>(*v));
-                }
+                for (auto v : m_state){ret.push_back(std::reference_wrapper<dtype>(*v));}
                 return ret;
             }
 
@@ -351,14 +387,8 @@ namespace ttns
                 for (size_t i = 0; i < m_state.size(); ++i)
                 {
                     size_t ind = m_state.size() - i - 1;
-                    if (ind != 0 && m_state[ind] + 1 == m_end[ind])
-                    {
-                        m_state[ind] = m_begin[ind];
-                    }
-                    else if (ind == 0 && m_state[0] + 1 == m_end[0])
-                    {
-                        m_state = m_end;
-                    }
+                    if (ind != 0 && m_state[ind] + 1 == m_end[ind]){m_state[ind] = m_begin[ind];}
+                    else if (ind == 0 && m_state[0] + 1 == m_end[0]){m_state = m_end;}
                     else
                     {
                         ++m_state[ind];
@@ -400,10 +430,7 @@ namespace ttns
         void get_contraction_info_spf_term(const SPType &spf, spfind &sp, bool &identity_spf, bool exploit_identity_opt) const
         {
             // if the current term is the identity term
-            if (spf.is_identity() && exploit_identity_opt)
-            {
-                identity_spf = true;
-            }
+            if (spf.is_identity() && exploit_identity_opt){identity_spf = true;}
 
             // if it is not the identity and we are making use of this fact
             if (!identity_spf)
@@ -454,10 +481,7 @@ namespace ttns
         template <typename MFType>
         void get_contraction_info_mf_term(const MFType &mf, mfind &m, bool &identity_mf, bool exploit_identity_opt) const
         {
-            if ((mf.is_identity() && exploit_identity_opt) || this->is_root())
-            {
-                identity_mf = true;
-            }
+            if ((mf.is_identity() && exploit_identity_opt) || this->is_root()){identity_mf = true;}
 
             // if the current term is not the identity term
             if (!identity_mf)
@@ -534,33 +558,6 @@ namespace ttns
                 inf.push_back(operator_contraction_info<U>(sp, m, m_data.m_coeff[i], spf[i].accumulation_coefficients(), mf[i].accumulation_coefficients(), identity_spf, identity_mf));
             }
         }
-
-        // template <typename T>
-        // void as_ttn_node(ttn_node_data<T>& n) const
-        //{
-        //     ASSERT(m_data.valid_bipartition(), "Cannot construct contraction info object from node_op_info.  Invalid bipartition.");
-        //     n.clear();
-
-        //    const auto& spf = m_data.m_spf;
-        //    const auto& mf = m_data.m_mf;
-
-        //    size_t hrank = m_data.nterms();
-        //    std::vector<size_t> mode_dims;
-        //    if(n().is_leaf())
-        //    {
-        //        mode_dims.resize(0);
-        //        for(size_t i = 0; i < spf.
-        //    }
-
-        //    n().resize(hrank(), mode_dims);
-
-        // std::vector<size_type> m_mode_dims;
-        // std::vector<size_type> m_mode_capacity;
-        // size_type m_max_hrank;
-        // size_type m_max_dimen;
-        // void resize(size_type hrank, const std::vector<size_type>& mode_dims)
-
-        //}
 
         using product_iterator = _product_iterator<iter_vec_type, auto_sop::operator_data<T>>;
         using const_product_iterator = _product_iterator<const_iter_vec_type, const auto_sop::operator_data<T>>;

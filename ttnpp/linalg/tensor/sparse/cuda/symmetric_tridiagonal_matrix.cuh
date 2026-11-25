@@ -20,11 +20,10 @@
 #include "../../../backends/cuda/cuda_backend.hpp"
 #include "../../../linalg_forward_decl.hpp"
 #include "../symmetric_tridiagonal_matrix.hpp"
-#include "../../../backends/cuda/host_access.cuh"
+#include "../../../backends/cuda/buffer.cuh"
 
 namespace linalg
 {
-    //add host_access support.
     template <typename T>
     class symmetric_tridiagonal_matrix<T, cuda_backend> : public symmetric_tridiagonal_matrix_base<symmetric_tridiagonal_matrix<T, cuda_backend>>
     {

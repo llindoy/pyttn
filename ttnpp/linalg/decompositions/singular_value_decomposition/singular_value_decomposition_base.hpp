@@ -17,8 +17,175 @@
 
 #include "../decompositions_common.hpp"
 
+#include <atomic>
+#include <cmath>
+#include <cstddef>
+#include <string>
+
 namespace linalg
 {
+    enum class svd_mode
+    {
+        gesvd = 0,
+        qr_first = 1,
+        qr_only = 2,
+        qr_no_values = 3
+    };
+
+    struct host_svd_cost_constants
+    {
+        // off by default
+        bool enabled = false;
+
+        //fit on an A100 over square shaped matrices
+        double a_gesvd = 0.3501;
+        double b_gesvd = 4.193e-2;
+        double p_gesvd = 0.3885;
+        double a_qr = 0.0;
+        double b_qr = 2.788e-4;
+        double p_qr = 0.556;
+        // LAPACK, through the blas engine (gesdd, with its gesvd fallback)
+        double a_host = 0.045;
+        double b_host = 1.126e-5;
+        double p_host = 0.846;
+
+        // estimates of band width and copy latency
+        double pcie_bandwidth = 2.89;
+        double copy_latency = 0.015;
+
+        // scale for real
+        double real_scale_device = 0.695;
+        double real_scale_host = 0.436;
+
+        // the Hermitian eigensolver of the gram route, as a + b w^p ms with w = n^3 for an n x n matrix: cuSOLVER heevd and LAPACK heevd
+        // on one host thread, fit on an A100 (crossover near n = 80)
+        double a_heevd = 0.5653;
+        double b_heevd = 4.696e-3;
+        double p_heevd = 0.3885;
+        double a_heevd_host = 0.1707;
+        double b_heevd_host = 1.727e-5;
+        double p_heevd_host = 0.846;
+
+        double default_gpu_threshold = 4096.0;
+        double node_host_elements = 8000.0;
+        double node_host_qr_elements = 2000.0;
+        double host_svd_size = 256.0;
+    };
+
+    // the outcome of a calibration
+    struct host_svd_calibration_result
+    {
+        bool ok = false;               // whether every option was fitted
+        double seconds = 0.0;          // wall time of the whole calibration
+        std::string message;           // the fitted constants, and any route left at its default
+        host_svd_cost_constants costs; // the constants in force after the calibration
+    };
+
+    struct host_svd_state
+    {
+        host_svd_cost_constants costs;
+        // the calibration of the placement crossovers, registered by the cuda module and run once before they are first read
+        host_svd_calibration_result (*placement_calibration)() = nullptr;
+        std::atomic<bool> placement_pending{true};
+        bool placement_enabled = true;
+    };
+
+    namespace detail
+    {
+        inline host_svd_state &host_svd_state_storage()
+        {
+            static host_svd_state s;
+            return s;
+        }
+        inline host_svd_state *&host_svd_state_pointer()
+        {
+            static host_svd_state *p = &host_svd_state_storage();
+            return p;
+        }
+        inline host_svd_state &host_svd_state_data() { return *host_svd_state_pointer(); }
+    } // namespace detail
+
+    inline host_svd_cost_constants &host_svd_costs() { return detail::host_svd_state_pointer()->costs; }
+
+    // host_svd_costs, with the placement crossovers calibrated on this device first if that is still pending
+    inline host_svd_cost_constants &placement_costs()
+    {
+        auto &s = detail::host_svd_state_data();
+        if (s.placement_calibration != nullptr && s.placement_pending.load(std::memory_order_relaxed) && s.placement_pending.exchange(false)){s.placement_calibration();}
+        return s.costs;
+    }
+
+    // whether a dense decomposition of an m x n matrix requested on the device is done on the host instead
+    inline bool small_decomposition_on_host(std::size_t m, std::size_t n)
+    {
+        const double limit = host_svd_costs().host_svd_size;
+        return limit > 0.0 && static_cast<double>(m) <= limit && static_cast<double>(n) <= limit;
+    }
+
+    inline void *host_svd_state_address() { return static_cast<void *>(&detail::host_svd_state_storage()); }
+    inline void *host_svd_state_in_use() { return static_cast<void *>(detail::host_svd_state_pointer()); }
+    inline void adopt_host_svd_state(void *p)
+    {
+        if (p != nullptr){detail::host_svd_state_pointer() = static_cast<host_svd_state *>(p);}
+    }
+
+    // estimate of device svd cost based on size.
+    inline double modelled_device_svd_time(std::size_t m, std::size_t n, bool tall, std::size_t value_bytes)
+    {
+        const host_svd_cost_constants &c = host_svd_costs();
+        const double w = static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(n);
+        const double wr = static_cast<double>(n) * static_cast<double>(n) * static_cast<double>(n);
+        const double scale = (value_bytes >= 2 * sizeof(double)) ? 1.0 : c.real_scale_device;
+        const double small = c.a_gesvd + c.b_gesvd * std::pow(wr, c.p_gesvd);
+        if (tall){return scale * (c.a_qr + c.b_qr * std::pow(w, c.p_qr) + small);}
+        return scale * (c.a_gesvd + c.b_gesvd * std::pow(w, c.p_gesvd));
+    }
+
+    // estimate of host svd cost based on size.
+    inline double modelled_host_svd_time(std::size_t m, std::size_t n, std::size_t ku, std::size_t value_bytes, std::size_t real_bytes)
+    {
+        const host_svd_cost_constants &c = host_svd_costs();
+        const double w = static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(n);
+        const double bytes = static_cast<double>(value_bytes) * (static_cast<double>(m) * static_cast<double>(n) + static_cast<double>(m) * static_cast<double>(ku) + static_cast<double>(n) * static_cast<double>(n)) + static_cast<double>(real_bytes) * static_cast<double>(n);
+        // bandwidth in GB/s, times in ms: bytes / (BW * 1e6) ms
+        const double transfer = (c.pcie_bandwidth > 0.0) ? bytes / (c.pcie_bandwidth * 1.0e6) : 0.0;
+        const double scale = (value_bytes >= 2 * sizeof(double)) ? 1.0 : c.real_scale_host;
+        return scale * (c.a_host + c.b_host * std::pow(w, c.p_host) + 4.0 * c.copy_latency) + transfer;
+    }
+
+    inline bool host_svd_preferred(std::size_t m, std::size_t n, std::size_t ku, bool tall, std::size_t value_bytes, std::size_t real_bytes)
+    {
+        if (!host_svd_costs().enabled){return false;}
+        if (m == 0 || n == 0){return false;}
+        return modelled_host_svd_time(m, n, ku, value_bytes, real_bytes) < modelled_device_svd_time(m, n, tall, value_bytes);
+    }
+
+    // estimate of the device Hermitian eigensolver's cost for an n x n matrix
+    inline double modelled_device_eig_time(std::size_t n, std::size_t value_bytes)
+    {
+        const host_svd_cost_constants &c = host_svd_costs();
+        const double w = static_cast<double>(n) * static_cast<double>(n) * static_cast<double>(n);
+        const double scale = (value_bytes >= 2 * sizeof(double)) ? 1.0 : c.real_scale_device;
+        return scale * (c.a_heevd + c.b_heevd * std::pow(w, c.p_heevd));
+    }
+
+    // estimate of the host Hermitian eigensolver's cost for an n x n matrix, with the matrix sent over and its eigenpairs back
+    inline double modelled_host_eig_time(std::size_t n, std::size_t value_bytes, std::size_t real_bytes)
+    {
+        const host_svd_cost_constants &c = host_svd_costs();
+        const double w = static_cast<double>(n) * static_cast<double>(n) * static_cast<double>(n);
+        const double bytes = static_cast<double>(value_bytes) * 2.0 * static_cast<double>(n) * static_cast<double>(n) + static_cast<double>(real_bytes) * static_cast<double>(n);
+        const double transfer = (c.pcie_bandwidth > 0.0) ? bytes / (c.pcie_bandwidth * 1.0e6) : 0.0;
+        const double scale = (value_bytes >= 2 * sizeof(double)) ? 1.0 : c.real_scale_host;
+        return scale * (c.a_heevd_host + c.b_heevd_host * std::pow(w, c.p_heevd_host) + 3.0 * c.copy_latency) + transfer;
+    }
+
+    // whether the host route is enabled and the model has an n x n Hermitian eigendecomposition cheaper on the host
+    inline bool host_eig_preferred(std::size_t n, std::size_t value_bytes, std::size_t real_bytes)
+    {
+        if (!host_svd_costs().enabled || n == 0){return false;}
+        return modelled_host_eig_time(n, value_bytes, real_bytes) < modelled_device_eig_time(n, value_bytes);
+    }
 
     enum svd_result_ordering
     {

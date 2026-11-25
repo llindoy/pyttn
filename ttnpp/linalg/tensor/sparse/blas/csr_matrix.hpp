@@ -90,7 +90,7 @@ namespace linalg
                 size_type counter = 0;
                 size_t rpi = 0;
 
-                auto buffer = this->buffer();
+                auto buffer = this->read_write();
                 auto rowptr = this->rowptr();
                 auto colind = this->colind();
                 for (size_type i = 0; i < this->nrows(); ++i)
@@ -123,11 +123,11 @@ namespace linalg
         static inline void transpose(const csr_matrix<T, blas_backend> &imat, csr_matrix<T, blas_backend> &o, T alpha = T(1))
         {
             CALL_AND_HANDLE(o.resize(imat.nnz(), imat.ncols(), imat.nrows()), "Failed to allocate storage for new array.");
-            auto ibuffer = imat.buffer();
+            auto ibuffer = imat.read();
             auto irowptr = imat.rowptr();
             auto icolind = imat.colind();
 
-            auto obuffer = o.buffer();
+            auto obuffer = o.write();
             auto orowptr = o.rowptr();
             auto ocolind = o.colind();
 
@@ -175,7 +175,7 @@ namespace linalg
         inline tensor<T, 2, blas_backend> todense() const
         {
             tensor<T, 2, blas_backend> ret(this->shape(0), this->shape(1), T(0));
-            auto buffer = this->buffer();
+            auto buffer = this->read();
             auto rowptr = this->rowptr();
             auto colind = this->colind();
 
@@ -205,7 +205,7 @@ namespace linalg
         {
             for (size_type j = static_cast<size_type>(rowptr[i]); j < static_cast<size_type>(rowptr[i + 1]); ++j)
             {
-                out << i << " " << colind[j] << " " << mat.m_vals[j] << std::endl;
+                out << i << " " << colind[j] << " " << mat.read()[j] << std::endl;
             }
         }
         return out;

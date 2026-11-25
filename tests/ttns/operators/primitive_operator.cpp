@@ -1,5 +1,5 @@
 #include <catch2/catch_template_test_macros.hpp>
-#include <ttns_lib/operators/primitive_operator.hpp>
+#include <ttns_lib/operators/site_operators/primitive_operator.hpp>
 
 #include <memory>
 #include <random>

@@ -46,10 +46,7 @@ namespace ttns
 
     public:
         mf_index() {}
-        mf_index(size_type s)
-        {
-            CALL_AND_HANDLE(resize(s), "Failed to construct mf_index object.");
-        }
+        mf_index(size_type s){CALL_AND_HANDLE(resize(s), "Failed to construct mf_index object.");}
 
         mf_index(const mf_index &o) = default;
         mf_index(mf_index &&o) = default;
@@ -65,10 +62,7 @@ namespace ttns
             m_sibling_indices.clear();
         }
 
-        void resize(size_type size)
-        {
-            CALL_AND_HANDLE(m_sibling_indices.resize(size), "Failed to resize sibling indices.");
-        }
+        void resize(size_type size){CALL_AND_HANDLE(m_sibling_indices.resize(size), "Failed to resize sibling indices.");}
 
         const size_type &parent_index() const { return m_parent_index; }
         size_type &parent_index() { return m_parent_index; }
@@ -93,10 +87,7 @@ namespace ttns
     std::ostream &operator<<(std::ostream &os, const mf_index<I> &t)
     {
         os << "p: " << t.parent_index() << " s: ";
-        for (size_t i = 0; i < t.sibling_indices().size(); ++i)
-        {
-            os << "(" << t.sibling_index(i)[0] << ", " << t.sibling_index(i)[1] << ")";
-        }
+        for (size_t i = 0; i < t.sibling_indices().size(); ++i){os << "(" << t.sibling_index(i)[0] << ", " << t.sibling_index(i)[1] << ")";}
         return os;
     }
 

@@ -22,6 +22,8 @@
 #include "tensor/dense/cuda/tensor.cuh"
 #include "tensor/dense/cuda/tensor_view.cuh"
 #include "tensor/dense/cuda/tensor_slice.cuh"
+#include "tensor/dense/dynamic/dyntensor.hpp"
+#include "tensor/dense/dynamic/cuda/dyntensor.cuh"
 #include "tensor/dense/dense_typedefs.hpp"
 #include "algebra/algebra.cuh"
 

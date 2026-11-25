@@ -17,6 +17,8 @@
 
 #include "eigensolver_hermitian.cuh"
 #include "eigensolver_upper_hessenberg.hpp"
+#ifdef PYTTN_BUILD_EXTRA_LINALG
 #include "eigensolver_general.hpp"
+#endif
 
 #endif // PYTTN_LINALG_DECOMPOSITIONS_EIGENSOLVERS_EIGENSOLVER_CUH_

@@ -5,7 +5,7 @@
 <!-- Populate Badges when complete -->
 
 
-[![ArXiv](https://img.shields.io/badge/arXiv-2503.15460-red)](https://arxiv.org/abs/2503.15460)<!-- [![DOI](https://www.zenodo.org/badge/xxxxxx.svg)](https://www.zenodo.org/badge/latestdoi/xxxxx) -->
+[![DOI](https://img.shields.io/badge/DOI-10.1063%2F5.0301775-blue)](https://doi.org/10.1063/5.0301775) [![ArXiv](https://img.shields.io/badge/arXiv-2503.15460-red)](https://arxiv.org/abs/2503.15460)<!-- [![DOI](https://www.zenodo.org/badge/xxxxxx.svg)](https://www.zenodo.org/badge/latestdoi/xxxxx) -->
 [![Testsstatus](https://gitlab.npl.co.uk/qsm/pyttn/badges/main/pipeline.svg)](https://gitlab.npl.co.uk/qsm/pyttn/-/commits/main) 
 ![Python](https://img.shields.io/badge/python-3.9%20|%203.10%20|%203.11%20|%203.12%20|%203.13-blue.svg)
 [![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-v2.0%20adopted-ff69b4.svg)](CODE_OF_CONDUCT.md)
@@ -22,7 +22,8 @@
 <!-- Add links when complete -->
 ## Links
 * Documentation [WIP]: <https://qsm.gitlab-docs.npl.co.uk/pyttn>
-* arXiv: <https://arxiv.org/abs/2503.15460>
+* Paper: <https://doi.org/10.1063/5.0301775>
+* arXiv (preprint): <https://arxiv.org/abs/2503.15460>
 * Gitlab:         <https://gitlab.npl.co.uk/quantum-software/pyttn>
 * National Physical Laboratory: <https://www.npl.co.uk/>
 
@@ -140,13 +141,34 @@ Several other environment variables exist for altering the compilation of pyTTN.
  - `PYTTN_SKIP_BUILD_TTNPP_LIBRARY`: A boolean flag that will skip the compilation of the underlying C++ module, useful when modifying the python interface.
  - `PYTTN_CXX_COMPILER`: Allowing for the user to specialise an alternative C++ compiler compared to the default selected by CMake.
  - `PYTTN_BUILD_SERIAL`: A boolean flag as to whether to build a serial or parallel version of pyTTN.  Setting this variable to `true` will disable OpenMP parallelisation.
+ - `PYTTN_BUILD_CUDA`: A boolean flag enabling GPU support.  Setting this variable to `true` compiles the CUDA backend of the underlying C++ module (requires the CUDA toolkit, including `nvcc`); tensors and simulations can then be run on the GPU by selecting the `cuda` backend at runtime.
+ - `PYTTN_CUDA_ARCH`: The CUDA architecture(s) to compile for when `PYTTN_BUILD_CUDA` is enabled, forwarded to CMake as `CMAKE_CUDA_ARCHITECTURES` (e.g. `80` for A100, `90` for H100, or a semicolon-separated list `"80;90"`).  If unset, the build defaults to `native` (the GPU detected on the build machine; CMake >= 3.24) or `75;80;86` for older CMake - set this explicitly when compiling on a machine different from the one the code will run on (e.g. a cluster login node).
+
+## Open Quantum Systems
+The `pyttn.oqs` subpackage provides a convenient interface for setting up system-gaussian bath problems (`OQSModel`) and then applying multiple methods to model their dynamics, such as
+
+- discretised baths propagated unitarily
+    - as a star, with generic tree structures
+    - or a chain, via TEDOPA/T-TEDOPA,
+- the Hierarchical Equations of Motion,
+- the Generalised Pseudomode method,
+- the time-evolving matrix product operator (TEMPO) method.
+
+Changing between methods is as simple as changing the method object passed to `MethodBuilder`, e.g. `MethodBuilder(model, oqs.HEOM(...))`, which holds all of the method's numerical options.  It also provides the spectral density and bath correlation function fitting tools required for the different methods, including density based and orthogonal polynomial discretisation, AAA rational function fitting and ESPRIT correlation function fitting.
+
+```python
+from pyttn import oqs
+```
+
+## Add-on Packages
+Other add-ons can register `pyttn.<name>` aliases through the `pyttn.addons` entry point (see `pyttn/_addons.py`).
 
 
 ## Using the Software
 Example python scripts showing the use of pyTTN for a range of application are provided in the ${pyTTN_ROOT_DIR}/examples. pyTTN implements a range of numerically exact methods (methods that are systematically convergable to the exact results) for the dynamics of quantum system and provides several example applications to
 - [Non-adiabatic dynamics of 24-mode pyrazine](examples/pyrazine/)
 - [Exciton dynamics in a $n$-oligothiophene donor-C<sub>60</sub> fullerene acceptor system](examples/p3ht_pcbm_heterojunction/)
-- Dynamics of quantum systems coupled to a [bosonic](examples/spin_boson_model/) or [fermionic](examples/anderson_impurity_model) environment
+- Dynamics of quantum systems coupled to a [bosonic](examples/oqs/spin_boson/) or [fermionic](examples/anderson_impurity_model) environment
 - Interacting [chains](examples/dissipative_spin_models/chain/) and [trees](examples/dissipative_spin_models/cayley_tree/) of open quantum systems
 
 ## Tutorials
@@ -191,19 +213,22 @@ Contributions of all kinds are welcome.  Please get in touch if you have any sug
 # Citing pyTTN
 If you publish working using pyTTN, please cite the paper
 
- - **[pyTTN]** L.P. Lindoy, D. Rodrigo-Albert, Y. Rath, I. Rungger *pyTTN: An Open Source Toolbox for Open and Closed System Quantum Dynamics Simulations Using Tree Tensor Networks*, [arXiv:2503.15460](https://arxiv.org/abs/2503.15460).
+ - **[pyTTN]** L.P. Lindoy, D. Rodrigo-Albert, Y. Rath, I. Rungger *pyTTN: An open-source toolbox for open and closed system quantum dynamics simulations using tree tensor networks*, [J. Chem. Phys. 163, 202501 (2025)](https://pubs.aip.org/aip/jcp/article/163/20/202501/3373189/pyTTN-An-open-source-toolbox-for-open-and-closed), [doi:10.1063/5.0301775](https://doi.org/10.1063/5.0301775).
 
 ## BibTeX:
 
 ```
-@misc{Lindoy2025,
-  title = {pyTTN: An Open Source Toolbox for Open and Closed System Quantum Dynamics Simulations Using Tree Tensor Network},
-  author = {Lindoy, Lachlan P. and Rodrigo-Albert, Daniel. and Rath, Yannic and Rungger, Ivan},
+@article{11.1063/5.0301775,
+  author = {Lindoy, Lachlan P. and Rodrigo-Albert, Daniel and Rath, Yannic and Rungger, Ivan},
+  title = {pyTTN: An open-source toolbox for open and closed system quantum dynamics simulations using tree tensor networks},
+  journal = {The Journal of Chemical Physics},
+  volume = {163},
+  number = {20},
+  pages = {202501},
   year = {2025},
-  eprint = {2503.15460}, 
-  primaryClass={quant-ph},
-  archivePrefix={arXiv}, 
-  url={https://arxiv.org/abs/2503.15460}
+  month = {11},
+  issn = {0021-9606},
+  doi = {10.1063/5.0301775},
 }
 ```
 

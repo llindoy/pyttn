@@ -17,6 +17,9 @@
 
 #include <stdexcept>
 #include <cstdint>
+#include <algorithm>
+#include <cmath>
+#include <vector>
 
 #include "levin/levin_collocation.hpp"
 #include "gaussian_quadrature/gauss_legendre_quadrature.hpp"
@@ -137,6 +140,105 @@ namespace utils
             {
                 throw;
             }
+        }
+
+        //estimate local powerlaw near a singularity
+        template <typename RT, typename F>
+        RT estimate_singular_exponent(F &&f, RT x0, RT dir, RT hmax, size_t nsamp = 14)
+        {
+            std::vector<RT> lh, lf;
+            lh.reserve(nsamp);
+            lf.reserve(nsamp);
+            for (size_t i = 0; i < nsamp; ++i)
+            {
+                const RT h = hmax * std::pow(RT(10.0), -static_cast<RT>(i));
+                RT v;
+                try{v = std::abs(f(x0 + dir * h));}
+                catch (...){break;}
+                if (!std::isfinite(v)){break;}
+
+                if (v <= RT(0.0)){return RT(0.0);}
+                lh.push_back(std::log(h));
+                lf.push_back(std::log(v));
+            }
+            if (lh.size() < 4){return RT(0.0);}
+            std::vector<RT> slopes;
+            slopes.reserve(lh.size());
+            for (size_t i = 0; i + 1 < lh.size(); ++i)
+            {
+                slopes.push_back((lf[i + 1] - lf[i]) / (lh[i + 1] - lh[i]));
+            }
+
+            const size_t k = std::min<size_t>(3, slopes.size());
+            std::vector<RT> tail(slopes.end() - k, slopes.end());
+            std::sort(tail.begin(), tail.end());
+            return tail[tail.size() / 2];
+        }
+
+        //adaptive integrate that handles integrable singularities
+        template <typename T, typename Integ, typename F, typename RT = typename linalg::get_real_type<T>::type>
+        T adaptive_integrate_singular(F &&f, const Integ &integ, RT a, RT b, const std::vector<RT> &singular_points, bool use_abs = true, RT int_tol = 1e-10, bool rel = false, RT relerror = 1e-12, T remainder = 0.0, size_t max_iterations = 100, bool print_out = false, RT singular_tol = -0.05)
+        {
+            // breakpoints: the interval ends plus any singular point inside it
+            std::vector<RT> pts{a, b};
+            for (const RT &x : singular_points)
+            {
+                if (x > a && x < b){pts.push_back(x);}
+            }
+            std::sort(pts.begin(), pts.end());
+            pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+
+            auto is_singular = [&](RT x)
+            {
+                for (const RT &s : singular_points){if (x == s){return true;}}
+                return false;
+            };
+
+            T total = 0.0;
+            for (size_t i = 0; i + 1 < pts.size(); ++i)
+            {
+                const RT lo = pts[i], hi = pts[i + 1];
+                const bool sing_lo = is_singular(lo), sing_hi = is_singular(hi);
+
+                // no singular endpoints then integrate as usual
+                if (!sing_lo && !sing_hi)
+                {
+                    CALL_AND_HANDLE(total += adaptive_integrate<T>(f, integ, lo, hi, use_abs, int_tol, rel, relerror, remainder, max_iterations, print_out), "Failed to evaluate regular subinterval.");
+                    continue;
+                }
+
+                // singular at one end (
+                if (sing_lo && sing_hi)
+                {
+                    const RT mid = (lo + hi) / RT(2.0);
+                    std::vector<RT> half_lo{lo}, half_hi{hi};
+                    CALL_AND_HANDLE(total += adaptive_integrate_singular<T>(f, integ, lo, mid, half_lo, use_abs, int_tol, rel, relerror, remainder, max_iterations, print_out, singular_tol), "Failed to evaluate doubly singular subinterval.");
+                    CALL_AND_HANDLE(total += adaptive_integrate_singular<T>(f, integ, mid, hi, half_hi, use_abs, int_tol, rel, relerror, remainder, max_iterations, print_out, singular_tol), "Failed to evaluate doubly singular subinterval.");
+                    continue;
+                }
+
+                const RT x0 = sing_lo ? lo : hi;
+                const RT dir = sing_lo ? RT(1.0) : RT(-1.0);
+                const RT h = hi - lo;
+                RT p = estimate_singular_exponent<RT>(f, x0, dir, h * RT(1e-2));
+
+                if (p >= singular_tol)
+                {
+                    // if the point is non singular then integrate as usual
+                    CALL_AND_HANDLE(total += adaptive_integrate<T>(f, integ, lo, hi, use_abs, int_tol, rel, relerror, remainder, max_iterations, print_out), "Failed to evaluate subinterval measured as regular.");
+                    continue;
+                }
+
+                // attempt to handle any non-integrable points (with a clamp) - this will fail in adaptive_integrate
+                p = std::max(p, RT(-0.999));
+                const RT q = RT(1.0) / (RT(1.0) + p);
+                auto g = [&f, x0, dir, h, q](RT u)
+                {
+                    return f(x0 + dir * h * std::pow(u, q)) * h * q * std::pow(u, q - RT(1.0));
+                };
+                CALL_AND_HANDLE(total += adaptive_integrate<T>(g, integ, RT(0.0), RT(1.0), use_abs, int_tol, rel, relerror, remainder, max_iterations, print_out), "Failed to evaluate singular subinterval after variable transformation.");
+            }
+            return total;
         }
 
         template <template <typename> class levin_impl, typename T>

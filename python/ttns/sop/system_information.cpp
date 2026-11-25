@@ -14,6 +14,178 @@
 
 #include "system_information.hpp"
 
+namespace
+{
+    // Copies a host vector/matrix of doubles into a freshly allocated numpy array.
+    py::array_t<double> vector_to_numpy(const linalg::vector<double> &v)
+    {
+        py::array_t<double> res(static_cast<py::ssize_t>(v.size()));
+        auto r = res.mutable_unchecked<1>();
+        for (size_t i = 0; i < v.size(); ++i)
+        {
+            r(static_cast<py::ssize_t>(i)) = v(i);
+        }
+        return res;
+    }
+
+    py::array_t<double> matrix_to_numpy(const linalg::matrix<double> &m)
+    {
+        py::array_t<double> res({static_cast<py::ssize_t>(m.shape(0)), static_cast<py::ssize_t>(m.shape(1))});
+        auto r = res.mutable_unchecked<2>();
+        for (size_t i = 0; i < m.shape(0); ++i)
+        {
+            for (size_t j = 0; j < m.shape(1); ++j)
+            {
+                r(static_cast<py::ssize_t>(i), static_cast<py::ssize_t>(j)) = m(i, j);
+            }
+        }
+        return res;
+    }
+
+    // Binds the discrete variable representation basis hierarchy.  These objects are attached to a
+    // primitive_mode_data by dvr_mode(), and are what the default operator dictionary uses to
+    // build the "q"/"q^n" and "d1"/"d1T"/"d2"/"d2T" operators of a dvr mode.  The conventions are
+    // identical to those of the pyttn.molecules.dvr reference implementation.
+    void initialise_dvr_basis(py::module &m)
+    {
+        using namespace ttns;
+        using basis_type = dvr::dvr_basis<double>;
+
+        py::class_<basis_info, std::shared_ptr<basis_info>>(m, "basis_info", R"mydelim(
+            The abstract base class of any additional basis information attached to a primitive mode.
+        )mydelim");
+
+        py::class_<basis_type, basis_info, std::shared_ptr<basis_type>>(m, "dvr_basis")
+            .def("__len__", [](const basis_type &o)
+                 { return o.dimen(); })
+            .def_property_readonly("npoints", [](const basis_type &o)
+                                   { return o.dimen(); }, R"mydelim(
+                :returns: The number of DVR points
+                :rtype: int
+            )mydelim")
+            .def_property_readonly("kind", [](const basis_type &o)
+                                   { return o.kind(); }, R"mydelim(
+                :returns: The name of the DVR family
+                :rtype: str
+            )mydelim")
+            .def("grid", [](const basis_type &o)
+                 { return vector_to_numpy(o.grid()); }, R"mydelim(
+                :returns: The quadrature points of the DVR, of shape (N,)
+                :rtype: np.ndarray
+            )mydelim")
+            .def("weights", [](const basis_type &o)
+                 { return vector_to_numpy(o.weights()); }, R"mydelim(
+                :returns: The quadrature weights of the DVR, of shape (N,)
+                :rtype: np.ndarray
+            )mydelim")
+            .def("d1", [](const basis_type &o)
+                 { linalg::matrix<double> mat; o.d1q(mat); return matrix_to_numpy(mat); }, R"mydelim(
+                :returns: The DVR representation of the first derivative operator, of shape (N, N)
+                :rtype: np.ndarray
+            )mydelim")
+            .def("d2", [](const basis_type &o)
+                 { linalg::matrix<double> mat; o.d2q(mat); return matrix_to_numpy(mat); }, R"mydelim(
+                :returns: The DVR representation of the second derivative operator, of shape (N, N)
+                :rtype: np.ndarray
+            )mydelim")
+            .def("__repr__", [](const basis_type &o)
+                 { return o.kind() + std::string("_dvr(N=") + std::to_string(o.dimen()) + std::string(")"); })
+            .doc() = R"mydelim(
+              A one dimensional discrete variable representation.
+            )mydelim";
+
+        using hermite_type = dvr::hermite_dvr<double>;
+        py::class_<hermite_type, basis_type, std::shared_ptr<hermite_type>>(m, "hermite_dvr")
+            .def(py::init([](size_t npoints, double q0, py::object scale, py::object mass, py::object omega)
+                          {
+                double s = 1.0;
+                if (!scale.is_none())
+                {
+                    s = scale.cast<double>();
+                }
+                else if (!mass.is_none() && !omega.is_none())
+                {
+                    s = std::sqrt(mass.cast<double>() * omega.cast<double>());
+                }
+                else if (!mass.is_none() || !omega.is_none())
+                {
+                    throw std::runtime_error("specify either scale, or both mass and omega, for a hermite DVR");
+                }
+                return std::make_shared<hermite_type>(npoints, q0, s); }),
+                 py::arg("npoints"), py::arg("q0") = 0.0, py::arg("scale") = py::none(), py::arg("mass") = py::none(), py::arg("omega") = py::none(),
+                 R"mydelim(
+                Constructs the harmonic oscillator (Gauss-Hermite) DVR of an unbounded coordinate
+
+                :param npoints: The number of DVR points
+                :type npoints: int
+                :param q0: The centre of the reference oscillator. Defaults to 0
+                :type q0: float, optional
+                :param scale: The inverse length parameter of the reference oscillator.  Defaults to None, in which case it is taken from mass and omega, or set to 1
+                :type scale: float, optional
+                :param mass: The reduced mass of the coordinate. Defaults to None
+                :type mass: float, optional
+                :param omega: The angular frequency of the reference oscillator. Defaults to None
+                :type omega: float, optional
+            )mydelim")
+            .def_property_readonly("q0", [](const hermite_type &o)
+                                   { return o.q0(); }, "The centre of the reference oscillator")
+            .def_property_readonly("scale", [](const hermite_type &o)
+                                   { return o.scale(); }, "The inverse length parameter of the reference oscillator");
+
+        using sine_type = dvr::sine_dvr<double>;
+        py::class_<sine_type, basis_type, std::shared_ptr<sine_type>>(m, "sine_dvr")
+            .def(py::init([](size_t npoints, double a, double b)
+                          { return std::make_shared<sine_type>(npoints, a, b); }),
+                 py::arg("npoints"), py::arg("a"), py::arg("b"),
+                 R"mydelim(
+                Constructs the particle-in-a-box (sine) DVR of a coordinate confined to [a, b]
+
+                :param npoints: The number of DVR points
+                :type npoints: int
+                :param a: The lower end of the box
+                :type a: float
+                :param b: The upper end of the box
+                :type b: float
+            )mydelim")
+            .def_property_readonly("a", [](const sine_type &o)
+                                   { return o.a(); }, "The lower end of the box")
+            .def_property_readonly("b", [](const sine_type &o)
+                                   { return o.b(); }, "The upper end of the box");
+
+        using legendre_type = dvr::legendre_dvr<double>;
+        py::class_<legendre_type, basis_type, std::shared_ptr<legendre_type>>(m, "legendre_dvr")
+            .def(py::init([](size_t npoints)
+                          { return std::make_shared<legendre_type>(npoints); }),
+                 py::arg("npoints"),
+                 R"mydelim(
+                Constructs the Gauss-Legendre DVR of a coordinate confined to [-1, 1]
+
+                :param npoints: The number of DVR points
+                :type npoints: int
+            )mydelim");
+
+        using exponential_type = dvr::exponential_dvr<double>;
+        py::class_<exponential_type, basis_type, std::shared_ptr<exponential_type>>(m, "exponential_dvr")
+            .def(py::init([](size_t npoints, double length, double origin)
+                          { return std::make_shared<exponential_type>(npoints, length, origin); }),
+                 py::arg("npoints"), py::arg("length") = 2.0 * M_PI, py::arg("origin") = 0.0,
+                 R"mydelim(
+                Constructs the periodic (exponential) DVR of an angular coordinate
+
+                :param npoints: The number of DVR points, which must be odd
+                :type npoints: int
+                :param length: The period of the coordinate. Defaults to 2*pi
+                :type length: float, optional
+                :param origin: The lower end of the period. Defaults to 0
+                :type origin: float, optional
+            )mydelim")
+            .def_property_readonly("length", [](const exponential_type &o)
+                                   { return o.length(); }, "The period of the coordinate")
+            .def_property_readonly("origin", [](const exponential_type &o)
+                                   { return o.origin(); }, "The lower end of the period");
+    }
+} // namespace
+
 void initialise_system_info(py::module &m)
 {
     using namespace ttns;
@@ -24,8 +196,11 @@ void initialise_system_info(py::module &m)
         .value("tls_mode", mode_type::QUBIT_MODE, "Flag for setting a mode to be a two-level system degree of freedom")
         .value("generic_mode", mode_type::GENERIC_MODE, "Flag for setting a mode to be an unknown generic mode")
         .value("nlevel_mode", mode_type::NLEVEL_MODE, "Flag for setting a mode to be an unknown generic mode")
+        .value("dvr_mode", mode_type::DVR_MODE, "Flag for setting a mode to be discretised by a discrete variable representation")
         .def("__str__", [](const mode_type &o)
              {std::stringstream oss;   oss << o; return oss.str(); });
+
+    initialise_dvr_basis(m);
 
     py::class_<primitive_mode_data>(m, "primitive_mode_data")
         .def(py::init(), "Constructs an empty primitive_mode_data object")
@@ -83,6 +258,13 @@ void initialise_system_info(py::module &m)
 
         .def_property("type", static_cast<const mode_type &(primitive_mode_data::*)() const>(&primitive_mode_data::type), [](primitive_mode_data &o, mode_type i)
                       { o.type() = i; }, "The type of the mode. That is whether it is fermionic, bosonic, spin, tls, generic.")
+        .def_property_readonly("basis", [](const primitive_mode_data &o)
+                               { return o.info(); }, R"mydelim(
+                The additional basis information attached to the mode, or None if it has none.  For a dvr mode this is the dvr_basis object it was constructed from.
+
+                :returns: The basis information
+                :rtype: basis_info or None
+        )mydelim")
         .def_property("lhd", static_cast<const size_t &(primitive_mode_data::*)() const>(&primitive_mode_data::lhd), [](primitive_mode_data &o, size_t i)
                       { o.lhd() = i; }, R"mydelim(
                 Return the local Hilbert space dimension of the composite mode.  This is the product of the local Hilbert space dimensions of the primitive modes
@@ -177,7 +359,7 @@ void initialise_system_info(py::module &m)
             :returns: The number of primitive modes in the composite mode
             :rtype: int
         )mydelim")
-        .def("__getitem__", static_cast<primitive_mode_data &(mode_data::*)(size_t)>(&mode_data::operator[]), py::return_value_policy::reference,
+        .def("__getitem__", static_cast<primitive_mode_data &(mode_data::*)(size_t)>(&mode_data::operator[]), py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
                 :param i: The index of the mode to access
                 :type i: int
@@ -304,6 +486,17 @@ void initialise_system_info(py::module &m)
 
       :returns: generic mode data object
       :rtype: mode_data
+      )mydelim");
+    m.def("dvr_mode", &dvr_mode, py::arg("basis"), R"mydelim(
+      Create a new primitive_mode_data object for a mode discretised by a discrete variable representation.
+      The local Hilbert space dimension is the number of DVR points, and the basis is stored on the mode
+      so that the default operator dictionary can build its "q", "q^n", "d1", "d1T", "d2" and "d2T" operators.
+
+      :param basis: The DVR basis defining the mode
+      :type basis: dvr_basis
+
+      :returns: dvr mode data object
+      :rtype: primitive_mode_data
       )mydelim");
     m.def("nlevel_mode", &nlevel_mode, R"mydelim(
       Create a new nlevel system mode mode_data object with arbitrary Hilbert space dimension.  When using such a mode it is necessary
@@ -474,7 +667,7 @@ void initialise_system_info(py::module &m)
             :returns: The number of composite modes in the system
             :rtype: int
         )mydelim")
-        .def("__getitem__", static_cast<mode_data &(system_modes::*)(size_t)>(&system_modes::operator[]), py::return_value_policy::reference,
+        .def("__getitem__", static_cast<mode_data &(system_modes::*)(size_t)>(&system_modes::operator[]), py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
                 :Parameters:    - **i** (int) - The index of the mode to access
 
@@ -522,7 +715,7 @@ void initialise_system_info(py::module &m)
                 :Returns:       The local Hilbert space dimensions of each mode of the system
                 :Return Type:   list(int)
         )mydelim")
-        .def("mode", static_cast<const mode_data &(system_modes::*)(size_t) const>(&system_modes::mode), py::return_value_policy::reference,
+        .def("mode", static_cast<const mode_data &(system_modes::*)(size_t) const>(&system_modes::mode), py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
                 Returns a reference to the mode_data object at position i
 
@@ -531,7 +724,7 @@ void initialise_system_info(py::module &m)
                 :Returns:       A reference to the mode_data object in location i
                 :Return Type:   :class:`mode_data`
         )mydelim")
-        .def("primitive_mode", static_cast<const primitive_mode_data &(system_modes::*)(size_t) const>(&system_modes::primitive_mode), py::return_value_policy::reference,
+        .def("primitive_mode", static_cast<const primitive_mode_data &(system_modes::*)(size_t) const>(&system_modes::primitive_mode), py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
                 Returns a reference to the ith primitive_mode_data object in the system
 

@@ -27,6 +27,8 @@
 
 #include <complex>
 #include <type_traits>
+#include <mutex>
+#include <vector>
 
 #include <cuda/std/complex>
 #include <cusparse_v2.h>
@@ -69,6 +71,24 @@ namespace linalg
     struct cuda_conj<cuda::std::complex<T>>
     {
         static inline __host__ __device__ cuda::std::complex<T> eval(const cuda::std::complex<T>& t){return cuda::std::conj(t);}
+    };
+
+    // acc += a b, for a complex T in real arithmetic
+    template <typename T>
+    struct cuda_fma
+    {
+        static inline __host__ __device__ void eval(T &acc, const T &a, const T &b){acc += a * b;}
+    };
+    template <typename T>
+    struct cuda_fma<cuda::std::complex<T>>
+    {
+        static inline __host__ __device__ void eval(cuda::std::complex<T> &acc, const cuda::std::complex<T> &a, const cuda::std::complex<T> &b)
+        {
+            T re = acc.real(), im = acc.imag();
+            re = fma(a.real(), b.real(), re); re = fma(-a.imag(), b.imag(), re);
+            im = fma(a.real(), b.imag(), im); im = fma(a.imag(), b.real(), im);
+            acc = cuda::std::complex<T>(re, im);
+        }
     };
 
     template <typename T>
@@ -132,6 +152,15 @@ namespace linalg
     inline cusolverDnHandle_t hCusolver() { return reinterpret_cast<cusolverDnHandle_t>(const_cast<void *>(cuda_backend::environment().cusolver_dn_handle())); }
     inline cutensorHandle_t hCutensor() { return reinterpret_cast<cutensorHandle_t>(const_cast<void *>(cuda_backend::environment().cutensor_handle())); }
 
+    // launch kernel over n elements with maximum width 1-D blocks on the current stream
+    template <typename K, typename... Args>
+    inline void launch_1d(std::size_t n, K kernel, Args &&...args)
+    {
+        if (n == 0){return;}
+        std::size_t nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
+        kernel<<<dim3((n + nthreads - 1) / nthreads), dim3(nthreads), 0, hCuda()>>>(std::forward<Args>(args)...);
+    }
+
 
     namespace cuda_internals
     {
@@ -159,60 +188,65 @@ namespace linalg
         };
 
 
+        template <typename T>
+        struct ones_buffer
+        {
+            T *ptr = nullptr;
+            typename cuda_backend::size_type size = 0;
+            std::vector<T *> retired;
+        };
 
         class cuda_ones
         {
         public:
-            template <typename T>
-            using ones_type = std::pair<T*, typename cuda_backend::size_type>;
-            using ones_state = std::tuple<ones_type<float>, ones_type<double>, ones_type<cuda::std::complex<float>>, ones_type<cuda::std::complex<double>>>;
+            using ones_state = std::tuple<ones_buffer<float>, ones_buffer<double>, ones_buffer<cuda::std::complex<float>>, ones_buffer<cuda::std::complex<double>>>;
 
             static ones_state& ones()
             {
                 static ones_state s;
                 return s;
             }
+
+            static std::mutex &mutex()
+            {
+                static std::mutex m;
+                return m;
+            }
         };
 
-        template <typename T>   
+        template <typename T>
         static inline void clean_up_ones()
         {
+            std::lock_guard<std::mutex> lock(cuda_ones::mutex());
             auto &_ones = std::get<ones_indexer<T>::index()>(cuda_internals::cuda_ones::ones());
-            if(std::get<0>(_ones) != nullptr)
-            {  
-                CALL_AND_HANDLE(cuda_safe_call(cudaFree(&std::get<0>(_ones))), "Error when calling cudaMalloc.");
-            }
-            std::get<0>(_ones) = nullptr;
-            std::get<1>(_ones) = 0;
+            if(_ones.ptr != nullptr){CALL_AND_HANDLE(cuda_safe_call(cudaFree(_ones.ptr)), "Error when calling cudaFree.");}
+            for (T *p : _ones.retired){CALL_AND_HANDLE(cuda_safe_call(cudaFree(p)), "Error when calling cudaFree.");}
+            _ones.retired.clear();
+            _ones.ptr = nullptr;
+            _ones.size = 0;
         }
 
-        template <typename T>  
-        static inline void allocate_ones(size_t n)
+        // returns a device vector of at least n ones, valid on every stream
+        template <typename T>
+        static inline const T *allocate_ones(size_t n)
         {
             try
             {
                 ASSERT(cuda_backend::environment().is_initialised(), "his must be allocated following the instantiation of the cuda environment.");
+                std::lock_guard<std::mutex> lock(cuda_ones::mutex());
                 auto &_ones = std::get<cuda_internals::ones_indexer<T>::index()>(cuda_internals::cuda_ones::ones());
-                if (std::get<1>(_ones) > n)
-                {
-                    return;
-                }
-                else
-                {
-                    // if the ones array has previously been allocated but its size is too small we need to deallocate it
-                    if (std::get<0>(_ones) != nullptr)
-                    {
-                        CALL_AND_HANDLE(cuda_safe_call((cudaFree(std::get<0>(_ones)))), "Unable to free previously allocated ones array.");
-                    }
-                    std::get<1>(_ones) = n;
-                }
-                // now we need to allocate the ones buffers.
-                CALL_AND_HANDLE(cuda_safe_call((cudaMalloc(&std::get<0>(_ones), std::get<1>(_ones) * sizeof(T)))), "Error when calling cudaMalloc.");
-                // now we fill the ones array with ones
-                size_t nthreads = cuda_backend::environment().maximum_dimensions_threads_per_block()[0];
-                dim3 dg((std::get<1>(_ones) + nthreads - 1) / nthreads);
-                dim3 db(nthreads);
-                cuda_kernels::fill_n<<<dg, db, 0, hCuda()>>>(std::get<0>(_ones), std::get<1>(_ones), T(1.0));
+                if (_ones.size >= n){return _ones.ptr;}
+
+                size_t nsize = (2 * _ones.size > n ? 2 * _ones.size : n);
+                T *nptr = nullptr;
+                CALL_AND_HANDLE(cuda_safe_call((cudaMalloc(&nptr, nsize * sizeof(T)))), "Error when calling cudaMalloc.");
+                launch_1d(nsize, cuda_kernels::fill_n<T>, nptr, nsize, T(1.0));
+
+                CALL_AND_HANDLE(cuda_safe_call(cudaStreamSynchronize(hCuda())), "Error when synchronising the ones fill.");
+                if (_ones.ptr != nullptr){_ones.retired.push_back(_ones.ptr);}
+                _ones.ptr = nptr;
+                _ones.size = nsize;
+                return _ones.ptr;
             }
             catch (const std::exception &ex)
             {
@@ -221,12 +255,14 @@ namespace linalg
             }
         }
 
-        template <typename T>   
+        template <typename T>
         static inline void initialise_empty_ones_buffer()
         {
+            std::lock_guard<std::mutex> lock(cuda_ones::mutex());
             auto &_ones = std::get<ones_indexer<T>::index()>(cuda_internals::cuda_ones::ones());
-            std::get<0>(_ones) = nullptr;
-            std::get<1>(_ones) = 0;
+            _ones.ptr = nullptr;
+            _ones.size = 0;
+            _ones.retired.clear();
         }
     }
 

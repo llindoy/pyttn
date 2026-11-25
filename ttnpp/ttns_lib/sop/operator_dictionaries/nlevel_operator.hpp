@@ -140,7 +140,7 @@ namespace ttns
                     auto rowptr = mat.rowptr();
                     rowptr[0] = 0;
                     auto colind = mat.colind();
-                    auto buffer = mat.buffer();
+                    auto buffer = mat.write();
 
                     size_t counter = 0;
                     for (size_t i = 0; i < op->nstates(); ++i)
@@ -177,45 +177,6 @@ namespace ttns
                 {
                     logging::error(ex.what());
                     RAISE_EXCEPTION("Failed to construct generic nlevel operator as csr.");
-                }
-            }
-
-            virtual void as_dense(const std::shared_ptr<utils::occupation_number_basis> &op, size_t index, linalg::matrix<T> &mat) const
-            {
-                ASSERT(m_i < op->dim(index) && m_j < op->dim(index), "Cannot form matrix representation of operator.  State indices are out of bounds.");
-                ASSERT(index < op->nmodes(), "Index out of bounds.");
-                mat.resize(op->nstates(), op->nstates());
-                mat.fill_zeros();
-
-                std::vector<size_t> state_i(op->nmodes());
-                std::fill(state_i.begin(), state_i.end(), 0);
-                std::vector<size_t> state_j(op->nmodes());
-                std::fill(state_j.begin(), state_j.end(), 0);
-                for (size_t i = 0; i < op->nstates(); ++i)
-                {
-                    op->get_state(i, state_i);
-                    if (state_i[index] == m_i)
-                    {
-                        for (size_t j = 0; j < op->nstates(); ++j)
-                        {
-                            op->get_state(j, state_j);
-                            if (state_j[index] == m_j)
-                            {
-                                bool all_same = true;
-                                for (size_t k = 0; k < op->nmodes(); ++k)
-                                {
-                                    if (k != index && state_i[k] != state_j[k])
-                                    {
-                                        all_same = false;
-                                    }
-                                }
-                                if (all_same)
-                                {
-                                    mat(i, j) = 1.0;
-                                }
-                            }
-                        }
-                    }
                 }
             }
             virtual std::pair<T, std::string> transpose() const

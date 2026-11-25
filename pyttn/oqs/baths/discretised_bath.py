@@ -17,7 +17,7 @@ import abc
 
 from pyttn.utils.truncate import DepthTruncation, TruncationBase
 from pyttn.utils.mode_combination import ModeCombination
-from pyttn import (
+from pyttn.ttns import (
     system_modes,
     boson_mode,
     fermion_mode,
@@ -29,6 +29,7 @@ from pyttn import (
 )
 
 from ..unitary import add_fermionic_bath_hamiltonian, add_bosonic_bath_hamiltonian
+from .split_fermionic import _SplitFermionicChannels
 
 class DiscreteBath(metaclass=abc.ABCMeta):
     """The base class for handling a generic bath representing a discrete fit to a bath correlation function."""
@@ -74,10 +75,18 @@ class DiscreteBath(metaclass=abc.ABCMeta):
             else:
                 ntreeBuilder.mps_subtree(node, lmode_dims, chi)
         elif degree > 1:
-            if isinstance(lhd, list) or lhd is not None:
-                ntreeBuilder.mlmctdh_subtree(node, lmode_dims, degree, chi, lhd)
+
+            if callable(chi):
+                node.insert(chi(0))
+            elif isinstance(chi, list):
+                node.insert(chi[0])
             else:
-                ntreeBuilder.mlmctdh_subtree(node, lmode_dims, degree, chi)
+                node.insert(chi)
+            sub = node[nelem]
+            if isinstance(lhd, list) or lhd is not None:
+                ntreeBuilder.mlmctdh_subtree(sub, lmode_dims, degree, chi, lhd)
+            else:
+                ntreeBuilder.mlmctdh_subtree(sub, lmode_dims, degree, chi)
         else:
             raise RuntimeError("Cannot add tree with Degree < 1.")
 
@@ -425,4 +434,86 @@ class DiscreteFermionicBath(DiscreteOQSBath):
         H = add_fermionic_bath_hamiltonian(
             H, Sp, self._gk, self._wk, Sm=Sm, binds=binds, geom=geom, bskip=bskip
         )
+        return H
+
+
+class SplitDiscreteFermionicBath(_SplitFermionicChannels):
+    """A fermionic bath split into independently discretised filled and empty channels, attached to the tree under one node.
+
+    :param gf: Coupling coefficients for the filled (occupied) channel
+    :type gf: np.ndarray
+    :param wf: Frequencies for the filled (occupied) channel
+    :type wf: np.ndarray
+    :param ge: Coupling coefficients for the empty (unoccupied) channel
+    :type ge: np.ndarray
+    :param we: Frequencies for the empty (unoccupied) channel
+    :type we: np.ndarray
+    :param attachment: How to attach the two channels to the tree: "branch" gives each channel its own subtree, "merge" combines them into one subtree ordered by ``ordering``. (Default "branch")
+    :type attachment: {"branch", "merge"}, optional
+    :param ordering: Only used when ``attachment="merge"``: ``"filled_first"``
+        concatenates all filled modes then all empty modes; ``"interleaved"``
+        alternates between them; or an explicit list of ``("filled"|"empty", local
+        index)`` tuples (each filled/empty index appearing exactly once) for a fully
+        user-specified order. (Default "filled_first")
+    :type ordering: {"filled_first", "interleaved"} or list[tuple[str, int]], optional
+    """
+
+    def __init__(self, gf: np.ndarray, wf: np.ndarray, ge: np.ndarray, we: np.ndarray, attachment: str = "branch", ordering: Union[str, list] = "filled_first"):
+        super().__init__(DiscreteFermionicBath(gf, wf), DiscreteFermionicBath(ge, we), attachment, ordering)
+
+    @staticmethod
+    def _nleaves(channel) -> int:
+        """Return the number of modes of a channel, one per leaf."""
+        return len(channel.primitive_mode_dims)
+
+    def _merge(self, order: list):
+        """Return one discretised bath holding both channels' modes in order."""
+        g = np.array([self._filled.gk[i] if ch == "filled" else self._empty.gk[i] for ch, i in order])
+        w = np.array([self._filled.wk[i] if ch == "filled" else self._empty.wk[i] for ch, i in order])
+        merged = DiscreteFermionicBath(g, w)
+        merged.system_information()
+        return merged
+
+    @property
+    def primitive_mode_dims(self):
+        """The local Hilbert space dimension of each mode, in the same order the leaves ended up in the tree built by :meth:`add_bath_tree` (which must be called first)."""
+        if self._leaf_source is None:
+            raise RuntimeError("add_bath_tree must be called before primitive_mode_dims is available.")
+        return [self._filled.primitive_mode_dims[i] if ch == "filled" else self._empty.primitive_mode_dims[i] for ch, i in self._leaf_source]
+
+    def initial_product_state(self, method: str = "liouville_unitary") -> list[np.ndarray]:
+        """Return each leaf's initial vector of the zero temperature Fermi sea, the filled channel occupied and the empty channel unoccupied, as a length-2 basis state for "unitary" and "tedopa" and an unphased vectorised density matrix for "liouville_unitary".
+
+        :param method: The method used to represent the bath.
+        :type method: {"unitary", "tedopa", "liouville_unitary"}
+
+        :return: A list of numpy arrays, one per leaf, in the order :meth:`add_bath_tree` (which
+            must be called first) laid them out in the tree.
+        :rtype: list[np.ndarray]
+        """
+        if self._leaf_source is None:
+            raise RuntimeError("add_bath_tree must be called before initial_product_state is available.")
+        if method in ("unitary", "tedopa"):
+            empty = np.array([1.0, 0.0], dtype=np.complex128)
+            filled = np.array([0.0, 1.0], dtype=np.complex128)
+        elif method == "liouville_unitary":
+            empty = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.complex128)
+            filled = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.complex128)
+        else:
+            raise RuntimeError("Failed to set up bath initial product state.  Unknown method argument.")
+        for dim in self.primitive_mode_dims:
+            if dim != 2:
+                raise RuntimeError("Failed to set up discretised fermionic bath initial product state.  Each leaf must be a single fermionic mode.")
+        return [filled.copy() if ch == "filled" else empty.copy() for ch, _ in self._leaf_source]
+
+    def add_system_bath_hamiltonian(self, H, Sp, Sm, geom="star", binds=None, bskip=1):
+        """Add both channels' system-bath Hamiltonians to ``H``, splitting ``binds`` by the tree layout of :meth:`add_bath_tree` (called first), with the parameters of :meth:`DiscreteFermionicBath.add_system_bath_hamiltonian`."""
+        if self._leaf_source is None:
+            raise RuntimeError("add_bath_tree must be called before add_system_bath_hamiltonian.")
+        if binds is None:
+            binds = list(range(bskip, bskip + len(self._leaf_source)))
+        binds_filled = [b for b, (ch, _) in zip(binds, self._leaf_source) if ch == "filled"]
+        binds_empty = [b for b, (ch, _) in zip(binds, self._leaf_source) if ch == "empty"]
+        H = self._filled.add_system_bath_hamiltonian(H, Sp, Sm, geom=geom, binds=binds_filled)
+        H = self._empty.add_system_bath_hamiltonian(H, Sp, Sm, geom=geom, binds=binds_empty)
         return H

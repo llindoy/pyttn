@@ -18,6 +18,10 @@
 #include <common/tmp_funcs.hpp>
 #include <common/exception_handling.hpp>
 
+#include <linalg/backends/compute_scope.hpp>
+
+#include "ttnTraits.hpp"
+
 namespace ttns
 {
 
@@ -96,21 +100,35 @@ namespace ttns
 
         size_type &slice_index() { return m_slice_index; }
         const size_type &slice_index() const { return m_slice_index; }
-        size_type max_dim(size_type n) const { return base_type::m_obj.max_dim(n); }
+        size_type max_dim(size_type n) const { return obj().max_dim(n); }
 
         bool is_leaf() const
         {
-            return base_type::m_obj.is_leaf();
+            return obj().is_leaf();
         }
 
         size_type leaf_index() const
         {
-            return base_type::m_obj.is_leaf();
+            return obj().leaf_index();
         }
 
-        size_type maxhrank(bool use_capacity = false) const { return base_type::m_obj.maxhrank(use_capacity); }
-        size_type maxsize() const { return base_type::m_obj.maxsize(); }
-        size_type nmodes() const { return base_type::m_obj.nmodes(); }
+        size_type maxhrank(bool use_capacity = false) const { return obj().maxhrank(use_capacity); }
+        size_type maxsize() const { return obj().maxsize(); }
+        size_type nmodes() const { return obj().nmodes(); }
+
+        // tree-navigation
+        bool is_root() const { return obj().is_root(); }
+        size_type size() const { return obj().size(); }
+        size_type id() const { return obj().id(); }
+        size_type child_id() const { return obj().child_id(); }
+
+        node_type parent() const { return node_type(obj().parent(), m_slice_index); }
+
+        template <typename U>
+        inline node_type operator[](U &&ind) { return node_type(base_type::m_obj[ind], m_slice_index); }
+
+        template <typename U>
+        inline const multiset_ttn_node_slice<T, backend, true> operator[](U &&ind) const { return multiset_ttn_node_slice<T, backend, true>(obj()[ind], m_slice_index); }
 
         const_node_data dataview(size_type) const { return base_type::get_node_data_slice(m_slice_index); }
         node_data dataview(size_type) { return base_type::get_node_data_slice(m_slice_index); }
@@ -244,8 +262,23 @@ namespace ttns
         }
 
         size_type nset() const { return 1; }
-        size_type size() const { return base_type::m_obj.size(); }
-        size_type nmodes() const { return base_type::m_obj.nmodes(); }
+        size_type size() const { return obj().size(); }
+        size_type nmodes() const { return obj().nmodes(); }
+
+        template <bool enabled = CONST, typename = typename std::enable_if<!enabled>::type>
+        void clear()
+        {
+            for (size_type i = 0; i < size(); ++i)
+            {
+                (*this)[i].dataview(0).fill_zeros();
+            }
+        }
+
+        // a slice shares the parent ms_ttn's tree, so recomputing true dimensions/frozen flags is necessarily whole-tree.
+        template <bool enabled = CONST, typename = typename std::enable_if<!enabled>::type>
+        void refresh_true_dims_and_frozen_state() { CALL_AND_RETHROW(base_type::obj().refresh_true_dims_and_frozen_state()); }
+        template <bool enabled = CONST, typename = typename std::enable_if<!enabled>::type>
+        void refresh_true_dims_and_unfreeze() { CALL_AND_RETHROW(base_type::obj().refresh_true_dims_and_unfreeze()); }
 
         size_type &slice_index() { return m_slice_index; }
         const size_type &slice_index() const { return m_slice_index; }
@@ -254,22 +287,39 @@ namespace ttns
         inline slice_ref operator[](U &&ind) { return slice_ref(base_type::m_obj[ind], m_slice_index); }
 
         template <typename U>
-        inline const_slice_ref operator[](U &&ind) const { return const_slice_ref(base_type::m_obj[ind], m_slice_index); }
+        inline const_slice_ref operator[](U &&ind) const { return const_slice_ref(obj()[ind], m_slice_index); }
 
-        bool is_orthogonalised() const { return base_type::m_obj.is_orthogonalised(); }
-        bool has_orthogonality_centre() const { return base_type::m_obj.has_orthogonality_centre(); }
-        size_type orthogonality_centre() const { return base_type::m_obj.orthogonality_centre(); }
+        // the residency placement policy lives on the parent ms_ttn - a slice only reads it
+        size_type gpu_threshold() const { return obj().gpu_threshold(); }
+        const std::optional<size_type> &explicit_gpu_threshold() const { return obj().explicit_gpu_threshold(); }
+        size_type gpu_return_threshold() const { return obj().gpu_return_threshold(); }
+        bool gpu_only() const { return obj().gpu_only(); }
+        void apply_residency_policy() const { obj().apply_residency_policy(); }
+        std::optional<linalg::compute_side> side_for_count(size_type n, std::optional<linalg::compute_side> prior) const { return obj().side_for_count(n, prior); }
+        void stamp_node(size_type id) const { obj().stamp_node(id); }
+        size_type node_element_count(size_type id) const { return obj().node_element_count(id); }
+        std::optional<linalg::compute_side> node_side(size_type id) const { return obj().node_side(id); }
+        template <typename other_type>
+        std::optional<linalg::compute_side> pair_side(size_type id, const other_type &other) const { return obj().pair_side(id, other); }
+        size_type device_resident_nodes() const { return obj().device_resident_nodes(); }
+        size_type number_boundary_edges() const { return obj().number_boundary_edges(); }
+        std::optional<linalg::compute_side> stored_node_side(size_type id) const { return obj().stored_node_side(id); }
+
+        bool is_orthogonalised() const { return obj().is_orthogonalised(); }
+        bool is_orthogonalised_at_root() const { return obj().is_orthogonalised_at_root(); }
+        bool has_orthogonality_centre() const { return obj().has_orthogonality_centre(); }
+        size_type orthogonality_centre() const { return obj().orthogonality_centre(); }
 
         template <typename ancestor_index>
         void ancestor_indexing(const size_type &ind, ancestor_index &inds) const
         {
-            CALL_AND_RETHROW(base_type::m_obj.ancestor_indexing(ind, inds));
+            CALL_AND_RETHROW(obj().ancestor_indexing(ind, inds));
         }
 
         template <typename mode_type, typename ancestor_index>
         void ancestor_indexing_leaf(const mode_type &li, ancestor_index &inds) const
         {
-            CALL_AND_RETHROW(base_type::m_obj.ancestor_indexing_leaf(li, inds));
+            CALL_AND_RETHROW(obj().ancestor_indexing_leaf(li, inds));
         }
 
     protected:
@@ -296,6 +346,17 @@ namespace ttns
     {
         return has_same_structure(t.obj(), u.obj());
     }
+
+    template <typename T, typename backend, bool CONST>
+    class ttn_traits<multiset_ttn_slice<T, backend, CONST>>
+    {
+    public:
+        using value_type = T;
+        using backend_type = backend;
+        using ref = multiset_ttn_slice<T, backend, CONST>;
+        using const_ref = multiset_ttn_slice<T, backend, true>;
+        static constexpr bool is_resizeable() { return !CONST; }
+    };
 } // namespace ttns
 
 #endif // PYTTN_TTNS_LIB_TTN_MULTISET_TTN_SLICE_HPP_

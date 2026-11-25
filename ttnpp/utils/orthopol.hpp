@@ -61,8 +61,6 @@ namespace utils
         {
             m_max_order = n;
             CALL_AND_HANDLE(m_poly_recurrence.resize(n), "Failed to resize polynomial recurrence relation.");
-            // CALL_AND_HANDLE(m_w.resize(n), "Failed to resize quadrature weights.");
-            // CALL_AND_HANDLE(m_x.resize(n), "Failed to resize quadrature nodes.");
         }
 
         void clear()
@@ -158,7 +156,6 @@ namespace utils
             CALL_AND_HANDLE(resize(n), "Failed to resize buffers.");
             for (size_t i = 0; i < n; ++i)
             {
-                // size_t k = i+1;
                 m_poly_recurrence(i, i) = alpha[i];
                 if (i + 1 < n)
                 {
@@ -428,10 +425,9 @@ namespace utils
         }
     }
 
-    // construct nonclassical orthogonal polynomial object from a weight function f using the polynomials in orthref to compute modified moments.
-    // This function will likely fail if the function f has a divergence at zero as the adaptive integration scheme does not necessarily handle this gracefully.
+    // Nonclassical orthogonal polynomials of the weight f from modified moments of orthref.
     template <typename T, typename F>
-    void polynomial_moments(std::vector<T> &modified_moments, const orthopol<T> &orthref, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, T minbound = 0, T maxbound = std::numeric_limits<T>::max())
+    void polynomial_moments(std::vector<T> &modified_moments, const orthopol<T> &orthref, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, T minbound = 0, T maxbound = std::numeric_limits<T>::max(), const std::vector<T> &singular_points = {})
     {
         try
         {
@@ -447,8 +443,8 @@ namespace utils
             modified_moments.resize(2 * nmax);
             for (size_t i = 0; i < 2 * nmax; ++i)
             {
-                modified_moments[i] = quad::adaptive_integrate([&](T x)
-                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, false, tol, true, rel_tol, 0.0, max_order, false);
+                modified_moments[i] = quad::adaptive_integrate_singular<T>([&](T x)
+                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, singular_points, false, tol, true, rel_tol, 0.0, max_order, false);
                 // allow for early exit if moments are out of bounds
                 if (std::abs(modified_moments[i]) < minbound || std::abs(modified_moments[i]) > maxbound)
                 {
@@ -464,16 +460,14 @@ namespace utils
         }
     }
 
-    // construct nonclassical orthogonal polynomial object from a weight function f using the polynomials in orthref to compute modified moments.
-    // This function will likely fail if the function f has a divergence at zero as the adaptive integration scheme does not necessarily handle this gracefully.
+    // Nonclassical orthogonal polynomials of the weight f from modified moments of orthref.
     template <typename T, typename F>
-    void polynomial_moments(std::vector<T> &modified_moments, const orthopol<T> &orthref, T xmin, T xmax, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, T minbound = 0, T maxbound = std::numeric_limits<T>::max())
+    void polynomial_moments(std::vector<T> &modified_moments, const orthopol<T> &orthref, T xmin, T xmax, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, T minbound = 0, T maxbound = std::numeric_limits<T>::max(), const std::vector<T> &singular_points = {})
     {
         try
         {
             ASSERT(orthref.size() >= 2 * nmax, "The reference orthonormal polynomial object is not large enough to calculate all of the moments that are of interest.");
 
-            // ASSERT(xmin >= orthref.xmin() && xmax <= orthref.xmax(), "Unable to compute nonclassical orthogonal polynomail object.  Xmin and xmax are not compatible with reference polynomial.");
             quad::gauss::legendre<T> gauss_leg(quadrature_order);
             ASSERT(std::abs(xmin) != std::numeric_limits<T>::infinity() && std::abs(xmax) != std::numeric_limits<T>::infinity(), "The modified Chebyshev method is not suitable for infinite ranges.");
 
@@ -481,8 +475,8 @@ namespace utils
             modified_moments.resize(2 * nmax);
             for (size_t i = 0; i < 2 * nmax; ++i)
             {
-                modified_moments[i] = quad::adaptive_integrate([&](T x)
-                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, false, tol, true, rel_tol, 0.0, max_order, false);
+                modified_moments[i] = quad::adaptive_integrate_singular<T>([&](T x)
+                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, singular_points, false, tol, true, rel_tol, 0.0, max_order, false);
                 // allow for early exit if moments are out of bounds
                 if (std::abs(modified_moments[i]) < minbound || std::abs(modified_moments[i]) > maxbound)
                 {
@@ -564,10 +558,9 @@ namespace utils
         }
     }
 
-    // construct nonclassical orthogonal polynomial object from a weight function f using the polynomials in orthref to compute modified moments.
-    // This function will likely fail if the function f has a divergence at zero as the adaptive integration scheme does not necessarily handle this gracefully.
+    // Nonclassical orthogonal polynomials of the weight f from modified moments of orthref.
     template <typename T, typename F>
-    void nonclassical_polynomial(orthopol<T> &orth, const orthopol<T> &orthref, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100)
+    void nonclassical_polynomial(orthopol<T> &orth, const orthopol<T> &orthref, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, const std::vector<T> &singular_points = {})
     {
         try
         {
@@ -584,8 +577,8 @@ namespace utils
             linalg::vector<T> modified_moments(2 * nmax);
             for (size_t i = 0; i < 2 * nmax; ++i)
             {
-                modified_moments[i] = quad::adaptive_integrate([&](T x)
-                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, false, tol, true, rel_tol, 0.0, max_order, false);
+                modified_moments[i] = quad::adaptive_integrate_singular<T>([&](T x)
+                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, singular_points, false, tol, true, rel_tol, 0.0, max_order, false);
             }
             CALL_AND_HANDLE(nonclassical_polynomial(orth, orthref, modified_moments, scale_factor), "An issues occured when applying modified Chebyshev algorithm.  This is likely a result of a poor choice of the monic polynomials, resulting in inaccurate evaluation of moments.");
             orth.set_domain(xmin, xmax);
@@ -597,17 +590,15 @@ namespace utils
         }
     }
 
-    // construct nonclassical orthogonal polynomial object from a weight function f using the polynomials in orthref to compute modified moments.
-    // This function will likely fail if the function f has a divergence at zero as the adaptive integration scheme does not necessarily handle this gracefully.
+    // Nonclassical orthogonal polynomials of the weight f from modified moments of orthref.
     template <typename T, typename F>
-    void nonclassical_polynomial(orthopol<T> &orth, const orthopol<T> &orthref, T xmin, T xmax, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100)
+    void nonclassical_polynomial(orthopol<T> &orth, const orthopol<T> &orthref, T xmin, T xmax, size_t nmax, F &&f, T rel_tol = 1e-14, T tol = 1e-15, T scale_factor = 1, size_t quadrature_order = 100, size_t max_order = 100, const std::vector<T> &singular_points = {})
     {
         try
         {
             orth.resize(nmax);
             ASSERT(orthref.size() >= 2 * nmax, "The reference orthonormal polynomial object is not large enough to calculate all of the moments that are of interest.");
 
-            // ASSERT(xmin >= orthref.xmin() && xmax <= orthref.xmax(), "Unable to compute nonclassical orthogonal polynomail object.  Xmin and xmax are not compatible with reference polynomial.");
             quad::gauss::legendre<T> gauss_leg(quadrature_order);
             ASSERT(std::abs(xmin) != std::numeric_limits<T>::infinity() && std::abs(xmax) != std::numeric_limits<T>::infinity(), "The modified Chebyshev method is not suitable for infinite ranges.");
 
@@ -615,8 +606,8 @@ namespace utils
             linalg::vector<T> modified_moments(2 * nmax);
             for (size_t i = 0; i < 2 * nmax; ++i)
             {
-                modified_moments[i] = quad::adaptive_integrate([&](T x)
-                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, false, tol, true, rel_tol, 0.0, max_order, false);
+                modified_moments[i] = quad::adaptive_integrate_singular<T>([&](T x)
+                                                               { return orthref.monic(x, i) * f(x) * scale_factor; }, gauss_leg, xmin, xmax, singular_points, false, tol, true, rel_tol, 0.0, max_order, false);
             }
             CALL_AND_HANDLE(nonclassical_polynomial(orth, orthref, modified_moments, scale_factor), "An issues occured when applying modified Chebyshev algorithm.  This is likely a result of a poor choice of the monic polynomials, resulting in inaccurate evaluation of moments.");
             orth.set_domain(xmin, xmax);

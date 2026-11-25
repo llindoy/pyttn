@@ -41,6 +41,8 @@ namespace linalg
 
             using lvalue_ptr = typename std::add_pointer<typename std::add_const<ldevice_value_type>::type>::type;
             using rvalue_ptr = typename std::add_pointer<typename std::add_const<rdevice_value_type>::type>::type;
+            using lstorage_type = buffer_view<const ldevice_value_type, backend_type>;
+            using rstorage_type = buffer_view<const rdevice_value_type, backend_type>;
 
             using value_type = decltype(rvalue_type() * lvalue_type());
             using device_value_type = typename device_type<value_type, backend_type>::type;
@@ -50,8 +52,8 @@ namespace linalg
             static constexpr size_t rank = 1;
 
         protected:
-            lvalue_ptr m_Abuffer;
-            rvalue_ptr m_Xbuffer;
+            lstorage_type m_Astorage;
+            rstorage_type m_Xstorage;
 
             size_type m_Asize, m_Xsize;
             size_type m_incA, m_incX;
@@ -61,12 +63,12 @@ namespace linalg
             using base_type::m_n;
             using base_type::m_opA;
             using base_type::m_opX;
-            using base_type::m_working;
+            using base_type::m_working_storage;
             using base_type::m_working_size;
 
         public:
             matrix_vector_product(const value_type &coeff, const left_type &A, const right_type &X, bool transA = false, bool conjA = false, bool conjX = false)
-            try : base_type(coeff, A.shape(), X.shape(), transA, conjA, conjX), m_Abuffer(A.buffer()), m_Xbuffer(X.buffer()), m_Asize(A.size()), m_Xsize(X.size()), m_incA(A.incx()), m_incX(X.incx()) {}
+            try : base_type(coeff, A.shape(), X.shape(), transA, conjA, conjX), m_Astorage(A.storage()), m_Xstorage(X.storage()), m_Asize(A.size()), m_Xsize(X.size()), m_incA(A.incx()), m_incX(X.incx()) {}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -75,7 +77,7 @@ namespace linalg
 
             template <typename working_type>
             matrix_vector_product(const value_type &coeff, const left_type &A, const right_type &X, working_type &working_buffer, bool transA = false, bool conjA = false, bool conjX = false)
-            try : base_type(coeff, A.shape(), X.shape(), working_buffer, transA, conjA, conjX), m_Abuffer(A.buffer()), m_Xbuffer(X.buffer()), m_Asize(A.nnz()), m_Xsize(X.size()), m_incA(A.incx()), m_incX(X.incx()) {}
+            try : base_type(coeff, A.shape(), X.shape(), working_buffer, transA, conjA, conjX), m_Astorage(A.storage()), m_Xstorage(X.storage()), m_Asize(A.nnz()), m_Xsize(X.size()), m_incA(A.incx()), m_incX(X.incx()) {}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -83,7 +85,7 @@ namespace linalg
             }
 
             matrix_vector_product(const matrix_vector_product &o, const value_type &factor)
-            try : base_type(o, factor), m_Abuffer(o.m_Abuffer), m_Xbuffer(o.m_Xbuffer), m_Asize(o.m_Asize), m_Xsize(o.m_Xsize), m_incA(o.m_incA), m_incX(o.m_incX) {}
+            try : base_type(o, factor), m_Astorage(o.m_Astorage), m_Xstorage(o.m_Xstorage), m_Asize(o.m_Asize), m_Xsize(o.m_Xsize), m_incA(o.m_incA), m_incX(o.m_incX) {}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -91,20 +93,20 @@ namespace linalg
             }
 
             matrix_vector_product(const matrix_vector_product &o, bool conjugate = false)
-            try : base_type(o, conjugate), m_Abuffer(o.m_Abuffer), m_Xbuffer(o.m_Xbuffer), m_Asize(o.m_Asize), m_Xsize(o.m_Xsize), m_incA(o.m_incA), m_incX(o.m_incX) {}
+            try : base_type(o, conjugate), m_Astorage(o.m_Astorage), m_Xstorage(o.m_Xstorage), m_Asize(o.m_Asize), m_Xsize(o.m_Xsize), m_incA(o.m_incA), m_incX(o.m_incX) {}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to construct sparse dense matrix vector product object.");
             }
 
-            // This routine expects dense matrices in row major order.  And as such there is no need to perform the reordering of operations required for the dense dense matrix products.
+            // This routine expects dense matrices in row major order. 
             template <typename T3>
             void applicative_impl(T3 &res, value_type _beta = 0.0, value_type coeff_scale = 1.0)
             {
                 try
                 {
-                    ASSERT(res.buffer() != m_Xbuffer, "Failed to compute diagonal matrix vector product.  The matrix vector product does not support inplace products.");
+                    ASSERT(!res.storage().overlaps(m_Xstorage), "Failed to compute diagonal matrix vector product.  The matrix vector product does not support inplace products.");
                     device_value_type coeff(m_coeff * coeff_scale);
                     device_value_type beta(_beta);
                     size_type incc = res.incx();
@@ -113,7 +115,7 @@ namespace linalg
                     bool conjB = (m_opX == backend_type::op_c || m_opX == backend_type::op_h);
                     size_type mn = (m_n < m_m ? m_n : m_m);
                     size_type mx = (m_n > m_m ? m_n : m_m);
-                    CALL_AND_HANDLE(backend_algebra<backend_type>::dgmv(conjA, conjB, mn, mx, coeff, m_Abuffer, m_incA, m_Xbuffer, m_incX, beta, res.buffer(), incc), "Failed to compute diagonal matrix vector product.  Error when making call to backend::dgmv");
+                    CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.dgmv(conjA, conjB, mn, mx, coeff, m_Astorage.read(), m_incA, m_Xstorage.read(), m_incX, beta, res.read_write(), incc); }), "Failed to compute diagonal matrix vector product.  Error when making call to backend::dgmv");
                 }
                 catch (const std::exception &ex)
                 {

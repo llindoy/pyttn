@@ -38,15 +38,29 @@ namespace linalg
         };
 
         template <typename T>
+        __device__ inline void atomic_add_helper(T* addr, const T& val)
+        {
+            atomicAdd(addr, val);
+        }
+
+        template <typename T>
+        __device__ inline void atomic_add_helper(cuda::std::complex<T>* addr, const cuda::std::complex<T>& val)
+        {
+            T* real_ptr = reinterpret_cast<T*>(addr);
+            atomicAdd(real_ptr, val.real());
+            atomicAdd(real_ptr + 1, val.imag());
+        }
+
+        template <typename T>
         __global__ void trace_grid_atomic(const T* __restrict__ A, size_t n, size_t incx, T* __restrict__ out)
         {
             T local = 0;
             for(size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x*gridDim.x)
             {
-                local += A[i*incx+i];
+                local += A[i*incx];
             }
-
-            extern __shared__ T sdata[];
+            extern __shared__ unsigned char sdata_raw[];
+            T *sdata = reinterpret_cast<T *>(sdata_raw);
             int tid = threadIdx.x;
             sdata[tid] = local;
             __syncthreads();
@@ -59,7 +73,7 @@ namespace linalg
 
             if(tid == 0)
             {
-                atomicAdd(out, sdata[0]);
+                atomic_add_helper(out, sdata[0]);
             }
         }
 
@@ -85,25 +99,41 @@ namespace linalg
 
             if(w < W && h < iadd && d < D)
             {
-                dst[ (d*Hout + (h + H))*W+w] = src[ (d*H + h)*W + w];
+                dst[ (d*Hout + (h + H))*W+w] = src[ (h*D + d)*W + w];
             }
         }
 
+        // Metadata for copy_tensor_subblock_nd: the source strides/dims, the destination
+        // strides, and the destination offset ("skip"), all length D, plus the rank.
+        template <size_t MAX_D = 32>
+        struct subblock_meta
+        {
+            static constexpr size_t max_rank = MAX_D;
+
+            size_t src_strides[MAX_D];
+            size_t src_dims[MAX_D];
+            size_t dst_strides[MAX_D];
+            size_t dst_offset[MAX_D];
+            size_t D;
+        };
+
         template <typename T, size_t MAX_D=32>
-        __global__ void copy_tensor_subblock_nd(const T* __restrict__ src, const size_t* __restrict__ src_strides, const size_t* __restrict__ src_dims, 
-            T* __restrict dst, const size_t* __restrict__ dst_strides, const size_t* __restrict__ dst_offset, size_t D, size_t nelem)
+        __global__ void copy_tensor_subblock_nd(const T* __restrict__ src, T* __restrict dst,
+            subblock_meta<MAX_D> meta, size_t nelem)
         {
             size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
             if(idx >= nelem){return;}
+
+            const size_t D = meta.D;
 
             //now we go ahead and unravel the linear 1d coordinate into the D-d coordinate space
             size_t coord[MAX_D];
             size_t tmp = idx;
             for(size_t id = 0; id < D; ++id)
             {
-                size_t d  = id-(D+1);
-                coord[d] = tmp % src_dims[d];
-                tmp /= src_dims[d];
+                size_t d = D-1-id;
+                coord[d] = tmp % meta.src_dims[d];
+                tmp /= meta.src_dims[d];
             }
 
             //now compute the offsets
@@ -111,21 +141,57 @@ namespace linalg
             size_t dst_off = 0;
             for(size_t d = 0; d < D; ++d)
             {
-                src_off += coord[d] * src_strides[d];
-                dst_off += (coord[d]+dst_offset[d]) * dst_strides[d]; 
+                src_off += coord[d] * meta.src_strides[d];
+                dst_off += (coord[d]+meta.dst_offset[d]) * meta.dst_strides[d];
             }
 
             dst[dst_off] = src[src_off];
+        }
+
+        // Metadata for scatter_accumulate_block
+        template <size_t MAX_D = 32>
+        struct scatter_block_meta
+        {
+            static constexpr size_t max_rank = MAX_D;
+
+            size_t Adims[MAX_D];
+            size_t dest_stride[MAX_D + 1];
+            size_t N;
+        };
+
+        // Adds lcoeff times the block Ai into its strided place in dest
+        template <typename T, size_t MAX_D = 32>
+        __global__ void scatter_accumulate_block(const T* __restrict__ Ai, size_t Ai_rows, size_t Ai_cols, scatter_block_meta<MAX_D> meta, T lcoeff, size_t coeff_index, T* __restrict__ dest)
+        {
+            size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+            size_t nelem = Ai_rows * Ai_cols;
+            if (idx >= nelem) { return; }
+
+            const size_t N = meta.N;
+
+            size_t ah = idx % Ai_cols;
+            size_t ad = idx / Ai_cols;
+
+            size_t coord[MAX_D];
+            size_t tmp = ad;
+            for (size_t id = 0; id < N; ++id)
+            {
+                size_t d = N - 1 - id;
+                coord[d] = tmp % meta.Adims[d];
+                tmp /= meta.Adims[d];
+            }
+
+            size_t matrix_index = ah * meta.dest_stride[N];
+            for (size_t d = 0; d < N; ++d){matrix_index += coord[d] * meta.dest_stride[d];}
+
+            atomic_add_helper(dest + (coeff_index + matrix_index), lcoeff * Ai[ad * Ai_cols + ah]);
         }
 
         template <typename T>
         __global__ void compare(const T *a, const T* b, const size_t n, bool *out)
         {
             unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
-            if(tidx < n)
-            {
-                out[tidx] = (a[tidx] == b[tidx]);
-            }
+            if(tidx < n){out[tidx] = (a[tidx] == b[tidx]);}
         }
 
         template <typename T>
@@ -135,10 +201,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] += in[tidx];
-            }
+            for (; tidx < n; tidx += stride){out[tidx] += in[tidx];}
         }
 
         template <typename T>
@@ -148,10 +211,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] -= in[tidx];
-            }
+            for (; tidx < n; tidx += stride){out[tidx] -= in[tidx];}
         }
     
         template <typename T>
@@ -161,10 +221,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] = cuda::std::complex<T>(in[tidx], 0.0);
-            }
+            for (; tidx < n; tidx += stride){out[tidx] = cuda::std::complex<T>(in[tidx], 0.0);}
         }
 
         template <typename T>
@@ -174,10 +231,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] += cuda::std::complex<T>(in[tidx], 0.0);
-            }
+            for (; tidx < n; tidx += stride){out[tidx] += cuda::std::complex<T>(in[tidx], 0.0);}
         }
 
         template <typename T>
@@ -187,10 +241,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] -= cuda::std::complex<T>(in[tidx], 0.0);
-            }
+            for (; tidx < n; tidx += stride){out[tidx] -= cuda::std::complex<T>(in[tidx], 0.0);}
         }
 
         template <typename T>
@@ -207,22 +258,13 @@ namespace linalg
                 {
                     for (tidy = threadIdx.y + blockDim.y * blockIdx.y; tidy < n2; tidy += stridey)
                     {
-                        if (tidy < n1)
-                        {
-                            dest[tidx * n2 + tidy] = src[tidx * n1 + tidy];
-                        }
-                        else
-                        {
-                            dest[tidx * n2 + tidy] = T(0);
-                        }
+                        if (tidy < n1){dest[tidx * n2 + tidy] = src[tidx * n1 + tidy];}
+                        else{dest[tidx * n2 + tidy] = T(0);}
                     }
                 }
                 else
                 {
-                    for (tidy = threadIdx.y + blockDim.y * blockIdx.y; tidy < n2; tidy += stridey)
-                    {
-                        dest[tidx * n2 + tidy] = T(0);
-                    }
+                    for (tidy = threadIdx.y + blockDim.y * blockIdx.y; tidy < n2; tidy += stridey){dest[tidx * n2 + tidy] = T(0);}
                 }
             }
         }
@@ -234,10 +276,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] = conj(in[tidx]);
-            }
+            for (; tidx < n; tidx += stride){out[tidx] = conj(in[tidx]);}
         }
 
         template <typename T>
@@ -250,18 +289,12 @@ namespace linalg
             if (A == T(1.0))
             {
 #pragma unroll
-                for (; tidx < N; tidx += stride)
-                {
-                    Y[tidx * INCY] = X[tidx * INCX];
-                }
+                for (; tidx < N; tidx += stride){Y[tidx * INCY] = X[tidx * INCX];}
             }
             else
             {
 #pragma unroll
-                for (; tidx < N; tidx += stride)
-                {
-                    Y[tidx * INCY] = A * X[tidx * INCX];
-                }
+                for (; tidx < N; tidx += stride){Y[tidx * INCY] = A * X[tidx * INCX];}
             }
         }
 
@@ -272,89 +305,23 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                out[tidx] = conj(in[tidx]);
-            }
+            for (; tidx < n; tidx += stride){out[tidx] = conj(in[tidx]);}
         }
 
 
-        template <typename T, typename expr>
-        static __global__ void eval_expression_strided_kernel(T *res, size_t n, size_t resstride, expr op)
+        // the assignments of an evaluated expression into its result
+        struct assign_op{template <typename A, typename B> __host__ __device__ void operator()(A &a, const B &b) const {a = b;}};
+        struct add_assign_op{template <typename A, typename B> __host__ __device__ void operator()(A &a, const B &b) const {a += b;}};
+        struct sub_assign_op{template <typename A, typename B> __host__ __device__ void operator()(A &a, const B &b) const {a -= b;}};
+
+        template <typename op, typename T, typename expr>
+        static __global__ void eval_expression_kernel(T *res, size_t n, expr e)
         {
             unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                res[tidx * resstride] = op[tidx];
-            }
-        }
-
-        template <typename T, typename expr>
-        static __global__ void eval_add_expression_strided_kernel(T *res, size_t n, size_t resstride, expr op)
-        {
-            unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
-            unsigned int stride = blockDim.x * gridDim.x;
-
-#pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                res[tidx * resstride] -= op[tidx];
-            }
-        }
-
-        template <typename T, typename expr>
-        static __global__ void eval_sub_expression_strided_kernel(T *res, size_t n, size_t resstride, expr op)
-        {
-            unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
-            unsigned int stride = blockDim.x * gridDim.x;
-
-#pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                res[tidx * resstride] += op[tidx];
-            }
-        }
-
-        template <typename T, typename expr>
-        static __global__ void eval_expression_kernel(T *res, size_t n, expr op)
-        {
-            unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
-            unsigned int stride = blockDim.x * gridDim.x;
-
-#pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                res[tidx] = op[tidx];
-            }
-        }
-
-        template <typename T, typename expr>
-        static __global__ void eval_add_expression_kernel(T *res, size_t n, expr op)
-        {
-            unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
-            unsigned int stride = blockDim.x * gridDim.x;
-
-#pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                res[tidx] += op[tidx];
-            }
-        }
-
-        template <typename T, typename expr>
-        static __global__ void eval_sub_expression_kernel(T *res, size_t n, expr op)
-        {
-            unsigned int tidx = threadIdx.x + blockDim.x * blockIdx.x;
-            unsigned int stride = blockDim.x * gridDim.x;
-
-#pragma unroll
-            for (; tidx < n; tidx += stride)
-            {
-                res[tidx] -= op[tidx];
-            }
+            for (; tidx < n; tidx += stride){op{}(res[tidx], e[tidx]);}
         }
 
         // kernel for filling an array with a value
@@ -365,10 +332,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < m; tidx += stride)
-            {
-                devPtr[tidx] = val;
-            }
+            for (; tidx < m; tidx += stride){devPtr[tidx] = val;}
         }
 
         template <typename T>
@@ -378,10 +342,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < m; tidx += stride)
-            {
-                devPtr[tidx * inc] = val;
-            }
+            for (; tidx < m; tidx += stride){devPtr[tidx * inc] = val;}
         }
 
 
@@ -392,10 +353,7 @@ namespace linalg
             unsigned int stride = blockDim.x * gridDim.x;
 
 #pragma unroll
-            for (; tidx < m; tidx += stride)
-            {
-                devPtr[tidx] = f(tidx, args...);
-            }
+            for (; tidx < m; tidx += stride){devPtr[tidx] = f(tidx, args...);}
         }
 
         template <typename T, typename Func, typename... Args>
@@ -594,12 +552,11 @@ namespace linalg
 
             size_t sstr = TILE_DIM;
             size_t bskip = TILE_DIM * sstr;
-            extern __shared__ T5 local_buffer[];
+            // see sdata_raw comment above re: extern __shared__ symbol sharing
+            extern __shared__ unsigned char sdata_raw[];
+            T5 *local_buffer = reinterpret_cast<T5 *>(sdata_raw);
             T3 *blocal = reinterpret_cast<T3 *>(local_buffer);
             decltype(T1() * T2()) *alocal = reinterpret_cast<decltype(T1() * T2()) *>(local_buffer + bskip);
-
-//__shared__ T2 alocal[TILE_DIM];
-//__shared__ T3 blocal[TILE_DIM*TILE_DIM];
 
 // read the B array to shared memory
 #pragma unroll
@@ -686,12 +643,11 @@ namespace linalg
 
             size_t sstr = TILE_DIM + 1;
             size_t bskip = TILE_DIM * sstr;
-            extern __shared__ T5 local_buffer[];
+            // see sdata_raw comment above re: extern __shared__ symbol sharing
+            extern __shared__ unsigned char sdata_raw[];
+            T5 *local_buffer = reinterpret_cast<T5 *>(sdata_raw);
             T3 *blocal = reinterpret_cast<T3 *>(local_buffer);
             decltype(T1() * T2()) *alocal = reinterpret_cast<decltype(T1() * T2()) *>(local_buffer + bskip);
-
-//__shared__ T2 alocal[TILE_DIM];
-//__shared__ T3 blocal[TILE_DIM*(TILE_DIM+1)];
 
 // read the B array to shared memory
 #pragma unroll
@@ -772,21 +728,17 @@ namespace linalg
 
             size_t sstr = TILE_DIM;
             size_t askip = TILE_DIM * sstr;
-            extern __shared__ T5 local_buffer[];
+            // see sdata_raw comment above re: extern __shared__ symbol sharing
+            extern __shared__ unsigned char sdata_raw[];
+            T5 *local_buffer = reinterpret_cast<T5 *>(sdata_raw);
             T2 *alocal = reinterpret_cast<T2 *>(local_buffer);
             decltype(T3() * T1()) *blocal = reinterpret_cast<decltype(T3() * T1()) *>(local_buffer + askip);
-
-//__shared__ T2 alocal[TILE_DIM*TILE_DIM];
-//__shared__ T3 blocal[TILE_DIM];
 
 // read the A array to shared memory
 #pragma unroll
             for (size_t j = 0; j < TILE_DIM; j += BLOCK_ROWS)
             {
-                if (y + j < m && x < min_kn)
-                {
-                    alocal[(threadIdx.y + j) * sstr + threadIdx.x] = A[(y + j) * lda + x];
-                }
+                if (y + j < m && x < min_kn){alocal[(threadIdx.y + j) * sstr + threadIdx.x] = A[(y + j) * lda + x];}
             }
 
             // read the B array to shared memory
@@ -794,17 +746,11 @@ namespace linalg
             {
                 if (alpha != T1(1.0))
                 {
-                    if (x < min_kn)
-                    {
-                        blocal[threadIdx.x] = alpha * opb(B[x * incb]);
-                    }
+                    if (x < min_kn){blocal[threadIdx.x] = alpha * opb(B[x * incb]);}
                 }
                 else
                 {
-                    if (x < min_kn)
-                    {
-                        blocal[threadIdx.x] = opb(B[x * incb]);
-                    }
+                    if (x < min_kn){blocal[threadIdx.x] = opb(B[x * incb]);}
                 }
             }
 
@@ -857,12 +803,11 @@ namespace linalg
 
             size_t sstr = TILE_DIM + 1;
             size_t askip = TILE_DIM * sstr;
-            extern __shared__ T5 local_buffer[];
+            // see sdata_raw comment above re: extern __shared__ symbol sharing
+            extern __shared__ unsigned char sdata_raw[];
+            T5 *local_buffer = reinterpret_cast<T5 *>(sdata_raw);
             T2 *alocal = reinterpret_cast<T2 *>(local_buffer);
             decltype(T3() * T1()) *blocal = reinterpret_cast<decltype(T3() * T1()) *>(local_buffer + askip);
-
-//__shared__ T2 alocal[TILE_DIM*(TILE_DIM+1)];
-//__shared__ T3 blocal[TILE_DIM];
 
 // read the A array to shared memory
 #pragma unroll
@@ -940,6 +885,27 @@ namespace linalg
                 }
             }
         }    
+
+        // Zero the strictly lower triangle of the leading n x n block of a
+        // COLUMN major matrix with leading dimension ldr.  Used by the QR-first
+        // SVD to turn the geqrf output (R on and above the diagonal, the
+        // Householder reflectors below it) into a clean upper triangular R.
+        template <typename T>
+        __global__ void zero_strict_lower_col_major(const size_t n, T *R, const size_t ldr)
+        {
+            size_t tidx = threadIdx.x + static_cast<size_t>(blockDim.x) * blockIdx.x;
+            const size_t stride = static_cast<size_t>(blockDim.x) * gridDim.x;
+            const size_t total = n * n;
+            for (; tidx < total; tidx += stride)
+            {
+                const size_t i = tidx % n;
+                const size_t j = tidx / n;
+                if (i > j)
+                {
+                    R[i + j * ldr] = T(0.0);
+                }
+            }
+        }
     } // namespace cuda_kernels
 
 } // namespace linalg

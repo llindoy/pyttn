@@ -20,6 +20,7 @@
 #include <linalg/linalg.hpp>
 
 #include "../ttn/tree/tree_node.hpp"
+#include "../ttn/ttn_nodes/capacity_policy.hpp"
 
 #ifdef CEREAL_LIBRARY_FOUND
 #include <cereal/types/vector.hpp>
@@ -43,6 +44,7 @@ namespace ttns
         size_type m_capacity = 0;
         size_type m_dim1 = 0;
         size_type m_dim2 = 0;
+        size_type m_reserve_max = 0;
 
     public:
         observable_node_data() {}
@@ -54,15 +56,20 @@ namespace ttns
         observable_node_data &operator=(const observable_node_data &o) = default;
         observable_node_data &operator=(observable_node_data &&o) = default;
 
-        void resize(size_type r)
-        {
-            m_data.resize(r);
-        }
+        void resize(size_type r){m_data.resize(r);}
 
         void expand_buffer(size_type size)
         {
             ASSERT(m_data.size() > 0, "Failed to expand buffers as the buffer has not been allocated.");
-            m_data.resize(size, m_data[0]);
+
+            const size_type nold = m_data.size();
+            if (size <= nold){return;}
+            m_data.resize(size);
+            for (size_type i = nold; i < size; ++i)
+            {
+                if (m_capacity != 0){CALL_AND_HANDLE(m_data[i].reallocate(m_capacity), "Failed to allocate an observable node matrix.");}
+                CALL_AND_HANDLE(m_data[i].resize(m_data[0].shape(0), m_data[0].shape(1)), "Failed to shape an observable node matrix.");
+            }
         }
 
         template <typename be>
@@ -70,10 +77,7 @@ namespace ttns
         {
             try
             {
-                for (size_type i = 0; i < o.size(); ++i)
-                {
-                    m_data[i] = o[i];
-                }
+                for (size_type i = 0; i < o.size(); ++i){m_data[i] = o[i];}
                 m_has_identity = o.has_identity();
                 m_id = o.id();
                 return *this;
@@ -85,18 +89,43 @@ namespace ttns
             }
         }
 
-        void resize_matrices(size_type n, size_type m)
+        void set_reserve_max(size_type c) { m_reserve_max = c; }
+        size_type reserve_max() const { return m_reserve_max; }
+
+        void resize_matrices(size_type n, size_type m, bool keep_elements = false)
         {
+            const size_type need = n * m;
+            keep_elements = keep_elements && m_dim1 != 0 && m_dim2 != 0 && n >= m_dim1 && m >= m_dim2 && (n != m_dim1 || m != m_dim2);
+            if (keep_elements)
+            {
+                std::vector<linalg::matrix<T, B>> old(m_data.size() + (m_has_identity ? 1 : 0));
+
+                for (size_type i = 0; i < m_data.size(); ++i){CALL_AND_HANDLE(old[i] = m_data[i], "Failed to copy a matrix of an observable node.");}
+                if (m_has_identity){CALL_AND_HANDLE(old[m_data.size()] = m_id, "Failed to copy the identity buffer.");}
+                CALL_AND_RETHROW(resize_matrices(n, m, false));
+
+                for (size_type i = 0; i < m_data.size(); ++i)
+                {
+                    CALL_AND_HANDLE(m_data[i].fill_zeros(), "Failed to zero a resized matrix of an observable node.");
+                    if (old[i].storage().initialised()){CALL_AND_HANDLE(m_data[i].set_subblock(old[i]), "Failed to restore a matrix of an observable node.");}
+                }
+
+                if (m_has_identity)
+                {
+                    CALL_AND_HANDLE(m_id.fill_zeros(), "Failed to zero the resized identity buffer.");
+                    if (old[m_data.size()].storage().initialised()){CALL_AND_HANDLE(m_id.set_subblock(old[m_data.size()]), "Failed to restore the identity buffer.");}
+                }
+                return;
+            }
+            if (need > m_capacity)
+            {
+                const size_type target = static_cast<size_type>(capacity_policy::grow_target(static_cast<std::size_t>(m_capacity),static_cast<std::size_t>(need),static_cast<std::size_t>(m_reserve_max),capacity_policy{}.growth_factor));
+                CALL_AND_HANDLE(reallocate_matrices(target), "Failed to grow the matrices of an observable node.");
+            }
             m_dim1 = n;
             m_dim2 = m;
-            for (size_type i = 0; i < m_data.size(); ++i)
-            {
-                CALL_AND_HANDLE(m_data[i].resize(n, m), "Failed to setup matrices for observable node.");
-            }
-            if (m_has_identity)
-            {
-                CALL_AND_HANDLE(m_id.resize(n, m), "Failed to resize identity buffer.");
-            }
+            for (size_type i = 0; i < m_data.size(); ++i){CALL_AND_HANDLE(m_data[i].resize(n, m), "Failed to setup matrices for observable node.");}
+            if (m_has_identity){CALL_AND_HANDLE(m_id.resize(n, m), "Failed to resize identity buffer.");}
         }
 
         void reallocate_matrices(size_type capacity)
@@ -104,24 +133,15 @@ namespace ttns
             if (capacity > m_capacity)
             {
                 m_capacity = capacity;
-                for (size_type i = 0; i < m_data.size(); ++i)
-                {
-                    CALL_AND_HANDLE(m_data[i].reallocate(capacity), "Failed to setup matrices for observable node.");
-                }
-                if (m_has_identity)
-                {
-                    CALL_AND_HANDLE(m_id.reallocate(capacity), "Failed to reserve identtiy buffer.");
-                }
+                for (size_type i = 0; i < m_data.size(); ++i){CALL_AND_HANDLE(m_data[i].reallocate(capacity), "Failed to setup matrices for observable node.");}
+                if (m_has_identity){CALL_AND_HANDLE(m_id.reallocate(capacity), "Failed to reserve identtiy buffer.");}
             }
         }
 
         void store_identity()
         {
             m_has_identity = true;
-            if (m_id.capacity() < m_capacity)
-            {
-                m_id.reallocate(m_capacity);
-            }
+            if (m_id.capacity() < m_capacity){m_id.reallocate(m_capacity);}
             m_id.resize(m_dim1, m_dim2);
         }
 
@@ -129,15 +149,13 @@ namespace ttns
         {
             try
             {
-                for (size_type i = 0; i < m_data.size(); ++i)
-                {
-                    m_data[i].clear();
-                }
+                for (size_type i = 0; i < m_data.size(); ++i){m_data[i].clear();}
                 m_data.clear();
                 m_id.clear();
                 m_capacity = 0;
                 m_dim1 = 0;
                 m_dim2 = 0;
+                m_reserve_max = 0;
             }
             catch (const std::exception &ex)
             {

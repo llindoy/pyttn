@@ -1,5 +1,3 @@
-//#define TIMING 0
-//#define USE_OLD
 #define TTNS_REGISTER_COMPLEX_DOUBLE_OPERATOR
 
 #ifdef CEREAL_LIBRARY_FOUND
@@ -9,7 +7,7 @@
 #endif
 
 #include <ttns_lib/ttns.hpp>
-#include <ttns_lib/ttn/sop_ttn_contraction.hpp>
+#include <ttns_lib/ttn/ttnAlgebra/ttnExpression.hpp>
 
 #include <ttns_lib/sop/sSOP.hpp>
 #include <ttns_lib/sop/SOP.hpp>
@@ -120,7 +118,6 @@ int main(int argc, char* argv[])
                 _sop += w[i]*sOP("n", i+1);
             }
 
-            //sbm.hamiltonian(sop);
             sbm.system_info(sysinf);
             SOP<complex_type> sop2(1+Nb);
             sop2 += _sop*_sop;
@@ -157,13 +154,10 @@ int main(int argc, char* argv[])
             sOP sz = sOP("sz", 0);
             site_operator<complex_type> op(sz, sysinf);
 
-            //matrix_element<complex_type> mel;//(msA, ms_sop_op);
             matrix_element<complex_type> mel;//(A, sop_op);
             mel.resize(A, sop_op);
 
-            //sweeping_algorithm<complex_type, backend_type, ttn, tdvp_engine, sop_environment, variance_subspace_expansion> sweep(A, sop_op, {16}, {}, {4, 2});
             adaptive_one_site_tdvp<complex_type, backend_type> sweep(A, sop_op, 16, 1, 12, 6);
-            //one_site_tdvp<complex_type, backend_type> sweep(A, sop_op, 16);
             sweep.dt() = 0.0025;
             sweep.coefficient() = complex_type(0, 1);
             sweep.krylov_steps() = 1;
@@ -182,11 +176,13 @@ int main(int argc, char* argv[])
                 sweep.maximum_bond_dimension() = counter;
                 auto t1 = std::chrono::high_resolution_clock::now();
                 sweep(A, sop_op);
-                sop_ttn_contraction_engine<complex_type, backend_type>::sop_ttn_contraction(sop_op, A, B);
-                sop_ttn_contraction_engine<complex_type, backend_type>::sop_ttn_contraction(h2op, A, C);
+                ttnExpression<complex_type, backend_type> HA, H2A;
+                HA += sop_ttn_contraction<ttn<complex_type, backend_type>>(sop_op, A);
+                H2A += sop_ttn_contraction<ttn<complex_type, backend_type>>(h2op, A);
+                HA.evaluate(B);     B.orthogonalise(true);
+                H2A.evaluate(C);    C.orthogonalise(true);
                 auto t2 = std::chrono::high_resolution_clock::now();
                 auto duration = std::chrono::duration_cast<std::chrono::microseconds>(t2-t1);
-                //std::cout << (i+1)*sweep.dt() << " " << std::real(mel(op, A)) << " " << std::real(mel(sop_op, A)) << " " << std::real(mel(A, B)) << " " << A.maximum_bond_dimension() << " " << B.maximum_bond_dimension() << " " << duration.count() << std::endl;
                 std::cout << (i+1)*sweep.dt() << " " << std::real(mel(sop_op, A)) << " " << std::real(mel(A, B)) << " " << std::real(mel(h2op, A)) << " " << std::real(mel(A, C)) << " " <<  std::real(mel(B, B)) << " " << A.maximum_bond_dimension() << " " << B.maximum_bond_dimension() << " " << C.maximum_bond_dimension() << std::endl;
                 if(i%100 == 0)
                 {

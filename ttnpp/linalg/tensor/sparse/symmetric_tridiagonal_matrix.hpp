@@ -35,12 +35,10 @@ namespace linalg
         friend base_type;
 
     protected:
-        using base_type::m_capacity;
         using base_type::m_nnz;
         using base_type::m_shape;
         using base_type::m_vals;
 
-        using allocator = typename base_type::allocator;
         using memfill = typename base_type::memfill;
         template <typename srcbck>
         using memtransfer = memory::transfer<srcbck, backend_type>;
@@ -67,10 +65,10 @@ namespace linalg
             ASSERT(diag.shape(0) == diag.shape(1), "Cannot construct a symmetric tridiagonal matrix from a rectangular diagonal matrix.");
             m_shape = diag.shape();
             m_nnz = 2 * m_shape[0] - 1;
-            m_capacity = 2 * m_shape[0] - 1;
-            CALL_AND_HANDLE(m_vals = allocator::allocate(m_capacity), "Failed to construct symmetric tridiagonal matrix object.  Value buffer allocation failed.")
-            CALL_AND_HANDLE(memtransfer<srcbck>(diag.buffer(), m_shape[0], m_vals), "Failed to construct symmetric tridiagonal matrix object.  Failed to copy diagonal elements from diagonal matrix.");
-            CALL_AND_HANDLE(memfill(m_vals + m_shape[0], m_shape[0] - 1, value_type(0.0)), "Failed to construct symmetric tridiagonal matrix object.  Failed to set the off diagonal elements to zero.");
+            using storage_type = typename base_type::storage_type;
+            CALL_AND_HANDLE(m_vals.resize_discard(m_nnz), "Failed to construct symmetric tridiagonal matrix object.  Value buffer allocation failed.")
+            CALL_AND_HANDLE(copy_storage(storage_type(m_vals, 0, m_shape[0]), diag.storage(), m_shape[0]), "Failed to construct symmetric tridiagonal matrix object.  Failed to copy diagonal elements from diagonal matrix.");
+            CALL_AND_HANDLE(dispatch<typename base_type::backend_type>([&](auto ops){ ops.fill_n(storage_type(m_vals, m_shape[0], m_shape[0] - 1).write(), m_shape[0] - 1, typename base_type::device_value_type(0.0)); }), "Failed to construct symmetric tridiagonal matrix object.  Failed to set the off diagonal elements to zero.");
         }
 
     protected:
@@ -86,10 +84,10 @@ namespace linalg
         }
 
     public:
-        inline value_type *D() { return base_type::m_vals; }
-        inline const value_type *D() const { return base_type::m_vals; }
-        inline value_type *E() { return base_type::m_vals + m_shape[0]; }
-        inline const value_type *E() const { return base_type::m_vals + m_shape[0]; }
+        inline value_type *D() { return reinterpret_cast<value_type *>(base_type::m_vals.read_write()); }
+        inline const value_type *D() const { return reinterpret_cast<const value_type *>(base_type::m_vals.read()); }
+        inline value_type *E() { return reinterpret_cast<value_type *>(base_type::m_vals.read_write()) + m_shape[0]; }
+        inline const value_type *E() const { return reinterpret_cast<const value_type *>(base_type::m_vals.read()) + m_shape[0]; }
 
     }; // class symmetric_tridiagonal_matrix_base
 

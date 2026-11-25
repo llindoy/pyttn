@@ -10,12 +10,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
+import copy
 from typing import Callable, Optional, Union
 
 import numpy as np
 import scipy as sp
 
-from pyttn.ttns import OPBase
 
 from ..bath_fitting import (
     BathDiscretisation,
@@ -36,7 +36,13 @@ def evaluate_bosonic_bath_correlation_function(
     epsrel: float = 1.49e-12,
     limit: int = 2000,
     epsomega: float = 1e-6,
+    singular_points: Optional[list] = None,
 ) -> Union[np.ndarray, float]:
+    # Integrate around each singular point after a change of variable that removes the singularity.
+    if singular_points:
+        return _bath_correlation_with_singularities(
+            Sw, wmin, wmax, t, singular_points, epsabs=epsabs, epsrel=epsrel,
+            limit=limit, epsomega=epsomega)
     Ctr = np.zeros(t.shape, dtype=np.complex128)
     Cti = np.zeros(t.shape, dtype=np.complex128)
 
@@ -88,7 +94,113 @@ def evaluate_bosonic_bath_correlation_function(
             else:
                 Ctr += sp.integrate.quad_vec(lambda x: Sw(x) * np.cos(x * t), wmin, wc, epsabs=epsabs, epsrel=epsrel, limit=limit)[0]
                 Cti += sp.integrate.quad_vec(lambda x: Sw(x) * np.sin(x * t), wmin, wc, epsabs=epsabs, epsrel=epsrel, limit=limit)[0]
-        return (Ctr - 1.0j * Cti) / np.pi
+    # NB: this return belongs to the function, not to the else-branch above --
+    # previously the wmin >= wc case fell off the end and returned None.
+    return (Ctr - 1.0j * Cti) / np.pi
+
+
+
+def _singular_exponent(f, x0, direction, hmax, nsamp=14):
+    """Local power law of |f| approaching x0, from a geometric probe ladder."""
+    lh, lf = [], []
+    for i in range(nsamp):
+        h = hmax * 10.0 ** (-i)
+        try:
+            v = abs(float(f(x0 + direction * h)))
+        except Exception:
+            break
+        if not np.isfinite(v):
+            break
+        if v <= 0.0:
+            # f vanishes close to x0, so there is no singularity to remove.
+            return 0.0
+        lh.append(np.log(h))
+        lf.append(np.log(v))
+    if len(lh) < 4:
+        return 0.0
+    sl = [(lf[i + 1] - lf[i]) / (lh[i + 1] - lh[i]) for i in range(len(lh) - 1)]
+    return float(np.median(sl[-3:]))
+
+
+def _regular_region(Sw, a, b, ts, epsabs, epsrel, limit):
+    """Oscillatory-weighted quadrature over an interval free of singularities."""
+    r = np.zeros(ts.shape, dtype=float)
+    i = np.zeros(ts.shape, dtype=float)
+    for k in range(ts.shape[0]):
+        r[k] = sp.integrate.quad(Sw, a, b, weight="cos", wvar=ts[k],
+                                 epsabs=epsabs, epsrel=epsrel, limit=limit)[0]
+        i[k] = sp.integrate.quad(Sw, a, b, weight="sin", wvar=ts[k],
+                                 epsabs=epsabs, epsrel=epsrel, limit=limit)[0]
+    return (r - 1.0j * i) / np.pi
+
+
+def _bath_correlation_with_singularities(Sw, wmin, wmax, t, singular_points, epsabs=1.49e-12, epsrel=1.49e-12, limit=2000, epsomega=1e-6):
+    """C(t) with integrable algebraic singularities removed by substitution."""
+    ts = np.asarray(t, dtype=float)
+    tmax = max(float(np.max(np.abs(ts))), 1.0)
+
+    # Finite caps for infinite bounds, where the integrand has decayed to irrelevance.
+    def _finite_cap(sign, start):
+        w = max(abs(start), 1.0)
+        for _ in range(200):
+            if abs(float(np.asarray(Sw(np.array([sign * w]))).ravel()[0])) < 1e-3 * epsabs:
+                return sign * w
+            w *= 1.5
+        return sign * w
+    if not np.isfinite(wmax):
+        wmax = _finite_cap(+1.0, 1.0)
+    if not np.isfinite(wmin):
+        wmin = _finite_cap(-1.0, 1.0)
+
+    pts = sorted(x for x in singular_points if wmin < x < wmax)
+    if not pts:
+        return evaluate_bosonic_bath_correlation_function(
+            Sw, wmin, wmax, ts, epsabs, epsrel, limit, epsomega)
+
+    delta = min(0.1 / tmax, 1e-2 * (wmax - wmin))
+
+    # Measure every side first and fall back to the ordinary implementation if nothing is singular.
+    def sample(w):
+        return float(np.asarray(Sw(np.array([w]))).ravel()[0])
+    exponents = {}
+    for x0 in pts:
+        lo, hi = max(x0 - delta, wmin), min(x0 + delta, wmax)
+        for direction, (a, b) in ((-1.0, (lo, x0)), (1.0, (x0, hi))):
+            if b > a:
+                exponents[(x0, direction)] = _singular_exponent(
+                    sample, x0, direction, (b - a) * 1e-2)
+    if all(p >= -0.05 for p in exponents.values()):
+        return evaluate_bosonic_bath_correlation_function(
+            Sw, wmin, wmax, ts, epsabs, epsrel, limit, epsomega)
+
+    out = np.zeros(ts.shape, dtype=np.complex128)
+    edges = [wmin]
+    for x0 in pts:
+        lo, hi = max(x0 - delta, wmin), min(x0 + delta, wmax)
+        for direction, (a, b) in ((-1.0, (lo, x0)), (1.0, (x0, hi))):
+            if b <= a:
+                continue
+            h = b - a
+            p = exponents[(x0, direction)]
+            q = 1.0 / (1.0 + max(min(p, 0.0), -0.999))
+
+            def integrand(u, _x0=x0, _d=direction, _h=h, _q=q):
+                w = _x0 + _d * _h * u ** _q
+                jac = _h * _q * u ** (_q - 1.0)
+                sw = float(np.asarray(Sw(np.array([w]))).ravel()[0])
+                return sw * jac * np.exp(-1j * w * ts)
+
+            out += sp.integrate.quad_vec(
+                integrand, 0.0, 1.0, epsabs=epsabs, epsrel=epsrel,
+                limit=limit)[0] / np.pi
+        edges += [lo, hi]
+    edges.append(wmax)
+
+    for a, b in zip(edges[::2], edges[1::2]):
+        if b > a:
+            out += _regular_region(Sw, a, b, ts, epsabs, epsrel, limit)
+    return out
+
 
 
 def evaluate_bosonic_spectral_function(Jw : Callable[[Union[np.ndarray, float]], Union[np.ndarray, float]], w : Union[np.ndarray, float], beta : Optional[float]  = None) -> Union[np.ndarray, float]:
@@ -120,15 +232,10 @@ def evaluate_bosonic_spectral_function(Jw : Callable[[Union[np.ndarray, float]],
                 return  -Jw(nw) * 0.5 * (1.0 + 1.0 / np.tanh(beta * w / 2.0))
 
 class BosonicBath(Bath):
-    """A class for managing a continuous bosonic gaussian bath.  This provides
-    functions for computing non-interacting bath correlation functions, as well as
-    decomposing the correlation function into a linear combination of
-    complex valued exponentials (expfit) or oscillator terms (discretise)
+    """A continuous bosonic Gaussian bath, with its correlation function and its decompositions into exponentials (expfit) or oscillators (discretise).
 
     :param Jw: The bath spectral function defining the non-interacting correlation function
     :type Jw: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float]]
-    :param S: The system operator
-    :type S: OPBase, optional
     :param beta: The inverse temperature of the bath, defaults to None
     :type beta: float, optional
     :param wmax: the maximum frequency bound, defaults to np.inf
@@ -140,13 +247,11 @@ class BosonicBath(Bath):
     def __init__(
         self,
         Jw: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float]],
-        S: Optional[OPBase] = None,
         beta: Optional[float] = None,
         wmax: float = np.inf,
         wmin: Optional[float] = None,
     ):
         self.Jw = Jw
-        self.S = S
         self.beta = beta
         if wmin is None:
             wmin = self.find_wmin(wmax)
@@ -154,13 +259,15 @@ class BosonicBath(Bath):
         self.wmin = wmin
         self.wmax = wmax
 
-    def find_wmin(self, wmax: float, npoints: int = 1000) -> float:
-        """Computes an estimate of the minimum frequency used for discretising a bath.
-        Here this is done by taking the maximum frequency and finding the largest value in
-        the range from [-wmax, 0] that has the same spectral weight as the upper bound.
+    def find_wmin(self, wmax: float, npoints: int = 1000, tol: float = 1e-6) -> float:
+        """Estimate the minimum frequency for discretising the bath as the most negative frequency in [-wmax, 0] whose spectral weight is at least tol times the largest weight of the bath.
 
         :param wmax: the maximum frequency bound, defaults to self.wmax
         :type wmax: float, optional
+        :param npoints: The number of points of the search grids. (Default: 1000)
+        :type npoints: int, optional
+        :param tol: The spectral weight kept, relative to the largest weight. (Default: 1e-6)
+        :type tol: float, optional
         :return: the maximum and minimum frequency bounds
         :rtype: float, float
         """
@@ -170,10 +277,11 @@ class BosonicBath(Bath):
             if wmax == np.inf:
                 return -np.inf
             else:
-                Swmax = self.Sw(wmax)
                 wrange = np.linspace(-wmax, 0, npoints, endpoint=False)
                 Swmin = self.Sw(wrange)
-                return wrange[np.argmax(Swmin > Swmax) - 1]
+                largest = max(np.max(Swmin), np.max(self.Sw(np.linspace(wmax / npoints, wmax, npoints))))
+                kept = Swmin >= tol * largest
+                return wrange[np.argmax(kept)] if np.any(kept) else 0
 
     def estimate_bounds(self, wmax: Optional[float] = None) -> tuple[float, float]:
         """Returns estimates for the upper and lower bounds of the spectral density to be used for the
@@ -241,6 +349,7 @@ class BosonicBath(Bath):
             epsrel=epsrel,
             limit=limit,
             epsomega=epsomega,
+            singular_points=self.singular_points,
         )
         if return_scalar:
             return Ctv[0]
@@ -289,6 +398,40 @@ class BosonicBath(Bath):
         """
         return evaluate_bosonic_spectral_function(self.Jw, w, beta=self.beta)
 
+    def reorganisation_energy(self, wmin: Optional[float] = None, wmax: Optional[float] = None, **kwargs) -> float:
+        """Return the bath reorganisation energy.  Evaluates
+
+        .. math::
+            \\lambda = \\frac{1}{\\pi}\\int_{0}^{\\infty} \\frac{J(\\omega)}{\\omega} \\mathrm{d}\\omega
+
+        over the positive-frequency branch of the spectral density. If the spectral density provides a ``Lambda`` attribute, that value is returned directly.
+
+        :param wmin: lower integration bound, defaults to ``max(self.wmin, 0)``
+        :type wmin: float, optional
+        :param wmax: upper integration bound, defaults to ``self.wmax``
+        :type wmax: float, optional
+        :param `**kwargs`: Additional keyword arguments forwarded to ``scipy.integrate.quad``
+        :return: The bath reorganisation energy
+        :rtype: float
+        """
+        if hasattr(self.Jw, "Lambda"):
+            return float(self.Jw.Lambda)
+
+        lo = wmin if wmin is not None else max(self.wmin, 0.0)
+        hi = wmax if wmax is not None else self.wmax
+
+        result = sp.integrate.quad(lambda w: self.Jw(w) / w, lo, hi, **kwargs)[0]
+        return result / np.pi
+
+    @property
+    def singular_points(self) -> list:
+        """Locations at which the spectral function has an integrable divergence
+
+        :return: The frequencies at which S(w) diverges
+        :rtype: list
+        """
+        return [] if self.beta is None else [0.0]
+
     def discretise(
         self, discretisation_engine: BathDiscretisation, **kwargs
     ) -> tuple[np.ndarray, np.ndarray]:
@@ -302,14 +445,18 @@ class BosonicBath(Bath):
         :rtype: np.ndarray, np.ndarray
         """
 
+        # unset bounds are filled in on a copy, so an engine shared between baths or channels is never changed
+        if discretisation_engine.wmin is None or discretisation_engine.wmax is None:
+            discretisation_engine = copy.copy(discretisation_engine)
         if discretisation_engine.wmin is None:
-            if self.wmin is None:
-                discretisation_engine.wmin = -self.wmax
-            else:
-                discretisation_engine.wmin = self.wmin
+            discretisation_engine.wmin = -self.wmax if self.wmin is None else self.wmin
         if discretisation_engine.wmax is None:
-            discretisation_engine.wmin = 2 * self.wmax
-        return discretisation_engine(self.Sw)
+            discretisation_engine.wmax = self.wmax
+
+        if hasattr(discretisation_engine, "singular_points") and not discretisation_engine.singular_points:
+            discretisation_engine.singular_points = self.singular_points
+        # a spectral function vanishing exactly on a node can evaluate to a small negative value, whose coupling would be NaN
+        return discretisation_engine(lambda w: np.maximum(self.Sw(w), 0.0))
 
     def expfit(
         self, fitting_engine: ExpFitDecomposition,
@@ -329,8 +476,10 @@ class BosonicBath(Bath):
         zk = None
         deltak = None
         if isinstance(fitting_engine, SwExpFitDecomposition):
+            if fitting_engine.wmin is None or fitting_engine.wmax is None:
+                fitting_engine = copy.copy(fitting_engine)
             if fitting_engine.wmax is None:
-                fitting_engine.wmin = 2 * self.wmax
+                fitting_engine.wmax = 2 * self.wmax
             if fitting_engine.wmin is None:
                 if self.wmin is None or np.abs(self.wmin) < 1e-12:
                     fitting_engine.wmin = -2 * self.wmax
@@ -347,9 +496,7 @@ class BosonicBath(Bath):
             dk, zk, deltak = fitting_engine.bosonic(self.Jw, self.beta)
 
         else:
-            raise RuntimeError(
-                "Failed to fit Bosonic bath. Invalid fitting engine object."
-            )
+            raise RuntimeError("Failed to fit Bosonic bath. Invalid fitting engine object.")
     
         if deltak is None:
             return dk, zk

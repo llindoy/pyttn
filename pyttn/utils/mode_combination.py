@@ -19,12 +19,7 @@ from pyttn.ttnpp import system_modes
 
 
 class ModeCombination:
-    """A class for automatically combining modes of a system_modes object together to form a new system_modes
-    object consisting of composite modes.  The approach implemented within this class involves sweeping from left
-    to right and we attempt to combine the next mode into the current mode provided we have not already combined nbmax
-    modes together in this mode and the local hilbert space dimension of the composite mode is less than nbmax.
-
-    Constructor arguments
+    """Combine the modes of a system_modes object into composite modes, sweeping left to right and adding the next mode to the current composite while it holds fewer than nbmax modes and its local dimension stays within nhilb.
 
     :param nhilb: The maximum local Hilbert space dimension to allow during the mode combination process (default:1)
     :type nhilb: int, optional

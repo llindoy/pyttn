@@ -30,10 +30,10 @@ namespace linalg
 
         public:
             template <typename T>
-            static inline __device__ T apply(const T *a, size_type i) { return exp(a[i]); }
+            static inline __host__ __device__ T apply(const T *a, size_type i) { return exp(a[i]); }
 
             template <typename T>
-            static inline __device__ typename T::value_type apply(const T &a, size_type i) { return exp(a[i]); }
+            static inline __host__ __device__ typename T::value_type apply(const T &a, size_type i) { return exp(a[i]); }
         };
 
     } // namespace expression_templates

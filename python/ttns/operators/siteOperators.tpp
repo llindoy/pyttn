@@ -20,6 +20,13 @@
 
 namespace py = pybind11;
 
+// The constructor of a site operator from Args, its mode set when one is given
+template <typename siteop, typename... Args>
+auto init_with_mode()
+{
+    return py::init([](Args... args, std::optional<size_t> mode){ auto o = std::make_unique<siteop>(args...); if (mode){o->mode() = *mode;} return o; });
+}
+
 template <typename T, typename backend>
 void init_site_operators(py::module &m, const std::string &label)
 {
@@ -45,26 +52,23 @@ void init_site_operators(py::module &m, const std::string &label)
     using opdict = operator_dictionary<T, backend>;
     // the base primitive operator type
     py::class_<siteop>(m, (std::string("site_operator_") + label).c_str())
-        .def(py::init())
-        .def(py::init<const siteop &>())
-        .def(py::init<const ident &>())
-        .def(py::init<const dmat &>())
-        .def(py::init<const spmat &>())
-        .def(py::init<const diagmat &>())
-
-        .def(py::init<const ident &, size_t>())
-        .def(py::init<const dmat &, size_t>())
-        .def(py::init<const spmat &, size_t>())
-        .def(py::init<const diagmat &, size_t>())
-
-        .def(py::init<const sOP &, const system_modes &, bool>(), py::arg(), py::arg(), py::arg("use_sparse") = true)
-        .def(py::init<const sOP &, const system_modes &, const opdict &, bool>(), py::arg(), py::arg(), py::arg(), py::arg("use_sparse") = true)
+        .def(init_with_mode<siteop>(), py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const siteop &>(), py::arg(), py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const ident &>(), py::arg(), py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const dmat &>(), py::arg(), py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const spmat &>(), py::arg(), py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const diagmat &>(), py::arg(), py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const sOP &, const system_modes &, bool>(), py::arg(), py::arg(), py::arg("use_sparse") = true, py::arg("mode") = py::none())
+        .def(init_with_mode<siteop, const sOP &, const system_modes &, const opdict &, bool>(), py::arg(), py::arg(), py::arg(), py::arg("use_sparse") = true, py::arg("mode") = py::none())
 
         .def("initialise", static_cast<void (siteop::*)(const sOP &, const system_modes &, bool)>(&siteop::initialise), py::arg(), py::arg(), py::arg("use_sparse") = true)
         .def("initialise", static_cast<void (siteop::*)(const sOP &, const system_modes &, const opdict &, bool)>(&siteop::initialise), py::arg(), py::arg(), py::arg(), py::arg("use_sparse") = true)
 
         .def("complex_dtype", [](const siteop &)
              { return !std::is_same<T, real_type>::value; })
+         .def_property_readonly("dtype", [](const siteop &){
+               if constexpr (std::is_same<T, real_type>::value){return py::dtype::of<real_type>();}
+               else{return py::dtype::of<T>();} })
 
         .def("transpose", &siteop::transpose)
         .def("todense", [](const siteop& op){return op.todense();})
@@ -137,6 +141,9 @@ void init_site_operators(py::module &m, const std::string &label)
         .def("transpose", &prim::transpose)
         .def("complex_dtype", [](const prim &)
              { return !std::is_same<T, real_type>::value; })
+         .def_property_readonly("dtype", [](const prim &){
+               if constexpr (std::is_same<T, real_type>::value){return py::dtype::of<real_type>();}
+               else{return py::dtype::of<T>();} })
         .def("__str__", &prim::to_string)
         .def("backend", [](const prim &)
              { return linalg::traits<backend>::label(); });
@@ -147,6 +154,9 @@ void init_site_operators(py::module &m, const std::string &label)
         .def(py::init<size_type>())
         .def("complex_dtype", [](const ident &)
              { return !std::is_same<T, real_type>::value; })
+         .def_property_readonly("dtype", [](const ident &){
+               if constexpr (std::is_same<T, real_type>::value){return py::dtype::of<real_type>();}
+               else{return py::dtype::of<T>();} })
 #ifdef CEREAL_LIBRARY_FOUND
          .def("save", 
             [](const ident & a, const std::string& ofname, bool as_binary){serialisation_utilities::save_obj(a, ofname, as_binary);},
@@ -173,6 +183,9 @@ void init_site_operators(py::module &m, const std::string &label)
                     return dmat(mat); }))
         .def("complex_dtype", [](const dmat &)
              { return !std::is_same<T, real_type>::value; })
+         .def_property_readonly("dtype", [](const dmat &){
+               if constexpr (std::is_same<T, real_type>::value){return py::dtype::of<real_type>();}
+               else{return py::dtype::of<T>();} })
         .def("matrix", &dmat::mat)
 #ifdef CEREAL_LIBRARY_FOUND
          .def("save", 
@@ -198,6 +211,9 @@ void init_site_operators(py::module &m, const std::string &label)
         .def(py::init<const csr_type &>())
         .def("complex_dtype", [](const spmat &)
              { return !std::is_same<T, real_type>::value; })
+         .def_property_readonly("dtype", [](const spmat &){
+               if constexpr (std::is_same<T, real_type>::value){return py::dtype::of<real_type>();}
+               else{return py::dtype::of<T>();} })
         .def("matrix", &spmat::mat)
 #ifdef CEREAL_LIBRARY_FOUND
          .def("save", 
@@ -232,6 +248,9 @@ void init_site_operators(py::module &m, const std::string &label)
         .def(py::init<const linalg::tensor<T, 1> &, size_t, size_t>())
         .def("complex_dtype", [](const diagmat &)
              { return !std::is_same<T, real_type>::value; })
+         .def_property_readonly("dtype", [](const diagmat &){
+               if constexpr (std::is_same<T, real_type>::value){return py::dtype::of<real_type>();}
+               else{return py::dtype::of<T>();} })
         .def("matrix", &diagmat::mat)
 #ifdef CEREAL_LIBRARY_FOUND
          .def("save", 

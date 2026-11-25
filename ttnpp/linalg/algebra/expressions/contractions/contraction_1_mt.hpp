@@ -16,6 +16,9 @@
 #define PYTTN_LINALG_ALGEBRA_EXPRESSIONS_CONTRACTIONS_CONTRACTION_1_MT_HPP_
 
 #include "../expression_base.hpp"
+#include "../../../backends/buffer_view.hpp"
+#include "../../../backends/dispatch.hpp"
+#include <common/force_inline.hpp>
 
 namespace linalg
 {
@@ -43,13 +46,15 @@ namespace linalg
             using ttype = typename backend_type::transform_type;
 
             using value_ptr = typename std::add_pointer<typename std::add_const<device_value_type>::type>::type;
+            using storage_type = buffer_view<device_value_type, backend_type>;
+            using const_storage_type = buffer_view<const device_value_type, backend_type>;
 
         protected:
             value_type m_coeff;
-            value_ptr m_Abuffer;
-            value_ptr m_Bbuffer;
+            const_storage_type m_Astorage;
+            const_storage_type m_Bstorage;
 
-            device_value_type* m_working;
+            storage_type m_working_storage;
             size_type m_working_size;
 
             bool m_batched;
@@ -67,81 +72,83 @@ namespace linalg
                     ASSERT(Bind <= 1, "The contraction index of the rank 2 tensor is out of bounds.");
                     ASSERT(A.shape(Aind) == B.shape(Bind), "The contraction indices do not have the same dimension.");
 
-                    // we determine the type of contraction we are attempting.  In case 0, and case 2 we can evaluate the contraction using a matrix matrix product
-                    // so we will use the parameters we would use for the requested matrix matrix product.   In case 1 this must be performed using a batched gemm
-                    // call and we need to be a bit more careful.
-
+                    // m_Asize and m_Bsize size the buffers m_Astorage and m_Bstorage view
                     m_Asize = A.size();
                     m_Bsize = B.size();
                     switch (Aind)
                     {
-                    case (0):
-                    {
-                        // in this case we have to evaluate R = op(B^T) A (with possible conjugations of B and A)
-                        m_batched = false;
-                        m_opA = ((Bind == 0) ? (conjB ? backend_type::op_h : backend_type::op_t) : (conjB ? backend_type::op_c : backend_type::op_n));
-                        m_opB = conjA ? backend_type::op_c : backend_type::op_n;
+                        case (0):
+                        {
+                            // in this case we have to evaluate R = op(B^T) A
+                            m_batched = false;
 
-                        m_Abuffer = B.buffer();
-                        m_ldA = B.shape(1);
-                        m_Bbuffer = A.buffer();
-                        m_ldB = A.shape(1) * A.shape(2);
+                            m_Asize = B.size();
+                            m_Bsize = A.size();
+                            m_opA = ((Bind == 0) ? (conjB ? backend_type::op_h : backend_type::op_t) : (conjB ? backend_type::op_c : backend_type::op_n));
+                            m_opB = conjA ? backend_type::op_c : backend_type::op_n;
 
-                        m_m = A.shape(1) * A.shape(2);
-                        m_n = (Bind == 0 ? B.shape(1) : B.shape(0));
-                        m_k = B.shape(Bind);
+                            m_Astorage = const_storage_type(B.storage());
+                            m_ldA = B.shape(1);
+                            m_Bstorage = const_storage_type(A.storage());
+                            m_ldB = A.shape(1) * A.shape(2);
 
-                        this->m_shape[0] = (Bind == 0) ? B.shape(1) : B.shape(0);
-                        this->m_shape[1] = A.shape(1);
-                        this->m_shape[2] = A.shape(2);
-                        break;
-                    };
-                    case (1):
-                    {
-                        // set up the batch parameters
-                        m_batched = true;
-                        m_t = A.shape(0);
-                        m_strideB = A.shape(1) * A.shape(2);
+                            m_m = A.shape(1) * A.shape(2);
+                            m_n = (Bind == 0 ? B.shape(1) : B.shape(0));
+                            m_k = B.shape(Bind);
 
-                        // in this case we are evaluating C_i = op(B)^T A_i
-                        m_opA = (Bind == 0) ? (conjB ? backend_type::op_h : backend_type::op_t) : (conjB ? backend_type::op_c : backend_type::op_n);
-                        m_opB = conjA ? backend_type::op_c : backend_type::op_n;
+                            this->m_shape[0] = (Bind == 0) ? B.shape(1) : B.shape(0);
+                            this->m_shape[1] = A.shape(1);
+                            this->m_shape[2] = A.shape(2);
+                            break;
+                        };
+                        case (1):
+                        {
+                            m_batched = true;
+                            // the rank 2 term is m_Astorage here, the rank 3 one m_Bstorage
+                            m_Asize = B.size();
+                            m_Bsize = A.size();
+                            m_t = A.shape(0);
+                            m_strideB = A.shape(1) * A.shape(2);
 
-                        m_Abuffer = B.buffer();
-                        m_ldA = B.shape(1);
-                        m_Bbuffer = A.buffer();
-                        m_ldB = A.shape(2);
+                            // in this case we are evaluating C_i = op(B)^T A_i
+                            m_opA = (Bind == 0) ? (conjB ? backend_type::op_h : backend_type::op_t) : (conjB ? backend_type::op_c : backend_type::op_n);
+                            m_opB = conjA ? backend_type::op_c : backend_type::op_n;
 
-                        m_m = A.shape(2);
-                        m_n = (Bind == 0 ? B.shape(1) : B.shape(0));
-                        m_k = B.shape(Bind);
-                        this->m_shape[0] = A.shape(0);
-                        this->m_shape[1] = (Bind == 0) ? B.shape(1) : B.shape(0);
-                        this->m_shape[2] = A.shape(2);
+                            m_Astorage = const_storage_type(B.storage());
+                            m_ldA = B.shape(1);
+                            m_Bstorage = const_storage_type(A.storage());
+                            m_ldB = A.shape(2);
 
-                        break;
-                    };
-                    case (2):
-                    {
-                        // R = A op(B)
-                        m_batched = false;
-                        m_m = (Bind == 0 ? B.shape(1) : B.shape(0));
-                        m_n = A.shape(0) * A.shape(1);
-                        m_k = B.shape(Bind);
+                            m_m = A.shape(2);
+                            m_n = (Bind == 0 ? B.shape(1) : B.shape(0));
+                            m_k = B.shape(Bind);
+                            this->m_shape[0] = A.shape(0);
+                            this->m_shape[1] = (Bind == 0) ? B.shape(1) : B.shape(0);
+                            this->m_shape[2] = A.shape(2);
 
-                        m_Abuffer = A.buffer();
-                        m_ldA = A.shape(2);
-                        m_Bbuffer = B.buffer();
-                        m_ldB = B.shape(1);
+                            break;
+                        };
+                        case (2):
+                        {
+                            // R = A op(B)
+                            m_batched = false;
+                            m_m = (Bind == 0 ? B.shape(1) : B.shape(0));
+                            m_n = A.shape(0) * A.shape(1);
+                            m_k = B.shape(Bind);
 
-                        m_opA = conjA ? backend_type::op_c : backend_type::op_n;
-                        m_opB = (Bind == 0) ? (conjB ? backend_type::op_c : backend_type::op_n) : (conjB ? backend_type::op_h : backend_type::op_t);
+                            m_Astorage = const_storage_type(A.storage());
+                            m_ldA = A.shape(2);
+                            m_Bstorage = const_storage_type(B.storage());
+                            m_ldB = B.shape(1);
 
-                        this->m_shape[0] = A.shape(0);
-                        this->m_shape[1] = A.shape(1);
-                        this->m_shape[2] = (Bind == 0) ? B.shape(1) : B.shape(0);
-                        break;
-                    };
+                            m_opA = conjA ? backend_type::op_c : backend_type::op_n;
+                            m_opB = (Bind == 0) ? (conjB ? backend_type::op_c : backend_type::op_n) : (conjB ? backend_type::op_h : backend_type::op_t);
+
+                            this->m_shape[0] = A.shape(0);
+                            this->m_shape[1] = A.shape(1);
+                            this->m_shape[2] = (Bind == 0) ? B.shape(1) : B.shape(0);
+                            break;
+                        };
                     };
                 }
                 catch (const std::exception &ex)
@@ -153,7 +160,7 @@ namespace linalg
 
         public:
             tensor_contraction_1_mt(const value_type &coeff, const left_type &A, const right_type &B, size_type Aind, size_type Bind, bool conjA = false, bool conjB = false)
-            try : base_type({0, 0, 0}), m_coeff(coeff), m_Abuffer(A.buffer()), m_Bbuffer(B.buffer()), m_working(nullptr), m_working_size(0), m_batched(false), m_strideA(0), m_strideB(0)
+            try : base_type({0, 0, 0}), m_coeff(coeff), m_Astorage(A.storage()), m_Bstorage(B.storage()), m_working_storage(), m_working_size(0), m_batched(false), m_strideA(0), m_strideB(0)
             {
                 CALL_AND_HANDLE(initialise_state(A, B, Aind, Bind, conjA, conjB), "Failed to initialise state of the tensor_contraction_1_mt object.");
             }
@@ -173,7 +180,7 @@ namespace linalg
 
             template <typename wbuff>
             tensor_contraction_1_mt(const value_type &coeff, const left_type &A, const right_type &B, size_type Aind, size_type Bind, wbuff &working, bool conjA = false, bool conjB = false)
-            try : base_type({0, 0, 0}), m_coeff(coeff), m_Abuffer(A.buffer()), m_Bbuffer(B.buffer()), m_working(nullptr), m_working_size(0), m_batched(false), m_strideA(0), m_strideB(0)
+            try : base_type({0, 0, 0}), m_coeff(coeff), m_Astorage(A.storage()), m_Bstorage(B.storage()), m_working_storage(), m_working_size(0), m_batched(false), m_strideA(0), m_strideB(0)
             {
                 CALL_AND_HANDLE(initialise_state(A, B, Aind, Bind, conjA, conjB), "Failed to initialise state of the tensor_contraction_1_mt object.");
                 CALL_AND_HANDLE(bind_conjugate_workspace(working), "Failed to bind conjugate workspace buffer.");
@@ -194,7 +201,7 @@ namespace linalg
             }
 
             tensor_contraction_1_mt(const tensor_contraction_1_mt &o, const value_type &factor)
-            try : base_type(o.shape()), m_coeff(o.m_coeff * factor), m_Abuffer(o.m_Abuffer), m_Bbuffer(o.m_Bbuffer), m_working(o.m_working), m_working_size(o.m_working_size), m_batched(o.m_batched), m_opA(o.m_opA), m_opB(o.m_opB), m_t(o.m_t), m_m(o.m_m), m_n(o.m_n), m_k(o.m_k), m_ldA(o.m_ldA), m_ldB(o.m_ldB), m_strideA(o.m_strideA), m_strideB(o.m_strideB), m_Asize(o.m_Asize), m_Bsize(o.m_Bsize) {}
+            try : base_type(o.shape()), m_coeff(o.m_coeff * factor), m_Astorage(o.m_Astorage), m_Bstorage(o.m_Bstorage), m_working_storage(o.m_working_storage), m_working_size(o.m_working_size), m_batched(o.m_batched), m_opA(o.m_opA), m_opB(o.m_opB), m_t(o.m_t), m_m(o.m_m), m_n(o.m_n), m_k(o.m_k), m_ldA(o.m_ldA), m_ldB(o.m_ldB), m_strideA(o.m_strideA), m_strideB(o.m_strideB), m_Asize(o.m_Asize), m_Bsize(o.m_Bsize) {}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -209,8 +216,8 @@ namespace linalg
                 static_assert(std::is_same<backend_type, typename conj_type::backend_type>::value, "Failed to construct contraction_332 object.  The conj_type tensor must have the same backend_type as the input tensors.");
                 try
                 {
-                    ASSERT(m_working == nullptr, "A working buffer has already been bound.");
-                    m_working = conj.buffer();
+                    ASSERT(!m_working_storage.is_bound(), "A working buffer has already been bound.");
+                    m_working_storage = storage_type(conj.storage());
                     m_working_size = conj.size();
                     return *this;
                 }
@@ -223,7 +230,7 @@ namespace linalg
 
             void unbind_conjugate_workspace()
             {
-                m_working = nullptr;
+                m_working_storage.reset();
                 m_working_size = 0;
             }
 
@@ -237,62 +244,70 @@ namespace linalg
 
                 try
                 {
-                    ASSERT(res.buffer() != m_Abuffer && res.buffer() != m_Bbuffer, "The tensor contraction does not support inplace products.");
+                    ASSERT(!res.storage().overlaps(m_Astorage) && !res.storage().overlaps(m_Bstorage), "The tensor contraction does not support inplace products.");
 
                     value_type coeff = m_coeff * coeff_scale;
 
-                    // now we need to check whether the tensor can be done using
-                    if (m_opA == backend_type::op_c && m_opB == backend_type::op_c)
+                    dispatch<backend_type>([&](auto ops)
                     {
-                        ttype opA = backend_type::op_n;
-                        ttype opB = backend_type::op_n;
-                        if (is_complex<value_type>::value)
+                        // the result is fully overwritten if beta is zero and accumulated into otherwise
+                        device_value_type *rbuff = (beta == value_type(0.0)) ? res.write() : res.read_write();
+
+                        // now we need to check whether the tensor can be done using
+                        if (m_opA == backend_type::op_c && m_opB == backend_type::op_c)
                         {
-                            coeff = conj(coeff);
-                            if (beta != value_type(0.0))
+                            ttype opA = backend_type::op_n;
+                            ttype opB = backend_type::op_n;
+                            if (is_complex<value_type>::value)
                             {
-                                beta = conj(beta);
-                                CALL_AND_HANDLE(backend_algebra<backend_type>::complex_conjugate(res.size(), res.buffer(), res.buffer()), "Failed to compute complex conjugate of result");
+                                coeff = conj(coeff);
+                                if (beta != value_type(0.0))
+                                {
+                                    beta = conj(beta);
+                                    CALL_AND_HANDLE(ops.complex_conjugate(res.size(), rbuff, rbuff), "Failed to compute complex conjugate of result");
+                                }
+                                CALL_AND_HANDLE(eval_contraction(ops, res, rbuff, beta, coeff, m_Astorage.read(), m_Bstorage.read(), opA, opB), "Failed to evaluate the required contraction.");
+                                CALL_AND_HANDLE(ops.complex_conjugate(res.size(), rbuff, rbuff), "Failed to compute complex conjugate of result");
                             }
-                            CALL_AND_HANDLE(eval_contraction(res, beta, coeff, m_Abuffer, m_Bbuffer, opA, opB), "Failed to evaluate the required contraction.");
-                            CALL_AND_HANDLE(backend_algebra<backend_type>::complex_conjugate(res.size(), res.buffer(), res.buffer()), "Failed to compute complex conjugate of result");
+                            else
+                            {
+                                CALL_AND_HANDLE(eval_contraction(ops, res, rbuff, beta, coeff, m_Astorage.read(), m_Bstorage.read(), opA, opB), "Failed to evaluate the required contraction.");
+                            }
                         }
                         else
                         {
-                            CALL_AND_HANDLE(eval_contraction(res, beta, coeff, m_Abuffer, m_Bbuffer, opA, opB), "Failed to evaluate the required contraction.");
-                        }
-                    }
-                    else
-                    {
-                        ttype opA = m_opA;
-                        ttype opB = m_opB;
-                        value_ptr Abuffer = m_Abuffer;
-                        value_ptr Bbuffer = m_Bbuffer;
+                            ttype opA = m_opA;
+                            ttype opB = m_opB;
+                            value_ptr Abuffer = m_Astorage.read();
+                            value_ptr Bbuffer = m_Bstorage.read();
 
-                        if (m_opA == backend_type::op_c && m_opB != backend_type::op_c)
-                        {
-                            opA = backend_type::op_n;
-                            if (is_complex<value_type>::value)
+                            if (m_opA == backend_type::op_c && m_opB != backend_type::op_c)
                             {
-                                ASSERT(m_working != nullptr, "The workspace array has not been bound.");
-                                ASSERT(m_working_size >= m_Asize, "The workspace array is not large enough to store temporary objects.");
-                                CALL_AND_HANDLE(backend_algebra<backend_type>::complex_conjugate(m_Asize, m_Abuffer, m_working), "Failed to compute complex conjugate array value.");
-                                Abuffer = static_cast<value_ptr>(m_working);
+                                opA = backend_type::op_n;
+                                if (is_complex<value_type>::value)
+                                {
+                                    ASSERT(m_working_storage.is_bound(), "The workspace array has not been bound.");
+                                    ASSERT(m_working_size >= m_Asize, "The workspace array is not large enough to store temporary objects.");
+                                    device_value_type *working = subview(m_working_storage, 0, m_Asize).write();
+                                    CALL_AND_HANDLE(ops.complex_conjugate(m_Asize, Abuffer, working), "Failed to compute complex conjugate array value.");
+                                    Abuffer = static_cast<value_ptr>(working);
+                                }
                             }
-                        }
-                        else if (m_opA != backend_type::op_c && m_opB == backend_type::op_c)
-                        {
-                            opB = backend_type::op_n;
-                            if (is_complex<value_type>::value)
+                            else if (m_opA != backend_type::op_c && m_opB == backend_type::op_c)
                             {
-                                ASSERT(m_working != nullptr, "The workspace array has not been bound.");
-                                ASSERT(m_working_size >= m_Bsize, "The workspace array is not large enough to store temporary objects.");
-                                CALL_AND_HANDLE(backend_algebra<backend_type>::complex_conjugate(m_Bsize, m_Bbuffer, m_working), "Failed to compute complex conjugate array value.");
-                                Bbuffer = static_cast<value_ptr>(m_working);
+                                opB = backend_type::op_n;
+                                if (is_complex<value_type>::value)
+                                {
+                                    ASSERT(m_working_storage.is_bound(), "The workspace array has not been bound.");
+                                    ASSERT(m_working_size >= m_Bsize, "The workspace array is not large enough to store temporary objects.");
+                                    device_value_type *working = subview(m_working_storage, 0, m_Bsize).write();
+                                    CALL_AND_HANDLE(ops.complex_conjugate(m_Bsize, Bbuffer, working), "Failed to compute complex conjugate array value.");
+                                    Bbuffer = static_cast<value_ptr>(working);
+                                }
                             }
+                            CALL_AND_HANDLE(eval_contraction(ops, res, rbuff, beta, coeff, Abuffer, Bbuffer, opA, opB), "Failed to evaluate the required contraction.");
                         }
-                        CALL_AND_HANDLE(eval_contraction(res, beta, coeff, Abuffer, Bbuffer, opA, opB), "Failed to evaluate the required contraction.");
-                    }
+                    });
                 }
                 catch (const std::exception &ex)
                 {
@@ -310,12 +325,12 @@ namespace linalg
             template <typename T3>
             void subtraction_applicative(T3 &res, value_type coeff_scale = 1.0)
             {
-                CALL_AND_HANDLE(applicative(res, -1.0, coeff_scale), "Failed to subtract the result of tensor_contraction_1_mt to input tensor.");
+                CALL_AND_HANDLE(applicative(res, value_type(1.0), value_type(-1.0) * coeff_scale), "Failed to subtract the result of tensor_contraction_1_mt to input tensor.");
             }
 
         protected:
-            template <typename T3>
-            void eval_contraction(T3 &res, value_type _beta, value_type _coeff, value_ptr Abuffer, value_ptr Bbuffer, ttype opA, ttype opB)
+            template <typename Ops, typename T3>
+            PYTTN_FORCE_INLINE void eval_contraction(Ops ops, T3 &res, device_value_type *rbuff, value_type _beta, value_type _coeff, value_ptr Abuffer, value_ptr Bbuffer, ttype opA, ttype opB)
             {
                 device_value_type beta(_beta);
                 device_value_type coeff(_coeff);
@@ -325,16 +340,12 @@ namespace linalg
                     {
                         size_type strideres = res.size(1) * res.size(2);
                         size_type ldres = res.shape(2);
-                        CALL_AND_HANDLE(
-                            backend_algebra<backend_type>::batched_gemm(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, m_strideB, Abuffer, m_ldA, m_strideA, beta, res.buffer(), ldres, strideres, m_t),
-                            "Error when making call to batched_gemm.");
+                        CALL_AND_HANDLE(ops.batched_gemm(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, m_strideB, Abuffer, m_ldA, m_strideA, beta, rbuff, ldres, strideres, m_t), "Error when making call to batched_gemm.");
                     }
                     else
                     {
                         size_type ldres = m_m;
-                        CALL_AND_HANDLE(
-                            backend_algebra<backend_type>::gemm(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, Abuffer, m_ldA, beta, res.buffer(), ldres),
-                            "Error when making call to gemm.");
+                        CALL_AND_HANDLE(ops.gemm(opB, opA, m_m, m_n, m_k, coeff, Bbuffer, m_ldB, Abuffer, m_ldA, beta, rbuff, ldres), "Error when making call to gemm.");
                     }
                 }
                 catch (const std::exception &ex)

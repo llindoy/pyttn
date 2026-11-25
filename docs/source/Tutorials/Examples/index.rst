@@ -2,7 +2,7 @@
 Quickstart
 ##########
 
-This page provides a set of examples demonstrating the use of pyTTN in range of different contexts. 
+This page provides a set of examples demonstrating the use of pyTTN in range of different contexts.
 
 +++++++++++++++++++++++++
 Ground State Calculations
@@ -30,17 +30,9 @@ Dynamics Calculations
 Non-Markovian Open Quantum System Dynamics
 ++++++++++++++++++++++++++++++++++++++++++
 
-.. toctree::
-   :maxdepth: 1
-
-   oqs_baths
-
-
-.. toctree::
-   :maxdepth: 2
-
-   Spin Boson Model <spin_boson_model>
-
+The open quantum system examples (bath construction, the spin boson model with
+every method pyTTN provides, and the single impurity Anderson model) are
+collected with the :doc:`open quantum system tutorials </oqs/Tutorials/index>`.
 
 
 +++++++++++++++++++++++++
@@ -49,3 +41,6 @@ Using the Multiset Ansatz
 
 .. toctree::
    :maxdepth: 1
+
+   multiset_holstein_1d
+   multiset_holstein_2d

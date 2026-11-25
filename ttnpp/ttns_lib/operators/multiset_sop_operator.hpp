@@ -33,6 +33,8 @@
 
 #include "../sop/multiset_SOP.hpp"
 #include "sop_operator.hpp"
+#include <common/work_dispatcher.hpp>
+#include <common/zip.hpp>
 
 #ifdef CEREAL_LIBRARY_FOUND
 #include <cereal/types/vector.hpp>
@@ -41,23 +43,20 @@
 namespace ttns
 {
 
-    template <typename T>
-    using multiset_sttn_node_data = std::vector<std::vector<sttn_node_data<T>>>;
+    template <typename T, typename backend = linalg::blas_backend>
+    using multiset_sttn_node_data = std::vector<std::vector<sttn_node_data<T, backend>>>;
 
     namespace node_data_traits
     {
         // clear traits for the operator node data object
-        template <typename T>
-        struct clear_traits<multiset_sttn_node_data<T>>
+        template <typename T, typename backend>
+        struct clear_traits<multiset_sttn_node_data<T, backend>>
         {
-            void operator()(multiset_sttn_node_data<T> &t)
+            void operator()(multiset_sttn_node_data<T, backend> &t)
             {
                 for (auto &i : t)
                 {
-                    for (auto &j : i)
-                    {
-                        j.clear();
-                    }
+                    for (auto &j : i){j.clear();}
                     i.clear();
                 }
                 CALL_AND_RETHROW(t.clear());
@@ -65,11 +64,11 @@ namespace ttns
         };
 
         // assignment traits for the tensor and matrix objects
-        template <typename T>
-        struct assignment_traits<multiset_sttn_node_data<T>, multiset_sttn_node_data<T>>
+        template <typename T, typename backend>
+        struct assignment_traits<multiset_sttn_node_data<T, backend>, multiset_sttn_node_data<T, backend>>
         {
             using is_applicable = std::true_type;
-            inline void operator()(multiset_sttn_node_data<T> &o, const multiset_sttn_node_data<T> &i) { CALL_AND_RETHROW(o = i); }
+            inline void operator()(multiset_sttn_node_data<T, backend> &o, const multiset_sttn_node_data<T, backend> &i) { CALL_AND_RETHROW(o = i); }
         };
     } // namespace node_data_traits
 
@@ -84,7 +83,7 @@ namespace ttns
         using op_type = ops::primitive<T, backend>;
         using element_type = site_operator<T, backend>;
 
-        using tree_type = tree<multiset_sttn_node_data<T>>;
+        using tree_type = tree<multiset_sttn_node_data<T, backend>>;
         using node_type = typename tree_type::node_type;
 
         using mode_terms_type = std::vector<element_type>;
@@ -117,18 +116,76 @@ namespace ttns
 
         bool m_time_dependent_operators = false;
         bool m_time_dependent_coefficients = false;
+        // declared by the user: the Krylov solvers of the engines then diagonalise real tridiagonal matrices
+        bool m_hermitian = false;
 
     public:
         multiset_sop_operator() {}
         multiset_sop_operator(const multiset_sop_operator &o) = default;
         multiset_sop_operator(multiset_sop_operator &&o) = default;
-        multiset_sop_operator(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, bool compress = true, bool exploit_identity = true, bool use_sparse = true)
+        multiset_sop_operator(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, bool compress = true, bool exploit_identity = true, bool use_sparse = true, size_type nthreads = 1, SOP<T> *common_diagonal = nullptr)
         {
-            CALL_AND_HANDLE(initialise(sop, A, sys, compress, exploit_identity, use_sparse), "Failed to construct sop operator.");
+            CALL_AND_HANDLE(initialise(sop, A, sys, compress, exploit_identity, use_sparse, nthreads, common_diagonal), "Failed to construct sop operator.");
         }
-        multiset_sop_operator(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, const operator_dictionary<T, backend> &opdict, bool compress = true, bool exploit_identity = true, bool use_sparse = true)
+        multiset_sop_operator(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, const operator_dictionary<T, backend> &opdict, bool compress = true, bool exploit_identity = true, bool use_sparse = true, size_type nthreads = 1, SOP<T> *common_diagonal = nullptr)
         {
-            CALL_AND_HANDLE(initialise(sop, A, sys, opdict, compress, exploit_identity, use_sparse), "Failed to construct sop operator.");
+            CALL_AND_HANDLE(initialise(sop, A, sys, opdict, compress, exploit_identity, use_sparse, nthreads, common_diagonal), "Failed to construct sop operator.");
+        }
+        multiset_sop_operator(size_type nset, const std::vector<std::vector<sop_operator<T, backend>>> &blocks)
+        {
+            ASSERT(blocks.size() == nset, "Failed to construct multiset sop operator from blocks.  The block matrix does not have nset rows.");
+            m_nset = nset;
+
+            CALL_AND_HANDLE(m_contraction_info.construct_topology(blocks[0][0].contraction_info()), "Failed to construct topology of multiset_sop_operator.");
+            for (auto &cinf : m_contraction_info)
+            {
+                cinf().resize(m_nset);
+            }
+
+            m_mode_operators.resize(m_nset);
+            _m_Eshift.resize(m_nset);
+            m_Eshift.resize(m_nset);
+            m_indices.resize(m_nset);
+            m_time_dependent_coefficients_set.resize(m_nset);
+            m_time_dependent_operators_set.resize(m_nset);
+
+            for (size_type i = 0; i < nset; ++i)
+            {
+                ASSERT(blocks[i].size() == nset, "Failed to construct multiset sop operator from blocks.  The block matrix is not square.");
+                for (size_type j = 0; j < nset; ++j)
+                {
+                    const auto &block = blocks[i][j];
+                    m_indices[i].push_back(j);
+
+                    for (auto z : common::zip(m_contraction_info, block.contraction_info()))
+                    {
+                        auto &cinf = std::get<0>(z);
+                        auto &bcinf = std::get<1>(z);
+                        ASSERT(cinf.id() == bcinf.id() && cinf.is_leaf() == bcinf.is_leaf() && cinf.size() == bcinf.size(), "Failed to construct multiset sop operator from blocks.  The block operator tree topologies do not match.");
+
+                        sttn_node_data<T, backend> temp;
+
+                        size_type bdw = bcinf().dense_width();
+                        if (bdw > 0){temp.set_dense(bcinf().dense_tensor(), bcinf().dense_child_dims());}
+                        temp.set_dense_mf_width(bcinf().dense_mf_width());
+
+                        std::vector<operator_contraction_info<T>> terms;
+                        terms.reserve(bcinf().nterms() - bdw);
+                        for (size_type t = bdw; t < bcinf().nterms(); ++t){terms.push_back(bcinf().term(t));}
+                        temp.set_contraction_info(terms);
+                        temp.row() = i;
+                        temp.col() = j;
+                        cinf()[i].push_back(std::move(temp));
+                    }
+                    m_mode_operators[i].push_back(block.mode_operators());
+                    _m_Eshift[i].push_back(literal::coeff<T>(block.Eshift()));
+                    m_Eshift[i].push_back(block.Eshift());
+                    m_time_dependent_coefficients_set[i].push_back(false);
+                    m_time_dependent_operators_set[i].push_back(false);
+                }
+            }
+            setup_time_dependence();
+            update_coefficients(real_type(0.0), true);
         }
 
         multiset_sop_operator &operator=(const multiset_sop_operator &o) = default;
@@ -136,124 +193,18 @@ namespace ttns
 
         // resize this objec4 from a tree structure, a SOP object, a system info class and an optional operator dictionary.
         // This implementation does not support composite modes currently.  To do add mode combination
-        void initialise(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, bool compress = true, bool exploit_identity = true, bool use_sparse = true)
+        void initialise(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, bool compress = true, bool exploit_identity = true, bool use_sparse = true, size_type nthreads = 1, SOP<T> *common_diagonal = nullptr)
         {
-            m_nset = sop.nset();
-            // first check that the system modes info object is suitable for the resize function that does not take a user defined
-            // operator dictionary.  That is none of the system modes can be generic modes
-            ASSERT(sys.nmodes() == A.nleaves(), "Failed to construct sop operator.  The ttn object and sys object do not have compatible numbers of modes.");
-
-            // allocate the contraction info object
-            CALL_AND_HANDLE(m_contraction_info.construct_topology(A), "Failed to construct topology of multiset_sop_operator.");
-
-            // and set up the outer vector for this
-            for (auto &cinf : m_contraction_info)
-            {
-                cinf().resize(m_nset);
-            }
-
-            // resize the mode operators object
-            m_mode_operators.resize(m_nset);
-            _m_Eshift.resize(m_nset);
-            m_Eshift.resize(m_nset);
-            m_indices.resize(m_nset);
-            m_time_dependent_coefficients_set.resize(m_nset);
-            m_time_dependent_operators_set.resize(m_nset);
-
-            // iterate over each of the sop objects in the multiset sop class
-            for (auto &data : sop)
-            {
-                site_ops_type site_ops;
-
-                // set up the operator indexing tree and bind it in the correct location
-                size_t i = std::get<0>(data.first);
-                size_t j = std::get<1>(data.first);
-                m_indices[i].push_back(j);
-
-                auto &_sop = data.second;
-
-                setup_indexing_tree(_sop, i, j, A, sys, compress, exploit_identity, site_ops);
-
-                single_set_container mode_operators;
-                // set the single set literal mode operators from the information provided
-                using sop_op_type = sop_operator<T, backend>;
-                CALL_AND_RETHROW(sop_op_type::set_primitive_operators(mode_operators, sys, site_ops, use_sparse));
-
-                // and set the element as required.
-                m_mode_operators[i].push_back(mode_operators);
-                _m_Eshift[i].push_back(_sop.Eshift());
-                m_Eshift[i].push_back(T(0.0));
-                m_time_dependent_coefficients_set[i].push_back(false);
-                m_time_dependent_operators_set[i].push_back(false);
-
-                mode_operators.clear();
-                mode_operators.shrink_to_fit();
-                site_ops.clear();
-                site_ops.shrink_to_fit();
-            }
-            setup_time_dependence();
-            update_coefficients(real_type(0.0), true);
+            multiset_sop_operator result;
+            CALL_AND_HANDLE(result.initialise_impl(sop, A, sys, nullptr, compress, exploit_identity, use_sparse, nthreads, common_diagonal), "Failed to initialise sop operator.");
+            *this = std::move(result);
         }
 
-        void initialise(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, const operator_dictionary<T, backend> &opdict, bool compress = true, bool exploit_identity = true, bool use_sparse = true)
+        void initialise(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, const operator_dictionary<T, backend> &opdict, bool compress = true, bool exploit_identity = true, bool use_sparse = true, size_type nthreads = 1, SOP<T> *common_diagonal = nullptr)
         {
-            m_nset = sop.nset();
-            // first check that the system modes info object is suitable for the resize function that does not take a user defined
-            // operator dictionary.  That is none of the system modes can be generic modes
-            ASSERT(sys.nmodes() == A.nleaves(), "Failed to construct sop operator.  The ttn object and sys object do not have compatible numbers of modes.");
-            ASSERT(opdict.nmodes() == sys.nmodes(), "Failed to construct sop operator.  opdict does not have a compatible dimension.");
-
-            // allocate the contraction info object
-            CALL_AND_HANDLE(m_contraction_info.construct_topology(A), "Failed to construct topology of multiset_sop_operator.");
-
-            // and set up the outer vector for this
-            for (auto &cinf : m_contraction_info)
-            {
-                cinf().resize(m_nset);
-            }
-
-            // resize the mode operators object
-            m_mode_operators.resize(m_nset);
-            _m_Eshift.resize(m_nset);
-            m_Eshift.resize(m_nset);
-            m_indices.resize(m_nset);
-            m_time_dependent_coefficients_set.resize(m_nset);
-            m_time_dependent_operators_set.resize(m_nset);
-
-            // iterate over each of the sop objects in the multiset sop class
-            for (auto &data : sop)
-            {
-                site_ops_type site_ops;
-
-                // set up the operator indexing tree and bind it in the correct location
-                size_t i = std::get<0>(data.first);
-                size_t j = std::get<1>(data.first);
-                m_indices[i].push_back(j);
-
-                auto &_sop = data.second;
-
-                setup_indexing_tree(_sop, i, j, A, sys, compress, exploit_identity, site_ops);
-
-                single_set_container mode_operators;
-
-                using sop_op_type = sop_operator<T, backend>;
-                // set the single set literal mode operators from the information provided
-                CALL_AND_RETHROW(sop_op_type::set_primitive_operators(mode_operators, sys, opdict, site_ops, use_sparse));
-
-                // and set the element as required.
-                m_mode_operators[i].push_back(mode_operators);
-                _m_Eshift[i].push_back(_sop.Eshift());
-                m_Eshift[i].push_back(T(0.0));
-                m_time_dependent_coefficients_set[i].push_back(false);
-                m_time_dependent_operators_set[i].push_back(false);
-
-                mode_operators.clear();
-                mode_operators.shrink_to_fit();
-                site_ops.clear();
-                site_ops.shrink_to_fit();
-            }
-            setup_time_dependence();
-            update_coefficients(real_type(0.0), true);
+            multiset_sop_operator result;
+            CALL_AND_HANDLE(result.initialise_impl(sop, A, sys, &opdict, compress, exploit_identity, use_sparse, nthreads, common_diagonal), "Failed to initialise sop operator.");
+            *this = std::move(result);
         }
 
         void clear()
@@ -301,15 +252,8 @@ namespace ttns
                 {
                     if (m_time_dependent_coefficients_set[i][j] || force_update)
                     {
-                        if (_m_Eshift[i][j].is_time_dependent() || force_update)
-                        {
-                            m_Eshift[i][j] = _m_Eshift[i][j](t);
-                        }
-
-                        for (auto &n : m_contraction_info)
-                        {
-                            n()[i][j].update_coefficients(t, force_update);
-                        }
+                        if (_m_Eshift[i][j].is_time_dependent() || force_update){m_Eshift[i][j] = _m_Eshift[i][j](t);}
+                        for (auto &n : m_contraction_info){n()[i][j].update_coefficients(t, force_update);}
                     }
                 }
             }
@@ -371,6 +315,53 @@ namespace ttns
             return m_indices[i][j];
         }
 
+        std::vector<std::vector<size_t>> set_coupling_adjacency() const
+        {
+            std::vector<std::vector<size_t>> adjacency(m_nset);
+            for (size_t i = 0; i < m_nset; ++i)
+            {
+                for (size_t ci = 0; ci < m_indices[i].size(); ++ci)
+                {
+                    const size_t j = m_indices[i][ci];
+                    if (j == i){continue;}
+                    if (!is_scalar(i, ci) || m_Eshift[i][ci] != T(0)){adjacency[i].push_back(j);}
+                }
+            }
+            return adjacency;
+        }
+
+        sop_operator<T, backend> block(size_type row, size_type ci) const
+        {
+            ASSERT(row < m_nset, "Index out of bounds.");
+            ASSERT(ci < m_indices[row].size(), "Index out of bounds.");
+            typename sop_operator<T, backend>::tree_type cinf;
+            CALL_AND_HANDLE(cinf.construct_topology(m_contraction_info), "Failed to construct block topology.");
+            for (auto z : common::zip(cinf, m_contraction_info)){std::get<0>(z)() = std::get<1>(z)()[row][ci];}
+            return sop_operator<T, backend>(std::move(cinf), m_mode_operators[row][ci], m_Eshift[row][ci]);
+        }
+
+        void set_block(size_type row, size_type ci, const sop_operator<T, backend> &op)
+        {
+            ASSERT(row < m_nset, "Index out of bounds.");
+            ASSERT(ci < m_indices[row].size(), "Index out of bounds.");
+            ASSERT(op.contraction_info().size() == m_contraction_info.size(), "Failed to set multiset sop operator block.  The operator tree topologies do not match.");
+            size_type col = m_indices[row][ci];
+            for (auto z : common::zip(m_contraction_info, op.contraction_info()))
+            {
+                auto &cinf = std::get<0>(z);
+                const auto &bcinf = std::get<1>(z);
+                ASSERT(cinf.id() == bcinf.id() && cinf.is_leaf() == bcinf.is_leaf() && cinf.size() == bcinf.size(), "Failed to set multiset sop operator block.  The operator tree topologies do not match.");
+                cinf()[row][ci] = bcinf();
+                cinf()[row][ci].row() = row;
+                cinf()[row][ci].col() = col;
+            }
+            m_mode_operators[row][ci] = op.mode_operators();
+            _m_Eshift[row][ci] = literal::coeff<T>(op.Eshift());
+            m_Eshift[row][ci] = op.Eshift();
+            setup_time_dependence();
+            update_coefficients(real_type(0.0), true);
+        }
+
         size_type nmodes() const { return m_mode_operators.size(); }
 
         iterator begin() { return iterator(m_mode_operators.begin()); }
@@ -407,6 +398,10 @@ namespace ttns
         }
 
         bool is_time_dependent() const { return m_time_dependent_coefficients || m_time_dependent_operators; }
+
+        // whether the user declared the operator Hermitian
+        bool hermitian() const { return m_hermitian; }
+        void set_hermitian(bool h) { m_hermitian = h; }
         bool has_time_dependent_coefficients() const { return m_time_dependent_coefficients; }
         bool has_time_dependent_operators() const { return m_time_dependent_operators; }
 
@@ -425,9 +420,10 @@ namespace ttns
                     for (size_t sj = 0; sj < m_indices[si].size(); ++sj)
                     {
                         auto &cinf = _cinf[si][sj];
+
                         if (n.is_leaf())
                         {
-                            for (size_type ind = 0; ind < cinf.nterms(); ++ind)
+                            for (size_type ind = cinf.dense_width(); ind < cinf.nterms(); ++ind)
                             {
                                 bool time_dependent = false;
                                 for (size_type i = 0; i < cinf[ind].nspf_terms(); ++i)
@@ -464,7 +460,7 @@ namespace ttns
                         }
                         else
                         {
-                            for (size_type ind = 0; ind < cinf.nterms(); ++ind)
+                            for (size_type ind = cinf.dense_width(); ind < cinf.nterms(); ++ind)
                             {
                                 bool time_dependent = false;
                                 for (size_type i = 0; i < cinf[ind].nspf_terms(); ++i)
@@ -531,14 +527,116 @@ namespace ttns
             }
         }
 
-        void setup_indexing_tree(SOP<T> &sop, size_t i, size_t j, const ttn_type &A, const system_modes &sysinf, bool compress, bool exploit_identity, site_ops_type &site_ops)
+        void initialise_impl(multiset_SOP<T> &sop, const ttn_type &A, const system_modes &sys, const operator_dictionary<T, backend> *opdict, bool compress, bool exploit_identity, bool use_sparse, size_type nthreads, SOP<T> *common_diagonal = nullptr)
+        {
+            m_nset = sop.nset();
+            ASSERT(sys.nmodes() == A.nleaves(), "Failed to construct sop operator.  The ttn object and sys object do not have compatible numbers of modes.");
+            if (opdict != nullptr){ASSERT(opdict->nmodes() == sys.nmodes(), "Failed to construct sop operator.  opdict does not have a compatible dimension.");}
+
+            CALL_AND_HANDLE(m_contraction_info.construct_topology(A), "Failed to construct topology of multiset_sop_operator.");
+            for (auto &cinf : m_contraction_info){cinf().resize(m_nset);}
+
+            m_mode_operators.resize(m_nset);
+            _m_Eshift.resize(m_nset);
+            m_Eshift.resize(m_nset);
+            m_indices.resize(m_nset);
+            m_time_dependent_coefficients_set.resize(m_nset);
+            m_time_dependent_operators_set.resize(m_nset);
+
+            struct work_item
+            {
+                size_t i = 0;
+                size_t j = 0;
+                SOP<T> *sop = nullptr;
+                site_ops_type site_ops;
+                single_set_container mode_operators;
+                std::vector<sttn_node_data<T, backend>> contraction_info;
+            };
+
+            std::vector<work_item> work;
+            work.reserve(sop.nterms());
+            for (auto &data : sop)
+            {
+                work_item item;
+                item.i = std::get<0>(data.first);
+                item.j = std::get<1>(data.first);
+                item.sop = &data.second;
+                work.emplace_back(std::move(item));
+            }
+
+            dispatch_work_items<linalg::blas_backend>(work.size(), nthreads, 0,
+                [&](size_type ordinal, size_type)
+                {
+                    auto &item = work[ordinal];
+                    setup_indexing_tree(*item.sop, item.i, item.j, A, sys, compress, exploit_identity, item.site_ops, item.contraction_info);
+                    using sop_op_type = sop_operator<T, backend>;
+                    if (opdict == nullptr){CALL_AND_RETHROW(sop_op_type::set_primitive_operators(item.mode_operators, sys, item.site_ops, use_sparse));}
+                    else{CALL_AND_RETHROW(sop_op_type::set_primitive_operators(item.mode_operators, sys, *opdict, item.site_ops, use_sparse));}
+                });
+
+            for (const auto &item : work)
+            {
+                m_indices[item.i].push_back(item.j);
+                size_type node_index = 0;
+                for (auto &cinf : m_contraction_info)
+                {
+                    ASSERT(node_index < item.contraction_info.size(), "Missing multiset contraction-info result.");
+                    cinf()[item.i].push_back(item.contraction_info[node_index]);
+                    ++node_index;
+                }
+                ASSERT(node_index == item.contraction_info.size(), "Unexpected multiset contraction-info result.");
+                m_mode_operators[item.i].push_back(item.mode_operators);
+                _m_Eshift[item.i].push_back(item.sop->Eshift());
+                m_Eshift[item.i].push_back(T(0.0));
+                m_time_dependent_coefficients_set[item.i].push_back(false);
+                m_time_dependent_operators_set[item.i].push_back(false);
+            }
+
+            if (common_diagonal == nullptr && sop.has_set_identity()){common_diagonal = &sop.set_identity_component();}
+            if (common_diagonal != nullptr)
+            {
+                site_ops_type common_site_ops;
+                single_set_container common_ops;
+                std::vector<sttn_node_data<T, backend>> common_cinf;
+                CALL_AND_HANDLE(setup_indexing_tree(*common_diagonal, 0, 0, A, sys, compress, exploit_identity, common_site_ops, common_cinf),
+                                "Failed to compile the common-diagonal SOP.");
+                using sop_op_type = sop_operator<T, backend>;
+                if (opdict == nullptr){CALL_AND_HANDLE(sop_op_type::set_primitive_operators(common_ops, sys, common_site_ops, use_sparse), "Failed to bind primitive operators for the common-diagonal SOP.");}
+                else{CALL_AND_HANDLE(sop_op_type::set_primitive_operators(common_ops, sys, *opdict, common_site_ops, use_sparse), "Failed to bind primitive operators for the common-diagonal SOP.");}
+
+                for (const auto &nd : common_cinf){ASSERT(!nd.data_time_dependent(), "Failed to construct multiset sop operator.  The common-diagonal SOP must not contain time-dependent coefficients.");}
+
+                for (size_t alpha = 0; alpha < m_nset; ++alpha)
+                {
+                    m_indices[alpha].push_back(alpha);
+                    size_type node_index = 0;
+                    for (auto &cinf : m_contraction_info)
+                    {
+                        sttn_node_data<T, backend> entry;
+                        entry.share_data_from(common_cinf[node_index]);
+                        entry.row() = alpha;
+                        entry.col() = alpha;
+                        cinf()[alpha].push_back(std::move(entry));
+                        ++node_index;
+                    }
+                    // site_operator elements are shared_ptr-backed, so these per-set container copies alias the primitive operators
+                    m_mode_operators[alpha].push_back(common_ops);
+                    _m_Eshift[alpha].push_back(common_diagonal->Eshift());
+                    m_Eshift[alpha].push_back(T(0.0));
+                    m_time_dependent_coefficients_set[alpha].push_back(false);
+                    m_time_dependent_operators_set[alpha].push_back(false);
+                }
+            }
+
+            setup_time_dependence();
+            update_coefficients(real_type(0.0), true);
+        }
+
+        void setup_indexing_tree(SOP<T> &sop, size_t i, size_t j, const ttn_type &A, const system_modes &sysinf, bool compress, bool exploit_identity, site_ops_type &site_ops, std::vector<sttn_node_data<T, backend>> &result)
         {
             const auto &mode_indices = sysinf.mode_indices();
             ASSERT(mode_indices.size() == A.nleaves(), "Failed to setup indexing tree.  Invalid mode_indices array.");
-            for (size_t ii = 0; ii < mode_indices.size(); ++ii)
-            {
-                ASSERT(mode_indices[ii] < mode_indices.size(), "Failed to setup indexing tree. Invalid mode index.");
-            }
+            for (size_t ii = 0; ii < mode_indices.size(); ++ii){ASSERT(mode_indices[ii] < mode_indices.size(), "Failed to setup indexing tree. Invalid mode index.");}
             std::set<size_t> inds(mode_indices.begin(), mode_indices.end());
             ASSERT(inds.size() == mode_indices.size(), "Failed to setup indexing tree. Repeated mode index.");
             tree<auto_sop::node_op_info<T>> bp;
@@ -549,16 +647,15 @@ namespace ttns
             for (auto z : common::zip(bp, m_contraction_info))
             {
                 const auto &h = std::get<0>(z);
-                auto &cinf = std::get<1>(z)()[i];
                 std::vector<operator_contraction_info<T>> contraction_info;
                 // and set the contraction info from the autoSOP data
                 h.get_contraction_info(contraction_info, exploit_identity);
 
-                sttn_node_data<T> temp;
+                sttn_node_data<T, backend> temp;
                 temp.set_contraction_info(contraction_info);
                 temp.row() = i;
                 temp.col() = j;
-                cinf.push_back(temp);
+                result.push_back(std::move(temp));
             }
             bp.clear();
         }

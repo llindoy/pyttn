@@ -23,6 +23,16 @@
 #include "mkl_types.h"
 #include "mkl.h"
 #endif
+#include "mkl_jit_gemm.hpp"
+#include <common/force_inline.hpp>
+#include <utility>
+
+//handle small gemm
+#ifdef USE_MKL
+#define PYTTN_TRY_SMALL_GEMM() if (small_gemm::try_gemm(*TRANSA, *TRANSB, *M, *N, *K, *ALPHA, A, *LDA, B, *LDB, *BETA, C, *LDC)) {return;}
+#else
+#define PYTTN_TRY_SMALL_GEMM()
+#endif
 
 namespace linalg
 {
@@ -63,9 +73,7 @@ namespace linalg
 #endif
 
 #ifndef BLAS_NO_TRAILING_UNDERSCORE
-        // now we provide overloaded interface to each of these routines
-        // overloads for all three different axpy calls
-        // y = a* constx+y
+        // now we provide overloaded interface to each of these routines overloads for all three different axpy calls y = a* constx+y
         static inline void axpy(const blas_int_type *const N, const float *const A, const float *const X, const blas_int_type *const INCX, float *const Y, const blas_int_type *const INCY) { saxpy_(N, A, X, INCX, Y, INCY); }
         static inline void axpy(const blas_int_type *const N, const double *const A, const double *const X, const blas_int_type *const INCX, double *const Y, const blas_int_type *const INCY) { daxpy_(N, A, X, INCX, Y, INCY); }
         static inline void axpy(const blas_int_type *const N, const std::complex<float> *const A, const std::complex<float> *const X, const blas_int_type *const INCX, std::complex<float> *const Y, const blas_int_type *const INCY)
@@ -120,29 +128,32 @@ namespace linalg
         }
 
         // overloads of matrix matrix product calls
-        static inline void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const float *const ALPHA, const float *const A, const blas_int_type *const LDA, const float *const B, const blas_int_type *const LDB, const float *const BETA, float *const C, const blas_int_type *const LDC)
+        static PYTTN_FORCE_INLINE void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const float *const ALPHA, const float *const A, const blas_int_type *const LDA, const float *const B, const blas_int_type *const LDB, const float *const BETA, float *const C, const blas_int_type *const LDC)
         {
             sgemm_(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
         }
-        static inline void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const double *const ALPHA, const double *const A, const blas_int_type *const LDA, const double *const B, const blas_int_type *const LDB, const double *const BETA, double *const C, const blas_int_type *const LDC)
+        static PYTTN_FORCE_INLINE void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const double *const ALPHA, const double *const A, const blas_int_type *const LDA, const double *const B, const blas_int_type *const LDB, const double *const BETA, double *const C, const blas_int_type *const LDC)
         {
             dgemm_(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
         }
-        static inline void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const std::complex<float> *const ALPHA, const std::complex<float> *const A, const blas_int_type *const LDA, const std::complex<float> *const B, const blas_int_type *const LDB, const std::complex<float> *const BETA, std::complex<float> *const C, const blas_int_type *const LDC)
+        static PYTTN_FORCE_INLINE void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const std::complex<float> *const ALPHA, const std::complex<float> *const A, const blas_int_type *const LDA, const std::complex<float> *const B, const blas_int_type *const LDB, const std::complex<float> *const BETA, std::complex<float> *const C, const blas_int_type *const LDC)
         {
             using ctype = const std::complex<float> *;
             using type = std::complex<float> *;
             cgemm_(TRANSA, TRANSB, M, N, K, reinterpret_cast<ctype>(ALPHA), reinterpret_cast<ctype>(A), LDA, reinterpret_cast<ctype>(B), LDB, reinterpret_cast<ctype>(BETA), reinterpret_cast<type>(C), LDC);
         }
-        static inline void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const std::complex<double> *const ALPHA, const std::complex<double> *const A, const blas_int_type *const LDA, const std::complex<double> *const B, const blas_int_type *const LDB, const std::complex<double> *const BETA, std::complex<double> *const C, const blas_int_type *const LDC)
+        static PYTTN_FORCE_INLINE void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const std::complex<double> *const ALPHA, const std::complex<double> *const A, const blas_int_type *const LDA, const std::complex<double> *const B, const blas_int_type *const LDB, const std::complex<double> *const BETA, std::complex<double> *const C, const blas_int_type *const LDC)
         {
             using ctype = const std::complex<double> *;
             using type = std::complex<double> *;
             zgemm_(TRANSA, TRANSB, M, N, K, reinterpret_cast<ctype>(ALPHA), reinterpret_cast<ctype>(A), LDA, reinterpret_cast<ctype>(B), LDB, reinterpret_cast<ctype>(BETA), reinterpret_cast<type>(C), LDC);
         }
 
-        // now we add some blas like functions for performing additional operations
-        // complex conjugation overload
+        // this interface has no small matrix path, so the product without it is the standard one
+        template <typename... Args>
+        static PYTTN_FORCE_INLINE void gemm_no_small(Args &&...args) { gemm(std::forward<Args>(args)...); }
+
+        // now we add some blas like functions for performing additional operations complex conjugation overload
         static inline void conj(int /*N */, const float *const /*X */, int /* INCX */, float *const /* Y */, int /* INCY */) {}
         static inline void conj(int /* N */, const double *const /*  X */, int /*  INCX */, double *const /* Y */, int /* INCY */) {}
         static inline void conj(int N, const std::complex<float> *const X, int INCX, std::complex<float> *const Y, int INCY)
@@ -164,9 +175,7 @@ namespace linalg
 
 #else
 
-        // now we provide overloaded interface to each of these routines
-        // overloads for all three different axpy calls
-        // y = a* constx+y
+        // now we provide overloaded interface to each of these routines overloads for all three different axpy calls y = a* constx+y
         static inline void axpy(const blas_int_type *const N, const float *const A, const float *const X, const blas_int_type *const INCX, float *const Y, const blas_int_type *const INCY) { saxpy(N, A, X, INCX, Y, INCY); }
         static inline void axpy(const blas_int_type *const N, const double *const A, const double *const X, const blas_int_type *const INCX, double *const Y, const blas_int_type *const INCY) { daxpy(N, A, X, INCX, Y, INCY); }
         static inline void axpy(const blas_int_type *const N, const std::complex<float> *const A, const std::complex<float> *const X, const blas_int_type *const INCX, std::complex<float> *const Y, const blas_int_type *const INCY)
@@ -206,7 +215,7 @@ namespace linalg
         static inline std::complex<float> dot(bool conj, const blas_int_type *const N, const std::complex<float> *const X, const blas_int_type *const INCX, const std::complex<float> *const Y, const blas_int_type *const INCY)
         {
             using ctype = const std::complex<float> *;
-            using cctype = const std::complex<float> *;
+            using cctype = std::complex<float> *;
             std::complex<float> ret;
             if (conj)
             {
@@ -221,7 +230,7 @@ namespace linalg
         static inline std::complex<double> dot(bool conj, const blas_int_type *const N, const std::complex<double> *const X, const blas_int_type *const INCX, const std::complex<double> *const Y, const blas_int_type *const INCY)
         {
             using ctype = const std::complex<double> *;
-            using cctype = const std::complex<double> *;
+            using cctype = std::complex<double> *;
             std::complex<double> ret;
             if (conj)
             {
@@ -283,21 +292,47 @@ namespace linalg
         }
 
         // overloads of matrix matrix product calls
-        static inline void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const float *const ALPHA, const float *const A, const blas_int_type *const LDA, const float *const B, const blas_int_type *const LDB, const float *const BETA, float *const C, const blas_int_type *const LDC)
+        static PYTTN_FORCE_INLINE void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const float *const ALPHA, const float *const A, const blas_int_type *const LDA, const float *const B, const blas_int_type *const LDB, const float *const BETA, float *const C, const blas_int_type *const LDC)
+        {
+            PYTTN_TRY_SMALL_GEMM()
+            sgemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
+        }
+        static PYTTN_FORCE_INLINE void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const double *const ALPHA, const double *const A, const blas_int_type *const LDA, const double *const B, const blas_int_type *const LDB, const double *const BETA, double *const C, const blas_int_type *const LDC)
+        {
+            PYTTN_TRY_SMALL_GEMM()
+            dgemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
+        }
+        static PYTTN_FORCE_INLINE void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const std::complex<float> *const ALPHA, const std::complex<float> *const A, const blas_int_type *const LDA, const std::complex<float> *const B, const blas_int_type *const LDB, const std::complex<float> *const BETA, std::complex<float> *const C, const blas_int_type *const LDC)
+        {
+            PYTTN_TRY_SMALL_GEMM()
+            using ctype = const std::complex<float> *;
+            using type = std::complex<float> *;
+            cgemm(TRANSA, TRANSB, M, N, K, reinterpret_cast<ctype>(ALPHA), reinterpret_cast<ctype>(A), LDA, reinterpret_cast<ctype>(B), LDB, reinterpret_cast<ctype>(BETA), reinterpret_cast<type>(C), LDC);
+        }
+        static PYTTN_FORCE_INLINE void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const std::complex<double> *const ALPHA, const std::complex<double> *const A, const blas_int_type *const LDA, const std::complex<double> *const B, const blas_int_type *const LDB, const std::complex<double> *const BETA, std::complex<double> *const C, const blas_int_type *const LDC)
+        {
+            PYTTN_TRY_SMALL_GEMM()
+            using ctype = const std::complex<double> *;
+            using type = std::complex<double> *;
+            zgemm(TRANSA, TRANSB, M, N, K, reinterpret_cast<ctype>(ALPHA), reinterpret_cast<ctype>(A), LDA, reinterpret_cast<ctype>(B), LDB, reinterpret_cast<ctype>(BETA), reinterpret_cast<type>(C), LDC);
+        }
+
+        // the standard matrix matrix product without the small matrix path, for products the small matrix path has already declined
+        static PYTTN_FORCE_INLINE void gemm_no_small(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const float *const ALPHA, const float *const A, const blas_int_type *const LDA, const float *const B, const blas_int_type *const LDB, const float *const BETA, float *const C, const blas_int_type *const LDC)
         {
             sgemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
         }
-        static inline void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const double *const ALPHA, const double *const A, const blas_int_type *const LDA, const double *const B, const blas_int_type *const LDB, const double *const BETA, double *const C, const blas_int_type *const LDC)
+        static PYTTN_FORCE_INLINE void gemm_no_small(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const double *const ALPHA, const double *const A, const blas_int_type *const LDA, const double *const B, const blas_int_type *const LDB, const double *const BETA, double *const C, const blas_int_type *const LDC)
         {
             dgemm(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC);
         }
-        static inline void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const std::complex<float> *const ALPHA, const std::complex<float> *const A, const blas_int_type *const LDA, const std::complex<float> *const B, const blas_int_type *const LDB, const std::complex<float> *const BETA, std::complex<float> *const C, const blas_int_type *const LDC)
+        static PYTTN_FORCE_INLINE void gemm_no_small(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const std::complex<float> *const ALPHA, const std::complex<float> *const A, const blas_int_type *const LDA, const std::complex<float> *const B, const blas_int_type *const LDB, const std::complex<float> *const BETA, std::complex<float> *const C, const blas_int_type *const LDC)
         {
             using ctype = const std::complex<float> *;
             using type = std::complex<float> *;
             cgemm(TRANSA, TRANSB, M, N, K, reinterpret_cast<ctype>(ALPHA), reinterpret_cast<ctype>(A), LDA, reinterpret_cast<ctype>(B), LDB, reinterpret_cast<ctype>(BETA), reinterpret_cast<type>(C), LDC);
         }
-        static inline void gemm(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const std::complex<double> *const ALPHA, const std::complex<double> *const A, const blas_int_type *const LDA, const std::complex<double> *const B, const blas_int_type *const LDB, const std::complex<double> *const BETA, std::complex<double> *const C, const blas_int_type *const LDC)
+        static PYTTN_FORCE_INLINE void gemm_no_small(char *const TRANSA, char *const TRANSB, const blas_int_type *const M, const blas_int_type *const N, const blas_int_type *const K, const std::complex<double> *const ALPHA, const std::complex<double> *const A, const blas_int_type *const LDA, const std::complex<double> *const B, const blas_int_type *const LDB, const std::complex<double> *const BETA, std::complex<double> *const C, const blas_int_type *const LDC)
         {
             using ctype = const std::complex<double> *;
             using type = std::complex<double> *;

@@ -165,3 +165,14 @@ def test_tensor_4(M, N, L, P):
 
         run_test(np.float64)
         run_test(np.complex128)
+
+
+@pytest.mark.parametrize("ndim", [1, 2, 3, 4])
+@pytest.mark.parametrize("dtype", [np.float64, np.complex128])
+def test_copy_keeps_the_dtype_of_the_source(ndim, dtype):
+    for backend in available_backends():
+        src = tensor(np.random.uniform(size=(3,) * ndim), dtype=dtype, backend=backend)
+        for build in (tensor, [vector, matrix, tensor_3, tensor_4][ndim - 1]):
+            copy = build(src, backend=backend)
+            assert copy.complex_dtype() == (dtype == np.complex128)
+            np.testing.assert_array_equal(np.array(tensor(copy, dtype=dtype)), np.array(tensor(src, dtype=dtype)))

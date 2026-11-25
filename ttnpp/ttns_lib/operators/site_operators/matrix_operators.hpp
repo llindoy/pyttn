@@ -40,6 +40,7 @@ namespace ttns
             using typename base_type::resview;
             using typename base_type::size_type;
             using typename base_type::tensview;
+            using base_type::apply;
             using typename base_type::vector_ref;
             using typename base_type::vector_type;
             
@@ -52,9 +53,7 @@ namespace ttns
             dense_matrix_operator(Args &&...args)
             try : base_type(), m_operator(std::forward<Args>(args)...)
             {
-                ASSERT(
-                    m_operator.shape(0) == m_operator.shape(1),
-                    "Failed to construct dense operator. The operator to be bound must be a square matrix.");
+                ASSERT(m_operator.shape(0) == m_operator.shape(1), "Failed to construct dense operator. The operator to be bound must be a square matrix.");
                 base_type::m_size = m_operator.shape(0);
             }
             catch (const std::exception &ex)
@@ -70,6 +69,7 @@ namespace ttns
             dense_matrix_operator &operator=(dense_matrix_operator &&o) = default;
 
             bool is_resizable() const final { return false; }
+            primitive_kind kind() const final { return primitive_kind::dense; }
             void resize(size_type /*n*/) { ASSERT(false, "This shouldn't be called."); }
 
             std::shared_ptr<base_type> clone() const { return std::make_shared<dense_matrix_operator>(m_operator); }
@@ -100,19 +100,14 @@ namespace ttns
 
         protected:
             template <typename A1, typename A2>
-            void apply_rank_2(const A1 &A, A2 &HA)
-            {
-                CALL_AND_HANDLE(HA = m_operator * A, "Failed to apply dense matrix operator.  Failed to rank 2 tensor.");
-            }
+            void apply_rank_2(const A1 &A, A2 &HA){CALL_AND_HANDLE(HA = m_operator * A, "Failed to apply dense matrix operator.  Failed to rank 2 tensor.");}
             template <typename A1, typename A2>
-            void apply_rank_3(const A1 &A, A2 &HA)
-            {
-                CALL_AND_HANDLE(HA = linalg::contract(m_operator, 1, A, 1), "Failed to apply dense matrix operator to rank 3 tensor.");
-            }
+            void apply_rank_3(const A1 &A, A2 &HA){CALL_AND_HANDLE(HA = linalg::contract_mode(m_operator, A), "Failed to apply dense matrix operator to rank 3 tensor.");}
 
         public:
             void update(real_type /*t*/, real_type /*dt*/) final {}
             const matrix_type &mat() const { return m_operator; }
+            void prepare_read(linalg::compute_side side) const final { CALL_AND_RETHROW(m_operator.storage().prepare_read(side)); }
 
             std::string to_string() const final
             {
@@ -148,10 +143,7 @@ namespace ttns
             template <typename At1, typename At2>
             static inline void apply(const linalg::csr_matrix<T, linalg::blas_backend> &m_operator, const At1 &A, At2 &HA)
             {
-                for (size_t i = 0; i < A.shape(0); ++i)
-                {
-                    CALL_AND_HANDLE(HA[i] = m_operator * A[i], "Failed to apply sparse matrix operator.");
-                }
+                for (size_t i = 0; i < A.shape(0); ++i){CALL_AND_HANDLE(HA[i] = m_operator * A[i], "Failed to apply sparse matrix operator.");}
             }
         };
 
@@ -163,17 +155,10 @@ namespace ttns
             template <typename At1, typename At2>
             static inline void apply(const linalg::csr_matrix<T, linalg::cuda_backend> &m_operator, const At1 &A, At2 &HA)
             {
-                // TODO: Parallelise this function over cuda streams.
                 for (size_t i = 0; i < A.shape(0); ++i)
                 {
                     CALL_AND_HANDLE(HA[i] = m_operator * A[i], "Failed to apply sparse matrix operator.");
                 }
-
-                // CALL_AND_HANDLE
-                //(
-                //     linalg::cuda_backend::async_for(0, A.shape(0), [&A, &HA, &m_operator](size_t i){CALL_AND_HANDLE(HA[i] = m_operator*A[i], "Failed to apply sparse matrix operator.");}),
-                //     "Error when applying rank 3 applicative."
-                //);
             }
         };
 #endif
@@ -196,6 +181,7 @@ namespace ttns
             using typename base_type::resview;
             using typename base_type::size_type;
             using typename base_type::tensview;
+            using base_type::apply;
             using typename base_type::vector_ref;
             using typename base_type::vector_type;
 
@@ -220,12 +206,10 @@ namespace ttns
             }
 
             bool is_resizable() const final { return false; }
+            primitive_kind kind() const final { return primitive_kind::sparse; }
             void resize(size_type /*n*/) { ASSERT(false, "This shouldn't be called."); }
 
-            linalg::matrix<T> todense() const
-            {
-                return m_operator.todense();
-            }
+            linalg::matrix<T> todense() const{return m_operator.todense();}
 
             std::shared_ptr<base_type> clone() const { return std::make_shared<sparse_matrix_operator>(m_operator); }
             std::shared_ptr<base_type> transpose() const
@@ -269,6 +253,7 @@ namespace ttns
         public:
             void update(real_type /*t*/, real_type /*dt*/) final {}
             const linalg::csr_matrix<T, backend> &mat() const { return m_operator; }
+            void prepare_read(linalg::compute_side side) const final { CALL_AND_RETHROW(m_operator.prepare_read(side)); }
 
             std::string to_string() const final
             {
@@ -283,12 +268,8 @@ namespace ttns
             template <typename archive>
             void serialize(archive &ar)
             {
-                CALL_AND_HANDLE(
-                    ar(cereal::virtual_base_class<primitive<T, backend>>(this)),
-                    "Failed to serialise sparse_matrix operator object.  Error when serialising the base object.");
-                CALL_AND_HANDLE(
-                    ar(cereal::make_nvp("matrix", m_operator)),
-                    "Failed to serialise sparse_matrix operator object.  Error when serialising the matrix.");
+                CALL_AND_HANDLE(ar(cereal::virtual_base_class<primitive<T, backend>>(this)),"Failed to serialise sparse_matrix operator object.  Error when serialising the base object.");
+                CALL_AND_HANDLE(ar(cereal::make_nvp("matrix", m_operator)),"Failed to serialise sparse_matrix operator object.  Error when serialising the matrix.");
             }
 #endif
         };
@@ -310,6 +291,7 @@ namespace ttns
             using typename base_type::resview;
             using typename base_type::size_type;
             using typename base_type::tensview;
+            using base_type::apply;
             using typename base_type::vector_ref;
             using typename base_type::vector_type;
 
@@ -322,9 +304,7 @@ namespace ttns
             diagonal_matrix_operator(Args &&...args)
             try : base_type(), m_operator(std::forward<Args>(args)...)
             {
-                ASSERT(
-                    m_operator.shape(0) == m_operator.shape(1),
-                    "The operator to be bound must be a square matrix.");
+                ASSERT(m_operator.shape(0) == m_operator.shape(1),"The operator to be bound must be a square matrix.");
                 base_type::m_size = m_operator.shape(0);
             }
             catch (const std::exception &ex)
@@ -340,15 +320,13 @@ namespace ttns
             diagonal_matrix_operator &operator=(diagonal_matrix_operator &&o) = default;
 
             bool is_resizable() const final { return false; }
+            primitive_kind kind() const final { return primitive_kind::diagonal; }
             void resize(size_type /* n */) { ASSERT(false, "This shouldn't be called."); }
 
             std::shared_ptr<base_type> clone() const { return std::make_shared<diagonal_matrix_operator>(m_operator); }
             std::shared_ptr<base_type> transpose() const { return std::make_shared<diagonal_matrix_operator>(m_operator); }
 
-            linalg::matrix<T> todense() const
-            {
-                return m_operator.todense();
-            }
+            linalg::matrix<T> todense() const{return m_operator.todense();}
 
             void apply(const resview &A, resview &HA) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
             void apply(const resview &A, resview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
@@ -368,22 +346,17 @@ namespace ttns
 
         protected:
             template <typename A1, typename A2>
-            void apply_rank_2(const A1 &A, A2 &HA)
-            {
-                CALL_AND_HANDLE(HA = m_operator * A, "Failed to apply dense matrix operator.  Failed to rank 2 tensor.");
-            }
+            void apply_rank_2(const A1 &A, A2 &HA){CALL_AND_HANDLE(HA = m_operator * A, "Failed to apply dense matrix operator.  Failed to rank 2 tensor.");}
             template <typename At1, typename At2>
             void apply_rank_3(const At1 &A, At2 &HA)
             {
-                for (size_t i = 0; i < A.shape(0); ++i)
-                {
-                    CALL_AND_RETHROW(HA[i] = m_operator * A[i]);
-                }
+                for (size_t i = 0; i < A.shape(0); ++i){CALL_AND_RETHROW(HA[i] = m_operator * A[i]);}
             }
 
         public:
             void update(real_type /*t*/, real_type /*dt*/) final {}
             const linalg::diagonal_matrix<T, backend> &mat() const { return m_operator; }
+            void prepare_read(linalg::compute_side side) const final { CALL_AND_RETHROW(m_operator.prepare_read(side)); }
 
             std::string to_string() const final
             {
@@ -398,13 +371,8 @@ namespace ttns
             template <typename archive>
             void serialize(archive &ar)
             {
-                CALL_AND_HANDLE(
-                    ar(cereal::virtual_base_class<primitive<T, backend>>(this)),
-                    "Failed to serialise diagonal_matrix operator object.  Error when serialising the base object.");
-
-                CALL_AND_HANDLE(
-                    ar(cereal::make_nvp("matrix", m_operator)),
-                    "Failed to serialise diagonal_matrix operator object.  Error when serialising the matrix.");
+                CALL_AND_HANDLE(ar(cereal::virtual_base_class<primitive<T, backend>>(this)),"Failed to serialise diagonal_matrix operator object.  Error when serialising the base object.");
+                CALL_AND_HANDLE(ar(cereal::make_nvp("matrix", m_operator)),"Failed to serialise diagonal_matrix operator object.  Error when serialising the matrix.");
             }
 #endif
         };
@@ -412,7 +380,7 @@ namespace ttns
     } // namespace ops
 } // namespace ttns
 
-#ifdef CEREAL_LIBRARY_FOUND
+#ifdef TTNS_SERIALISATION_REGISTRATION_TU
 #include <cereal/archives/binary.hpp>
 #include <cereal/archives/json.hpp>
 

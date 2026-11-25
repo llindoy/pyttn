@@ -19,6 +19,11 @@
 
 #include <common/exception_handling.hpp>
 #include "../linalg_forward_decl.hpp"
+#include "../backends/buffer_types.hpp"
+#include "../backends/buffer_view.hpp"
+
+#include <algorithm>
+#include <vector>
 
 #include <cereal/cereal.hpp>
 #include <cereal/types/vector.hpp>
@@ -30,90 +35,41 @@ namespace linalg
 {
     namespace internal
     {
+        //Serialises the elements of a storage view together with a capacity.  The data is read on the host side.
         template <typename T, typename backend>
         struct buffer_writer_wrapper
         {
-            using size_type = size_t;
-            T *buf;
-            size_type size;
+            using size_type = std::size_t;
+            buffer_view<const T, backend> data;
             size_type cap;
-
-            ~buffer_writer_wrapper();
-
-            template <typename Archive>
-            void save(Archive &archive) const;
-
-            template <typename Archive>
-            void load(Archive & /* archive */);
-        };
-
-        template <typename T, typename backend>
-        struct buffer_reader_wrapper
-        {
-            using size_type = size_t;
-            T **buf;
-            size_type *size;
-            size_type *cap;
-
-            ~buffer_reader_wrapper();
-
-            template <typename U>
-            buffer_reader_wrapper &operator=(const U &other) = delete;
-            template <typename U>
-            buffer_reader_wrapper &operator=(U &&other) = delete;
-
-            template <typename Archive>
-            void save(Archive & /* archive */) const;
-
-            template <typename Archive>
-            void load(Archive &archive);
-        };
-    } // namespace internal
-
-
-    namespace internal
-    {
-        template <typename T>
-        struct buffer_writer_wrapper<T, blas_backend>
-        {
-            using size_type = size_t;
-            T *buf;
-            size_type size;
-            size_type cap;
-
-            ~buffer_writer_wrapper() { buf = nullptr; }
 
             template <typename Archive>
             void save(Archive &archive) const
             {
-                //CALL_AND_HANDLE(archive(cereal::make_size_tag(size)), "Failed to serialize cpu buffer.  Failed to save capacity.");
-                CALL_AND_HANDLE(archive(cereal::make_nvp("capacity", cap)), "Failed to serialise cpu buffer.  Failed to save size.");
-                std::vector<T> val(buf, buf+size);
-                CALL_AND_HANDLE(archive(cereal::make_nvp("data", val)), "Failed to serialise cpu buffer.  Failed to save size.");
-                //for (size_type i = 0; i < size; ++i)
-                //{
-                //    archive(buf[i]);
-                //}
+                CALL_AND_HANDLE(archive(cereal::make_nvp("capacity", cap)), "Failed to serialise buffer.  Failed to save capacity.");
+                //a buffer that was never written (e.g. a mean field matrix the environment never computes) has no values to read, so it is stored as zeros
+                std::vector<T> val(data.size());
+                if (data.size() != 0 && data.initialised())
+                {
+                    const T *ptr = nullptr;
+                    CALL_AND_HANDLE(ptr = data.read(compute_side::host), "Failed to serialise buffer.  Failed to access the host copy of the buffer.");
+                    std::copy(ptr, ptr + data.size(), val.begin());
+                }
+                CALL_AND_HANDLE(archive(cereal::make_nvp("data", val)), "Failed to serialise buffer.  Failed to save data.");
             }
 
             template <typename Archive>
-            void load(Archive & /* archive */) { RAISE_EXCEPTION("IF THIS COMES UP SOMETHING HAS GONE HORRIBLY WRONG."); }
+            void load(Archive & /* archive */) { RAISE_EXCEPTION("A buffer writer cannot be used for deserialisation."); }
         };
 
-        template <typename T>
-        struct buffer_reader_wrapper<T, blas_backend>
+        //Deserialises a buffer written by buffer_writer_wrapper.  The buffer is given the stored capacity and its size is
+        //set to the number of stored elements, which are written on the host side.
+        template <typename T, typename backend>
+        struct buffer_reader_wrapper
         {
-            using size_type = size_t;
-            T **buf;
-            size_type *size;
-            size_type *cap;
-
-            ~buffer_reader_wrapper()
-            {
-                buf = nullptr;
-                cap = nullptr;
-                size = nullptr;
-            }
+            using size_type = std::size_t;
+            using buffer_type = buffer<T, backend>;
+            buffer_type *buf;
 
             template <typename U>
             buffer_reader_wrapper &operator=(const U &other) = delete;
@@ -121,40 +77,29 @@ namespace linalg
             buffer_reader_wrapper &operator=(U &&other) = delete;
 
             template <typename Archive>
-            void save(Archive & /* archive */) const { RAISE_EXCEPTION("IF THIS COMES UP SOMETHING HAS GONE HORRIBLY WRONG."); }
+            void save(Archive & /* archive */) const { RAISE_EXCEPTION("A buffer reader cannot be used for serialisation."); }
 
             template <typename Archive>
             void load(Archive &archive)
-            {    
-                using allocator = memory::allocator<T, blas_backend>;
-                size_type _cap;
+            {
+                size_type cap;
                 std::vector<T> val;
-                //CALL_AND_HANDLE(archive(cereal::make_size_tag(s)), "Failed to deserialize cpu buffer.  Failed to read capacity.");
-                CALL_AND_HANDLE(archive(cereal::make_nvp("capacity", _cap)), "Failed to deserialise cpu buffer.  Failed to read size.");
-                CALL_AND_HANDLE(archive(cereal::make_nvp("data", val)), "Failed to deserialise cpu buffer.  Failed to read buffer.");
+                CALL_AND_HANDLE(archive(cereal::make_nvp("capacity", cap)), "Failed to deserialise buffer.  Failed to read capacity.");
+                CALL_AND_HANDLE(archive(cereal::make_nvp("data", val)), "Failed to deserialise buffer.  Failed to read data.");
+                ASSERT(val.size() <= cap, "Failed to deserialise buffer.  The number of stored elements exceeds the stored capacity.");
 
-                if (buf == nullptr)
+                if (buf->capacity() != cap)
                 {
-                    CALL_AND_HANDLE(*buf = allocator::allocate(_cap), "Failed to deserialize cpu buffer.  Error when allocating new buffer to store result in.");
+                    buf->deallocate();
+                    CALL_AND_HANDLE(buf->reserve(cap), "Failed to deserialise buffer.  Failed to allocate the buffer.");
                 }
-                else
+                buf->resize_discard(val.size());
+                if (!val.empty())
                 {
-                    if (_cap != *cap)
-                    {
-                        CALL_AND_HANDLE(allocator::deallocate(*buf), "Failed to deserialize cpu buffer.  Error when deallocating previously allocated buffer to overwrite.");
-                        CALL_AND_HANDLE(*buf = allocator::allocate(_cap), "Failed to deserialize cpu buffer.  Error when allocating new buffer to store result in.");
-                    }
+                    T *ptr = nullptr;
+                    CALL_AND_HANDLE(ptr = buf->write(compute_side::host), "Failed to deserialise buffer.  Failed to access the host copy of the buffer.");
+                    std::copy(val.begin(), val.end(), ptr);
                 }
-                //std::cerr << "load: " << s << " " << _cap << std::endl;
-                ASSERT(val.size() <= _cap, "Failed to deserialize cpu buffer.  Size read in is smaller than capacity read in.")
-
-                std::copy(val.begin(), val.end(), (*buf));
-                //for (size_t i = 0; i < s; ++i)
-                //{
-                //    archive((*buf)[i]);
-                //}
-                *cap = _cap;
-                *size = val.size();
             }
         };
     } // namespace internal

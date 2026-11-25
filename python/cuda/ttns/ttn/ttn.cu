@@ -20,6 +20,7 @@
 
 void initialise_ttn(py::module &m)
 {
+    initialise_decomposition_mode_enum(m);
     initialise_ttn_types<pyttn_real_type, linalg::blas_backend>(m);
 }
 

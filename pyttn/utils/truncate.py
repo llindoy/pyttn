@@ -52,6 +52,89 @@ class DepthTruncation(TruncationBase):
             return [self.Lmax for i in range(len(wk))]
 
 
+class DisplacementTruncation(TruncationBase):
+    """A class for truncating bosonic modes by the displacement they actually reach
+
+    Constructor arguments
+
+    :param tmax: The propagation time the truncation should be valid over
+    :type tmax: float
+    :param nsigma: Number of standard deviations of the occupation distribution to retain (default: 5)
+    :type nsigma: float, optional
+    :param safety: Factor applied to the estimated occupation before sizing (default: 5)
+    :type safety: float, optional
+    :param scale: Prefactor applied to the coupling, for system operators normalised differently from :math:`\\sigma_z` (default: 1)
+    :type scale: float, optional
+    :param Lmax: The maximum number of states to include in the local Hilbert space (default: 2)
+    :type Lmax: int, optional
+    :param Lmin: The minimum number of states to include in the local Hilbert space (default: 1)
+    :type Lmin: int, optional
+
+    Callable arguments
+
+    :param gk: The interaction strength
+    :type gk: np.ndarray
+    :param wk: The mode frequency
+    :type wk: np.ndarray
+    :param is_fermion: Whether or not the modes to be truncated are fermionic
+    :type is_fermion: bool
+
+    :returns: A list containing the local Hilbert space dimension of each mode
+    :rtype: list
+    """
+
+    def __init__(
+        self, tmax: float, nsigma: float = 5.0, scale: float = 1.0,
+        safety: float = 5.0, Lmax: int = 2, Lmin: int = 1
+    ) -> None:
+        self.tmax = tmax
+        self.nsigma = nsigma
+        self.scale = scale
+        self.safety = safety
+        self.Lmax = Lmax
+        self.Lmin = Lmin
+
+    def occupation(self, gk: np.ndarray, wk: np.ndarray) -> np.ndarray:
+        """The mean occupation each mode reaches within the propagation window
+
+        :param gk: The interaction strength
+        :type gk: np.ndarray
+        :param wk: The mode frequency
+        :type wk: np.ndarray
+
+        :returns: The mean occupation of each mode at tmax
+        :rtype: np.ndarray
+        """
+        g = self.scale * np.abs(np.asarray(gk, dtype=float))
+        w = np.abs(np.asarray(wk, dtype=float))
+        # 2(1-cos(w t))/w^2 -> t^2 as w -> 0, evaluated in the stable form
+        # 4 sin^2(w t/2)/w^2 = t^2 sinc^2(w t / 2pi) to avoid 0/0
+        return (g * self.tmax) ** 2 * np.sinc(w * self.tmax / (2 * np.pi)) ** 2
+
+    def truncate_bosonic(self, gk: np.ndarray, wk: np.ndarray) -> list[int]:
+        """Truncate a bosonic mode using coupling constants and frequencies
+
+        :param gk: The interaction strength
+        :type gk: np.ndarray
+        :param wk: The mode frequency
+        :type wk: np.ndarray
+
+        :returns: A list containing the local Hilbert space dimension of each mode
+        :rtype: list
+        """
+
+        n = self.safety * self.occupation(gk, wk)
+        d = np.ceil(n + self.nsigma * np.sqrt(n)) + 1
+        d = np.clip(d, self.Lmin, self.Lmax)
+        return [int(v) for v in d]
+
+    def __call__(self, gk: np.ndarray, wk: np.ndarray, is_fermion: bool) -> list[int]:
+        if is_fermion:
+            return [2 for i in range(len(wk))]
+        else:
+            return self.truncate_bosonic(gk, wk)
+
+
 class EnergyTruncation(TruncationBase):
     """A class for truncating system modes to a fixed number of levels
 

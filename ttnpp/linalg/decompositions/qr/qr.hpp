@@ -38,6 +38,7 @@ namespace linalg
         }
     };
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
     template <typename matrix_type>
     class lq<matrix_type, typename std::enable_if<
                               is_dense_matrix<matrix_type>::value, void>::type>
@@ -55,6 +56,7 @@ namespace linalg
             throw;
         }
     };
+#endif
 } // namespace linalg
 
 #endif // LINALG_DECOMPOSITIONS_QR_HPP

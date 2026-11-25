@@ -16,16 +16,26 @@
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_SWEEPING_ALGORITHM_HPP_
 
 #include <common/timing_macro.hpp>
+#include "../ttn/ttn_nodes/capacity_policy.hpp"
 #include <common/zip.hpp>
+#include <chrono>
+#include <common/logging.hpp>
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cmath>
+#include <numeric>
+#include <type_traits>
+
+#include <linalg/backends/compute_scope.hpp>
 
 #include "../ttn/ttn.hpp"
 #include "../ttn/ms_ttn.hpp"
+#include "../ttn/node_policy.hpp"
+#include "multiset_set_freezing.hpp"
 
 /* Information about sweeping algorithms */
 #include "sweeping_forward_decl.hpp"
-
-/* The key updating algorithms */
-#include "update/energy_debug_update.hpp"
 
 namespace ttns
 {
@@ -40,12 +50,14 @@ namespace ttns
               template <typename, typename, template <typename, typename> class, template <typename, typename, template <typename, typename> class> class> class Update = trivial_update,
               template <typename, typename, template <typename, typename> class> class Environment = empty_environment,
               template <typename, typename, template <typename, typename> class, template <typename, typename, template <typename, typename> class> class> class SubspaceExpansion = single_site>
-    class sweeping_algorithm : public Update<T, backend, ttn_class, Environment>, public SubspaceExpansion<T, backend, ttn_class, Environment>
+    class sweeping_algorithm : public Update<T, backend, ttn_class, Environment>, public SubspaceExpansion<T, backend, ttn_class, Environment>,
+                               public node_policy<ttn_class<T, backend>>::freezing_type
     {
     public:
         using update_type = Update<T, backend, ttn_class, Environment>;
         using subspace_type = SubspaceExpansion<T, backend, ttn_class, Environment>;
         using environment_type = Environment<T, backend, ttn_class>;
+        using set_freezing_base = typename node_policy<ttn_class<T, backend>>::freezing_type;
 
         using update_params = typename update_type::parameter_list;
         using subspace_params = typename subspace_type::parameter_list;
@@ -69,7 +81,15 @@ namespace ttns
         using population_matrix_type = typename ttn_type::population_matrix_type;
 
         using buffer_type = typename environment_type::buffer_type;
-        static constexpr std::string_view class_info{"sweeping"};//{join_v<update_type::class_info, subspace_type::class_info, environment_type::class_info, ttn_type::class_info>}
+
+    private:
+        static constexpr auto const &update_class_info = update_type::class_info;
+        static constexpr auto const &subspace_class_info = subspace_type::class_info;
+        static constexpr auto const &environment_class_info = environment_type::class_info;
+        static constexpr auto const &ttn_class_info = ttn_type::class_info;
+
+    public:
+        static constexpr std::string_view class_info = join_v<update_class_info, subspace_class_info, environment_class_info, ttn_class_info>;
     
     protected:
         environment_type m_env;
@@ -77,59 +97,151 @@ namespace ttns
 
         bool m_env_set = false;
 
-        size_type m_operator_sum_nthreads = 1;
-        size_type m_set_var_nthreads = 1;   
- 
+        size_type m_nthreads = 1;
+
         bool m_validate_inputs = true;
 
+        // whether nodes that saturate the local hilbert space dimension should be frozen
+        bool m_freeze_saturated_nodes = true;
+
+        std::vector<char> m_expand_on_move_up;
+        std::vector<char> m_up_set_mask;
+
         env_container_type m_ham;
+
+        // the last generation of the ttn state compatible with this object
+        size_type m_last_synced_generation = 0;
+
+        // the capacities the buffers are sized for (grow_to_fit grows them from here)
+        size_type m_synced_maxcapacity = 0;
+        size_type m_synced_buffer_maxcapacity = 0;
+
+        // the set weights the update engine predicts after a step, for the set freezing
+        auto population_estimator(ttn_type &A, env_type &op)
+        {
+            return [this, &A, &op](size_type k, std::vector<real_type> &predicted, std::size_t max_actions, const multiset_action_selection::mask_type &candidates, real_type tolerance) -> size_type
+            {
+                if constexpr (has_population_estimate<update_type>::value)
+                {
+                    auto &centre_h = m_ham[A.orthogonality_centre()];
+                    return static_cast<update_type *>(this)->estimate_population_growth(A, m_env, centre_h, op, k, predicted, max_actions, candidates, tolerance);
+                }
+                else
+                {
+                    (void)k; (void)predicted; (void)max_actions; (void)candidates; (void)tolerance;
+                    return 0;
+                }
+            };
+        }
+
+        bool is_node_frozen(const hnode &n) const { return m_freeze_saturated_nodes && n.is_frozen(); }
+
+        using side_scope = linalg::side_scope<backend>;
+   
+        static constexpr orthogonality::spectrum sweep_spectrum = std::is_same<subspace_type, single_site<T, backend, ttn_class, Environment>>::value ? orthogonality::spectrum::unused : orthogonality::spectrum::values;
+        static constexpr orthogonality::spectrum shift_spectrum = sweep_spectrum == orthogonality::spectrum::values ? orthogonality::spectrum::norm_only : sweep_spectrum;
+
+        // whether the tensor of a node spans, in set i, its whole side of the bond to child mode: nothing can be appended to it there
+        bool upper_tensor_complete(const hnode &A, size_type mode, size_type i) const
+        {
+            const auto &a = A.dataview(i);
+            size_type rest = a.hrank();
+            for (size_type k = 0; k < a.nmodes(); ++k){if (k != mode){rest *= a.dim(k);}}
+            return a.dim(mode) >= rest;
+        }
+
+        // restricts the up expansion to the sets flagged in a mask, for the engines that expand set by set
+        template <typename U, typename = void>
+        struct has_up_set_mask : std::false_type{  };
+        template <typename U>
+        struct has_up_set_mask<U, std::void_t<decltype(std::declval<U &>().set_up_expansion_set_mask(static_cast<const std::vector<char> *>(nullptr)))>> : std::true_type{ };
+        void set_up_set_mask(const std::vector<char> *mask)
+        {
+            if constexpr (has_up_set_mask<subspace_type>::value){static_cast<subspace_type *>(this)->set_up_expansion_set_mask(mask);}
+            else{(void)mask;}
+        }
+        struct up_set_mask_guard
+        {
+            sweeping_algorithm &m_self;
+            up_set_mask_guard(sweeping_algorithm &self, const std::vector<char> *mask) : m_self(self) { m_self.set_up_set_mask(mask); }
+            ~up_set_mask_guard() { m_self.set_up_set_mask(nullptr); }
+        };
+
+        void configure_subspace_parallelism(){CALL_AND_RETHROW(subspace_type::set_expansion_nthreads(m_nthreads));}
+
+
+        template <typename U, typename = void>
+        struct has_set_krylov_nthreads : std::false_type{  };
+        template <typename U>
+        struct has_set_krylov_nthreads<U, std::void_t<decltype(std::declval<U &>().set_krylov_nthreads(size_type(1)))>> : std::true_type{ };
+
+        // whether the update engine predicts the weight of each set after a step, for the set freezing
+        template <typename U, typename = void>
+        struct has_population_estimate : std::false_type{ };
+        template <typename U>
+        struct has_population_estimate<U, std::void_t<decltype(std::declval<U &>().estimate_population_growth(std::declval<ttn_type &>(), std::declval<const environment_type &>(), std::declval<env_node_type &>(), std::declval<env_type &>(), size_type(1), std::declval<std::vector<real_type> &>(), std::size_t(0), std::declval<const multiset_action_selection::mask_type &>(), real_type(0)))>> : std::true_type{ };
+
+        // the multiset tdvp engine must be seen to provide both, or the sweep would silently skip them
+        static_assert(!(node_policy<ttn_type>::has_selection && std::is_same<update_type, tdvp_engine<T, backend, ttn_class, Environment>>::value) || (has_population_estimate<update_type>::value && has_set_krylov_nthreads<update_type>::value),
+                      "The multiset tdvp engine does not provide the population estimate or the Krylov thread count the sweep looks for.");
+
+        void configure_update_parallelism()
+        {
+            if constexpr (has_set_krylov_nthreads<update_type>::value){update_type::set_krylov_nthreads(m_nthreads);}
+        }
+
+        void configure_set_parallel_orthogonality(const ttn_type &A, size_type nthreads){node_policy<ttn_type>::set_nthreads(A, nthreads);}
+
+        // the node where the orthogonality centre must currently rest 
+        size_type frozen_boundary_target(const ttn_type &A) const { return m_freeze_saturated_nodes ? A.highest_unfrozen_node_id() : 0; }
+
+        struct generation_pause_guard
+        {
+            ttn_type &a;
+            explicit generation_pause_guard(ttn_type &a_) : a(a_) { a.pause_generation_tracking(); }
+            ~generation_pause_guard() { a.resume_generation_tracking(); }
+        };
 
     public:
         sweeping_algorithm() 
         {
 #ifdef TRACE_LOG
-            static constexpr auto joined = " default constructing";
-            //static constexpr std::string_view info = " default constructing";
-            //static constexpr auto joined = join_v<class_info, info>;
-            logging::trace(joined);
+            static constexpr std::string_view info{" default constructing"};
+            static constexpr auto log_msg = join_v<class_info, info>;
+            logging::trace(log_msg);
 #endif
         }
-        sweeping_algorithm(const ttn_type &A, const env_type &ham, size_type set_var_nthreads = 1)
+        sweeping_algorithm(const ttn_type &A, const env_type &ham, size_type nthreads = 1)
         {
 #ifdef TRACE_LOG
-            static constexpr auto joined = " constructing with default addition params";
-
-            //static constexpr std::string_view info = " constructing with default addition params";
-            //static constexpr auto joined = join_v<class_info, info>;
-            logging::trace(joined);
+            static constexpr std::string_view info{" constructing with default addition params"};
+            static constexpr auto log_msg = join_v<class_info, info>;
+            logging::trace(log_msg);
 #endif
             m_validate_inputs = true;
-            CALL_AND_HANDLE(initialise_default(A, ham, set_var_nthreads), "Failed to construct sweeping_algorithm using minimum parameters.");
+            CALL_AND_HANDLE(initialise_default(A, ham, nthreads), "Failed to construct sweeping_algorithm using minimum parameters.");
         }
 
-        sweeping_algorithm(const ttn_type &A, const env_type &ham, const update_params &upd, const environment_params &env, const subspace_params &sub, size_type set_var_nthreads = 1)
+        sweeping_algorithm(const ttn_type &A, const env_type &ham, const update_params &upd, const environment_params &env, const subspace_params &sub)
         {
 #ifdef TRACE_LOG
-            static constexpr auto joined = " default constructing";
-            //static constexpr std::string_view info = " constructing with user specified additional parameters";
-            //static constexpr auto joined = join_v<class_info, info>;
-            logging::trace(joined);
+            static constexpr std::string_view info{" constructing with user specified additional parameters"};
+            static constexpr auto log_msg = join_v<class_info, info>;
+            logging::trace(log_msg);
 #endif
             m_validate_inputs = true;
-            CALL_AND_HANDLE(initialise(A, ham, upd, env, sub, set_var_nthreads), "Failed to construct sweeping_algorithm.");
+            CALL_AND_HANDLE(initialise(A, ham, upd, env, sub), "Failed to construct sweeping_algorithm.");
         }
 
-        sweeping_algorithm(const ttn_type &A, const env_type &ham, update_params &&upd, environment_params &&env, subspace_params &&sub, size_type set_var_nthreads = 1)
+        sweeping_algorithm(const ttn_type &A, const env_type &ham, update_params &&upd, environment_params &&env, subspace_params &&sub)
         {
 #ifdef TRACE_LOG
-            static constexpr auto joined = " default constructing";
-
-            //static constexpr std::string_view info = " default constructing";
-            //static constexpr auto joined = join_v<class_info, info>;
-            logging::trace(joined);
+            static constexpr std::string_view info{" default constructing"};
+            static constexpr auto log_msg = join_v<class_info, info>;
+            logging::trace(log_msg);
 #endif
             m_validate_inputs = true;
-            CALL_AND_HANDLE(initialise(A, ham, std::forward<update_params>(upd), std::forward<environment_params>(env), std::forward<subspace_params>(sub), set_var_nthreads), "Failed to construct sweeping_algorithm.");
+            CALL_AND_HANDLE(initialise(A, ham, std::forward<update_params>(upd), std::forward<environment_params>(env), std::forward<subspace_params>(sub)), "Failed to construct sweeping_algorithm.");
         }
 
         sweeping_algorithm(const sweeping_algorithm &o) = default;
@@ -138,22 +250,66 @@ namespace ttns
         sweeping_algorithm &operator=(const sweeping_algorithm &o) = default;
         sweeping_algorithm &operator=(sweeping_algorithm &&o) = default;
 
-        void initialise_default(const ttn_type &A, const env_type &ham, size_type set_var_nthreads = 1)
+    public:
+        void grow_to_fit(const ttn_type &A)
         {
-#ifdef TRACE_LOG
-            static constexpr auto joined = " default constructing";
-
-            //static constexpr std::string_view info = " default initialisation";
-            //static constexpr auto joined = join_v<class_info, info>;
-            logging::trace(joined);
-#endif
             try
             {
-                set_var_nthreads = set_var_nthreads < 1 ? 1 : set_var_nthreads;
-                ASSERT(set_var_nthreads == 1, "Parallelising over set variables is currently not working.");                 
-                CALL_AND_HANDLE(m_env.initialise(A, ham, m_ham, set_var_nthreads), "Failed to initialise environment object.");
-                CALL_AND_HANDLE(subspace_type::initialise(A, ham), "Failed to initialise subspace expansion object.");
-                CALL_AND_HANDLE(update_type::initialise(A), "Failed to initialise the update object.");
+                auto s = buffer_type::get_capacity_info(A);
+                if (s.maxcapacity <= m_synced_maxcapacity && s.buffer_maxcapacity <= m_synced_buffer_maxcapacity){return;}
+                // the buffers grow geometrically, up to the capacity of a fully allocated state, so that bonds that grow step by step
+                // regrow them a logarithmic number of times
+                size_type full = 0;
+                for (const auto &a : A){full = std::max<size_type>(full, a.total_max_capacity());}
+                s.maxcapacity = capacity_policy::grow_target(m_synced_maxcapacity, s.maxcapacity, full, 2.0);
+                s.buffer_maxcapacity = capacity_policy::grow_target(m_synced_buffer_maxcapacity, s.buffer_maxcapacity, full, 2.0);
+
+                CALL_AND_HANDLE(m_env.grow_to_fit(A, s), "Failed to grow the environment buffers to fit the state.");
+                CALL_AND_HANDLE(subspace_type::grow_to_fit(s), "Failed to grow the subspace expansion buffers to fit the state.");
+                CALL_AND_HANDLE(update_type::grow_to_fit(s), "Failed to grow the update engine buffers to fit the state.");
+
+                if (s.maxcapacity > m_synced_maxcapacity){m_synced_maxcapacity = s.maxcapacity;}
+                if (s.buffer_maxcapacity > m_synced_buffer_maxcapacity){m_synced_buffer_maxcapacity = s.buffer_maxcapacity;}
+            }
+            catch (const std::exception &ex)
+            {
+                logging::error(ex.what());
+                RAISE_EXCEPTION("Failed to grow the sweeping algorithm's buffers to fit the state.");
+            }
+        }
+
+        bool sizing_full() const { return m_env.sizing_full(); }
+
+    protected:
+        //record the capacity every buffer was sized with - used by grow to fit
+        void sync_capacity_baseline(const ttn_type &A)
+        {
+            const auto s = buffer_type::get_capacity_info(A);
+            m_synced_maxcapacity = s.maxcapacity;
+            m_synced_buffer_maxcapacity = s.buffer_maxcapacity;
+        }
+        template <typename P>
+        static auto resolve_sizing_full(const P &p, bool default_full, int) -> decltype(p.allocate_full.value_or(default_full)){return p.allocate_full.value_or(default_full);}
+        template <typename P>
+        static bool resolve_sizing_full(const P &, bool default_full, long) { return default_full; }
+
+        template <typename EnvInit, typename SubInit, typename UpdInit>
+        void initialise_impl(const ttn_type &A, size_type nthreads, bool sizing_full, EnvInit &&env_init, SubInit &&sub_init, UpdInit &&upd_init)
+        {
+            try
+            {
+                m_nthreads = nthreads < 1 ? 1 : nthreads;
+                configure_set_parallel_orthogonality(A, m_nthreads);
+
+                CALL_AND_HANDLE(subspace_type::set_sizing_full(sizing_full), "Failed to set the subspace expansion engine's sizing basis.");
+                CALL_AND_HANDLE(update_type::set_sizing_full(sizing_full), "Failed to set the update engine's sizing basis.");
+                CALL_AND_HANDLE(env_init(), "Failed to initialise environment object.");
+                CALL_AND_HANDLE(sub_init(), "Failed to initialise subspace expansion object.");
+                CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to configure subspace-expansion parallelism.");
+                CALL_AND_HANDLE(upd_init(), "Failed to initialise the update object.");
+                CALL_AND_HANDLE(configure_update_parallelism(), "Failed to configure update-engine parallelism.");
+
+                CALL_AND_HANDLE(sync_capacity_baseline(A), "Failed to record the capacity the sweeping algorithm's buffers were sized from.");
             }
             catch (const std::exception &ex)
             {
@@ -162,62 +318,43 @@ namespace ttns
             }
         }
 
-        void initialise(const ttn_type &A, const env_type &ham, const update_params &upd, const environment_params &env, const subspace_params &sub, size_type set_var_nthreads = 1)
+    public:
+        void initialise_default(const ttn_type &A, const env_type &ham, size_type nthreads = 1)
         {
 #ifdef TRACE_LOG
-            static constexpr auto joined = " default constructing";
-            
-            //static constexpr std::string_view info = " initialising with user specified additional parameters";
-            //static constexpr auto joined = join_v<class_info, info>;
-            logging::trace(joined);
+            static constexpr std::string_view info{" default initialisation"};
+            static constexpr auto log_msg = join_v<class_info, info>;
+            logging::trace(log_msg);
 #endif
-            try
-            {
-                set_var_nthreads = set_var_nthreads < 1 ? 1 : set_var_nthreads;  
-                ASSERT(set_var_nthreads == 1, "Parallelising over set variables is currently not working.");                 
-                CALL_AND_HANDLE(m_env.initialise(A, ham, m_ham, env, set_var_nthreads), "Failed to initialise environment object.");
-                CALL_AND_HANDLE(subspace_type::initialise(A, ham, sub), "Failed to initialise subspace expansion object.");
-                CALL_AND_HANDLE(update_type::initialise(A, upd), "Failed to initialise the update object.");
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to initialise sweeping algorithm object.");
-            }
+            initialise_impl( A, nthreads, A.allocate_full(), [&]() { m_env.initialise(A, ham, m_ham, nthreads); }, [&]() { subspace_type::initialise(A, ham); }, [&]() { update_type::initialise(A); });
         }
 
-        void initialise(const ttn_type &A, const env_type &ham, update_params &&upd, environment_params &&env, subspace_params &&sub, size_type set_var_nthreads = 1)
+        void initialise(const ttn_type &A, const env_type &ham, const update_params &upd, const environment_params &env, const subspace_params &sub)
         {
 #ifdef TRACE_LOG
-            static constexpr auto joined = " default constructing";
-
-            //static constexpr std::string_view info = " initialising with user specified additional parameters";
-            //static constexpr auto joined = join_v<class_info, info>;
-            logging::trace(joined);
+            static constexpr std::string_view info{" initialising with user specified additional parameters"};
+            static constexpr auto log_msg = join_v<class_info, info>;
+            logging::trace(log_msg);
 #endif
-            try
-            {
-                set_var_nthreads = set_var_nthreads < 1 ? 1 : set_var_nthreads;   
-                ASSERT(set_var_nthreads == 1, "Parallelising over set variables is currently not working.");                 
-                CALL_AND_HANDLE(m_env.initialise(A, ham, m_ham, std::forward<environment_params>(env), set_var_nthreads), "Failed to initialise environment object.");
-                CALL_AND_HANDLE(subspace_type::initialise(A, ham, sub), "Failed to initialise subspace expansion object.");
-                CALL_AND_HANDLE(update_type::initialise(A, upd), "Failed to initialise the update object.");
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to initialise sweeping algorithm object.");
-            }
+            initialise_impl( A, env.nthreads, resolve_sizing_full(env, A.allocate_full(), 0), [&]() { m_env.initialise(A, ham, m_ham, env); }, [&]() { subspace_type::initialise(A, ham, sub); }, [&]() { update_type::initialise(A, upd); });
+        }
+
+        void initialise(const ttn_type &A, const env_type &ham, update_params &&upd, environment_params &&env, subspace_params &&sub)
+        {
+#ifdef TRACE_LOG
+            static constexpr std::string_view info{" initialising with user specified additional parameters"};
+            static constexpr auto log_msg = join_v<class_info, info>;
+            logging::trace(log_msg);
+#endif
+            initialise_impl( A, env.nthreads, resolve_sizing_full(env, A.allocate_full(), 0), [&]() { m_env.initialise(A, ham, m_ham, std::forward<environment_params>(env)); }, [&]() { subspace_type::initialise(A, ham, sub); }, [&]() { update_type::initialise(A, upd); });
         }
 
         void clear()
         {
 #ifdef TRACE_LOG
-            static constexpr auto joined = " default constructing";
-
-            //static constexpr std::string_view info = " clearing sweeping engine";
-            //static constexpr auto joined = join_v<class_info, info>;
-            logging::trace(joined);
+            static constexpr std::string_view info{" clearing sweeping engine"};
+            static constexpr auto log_msg = join_v<class_info, info>;
+            logging::trace(log_msg);
 #endif
             try
             {
@@ -245,37 +382,67 @@ namespace ttns
          */
         bool operator()(ttn_type &A, env_type &op, bool update_environment = false)
         {
-            static constexpr auto joined = " default constructing";
-
-            //static constexpr std::string_view info = " performing sweeping engine step";
-            //static constexpr auto joined = join_v<class_info, info>;
-            logging::debug(joined);
+            static constexpr std::string_view info{" performing sweeping engine step"};
+            static constexpr auto log_msg = join_v<class_info, info>;
+            logging::debug(log_msg);
             
             try
             {
-                A.setup_orthogonality();
+                CALL_AND_HANDLE(A.apply_residency_policy(), "Failed to apply the residency policy to the state.");
 
-                // if we have a purely time-independent Hamiltonian then we will want to make sure all the buffers are correctly set for the sweeping algorithm
-                if ((!A.is_orthogonalised() || update_environment || !m_env_set))
+                A.setup_orthogonality();
+                this->begin_step(A);
+
+                // If the generation has changed we will need to trigger an environment update
+                bool generation_changed = (A.generation() != m_last_synced_generation);
+
+                // if needed update the environment. 
+                if (!A.is_orthogonalised() || update_environment || !m_env_set || generation_changed || this->needs_environment(op))
                 {
                     CALL_AND_HANDLE(prepare_environment(A, op), "Failed to setup environment for evolution");
                 }
 
-                return update(A, op, [this](hnode &_A, const environment_type &_env, env_node_type &_h, env_type &_op)
-                              { CALL_AND_RETHROW(static_cast<update_type *>(this)->update_site_tensor(_A, _env, _h, _op)); }, [this](bond_matrix_type &_r, const environment_type &_env, env_node_type &_h, env_type &_op)
-                              { CALL_AND_RETHROW(static_cast<update_type *>(this)->update_bond_tensor(_r, _env, _h, _op)); }, [this](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng)
-                              { CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng)); }, [this](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng)
-                              { CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng)); }, [this](env_type &_op, hnode &_a1, env_node_type &_h)
-                              { CALL_AND_RETHROW(this->m_env.update_env_down(_op, _a1, _h)); }, [this](env_type &_op, hnode &_a1, env_node_type &_h)
-                              { CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h)); });
+                this->select_sets(A, op, static_cast<subspace_type &>(*this), population_estimator(A, op));
+                bool result;
+                {
+                    generation_pause_guard guard(A);
+                    auto node_update = [this](hnode &_A, const environment_type &_env, env_node_type &_h, env_type &_op){CALL_AND_RETHROW(static_cast<update_type *>(this)->update_site_tensor(_A, _env, _h, _op));};
+                    auto bond_update = [this, &A](bond_matrix_type &_r, const environment_type &_env, env_node_type &_h, env_type &_op)
+                    {
+                        CALL_AND_RETHROW(update_type::update_bond_tensor(_r, _env, _h, _op, set_freezing_base::bond_selection(A)));
+                    };
+                    auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng, bool _root_bond = false) -> bool
+                    {
+                        bool _expanded = false;
+                        CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng, _root_bond));
+                        if (_expanded){CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");}
+                        return _expanded;
+                    };
+                    auto subspace_up = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
+                    {
+                        bool _expanded = false;
+                        CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        if (_expanded){CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");}
+                        return _expanded;
+                    };
+                    auto env_down = [this](env_type &_op, hnode &_a1, env_node_type &_h){CALL_AND_RETHROW(this->m_env.update_env_down(_op, _a1, _h));};
+                    auto env_up = [this](env_type &_op, hnode &_a1, env_node_type &_h){CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h));};
+                    CALL_AND_HANDLE(result = update(A, op, node_update, bond_update, subspace_down, subspace_up, env_down, env_up), "Failed to perform sweep step.");
+                }
+                A.force_mark_modified();
+                m_last_synced_generation = A.generation();
+                this->end_step(A);
+                return result;
             }
             catch (const common::invalid_value &ex)
             {
+                this->abort_step(A);
                 logging::error(ex.what());
                 RAISE_NUMERIC("Failed to apply sweeping algorithm.");
             }
             catch (const std::exception &ex)
             {
+                this->abort_step(A);
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to apply sweeping algorithm.");
             }
@@ -284,88 +451,173 @@ namespace ttns
         /* The function for preparing the environment arrays for an updating step*/
         bool prepare_environment(ttn_type &A, env_type &op, bool attempt_expansion = false)
         {
-            static constexpr auto joined = " default constructing";
+            static constexpr std::string_view info{" preparing environment tensors for sweeping algorithm loop."};
+            static constexpr auto log_msg = join_v<class_info, info>;
+            logging::debug(log_msg);
 
-            //static constexpr std::string_view info = " preparing environment tensors for sweeping algorithm loop.";
-            //static constexpr auto joined = join_v<class_info, info>;
-
-            logging::debug(joined);
-
-            // ASSERT(has_same_structure(A, op), "Incompatible tensor and environment object.");
             using common::rzip;
             using common::zip;
 
-            if (!A.is_orthogonalised())
-            {
-                A.orthogonalise();
-            }
+            if (!A.is_orthogonalised()){A.orthogonalise();}
 
-            if (op.is_time_dependent())
+            if (A.generation() != m_last_synced_generation)
             {
-                CALL_AND_HANDLE(update_type::advance_hamiltonian(A, m_env, m_ham, op), "Failed to update time dependent Hamiltonian.")
-            }
-
-            // first iterate through the tree computing the single particle Hamiltonians.  Here we do not attempt to do any bond dimension adaptation
-            // as as we are not time-evolving all information about the optimal unoccupied SHFs will be destroyed before it could be used.
-            for (auto z : rzip(A, m_ham))
-            {
-                const auto &a = std::get<0>(z);
-                auto &hspf = std::get<1>(z);
-                CALL_AND_HANDLE(m_env.update_env_up(op, a, hspf), "Failed to update the environment tensor.");
+                CALL_AND_HANDLE(A.refresh_true_dims_and_frozen_state(), "Failed to refresh true dimensions and frozen state after external modification of the ttn.");
+                CALL_AND_HANDLE(m_env.initialise(A, op, m_ham, environment_params(m_nthreads)), "Failed to reinitialise environment after external modification of the ttn.");
+                CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to reconfigure subspace-expansion parallelism after reinitialising the environment.");
+                CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers to fit the state.");
             }
 
             bool subspace_expanded = false;
-
-            // we keep attempting the subspace expansion initially until it stops expanding.
-            while (attempt_expansion)
             {
-                bool subspace_expanded_f = false;
-                CALL_AND_HANDLE(
-                    subspace_expanded_f = forward_loop_step(A, op, [](hnode &, const environment_type &, env_node_type &, env_type &) {}, [](bond_matrix_type &, const environment_type &, env_node_type &, env_type &) {}, [this](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng)
-                                                            { CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng)); }, [this](env_type &_op, hnode &_a1, env_node_type &_h)
-                                                            { CALL_AND_RETHROW(this->m_env.update_env_down(_op, _a1, _h)); }, [this](env_type &_op, hnode &_a1, env_node_type &_h)
-                                                            { CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h)); }),
-                    "Failed to perform backward branch of expansion step.");
+                generation_pause_guard guard(A);
 
-                // now perform the backwards loop step but without any evolution of nodes.  Here we apply the subspace expansion in order to
-                // construct optimal unoccupied SPFs used for the first step of the evolution
-                bool subspace_expanded_b = false;
-                CALL_AND_HANDLE(
-                    subspace_expanded_b = backward_loop_step(A, op, [](hnode &, const environment_type &, env_node_type &, env_type &) {}, [](bond_matrix_type &, const environment_type &, env_node_type &, env_type &) {}, [this](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng)
-                                                             { CALL_AND_RETHROW(return static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng)); }, [this](env_type &_op, hnode &_a1, env_node_type &_h)
-                                                             { CALL_AND_RETHROW(this->m_env.update_env_down(_op, _a1, _h)); }, [this](env_type &_op, hnode &_a1, env_node_type &_h)
-                                                             { CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h)); }),
-                    "Failed to perform subspace expansion step.");
+                if (op.is_time_dependent()){CALL_AND_HANDLE(update_type::advance_hamiltonian(A, m_env, m_ham, op), "Failed to update time dependent Hamiltonian.")}
 
-                if (subspace_expanded_f || subspace_expanded_b)
+                // Every node, frozen or not, is refreshed by the full sweeps below.  A separate refresh of the frozen nodes here would
+                // read the single particle operators of their unfrozen children before those have been computed.
+
+                // first iterate through the tree computing the single particle Hamiltonians.  Here we do not attempt to do any bond dimension adaptation
+                // as as we are not time-evolving all information about the optimal unoccupied SHFs will be destroyed before it could be used.
+                for (auto z : rzip(A, m_ham))
                 {
-                    subspace_expanded = true;
+                    const auto &a = std::get<0>(z);
+                    auto &hspf = std::get<1>(z);
+                    side_scope _side(a.compute_side());
+                    CALL_AND_HANDLE(m_env.update_env_up(op, a, hspf), "Failed to update the environment tensor.");
                 }
-                if (!subspace_expanded_f && !subspace_expanded_b)
+
+                for (auto z : zip(A, m_ham))
                 {
-                    attempt_expansion = false;
+                    const auto &a = std::get<0>(z);
+                    auto &hmf = std::get<1>(z);
+                    if (!a.is_root())
+                    {
+                        side_scope _side(a.parent().compute_side());
+                        CALL_AND_HANDLE(m_env.update_env_down(op, a.parent(), hmf), "Failed to update the mean field environment tensor.");
+                    }
                 }
+
+                // shift the orthogonality centre down to the boundary of the frozen and unfrozen nodes
+                CALL_AND_HANDLE(shift_orthogonality_to_boundary(A, op), "Failed to shift the orthogonality centre to the frozen boundary.");
+
+                // we keep attempting the subspace expansion initially until it stops expanding.
+                if (attempt_expansion)
+                {
+                    auto node_noop = [](hnode &, const environment_type &, env_node_type &, env_type &) {};
+                    auto r_noop = [](bond_matrix_type &, const environment_type &, env_node_type &, env_type &) {};
+
+                    auto subspace_down = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng, bool _root_bond = false) -> bool
+                    {
+                        bool _expanded = false;
+                        CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_down(_a1, _a2, _r, _s, _h, _op, _env, _rng, _root_bond));
+                        if (_expanded){CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");}
+                        return _expanded;
+                    };
+                    auto subspace_up = [this, &A](hnode &_a1, hnode &_a2, bond_matrix_type &_r, population_matrix_type &_s, env_node_type &_h, env_type &_op, environment_type &_env, linalg::random_engine<backend> &_rng) -> bool
+                    {
+                        bool _expanded = false;
+                        CALL_AND_RETHROW(_expanded = static_cast<subspace_type *>(this)->subspace_expansion_up(_a1, _a2, _r, _s, _h, _op, _env, _rng));
+                        if (_expanded){CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after a subspace expansion.");}
+                        return _expanded;
+                    };
+                    auto env_down = [this](env_type &_op, hnode &_a1, env_node_type &_h){CALL_AND_RETHROW(this->m_env.update_env_down(_op, _a1, _h));};
+                    auto env_up = [this](env_type &_op, hnode &_a1, env_node_type &_h){CALL_AND_RETHROW(this->m_env.update_env_up(_op, _a1, _h));};
+
+                    while (attempt_expansion)
+                    {
+                        bool subspace_expanded_f = false;
+                        CALL_AND_HANDLE(subspace_expanded_f = forward_loop_step(A, op, node_noop, r_noop, subspace_down, env_down, env_up), "Failed to perform backward branch of expansion step.");
+
+                        // Backwards loop without evolution, expanding on the move up.
+                        bool subspace_expanded_b = false;
+                        CALL_AND_HANDLE(subspace_expanded_b = backward_loop_step(A, op, node_noop, r_noop, subspace_down, subspace_up, env_down, env_up, false) ,"Failed to perform subspace expansion step.");
+
+                        if (subspace_expanded_f || subspace_expanded_b){subspace_expanded = true;}
+                        if (!subspace_expanded_f && !subspace_expanded_b){attempt_expansion = false;}
+                    }
+                }
+
+                if (subspace_expanded){CALL_AND_HANDLE(grow_to_fit(A), "Failed to grow the working buffers after the initial subspace expansion loop.");}
             }
+            A.force_mark_modified();
             m_env_set = true;
-            A.force_set_orthogonality_centre(0);
+            m_last_synced_generation = A.generation();
+            A.force_set_orthogonality_centre(frozen_boundary_target(A));
             return subspace_expanded;
         }
 
     protected:
+        // Shift the orthogonality centre to the current frozen boundary updating the Hamiltonian as we do so
+        void shift_orthogonality_to_boundary(ttn_type &A, env_type &op)
+        {
+            if (!m_freeze_saturated_nodes){return;}
+            if (!A.has_orthogonality_centre()){CALL_AND_HANDLE(A.orthogonalise(), "Failed to orthogonalise ttn prior to shifting to the frozen boundary.");}
+            size_type target = A.highest_unfrozen_node_id();
+            size_type current = A.orthogonality_centre();
+            if (current == target){return;}
+
+            std::list<size_type> bond_path;
+            CALL_AND_HANDLE(A.path(current, target, bond_path), "Failed to determine path to the frozen boundary.");
+            for (const size_type &bond_index : bond_path)
+            {
+                size_type before = A.orthogonality_centre();
+                CALL_AND_HANDLE(A.shift_orthogonality_centre(bond_index), "Failed to shift the orthogonality centre toward the frozen boundary.");
+                size_type after = A.orthogonality_centre();
+                if (!A[after].is_root() && A[after].parent().id() == before)
+                {
+                    side_scope _side(A[before].compute_side());
+                    CALL_AND_HANDLE(m_env.update_env_down(op, A[before], m_ham[after]), "Failed to refresh the environment tensor while shifting to the frozen boundary.");
+                }
+                else
+                {
+                    side_scope _side(A[before].compute_side());
+                    CALL_AND_HANDLE(m_env.update_env_up(op, A[before], m_ham[before]), "Failed to refresh the environment tensor while shifting to the frozen boundary.");
+                }
+
+                A.force_set_orthogonality_centre(after);
+            }
+        }
+
+        // Refresh environment tensors that the regular sweep no longer touches for frozen node
+        void refresh_frozen_environment(ttn_type &A, env_type &op)
+        {
+            using common::rzip;
+            using common::zip;
+            for (auto z : rzip(A, m_ham))
+            {
+                const auto &a = std::get<0>(z);
+                auto &hspf = std::get<1>(z);
+                if (is_node_frozen(a))
+                {
+                    side_scope _side(a.compute_side());
+                    CALL_AND_HANDLE(m_env.update_env_up(op, a, hspf), "Failed to refresh the environment tensor for a frozen node.");
+                }
+            }
+            for (auto z : zip(A, m_ham))
+            {
+                const auto &a = std::get<0>(z);
+                auto &hmf = std::get<1>(z);
+                // refresh MF for every node whose parent is frozen
+                if (!a.is_root() && is_node_frozen(a.parent()))
+                {
+                    side_scope _side(a.parent().compute_side());
+                    CALL_AND_HANDLE(m_env.update_env_down(op, a.parent(), hmf), "Failed to refresh the environment tensor for a node below a frozen parent.");
+                }
+            }
+        }
+
         /* The generic updating function, here we pass in the functions that are called at the various different points of the updating algorithm.  This calls the forward and backward steps*/
         template <typename NodeFunc, typename RFunc, typename SubspaceFuncDown, typename SubspaceFuncUp, typename EnvFuncDown, typename EnvFuncUp>
         bool update(ttn_type &A, env_type &op, NodeFunc &&nf, RFunc &&rf, SubspaceFuncDown &&sfd, SubspaceFuncUp &&sfu, EnvFuncDown &&evd, EnvFuncUp &&evu)
         {
 #ifdef TRACE_LOG
-            static constexpr auto joined = " default constructing";
-
-            //static constexpr std::string_view info = " performing sweeping algorithm update step.";
-            //static constexpr auto joined = join_v<class_info, info>;
-            logging::trace(joined);
+            static constexpr std::string_view info{" performing sweeping algorithm update step."};
+            static constexpr auto log_msg = join_v<class_info, info>;
+            logging::trace(log_msg);
 #endif
             if (m_validate_inputs)
             {
-                // ASSERT(has_same_structure(A, op), "Incompatible tensor and environment object.");
                 ASSERT(A.is_orthogonalised(), "The input hierarchical tucker tensor must be in the orthogonalised form.");
             }
 
@@ -376,26 +628,31 @@ namespace ttns
             if (op.is_time_dependent())
             {
                 CALL_AND_HANDLE(update_type::advance_hamiltonian(A, m_env, m_ham, op), "Failed to update time dependent Hamiltonian.")
+                CALL_AND_HANDLE(refresh_frozen_environment(A, op), "Failed to refresh the environment of frozen nodes.");
+
             }
 
-            CALL_AND_HANDLE(
-                subspace_expanded_f = forward_loop_step(A, op, std::forward<NodeFunc>(nf), std::forward<RFunc>(rf), std::forward<SubspaceFuncDown>(sfd), std::forward<EnvFuncDown>(evd), std::forward<EnvFuncUp>(evu)),
-                "Failed to perform a step of the tdvp_engine object.  Exception raised when performing the forward loop half step.");
+
+            CALL_AND_HANDLE(subspace_expanded_f = forward_loop_step(A, op, nf, rf, sfd, evd, evu), "Failed to perform a step of the tdvp_engine object.  Exception raised when performing the forward loop half step.");
             CALL_AND_HANDLE(static_cast<update_type *>(this)->advance_half_step(), "Failed to advance the implementation specific objects.");
 
             // if the operator is time dependent then we need to advance it to the current time point and update the single particle function operators
             if (op.is_time_dependent())
             {
                 CALL_AND_HANDLE(update_type::advance_hamiltonian(A, m_env, m_ham, op), "Failed to update time dependent Hamiltonian.");
+                CALL_AND_HANDLE(refresh_frozen_environment(A, op), "Failed to refresh the environment of frozen nodes.");
             }
 
             // if the forward step failed due to a numerical issue we return that it failed.
             bool subspace_expanded_b = false;
             CALL_AND_HANDLE(
-                subspace_expanded_b = backward_loop_step(A, op, std::forward<NodeFunc>(nf), std::forward<RFunc>(rf), std::forward<SubspaceFuncUp>(sfu), std::forward<EnvFuncDown>(evd), std::forward<EnvFuncUp>(evu)),
+                subspace_expanded_b = backward_loop_step(A, op, std::forward<NodeFunc>(nf), std::forward<RFunc>(rf), sfd, std::forward<SubspaceFuncUp>(sfu), std::forward<EnvFuncDown>(evd), std::forward<EnvFuncUp>(evu), true),
                 "Failed to perform a step of the tdvp_engine object.  Exception raised when performing the backward loop half step.");
             CALL_AND_HANDLE(static_cast<update_type *>(this)->advance_half_step(), "Failed to advance the implementation specific objects.");
-            A.force_set_orthogonality_centre(0);
+
+            const size_type final_centre = frozen_boundary_target(A);
+            this->end_sweep(A.orthogonality_centre(), final_centre);
+            A.force_set_orthogonality_centre(final_centre);
             return subspace_expanded_f || subspace_expanded_b;
         }
 
@@ -404,11 +661,9 @@ namespace ttns
         bool forward_loop_step(ttn_type &psi, env_type &op, NodeFunc &&nf, RFunc &&rf, SubspaceFunc &&sf, EnvFuncDown &&evd, EnvFuncUp &&evu)
         {
 #ifdef TRACE_LOG
-            static constexpr auto joined = " default constructing";
-
-            //static constexpr std::string_view info = " performing forward loop";
-            //static constexpr auto joined = join_v<class_info, info>;
-            logging::trace(joined);
+            static constexpr std::string_view info{" performing forward loop"};
+            static constexpr auto log_msg = join_v<class_info, info>;
+            logging::trace(log_msg);
 #endif
             bool subspace_expanded = false;
             psi.euler_tour().reset_visits();
@@ -424,6 +679,10 @@ namespace ttns
 
                 size_type times_visited = psi.euler_tour().times_visited(id);
                 psi.euler_tour().visit(id);
+                
+                //set the host device scope based on where A is located
+                side_scope node_scope(A.compute_side());
+                placement_timer<backend> _timer(&placement_recorder::visit, id, placement_recorder::get().active ? psi.node_element_count(id) : 0);
 
                 // If this isn't our last time visiting we will need to apply a root to leaf node decomposition to
                 // it so that we can propagate factors down the tree structure to its children.
@@ -432,18 +691,21 @@ namespace ttns
                     // get the index of the child we will be performing the decomposition for
                     size_type mode = times_visited;
 
-                    // if it is our first time visiting the node and we are not at the root node we need to apply the parent nodes root to leaf decomposition
-                    if (psi.euler_tour().first_visit(id) && !A.is_root())
+                    // if it is our first time visiting the node and we are not at the root node we need to apply the parent nodes root to leaf decomposition.
+                    // if this node is frozen (a saturated, gauge-only basis transform) its parent never decomposed down into it below, so there
+                    // is nothing to apply here either. 
+                    if (psi.euler_tour().first_visit(id) && !A.is_root() && !is_node_frozen(A) && !is_node_frozen(A.parent()))
                     {
                         // now we apply the parents r matrix to this node
                         CALL_AND_HANDLE(A.apply_bond_matrix_from_parent(orthog), "Failed to apply bond matrix down tree.");
                     }
 
-                    // evaluate the root to leaf decomposition provided we aren't at the leaf node and update the mean field hamiltonian
-                    if (!A.is_leaf())
+                    // evaluate the root to leaf decomposition provided we aren't at the leaf node and update the mean field hamiltonian.
+                    // if the child at mode is already frozen, its bond already fully spans its subtree so shifting orthogonality/expanding/updating
+                    // its environment further is pure gauge freedom with zero effect.
+                    if (!A.is_leaf() && !is_node_frozen(A) && !is_node_frozen(A[mode]))
                     {
-                        CALL_AND_HANDLE(A.decompose_down(orthog, mode), "Failed to shift orthogonality down.");
-                        CALL_AND_HANDLE(A.apply_to_node(orthog), "Failed to enforce orthogonality condition at node.");
+                        CALL_AND_HANDLE(A.decompose_down_and_apply_to_node(orthog, mode, real_type(0), 0, false, sweep_spectrum), "Failed to shift orthogonality down.");
 
                         bool seloc = false;
                         // as we descend the tree apply the subspace expansion
@@ -460,26 +722,51 @@ namespace ttns
                 // if it is our final time accessing the node we need to perform the evolution steps
                 else
                 {
-                    CALL_AND_HANDLE(nf(A, m_env, h, op), "Failed to update node tensor.");
-
-                    // now provided this node is not the root we evaluate the leaf to root decomposition of this tensor
-                    // time evolve the coefficient tensor and apply it to its parent
-                    if (!A.is_root())
+                    // a frozen node's bond already fully spans its subtree, so its tensor is a fixed, gauge-only basis
+                    bool frozen = is_node_frozen(A);
+                    if (!frozen)
                     {
-                        // modify the apply routine to include subspace expansion of the child node
-                        CALL_AND_HANDLE(A.decompose_up(orthog), "Failed to shift orthogonality down.");
-                        CALL_AND_HANDLE(A.apply_to_node(orthog), "Failed to enforce orthogonality condition at node.");
-                    }
+                        CALL_AND_HANDLE(nf(A, m_env, h, op), "Failed to update node tensor.");
 
-                    // swap this out for a general update environment function call
+                        // now provided this node is not the root, and its parent is not frozen  we
+                        // evaluate the leaf to root decomposition of this tensor and time evolve the coefficient tensor
+                        // and apply it to its parent
+                        bool parent_frozen = !A.is_root() && is_node_frozen(A.parent());
+                        if (!A.is_root() && !parent_frozen)
+                        {
+                            // modify the apply routine to include subspace expansion of the child node
+                            CALL_AND_HANDLE(A.decompose_up_and_apply_to_node(orthog, real_type(0), 0, false, shift_spectrum), "Failed to shift orthogonality down.");
+                        }
 
-                    // now we can update the single particle Hamiltonian at the node
-                    CALL_AND_HANDLE(evu(op, A, h), "Failed to update the environment tensor.");
+                        // swap this out for a general update environment function call
 
-                    if (!A.is_root())
-                    {
-                        CALL_AND_HANDLE(rf(psi.active_bond_matrix(), m_env, h, op), "Failed to update R coefficient tensor.");
-                        CALL_AND_HANDLE(A.apply_bond_matrix_to_parent(orthog), "Failed to apply bond matrix down up.");
+                        // now we can update the single particle Hamiltonian at the node
+                        CALL_AND_HANDLE(evu(op, A, h), "Failed to update the environment tensor.");
+
+                        if (!A.is_root() && !parent_frozen)
+                        {
+                            CALL_AND_HANDLE(rf(psi.active_bond_matrix(), m_env, h, op), "Failed to update R coefficient tensor.");
+                            CALL_AND_HANDLE(A.apply_bond_matrix_to_parent(orthog), "Failed to apply bond matrix down up.");
+                        }
+
+                        // refresh the frozen status now that this node's bond dimension/children are settled for this half step 
+                        CALL_AND_HANDLE(A.update_frozen_state(), "Failed to update the cached frozen status of a node.");
+
+                        // if that just caused A to transition to frozen, update its one remaining childs mean field Hamiltonian and
+                        //move the orthogonality centre down to that child
+                        if (is_node_frozen(A))
+                        {
+                            for (size_type mode = 0; mode < A.size(); ++mode)
+                            {
+                                if (!is_node_frozen(A[mode]))
+                                {
+                                    psi.force_set_orthogonality_centre(A.id());
+                                    CALL_AND_HANDLE(psi.set_orthogonality_centre(A[mode].id()), "Failed to relocate the orthogonality centre into the newly active child.");
+                                    CALL_AND_HANDLE(evd(op, A, h[mode]), "Failed to refresh the environment tensor for the newly parent-bond-frozen child.");
+                                    psi.set_highest_active_node(A[mode].id());
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -487,19 +774,20 @@ namespace ttns
         }
 
         /* The backward euler tour update step */
-        template <typename NodeFunc, typename RFunc, typename SubspaceFunc, typename EnvFuncDown, typename EnvFuncUp>
-        bool backward_loop_step(ttn_type &psi, env_type &op, NodeFunc &&nf, RFunc &&rf, SubspaceFunc &&sf, EnvFuncDown &&evd, EnvFuncUp &&evu)
+        /* expand_down selects where a bond is expanded: on the move down (sfd, the steps of a sweep) or on the move up (sfu) */
+        template <typename NodeFunc, typename RFunc, typename SubspaceFuncDown, typename SubspaceFuncUp, typename EnvFuncDown, typename EnvFuncUp>
+        bool backward_loop_step(ttn_type &psi, env_type &op, NodeFunc &&nf, RFunc &&rf, SubspaceFuncDown &&sfd, SubspaceFuncUp &&sfu, EnvFuncDown &&evd, EnvFuncUp &&evu, bool expand_down)
         {
 #ifdef TRACE_LOG
-            static constexpr auto joined = " default constructing";
-            
-            //static constexpr std::string_view info = " performing backward loop";
-            //static constexpr auto joined = join_v<class_info, info>;
-            logging::trace(joined);
+            static constexpr std::string_view info{" performing backward loop"};
+            static constexpr auto log_msg = join_v<class_info, info>;
+            logging::trace(log_msg);
 #endif
 
             bool subspace_expanded = false;
             psi.euler_tour().reset_visits();
+            const size_type nset = psi.nset();
+            m_expand_on_move_up.assign(psi.ntensors() * nset, 0);
 
             auto &orthog = psi.orthogonality_engine();
 
@@ -513,18 +801,23 @@ namespace ttns
                 size_type times_visited = psi.euler_tour().times_visited(id);
                 psi.euler_tour().visit(id);
 
+                //set the host device scope based on where A is located
+                side_scope node_scope(A.compute_side());
+                placement_timer<backend> _timer(&placement_recorder::visit, id, placement_recorder::get().active ? psi.node_element_count(id) : 0);
+
                 // if it is not our last time visiting the node we only need to update the single hole decomposition and mean field Hamiltonian
                 if (!psi.euler_tour().last_visit(id))
                 {
                     // get the index of the child we will be performing the decomposition for
                     size_type mode = A.nmodes() - (times_visited + 1);
 
-                    // now if this is the first time we have accessed this node we firt need to apply its parent's decomposition,
-                    // which is first backwards time evolved.  Following which we can time evolve this nodes coefficient matrix.
-                    if (psi.euler_tour().first_visit(id))
+                    // On the first visit apply the parent's decomposition and evolve the node.
+                    if (psi.euler_tour().first_visit(id) && !is_node_frozen(A))
                     {
-                        // we only have a parent node if we aren't at the root node.
-                        if (!A.is_root())
+                        // we only have a parent node if we aren't at the root node.  If the parent is frozen,
+                        // the bond between them is permanently severed from both sides, so skip these parent-facing
+                        // steps even though this node's own site update below still proceeds normally.
+                        if (!A.is_root() && !is_node_frozen(A.parent()))
                         {
                             // time evolve the parents r matrix backwards in time through half a time step using this nodes representation of the full Hamiltonian
                             CALL_AND_HANDLE(rf(psi.active_bond_matrix(), m_env, h, op), "Failed to update R coefficient tensor.");
@@ -537,11 +830,37 @@ namespace ttns
                     }
 
                     // now provided this node isn't a leaf node we need to evaluate its root to leaf decomposition so that we can apply this result
-                    // to its children.  Upon doing so we can now update the mean field operators at this node
-                    if (!A.is_leaf())
+                    // to its children.  Upon doing so we can now update the mean field operators at this node.  If the child at mode is already
+                    // frozen we skip this entirely
+                    if (!A.is_leaf() && !is_node_frozen(A) && !is_node_frozen(A[mode]))
                     {
-                        CALL_AND_HANDLE(A.decompose_down(orthog, mode), "Failed to shift orthogonality down.");
-                        CALL_AND_HANDLE(A.apply_to_node(orthog), "Failed to enforce orthogonality condition at node.");
+                        // nothing can be appended to a tensor that is complete on its side of the bond: in the sets where it is, the bond
+                        // is left to the move up; the other sets are expanded here (the expansion itself skips a complete tensor)
+                        bool expand_here = false;
+                        if (expand_down)
+                        {
+                            const size_type flag0 = A[mode].id() * nset;
+                            for (size_type i = 0; i < nset; ++i)
+                            {
+                                const bool complete = upper_tensor_complete(A, mode, i);
+                                m_expand_on_move_up[flag0 + i] = complete ? 1 : 0;
+                                if (!complete){expand_here = true;}
+                            }
+                        }
+
+                        // the populations of this decomposition are read by the expansion that follows it, when there is one
+                        CALL_AND_HANDLE(A.decompose_down_and_apply_to_node(orthog, mode, real_type(0), 0, false, expand_here ? sweep_spectrum : shift_spectrum), "Failed to shift orthogonality down.");
+
+                        // expand the bond as we descend, exactly as the forward loop does
+                        if (expand_here)
+                        {
+                            bool seloc = false;
+                            CALL_AND_HANDLE(seloc = sfd(A[mode], A, psi.active_bond_matrix(), psi.active_population_matrix(), h[mode], op, m_env, psi.random_engine(), true), "Subspace expansion Failed.");
+                            if (seloc)
+                            {
+                                subspace_expanded = true;
+                            }
+                        }
 
                         CALL_AND_HANDLE(evd(op, A, h[mode]), "Failed to update the environment tensor.");
                     }
@@ -549,23 +868,55 @@ namespace ttns
                 // on the final time accessing we need to apply the leaf to root decomposition to construct the new single particle functions at this node.
                 else
                 {
-                    // in the backwards loop we attempt to expand the bond dimension when moving up the tree
-                    if (!A.is_root())
+                    bool frozen = is_node_frozen(A);
+                    if (!frozen)
                     {
-                        CALL_AND_HANDLE(A.decompose_up(orthog), "Failed to shift orthogonality down.");
-                        CALL_AND_HANDLE(A.apply_to_node(orthog), "Failed to enforce orthogonality condition at node.");
-
-                        bool seloc = false;
-                        CALL_AND_HANDLE(seloc = sf(A, A.parent(), psi.active_bond_matrix(), psi.active_population_matrix(), h, op, m_env, psi.random_engine()), "Subspace expansion failed.");
-                        if (seloc)
+                        // with the expansion on the move up we attempt to expand the bond dimension if the parent is not frozen.
+                        bool parent_frozen = !A.is_root() && is_node_frozen(A.parent());
+                        if (!A.is_root() && !parent_frozen)
                         {
-                            subspace_expanded = true;
-                        }
+                            bool expand_here = !expand_down;
+                            if (expand_down)
+                            {
+                                m_up_set_mask.assign(m_expand_on_move_up.begin() + A.id() * nset, m_expand_on_move_up.begin() + (A.id() + 1) * nset);
+                                for (size_type i = 0; i < nset; ++i){if (m_up_set_mask[i] != 0){expand_here = true;}}
+                            }
+                            CALL_AND_HANDLE(A.decompose_up_and_apply_to_node(orthog, real_type(0), 0, false, expand_here ? sweep_spectrum : shift_spectrum), "Failed to shift orthogonality down.");
 
-                        CALL_AND_HANDLE(A.apply_bond_matrix_to_parent(orthog), "Failed to apply bond matrix down up.");
+                            if (expand_here)
+                            {
+                                bool seloc = false;
+                                // with the expansion on the move down only the sets flagged there are expanded here
+                                up_set_mask_guard mask_guard(*this, expand_down ? &m_up_set_mask : nullptr);
+                                CALL_AND_HANDLE(seloc = sfu(A, A.parent(), psi.active_bond_matrix(), psi.active_population_matrix(), h, op, m_env, psi.random_engine()), "Subspace expansion failed.");
+                                if (seloc)
+                                {
+                                    subspace_expanded = true;
+                                }
+                            }
+
+                            CALL_AND_HANDLE(A.apply_bond_matrix_to_parent(orthog), "Failed to apply bond matrix down up.");
+                        }
+                        // now we can update the single particle Hamiltonian at the node
+                        CALL_AND_HANDLE(evu(op, A, h), "Failed to update the environment tensor.");
+
+                        // refresh the  frozen status now that this node's bond dimension/children are settled for this half step.
+                        CALL_AND_HANDLE(A.update_frozen_state(), "Failed to update the cached frozen status of a node.");
+
+                        if (is_node_frozen(A))
+                        {
+                            for (size_type m = 0; m < A.size(); ++m)
+                            {
+                                if (!is_node_frozen(A[m]))
+                                {
+                                    psi.force_set_orthogonality_centre(A.id());
+                                    CALL_AND_HANDLE(psi.set_orthogonality_centre(A[m].id()), "Failed to relocate the orthogonality centre into the newly active child.");
+                                    CALL_AND_HANDLE(evd(op, A, h[m]), "Failed to refresh the environment tensor for the newly parent-bond-frozen child.");
+                                    psi.set_highest_active_node(A[m].id());
+                                }
+                            }
+                        }
                     }
-                    // now we can update the single particle Hamiltonian at the node
-                    CALL_AND_HANDLE(evu(op, A, h), "Failed to update the environment tensor.");
                 }
             }
             return subspace_expanded;
@@ -577,25 +928,27 @@ namespace ttns
     public:
         size_type nh_applications() const { return m_nh_evals; }
 
+        bool &freeze_saturated_nodes() { return m_freeze_saturated_nodes; }
+        const bool &freeze_saturated_nodes() const { return m_freeze_saturated_nodes; }
+
+
 #ifdef CEREAL_LIBRARY_FOUND
     template <typename archive>
     void save(archive& ar) const
     {
 #ifdef TRACE_LOG
-        static constexpr auto joined = " default constructing";
-  
-        //static constexpr std::string_view info = " saving";
-        //static constexpr auto joined = join_v<class_info, info>;
-        logging::trace(joined);
+        static constexpr std::string_view info{" saving"};
+        static constexpr auto log_msg = join_v<class_info, info>;
+        logging::trace(log_msg);
 #endif
         CALL_AND_HANDLE(ar(cereal::base_class<update_type>(this)), "Failed to serialise sweeping algorithm.  Error when serialising the update object.");
         CALL_AND_HANDLE(ar(cereal::base_class<subspace_type>(this)), "Failed to serialise sweeping algorithm.  Error when serialising the subspace object.");
+        CALL_AND_HANDLE(ar(cereal::base_class<set_freezing_base>(this)), "Failed to serialise sweeping algorithm.  Error when serialising the set-freezing policy.");
 
         CALL_AND_HANDLE(ar(cereal::make_nvp("env", m_env)), "Failed to serialise sweeping algorithm.  Failed to serialise environment.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("env_evals", m_nh_evals)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of environment evaluations.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("envset", m_env_set)), "Failed to serialise sweeping algorithm.  Failed to serialise whether the environment has been set.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_operator_sum_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for operator sums.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for set variables.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("nthreads", m_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("validate", m_validate_inputs)), "Failed to serialise sweeping algorithm.  Failed to serialise whether or not to validate inputs.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("ham", m_ham)), "Failed to serialise sweeping algorithm.  Failed to serialise the current Hamiltonian matrix.");
     }
@@ -604,29 +957,27 @@ namespace ttns
     void load(archive& ar)
     {
 #ifdef TRACE_LOG
-        static constexpr auto joined = " default constructing";
-
-        //static constexpr std::string_view info = " loading";
-        //static constexpr auto joined = join_v<class_info, info>;
-        logging::trace(joined);
+        static constexpr std::string_view info{" loading"};
+        static constexpr auto log_msg = join_v<class_info, info>;
+        logging::trace(log_msg);
 #endif
         CALL_AND_HANDLE(ar(cereal::base_class<update_type>(this)), "Failed to serialise sweeping algorithm.  Error when serialising the update object.");
         CALL_AND_HANDLE(ar(cereal::base_class<subspace_type>(this)), "Failed to serialise sweeping algorithm.  Error when serialising the subspace object.");
+        CALL_AND_HANDLE(ar(cereal::base_class<set_freezing_base>(this)), "Failed to serialise sweeping algorithm.  Error when serialising the set-freezing policy.");
 
         CALL_AND_HANDLE(ar(cereal::make_nvp("env", m_env)), "Failed to serialise sweeping algorithm.  Failed to serialise environment.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("env_evals", m_nh_evals)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of environment evaluations.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("envset", m_env_set)), "Failed to serialise sweeping algorithm.  Failed to serialise whether the environment has been set.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_operator_sum_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for operator sums.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads for set variables.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("nthreads", m_nthreads)), "Failed to serialise sweeping algorithm.  Failed to serialise the number of threads.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("validate", m_validate_inputs)), "Failed to serialise sweeping algorithm.  Failed to serialise whether or not to validate inputs.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("ham", m_ham)), "Failed to serialise sweeping algorithm.  Failed to serialise the current Hamiltonian matrix.");
+
+        CALL_AND_HANDLE(configure_subspace_parallelism(), "Failed to configure subspace-expansion parallelism after deserialisation.");
+        CALL_AND_HANDLE(configure_update_parallelism(), "Failed to configure update-engine parallelism after deserialisation.");
     }
 #endif
 
     }; // class sweeping_algorithm
-
-    template <typename T, typename backend>
-    using one_site_debug = sweeping_algorithm<T, backend, ttn, energy_debug_engine, sop_environment, single_site>;
 
 } // namespace ttns
 

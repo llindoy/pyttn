@@ -22,10 +22,11 @@
 #include "../../operators/multiset_sop_operator.hpp"
 
 #include "../../core/matrix_element_buffer.hpp"
-#include "../../core/single_particle_operator.hpp"
-#include "../../core/mean_field_operator.hpp"
+#include "../../core/sop_environment_core.hpp"
+#include "../../core/capacity_basis.hpp"
+#include "../../ttn/multiset_helpers/multiset_action_selection.hpp"
 
-#include "sop_environment_traits.hpp"
+#include <optional>
 
 namespace ttns
 {
@@ -36,15 +37,11 @@ namespace ttns
     {
     public:
         using ttn_type = ttn_class<T, backend>;
-        using container_type = typename sop_environment_traits<ttn_type>::container_type;
-        using environment_type = typename sop_environment_traits<ttn_type>::environment_type;
+        using traits_type = sop_environment_traits<ttn_type>;
+        using container_type = typename traits_type::container_type;
+        using environment_type = typename traits_type::environment_type;
 
-        using bond_action = typename sop_environment_traits<ttn_type>::bond_action;
-        using site_action_leaf = typename sop_environment_traits<ttn_type>::site_action_leaf;
-        using site_action_branch = typename sop_environment_traits<ttn_type>::site_action_branch;
-
-        using spo_core = single_particle_operator_engine<T, backend>;
-        using mfo_core = mean_field_operator_engine<T, backend>;
+        using core_type = sop_environment_core<T, backend>;
 
         using node_type = typename container_type::node_type;
         using data_type = typename container_type::value_type;
@@ -60,27 +57,34 @@ namespace ttns
 
         struct parameter_list
         {
-            parameter_list() : opsum_nthreads(1) {}
-            parameter_list(size_t nop) : opsum_nthreads(nop) {}
+            parameter_list() : nthreads(1) {}
+            parameter_list(size_t nop) : nthreads(nop) {}
+            parameter_list(size_t nop, std::optional<bool> full) : nthreads(nop), allocate_full(full) {}
             parameter_list(const parameter_list &o) = default;
             parameter_list(parameter_list &&o) = default;
             parameter_list &operator=(const parameter_list &o) = default;
             parameter_list &operator=(parameter_list &&o) = default;
 
-            size_type opsum_nthreads;
+            size_type nthreads;
+
+            //If thebuffers should be resized to full
+            std::optional<bool> allocate_full{};
         };
 
         using buffer_type = matrix_element_buffer<T, backend>;
 
     public:
         buffer_type m_buf;
-        bond_action fha;
-        site_action_leaf cel;
-        site_action_branch ceb;
-        size_type m_operator_sum_nthreads = 1;
-        size_type m_set_var_nthreads = 1;
+        // the plans of the statements of every node of the environment, kept for as long as it is
+        plan_storage<T, backend, plan_kind::spf, plan_kind::mf> m_plans;
+        sop_action<T, backend, true> bond;
+        sop_action<T, backend> site;
+        size_type m_nthreads = 1;
         size_type m_maxcapacity = 0;
         size_type m_maxsize = 0;
+
+        //currently not yet implemented - sizing default to maximum tensor size.
+        bool m_sizing_full = true;
 
     public:
         sop_environment() {}
@@ -90,47 +94,47 @@ namespace ttns
         sop_environment &operator=(const sop_environment &o) = default;
         sop_environment &operator=(sop_environment &&o) = default;
 
-        inline void initialise(const ttn_type &A, const environment_type &h, container_type &ham, size_type set_var_nthreads = 1) 
+        inline void initialise(const ttn_type &A, const environment_type &h, container_type &ham, size_type nthreads = 1)
         {
-            parameter_list params; 
-            CALL_AND_RETHROW(initialise(A, h, ham, params, set_var_nthreads)); 
+            parameter_list params(nthreads);
+            CALL_AND_RETHROW(initialise(A, h, ham, params));
         }
 
-        void initialise(const ttn_type &A, const environment_type &sop, container_type &ham, const parameter_list & params, size_type set_var_nthreads = 1)
+        void initialise(const ttn_type &A, const environment_type &sop, container_type &ham, const parameter_list & params)
         {
 #ifdef TRACE_LOG
             logging::trace("initialising sum of product operator environment.");
 #endif
             using common::rzip;
             using common::zip;
+            // a new environment (and perhaps a new operator or state): no plan of the old one carries over
+            m_plans = decltype(m_plans)();
+            m_plans.resize(A.size());
             try
             {
                 ASSERT(has_same_structure(A, sop.contraction_info()), "The input state and sop operator do not have the same topology.");
                 size_type maxsize = matrix_element_buffer<T, backend>::get_maximum_size(A);
-                size_type maxcapacity = matrix_element_buffer<T, backend>::get_maximum_capacity(A);
 
-                size_type maxmfo = maximum_dimension(A);
-                if (maxmfo > maxcapacity)
+                const size_type nt = params.nthreads < 1 ? 1 : params.nthreads;
+                m_nthreads = nt;
+
+                m_sizing_full = params.allocate_full.value_or(A.allocate_full());
+                size_type maxcapacity = 0;
+                for (const auto &a : A)
                 {
-                    maxcapacity = maxmfo;
+                    size_type capacity = capacity_basis::node_capacity(a, m_sizing_full);
+                    if (capacity > maxcapacity){maxcapacity = capacity;}
                 }
-                size_type os_nt = params.opsum_nthreads < 1 ? 1 : params.opsum_nthreads;
-                size_type sv_nt = set_var_nthreads < 1 ? 1 : set_var_nthreads;
-
-                m_operator_sum_nthreads = os_nt;
-                m_set_var_nthreads = sv_nt;
 
                 m_maxcapacity = maxcapacity;
                 m_maxsize = maxsize;
-                // resize the working arrays.  We will resize these to the maximum possible array sizes
+                // resize the working arrays.
                 try
                 {
-
-                    m_buf.reallocate(maxcapacity, os_nt*sv_nt);
+                    m_buf.reallocate(maxcapacity, nt);
                     m_buf.resize(1, maxsize);
-                    fha = bond_action(os_nt, sv_nt);
-                    cel = site_action_leaf(os_nt, sv_nt);
-                    ceb = site_action_branch(os_nt, sv_nt);
+                    bond = decltype(bond)(nt, A.size());
+                    site = decltype(site)(nt, A.size());
                 }
                 catch (const std::exception &ex)
                 {
@@ -157,10 +161,10 @@ namespace ttns
             }
         }
 
-        inline void initialise(const ttn_type &A, const environment_type &h, container_type &ham, parameter_list && _params, size_type set_var_nthreads = 1) 
+        inline void initialise(const ttn_type &A, const environment_type &h, container_type &ham, parameter_list && _params)
         {
             parameter_list params(_params);
-            CALL_AND_RETHROW(initialise(A, h, ham, params, set_var_nthreads)); 
+            CALL_AND_RETHROW(initialise(A, h, ham, params)); 
         }
 
 
@@ -170,6 +174,9 @@ namespace ttns
             logging::trace("clearing sum of product operator environment.");
 #endif
             CALL_AND_HANDLE(m_buf.clear(), "Failed to clear sop object.");
+            m_plans = decltype(m_plans)();
+            bond = decltype(bond)(m_nthreads);
+            site = decltype(site)(m_nthreads);
             m_maxsize = 0;
             m_maxcapacity = 0;
         }
@@ -179,7 +186,9 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("updating all mean field operators in the sum of product operator environment.");
 #endif
-            CALL_AND_HANDLE(mfo_core::evaluate(op.contraction_info()[_h.id()], _a1, m_buf, _h, m_operator_sum_nthreads, m_set_var_nthreads), "Failed to evaluate the mean field operator.");
+            if (_h.is_root()){return;}
+            const auto &hinf = op.contraction_info()[_h.id()];
+            CALL_AND_HANDLE(core_type::mf(hinf(), hinf.parent()(), _a1, _a1, _h, m_buf, &m_plans, {false, true, m_nthreads, traits_type::active_selection(op, _a1)}), "Failed to evaluate the mean field operator.");
         }
 
         inline void update_env_up(const environment_type &op, const hnode &_a1, node_type &_h, bool force_update = true)
@@ -187,35 +196,33 @@ namespace ttns
 #ifdef TRACE_LOG
             logging::trace("updating all single particle operators in the sum of product operator environment.");
 #endif
-            CALL_AND_HANDLE(spo_core::evaluate(op, op.contraction_info()[_h.id()], _a1, _h, m_buf, false, force_update, m_operator_sum_nthreads, m_set_var_nthreads), "Failed to evaluate the single particle operator.");
+            CALL_AND_HANDLE(core_type::spf(op, op.contraction_info()[_h.id()](), _a1, _a1, _h, m_buf, &m_plans, {false, force_update, m_nthreads, traits_type::active_selection(op, _a1)}), "Failed to evaluate the single particle operator.");
         }
+
+        //resize working buffers for A tensor that has grown in size
+        void grow_to_fit(const ttn_type & /*A*/, const typename buffer_type::capacity_info &s)
+        {
+            bool grown = false;
+            if (s.maxcapacity > m_maxcapacity)
+            {
+                m_maxcapacity = s.maxcapacity;
+                CALL_AND_HANDLE(m_buf.reallocate(m_maxcapacity, m_nthreads), "Failed to grow the internal buffers of the sop environment.");
+                grown = true;
+            }
+            if (s.maxsize > m_maxsize)
+            {
+                m_maxsize = s.maxsize;
+                grown = true;
+            }
+            if (grown){CALL_AND_HANDLE(m_buf.resize(1, m_maxsize), "Failed to reshape the internal buffers of the sop environment.");}
+        }
+
+        bool sizing_full() const { return m_sizing_full; }
 
         const buffer_type &buffer() const { return m_buf; }
         buffer_type &buffer() { return m_buf; }
 
     public:
-#ifdef PYTTN_BUILD_CUDA
-        static size_type maximum_dimension(const ttn_type &A)
-        {
-            size_type maxmfo = 0;
-            // we need to fix this code, it currently doesn't work
-            if (std::is_same<backend, linalg::cuda_backend>::value)
-            {
-                for (const auto &a : A)
-                {
-                    size_type size = mfo_core::contraction_buffer_size(a, true);
-                    if (size > maxmfo)
-                    {
-                        maxmfo = size;
-                    }
-                }
-            }
-            return maxmfo;
-        }
-#else
-        static size_type maximum_dimension(const ttn_type & /*A*/) { return 0; }
-#endif
-
 #ifdef CEREAL_LIBRARY_FOUND
     template <typename archive>
     void save(archive& ar) const
@@ -223,8 +230,9 @@ namespace ttns
 #ifdef TRACE_LOG
         logging::trace("saving the sum of product operator environment.");
 #endif
-        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_operator_sum_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise opsum nthreads.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise set var nthreads.");
+        // the archive keeps the two thread count fields it had before the counts were merged
+        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise nthreads.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise nthreads.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("maxcapacity", m_maxcapacity)), "Failed to serialise sum of product operator env.  Failed to serialise max capacity.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("maxsize", m_maxsize)), "Failed to serialise sum of product operator env.  Failed to serialise max size.");
        
@@ -236,19 +244,19 @@ namespace ttns
 #ifdef TRACE_LOG
         logging::trace("loading the sum of product operator environment.");
 #endif
-        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_operator_sum_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise opsum nthreads.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", m_set_var_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise set var nthreads.");
+        size_type setvar_nthreads = 1;
+        CALL_AND_HANDLE(ar(cereal::make_nvp("opsum_nthreads", m_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise nthreads.");
+        CALL_AND_HANDLE(ar(cereal::make_nvp("setvar_nthreads", setvar_nthreads)), "Failed to serialise sum of product operator env.  Failed to serialise nthreads.");
+        m_nthreads = std::max(m_nthreads, setvar_nthreads);
         CALL_AND_HANDLE(ar(cereal::make_nvp("maxcapacity", m_maxcapacity)), "Failed to serialise sum of product operator env.  Failed to serialise max capacity.");
         CALL_AND_HANDLE(ar(cereal::make_nvp("maxsize", m_maxsize)), "Failed to serialise sum of product operator env.  Failed to serialise max size.");
 
-        // resize the working arrays.  We will resize these to the maximum possible array sizes
         try
         {
-            m_buf.reallocate(m_maxcapacity, m_operator_sum_nthreads*m_set_var_nthreads);
+            m_buf.reallocate(m_maxcapacity, m_nthreads);
             m_buf.resize(1, m_maxsize);
-            fha = bond_action( m_operator_sum_nthreads, m_set_var_nthreads);
-            cel = site_action_leaf( m_operator_sum_nthreads, m_set_var_nthreads);
-            ceb = site_action_branch( m_operator_sum_nthreads, m_set_var_nthreads);
+            bond = decltype(bond)(m_nthreads);
+            site = decltype(site)(m_nthreads);
         }
         catch (const std::exception &ex)
         {

@@ -102,8 +102,17 @@ void init_ntree_node(py::module &m)
              })
         .def("depth", &node_type::depth)
 
-        .def("parent", &node_type::parent, py::return_value_policy::reference)
+        .def("parent", &node_type::parent, py::return_value_policy::reference, py::keep_alive<0, 1>())
         .def("clear", &node_type::clear)
+        .def("reroot", &node_type::reroot, R"mydelim(
+            Re-root the tree that this node belongs to at this node.  Every edge on the
+            path from the tree's current root down to this node has its parent/child
+            orientation reversed (this node becomes the new root); every other subtree
+            hanging off that path is left with its original orientation.  Bond dimension
+            values stored along the reversed path move with their edge, so the resulting
+            tree remains a valid topology.
+
+            )mydelim")
         .def_property(
             "value",
             static_cast<const T &(node_type::*)() const>(&node_type::value),
@@ -117,36 +126,56 @@ void init_ntree_node(py::module &m)
         .def("at",
              static_cast<const node_type &(node_type::*)(size_t) const>(
                  &node_type::at),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
         .def("at", static_cast<node_type &(node_type::*)(size_t)>(&node_type::at),
-             py::return_value_policy::reference)
-        .def("at",
-             static_cast<const node_type &(
-                 node_type::*)(const std::vector<size_t> &) const>(
-                 &node_type::at),
-             py::return_value_policy::reference)
-        .def("at",
-             static_cast<node_type &(node_type::*)(const std::vector<size_t> &)>(&node_type::at),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
+        .def(
+            "at",
+            [](py::object self, const std::vector<size_t>& inds) -> py::object {
+                node_type& node = self.cast<node_type&>();
+                node_type& result = node.at(inds);
+
+                if (&result == &node)
+                    return self;
+
+                return py::cast(
+                    result,
+                    py::return_value_policy::reference_internal,
+                    self
+                );
+            }
+        )
         .def("__getitem__",
              static_cast<node_type &(node_type::*)(size_t)>(
                  &node_type::operator[]),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
         .def("__getitem__",
-             static_cast<node_type &(node_type::*)(const std::vector<size_t> &)>(&node_type::at),
-             py::return_value_policy::reference)
+            [](py::object self, const std::vector<size_t>& inds) -> py::object {
+                node_type& node = self.cast<node_type&>();
+                node_type& result = node.at(inds);
+
+                if (&result == &node)
+                    return self;
+
+                return py::cast(
+                    result,
+                    py::return_value_policy::reference_internal,
+                    self
+                );
+            }
+        )
         .def("back",
              static_cast<const node_type &(node_type::*)() const>(
                  &node_type::back),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
         .def("back", static_cast<node_type &(node_type::*)()>(&node_type::back),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
         .def("front",
              static_cast<const node_type &(node_type::*)() const>(
                  &node_type::front),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
         .def("front", static_cast<node_type &(node_type::*)()>(&node_type::front),
-             py::return_value_policy::reference)
+             py::return_value_policy::reference_internal)
         .def("insert", static_cast<size_t (node_type::*)(const node_type &)>(
                            &node_type::insert))
         .def("insert",
@@ -370,7 +399,7 @@ void init_ntree(py::module &m)
         .def("__call__",
              static_cast<const node_type &(ntree<T>::*)() const>(
                  &ntree<T>::operator()),
-             py::return_value_policy::reference,
+             py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
 
                 :Returns: The value of the root node
@@ -379,7 +408,7 @@ void init_ntree(py::module &m)
                 )mydelim")
         .def("__call__",
              static_cast<node_type &(ntree<T>::*)()>(&ntree<T>::operator()),
-             py::return_value_policy::reference,
+             py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
 
                 :returns: The value of the root node
@@ -388,7 +417,7 @@ void init_ntree(py::module &m)
                 )mydelim")
         .def("__getitem__",
              static_cast<node_type &(ntree<T>::*)(size_t)>(&ntree<T>::operator[]),
-             py::return_value_policy::reference,
+             py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
                 Returns the value stored at the ith child of the root
 
@@ -402,7 +431,7 @@ void init_ntree(py::module &m)
         .def("at",
              static_cast<const node_type &(
                  ntree<T>::*)(const std::vector<size_t> &) const>(&ntree<T>::at),
-             py::return_value_policy::reference, R"mydelim(
+             py::return_value_policy::reference, py::keep_alive<0, 1>(), R"mydelim(
                 Returns a constant reference to a specific node in the tree
 
                 :Paramters:     - **inds** (list[int]) - The index of the node where we aim to insert a child.  
@@ -414,7 +443,7 @@ void init_ntree(py::module &m)
         .def("at",
              static_cast<node_type &(ntree<T>::*)(const std::vector<size_t> &)>(
                  &ntree<T>::at),
-             py::return_value_policy::reference, R"mydelim(
+             py::return_value_policy::reference, py::keep_alive<0, 1>(), R"mydelim(
                 Returns a reference to a specific node in the tree
 
                 :Paramters:     - **inds** (list[int]) - The index of the node where we aim to insert a child.  
@@ -425,7 +454,7 @@ void init_ntree(py::module &m)
                 )mydelim")
         .def("root",
              static_cast<const node_type &(ntree<T>::*)() const>(&ntree<T>::root),
-             py::return_value_policy::reference,
+             py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
 
                 :returns: A constant reference to the root node
@@ -433,7 +462,7 @@ void init_ntree(py::module &m)
 
                 )mydelim")
         .def("root", static_cast<node_type &(ntree<T>::*)()>(&ntree<T>::root),
-             py::return_value_policy::reference,
+             py::return_value_policy::reference, py::keep_alive<0, 1>(),
              R"mydelim(
 
                 :returns: A reference to the root node
@@ -489,6 +518,35 @@ void init_ntree(py::module &m)
         )mydelim";
 }
 
+// Calls f with chi as a fixed integer or as a callable of the depth.
+template <typename F>
+auto with_chi(const py::object &chi, F &&f)
+{
+    if (PyCallable_Check(chi.ptr())){return f(chi.cast<std::function<size_t(size_t)>>());}
+    return f(chi.cast<size_t>());
+}
+
+// Calls f with the include flag when lhd is None or a bool, and otherwise with lhd as an integer or a list.
+template <typename T, typename F>
+auto with_htucker_lhd(const py::object &lhd, bool include, F &&f)
+{
+    py::detail::make_caster<bool> flag;
+    if (lhd.is_none()){return f(include);}
+    if (flag.load(lhd, false)){return f(py::detail::cast_op<bool>(flag));}
+    if (py::isinstance<py::sequence>(lhd)){return f(lhd.cast<std::vector<T>>());}
+    return f(lhd.cast<T>());
+}
+
+// Calls f with no argument when lhd is None, and otherwise with lhd as a callable of the site, a list or an integer.
+template <typename T, typename F>
+auto with_mps_lhd(const py::object &lhd, F &&f)
+{
+    if (lhd.is_none()){return f();}
+    if (PyCallable_Check(lhd.ptr())){return f(lhd.cast<std::function<size_t(size_t)>>());}
+    if (py::isinstance<py::sequence>(lhd)){return f(lhd.cast<std::vector<size_t>>());}
+    return f(lhd.cast<T>());
+}
+
 template <typename T>
 void init_ntree_builder(py::module &m)
 {
@@ -532,447 +590,30 @@ void init_ntree_builder(py::module &m)
 
                 )mydelim")
 
-        // construct balanced ml-mctdh trees and subtrees
         .def_static(
             "mlmctdh_tree",
-            static_cast<ntree<T> (*)(const std::vector<T> &, size_t, size_t &&,
-                                     bool)>(ntree_builder<T>::htucker_tree),
-            py::arg(), py::arg(), py::arg(),
-            py::arg("include_local_basis_transformation") = true,
-            R"mydelim(
-                        Construct a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d, using an integer to specify the internal bond dimensions.
-
-                        :param dims: The local Hilbert space dimensions of each leaf of the tree
-                        :type dims: list[int]
-                        :param degree: The degree of the tree structure.  2 corresponds to a balanced binary tree.
-                        :type degree: int
-                        :param chi: A fixed internal bond dimension to use throughout the tree.
-                        :type chi: int
-                        :param include_local_basis_transformation: A flag as to or not to include a set of bond matrices at the leaves of the tree defining a local basis transformation.  (Default: True)
-                        :type include_local_basis_transformation: bool, optional
-                        
-                        :returns: A balanced tree with the structure determined by the users inputs
-                        :rtype: :class:`ntree`
-
-                        )mydelim")
-        .def_static(
-            "mlmctdh_tree",
-            static_cast<ntree<T> (*)(const std::vector<T> &, size_t,
-                                     const std::function<size_t(size_t)> &,
-                                     bool)>(ntree_builder<T>::htucker_tree),
-            py::arg(), py::arg(), py::arg(),
-            py::arg("include_local_basis_transformation") = true,
-            R"mydelim(
-                        Construct a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d, using a function that depends on the distance from the root to specify the internal bond dimensions.
-
-                        :param dims: The local Hilbert space dimensions of each leaf of the tree
-                        :type dims: list[int]
-                        :param degree: The degree of the tree structure.  2 corresponds to a balanced binary tree.
-                        :type degree: int
-                        :param fchi: A function specifying the bond dimension as a function of depth. 
-                        :typef fchi: callable[int]
-                        :param include_local_basis_transformation: A flag as to or not to include a set of bond matrices at the leaves of the tree defining a local basis transformation.  (Default: True)
-                        :type include_local_basis_transformation: bool, optional
-
-                        :returns: A balanced tree with the structure determined by the users inputs
-                        :rtype: :class:`ntree`
-
-                        )mydelim")
-        .def_static(
-            "mlmctdh_tree",
-            static_cast<ntree<T> (*)(const std::vector<T> &, size_t, size_t &&,
-                                     T)>(ntree_builder<T>::htucker_tree),
-            R"mydelim(
-                        Construct a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d, using a function that depends on the distance from the root to specify the internal bond dimensions.
-                        Additionally, this function inserts a local basis transformation with a user specified dimension to each of the leaf nodes. 
-                        
-                        :param dims: The local Hilbert space dimensions of each leaf of the tree
-                        :type dims: list[int]
-                        :param degree: The degree of the tree structure.  2 corresponds to a balanced binary tree.
-                        :type degree: int
-                        :param chi: A fixed internal bond dimension to use throughout the tree.
-                        :type chi: int
-                        :param lhd: The variable used for defining the number of individual mode states to retain in the tree structure
-                        :type lhd: int
-
-                        :returns: A balanced tree with the structure determined by the users inputs
-                        :rtype: :class:`ntree`
-                        )mydelim")
-        .def_static(
-            "mlmctdh_tree",
-            static_cast<ntree<T> (*)(const std::vector<T> &, size_t,
-                                     const std::function<size_t(size_t)> &, T)>(
-                ntree_builder<T>::htucker_tree),
-            R"mydelim(
-                        Construct a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d, using a function that depends on the distance from the root to specify the internal bond dimensions.
-                        Additionally, this function inserts a local basis transformation with a user specified dimension to each of the leaf nodes. 
-
-                        :param dims: The local Hilbert space dimensions of each leaf of the tree
-                        :type dims: list[int]
-                        :param degree: The degree of the tree structure.  2 corresponds to a balanced binary tree.
-                        :type degree: int
-                        :param fchi: A function specifying the bond dimension as a function of depth. 
-                        :typef fchi: callable[int]
-                        :param lhd: The variable used for defining the number of individual mode states to retain in the tree structure
-                        :type lhd: int
-                        
-                        :returns: A balanced tree with the structure determined by the users inputs
-                        :rtype: :class:`ntree`
-                        )mydelim")
-        .def_static("mlmctdh_tree",
-                    static_cast<ntree<T> (*)(const std::vector<T> &, size_t,
-                                             size_t &&, const std::vector<T> &)>(
-                        ntree_builder<T>::htucker_tree),
-                    R"mydelim(
-                        Construct a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d, using a function that depends on the distance from the root to specify the internal bond dimensions.
-                        Additionally, this function inserts a local basis transformation with a user specified dimension to each of the leaf nodes. 
-
-                        :param dims: The local Hilbert space dimensions of each leaf of the tree
-                        :type dims: list[int]
-                        :param degree: The degree of the tree structure.  2 corresponds to a balanced binary tree.
-                        :type degree: int
-                        :param chi: A fixed internal bond dimension to use throughout the tree.
-                        :type chi: int
-                        :param lhd: The variable used for defining the number of individual mode states to retain in the tree structure
-                        :type lhd: int
-                        
-                        :returns: A balanced tree with the structure determined by the users inputs
-                        :rtype: :class:`ntree`
-                        )mydelim")
-        .def_static(
-            "mlmctdh_tree",
-            static_cast<ntree<T> (*)(const std::vector<T> &, size_t,
-                                     const std::function<size_t(size_t)> &,
-                                     const std::vector<T> &)>(
-                ntree_builder<T>::htucker_tree),
-            R"mydelim(
-                        Construct a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d, using a function that depends on the distance from the root to specify the internal bond dimensions.
-                        Additionally, this function inserts a local basis transformation with a user specified dimension to each of the leaf nodes. 
-
-                        :param dims: The local Hilbert space dimensions of each leaf of the tree
-                        :type dims: list[int]
-                        :param degree: The degree of the tree structure.  2 corresponds to a balanced binary tree.
-                        :type degree: int
-                        :param fchi: A function specifying the bond dimension as a function of depth. 
-                        :typef fchi: callable[int]
-                        :param lhd: The variable used for defining the number of individual mode states to retain in the tree structure
-                        :type lhd: int
-                        
-                        :returns: A balanced tree with the structure determined by the users inputs
-                        :rtype: :class:`ntree`
-                        )mydelim")
-
+            [](const std::vector<T> &dims, size_t degree, const py::object &chi, const py::object &lhd, bool include)
+            { return with_chi(chi, [&](auto &&c) { return with_htucker_lhd<T>(lhd, include, [&](auto &&l) { return ntree_builder<T>::htucker_tree(dims, degree, c, l); }); }); },
+            py::arg(), py::arg(), py::arg(), py::arg("lhd") = py::none(), py::arg("include_local_basis_transformation") = true,
+            "Construct a balanced tree of the given degree over leaves of dimensions dims, with bond dimension chi (an int or a callable of the depth) and local basis nodes of dimension lhd (an int or a list) or, when lhd is None or a bool, local basis nodes of the leaf dimension if include_local_basis_transformation.")
         .def_static(
             "mlmctdh_subtree",
-            static_cast<void (*)(ntree_node<ntree<T>> &, const std::vector<T> &,
-                                 size_t, const std::function<size_t(size_t)> &,
-                                 bool)>(ntree_builder<T>::htucker_subtree),
-            py::arg(), py::arg(), py::arg(), py::arg(),
-            py::arg("include_local_basis_transformation") = true,
-            R"mydelim(
-                        Append a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d, using an integer to specify the internal bond dimensions.
-
-                        :param node: The node to append the tree to
-                        :type node: ntreeNode
-                        :param dims: The local Hilbert space dimensions of each leaf of the tree
-                        :type dims: list[int]
-                        :param degree: The degree of the tree structure.  2 corresponds to a balanced binary tree.
-                        :type degree: int
-                        :param chi: A fixed internal bond dimension to use throughout the tree.
-                        :type chi: int
-                        :param include_local_basis_transformation: A flag as to or not to include a set of bond matrices at the leaves of the tree defining a local basis transformation.  (Default: True)
-                        :type include_local_basis_transformation: bool, optional
-                        )mydelim")
-        .def_static(
-            "mlmctdh_subtree",
-            static_cast<void (*)(ntree_node<ntree<T>> &, const std::vector<T> &,
-                                 size_t, size_t &&, bool)>(
-                ntree_builder<T>::htucker_subtree),
-            py::arg(), py::arg(), py::arg(), py::arg(),
-            py::arg("include_local_basis_transformation") = true,
-            R"mydelim(
-                        Append a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d, using a function that depends on the distance from the root to specify the internal bond dimensions.
-
-                        :param node: The node to append the tree to
-                        :type node: ntreeNode
-                        :param dims: The local Hilbert space dimensions of each leaf of the tree
-                        :type dims: list[int]
-                        :param degree: The degree of the tree structure.  2 corresponds to a balanced binary tree.
-                        :type degree: int
-                        :param fchi: A function specifying the bond dimension as a function of depth. 
-                        :typef fchi: callable[int]
-                        :param include_local_basis_transformation: A flag as to or not to include a set of bond matrices at the leaves of the tree defining a local basis transformation.  (Default: True)
-                        :type include_local_basis_transformation: bool, optional
-                        
-                        )mydelim")
-        .def_static(
-            "mlmctdh_subtree",
-            static_cast<void (*)(ntree_node<ntree<T>> &, const std::vector<T> &,
-                                 size_t, const std::function<size_t(size_t)> &,
-                                 T)>(ntree_builder<T>::htucker_subtree),
-            R"mydelim(
-                        Append a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d, using a function that depends on the distance from the root to specify the internal bond dimensions.
-                        Additionally, this function inserts a local basis transformation with a user specified dimension to each of the leaf nodes. 
-
-                        :param node: The node to append the tree to
-                        :type node: ntreeNode
-                        :param dims: The local Hilbert space dimensions of each leaf of the tree
-                        :type dims: list[int]
-                        :param degree: The degree of the tree structure.  2 corresponds to a balanced binary tree.
-                        :type degree: int
-                        :param chi: A fixed internal bond dimension to use throughout the tree.
-                        :type chi: int
-                        :param lhd: The variable used for defining the number of individual mode states to retain in the tree structure
-                        :type lhd: int
-                        
-                        )mydelim")
-        .def_static(
-            "mlmctdh_subtree",
-            static_cast<void (*)(ntree_node<ntree<T>> &, const std::vector<T> &,
-                                 size_t, size_t &&, T)>(
-                ntree_builder<T>::htucker_subtree),
-            R"mydelim(
-                        Append a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d, using a function that depends on the distance from the root to specify the internal bond dimensions.
-                        Additionally, this function inserts a local basis transformation with a user specified dimension to each of the leaf nodes. 
-
-                        :param node: The node to append the tree to
-                        :type node: ntreeNode
-                        :param dims: The local Hilbert space dimensions of each leaf of the tree
-                        :type dims: list[int]
-                        :param degree: The degree of the tree structure.  2 corresponds to a balanced binary tree.
-                        :type degree: int
-                        :param fchi: A function specifying the bond dimension as a function of depth. 
-                        :typef fchi: callable[int]
-                        :param lhd: The variable used for defining the number of individual mode states to retain in the tree structure
-                        :type lhd: int
-                        
-                        )mydelim")
-        .def_static(
-            "mlmctdh_subtree",
-            static_cast<void (*)(ntree_node<ntree<T>> &, const std::vector<T> &,
-                                 size_t, const std::function<size_t(size_t)> &,
-                                 const std::vector<T> &)>(
-                ntree_builder<T>::htucker_subtree),
-            R"mydelim(
-                        Append a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d, using a function that depends on the distance from the root to specify the internal bond dimensions.
-                        Additionally, this function inserts a local basis transformation with a user specified dimension to each of the leaf nodes. 
-
-                        :param node: The node to append the tree to
-                        :type node: ntreeNode
-                        :param dims: The local Hilbert space dimensions of each leaf of the tree
-                        :type dims: list[int]
-                        :param degree: The degree of the tree structure.  2 corresponds to a balanced binary tree.
-                        :type degree: int
-                        :param chi: A fixed internal bond dimension to use throughout the tree.
-                        :type chi: int
-                        :param lhd: The variable used for defining the number of individual mode states to retain in the tree structure
-                        :type lhd: int
-                        
-                        )mydelim")
-        .def_static(
-            "mlmctdh_subtree",
-            static_cast<void (*)(ntree_node<ntree<T>> &, const std::vector<T> &,
-                                 size_t, size_t &&, const std::vector<T> &)>(
-                ntree_builder<T>::htucker_subtree),
-            R"mydelim(
-                        Append a new balanced ntree for representing a tensor with dimensions specified in a list, of degree d, using a function that depends on the distance from the root to specify the internal bond dimensions.
-                        Additionally, this function inserts a local basis transformation with a user specified dimension to each of the leaf nodes. 
-
-                        :param node: The node to append the tree to
-                        :type node: ntreeNode
-                        :param dims: The local Hilbert space dimensions of each leaf of the tree
-                        :type dims: list[int]
-                        :param degree: The degree of the tree structure.  2 corresponds to a balanced binary tree.
-                        :type degree: int
-                        :param fchi: A function specifying the bond dimension as a function of depth. 
-                        :typef fchi: callable[int]
-                        :param lhd: The variable used for defining the number of individual mode states to retain in the tree structure
-                        :type lhd: int
-                        
-                        )mydelim")
-        // construct degenerate trees representing mps's
-        .def_static("mps_tree",
-                    static_cast<ntree<T> (*)(const std::vector<T> &, size_t &&)>(
-                        ntree_builder<T>::mps_tree),
-                    R"mydelim(
-                        Construct a new mps ntree for representing a tensor with dimensions specified in a list using an integer to specify the internal bond dimensions.
-
-                        :Parameters:    - **dims** (list[int]) - The local Hilbert space dimensions of each leaf of the tree
-                                        - **chi** (int) - A fixed internal bond dimension to use throughout the tree.
-                        
-                        :returns: A MPS tree with the structure determined by the users inputs
-                        :rtype: :class:`ntree`
-
-                        )mydelim")
+            [](ntree_node<ntree<T>> &node, const std::vector<T> &dims, size_t degree, const py::object &chi, const py::object &lhd, bool include)
+            { with_chi(chi, [&](auto &&c) { with_htucker_lhd<T>(lhd, include, [&](auto &&l) { ntree_builder<T>::htucker_subtree(node, dims, degree, c, l); }); }); },
+            py::arg(), py::arg(), py::arg(), py::arg(), py::arg("lhd") = py::none(), py::arg("include_local_basis_transformation") = true,
+            "Append to node a balanced subtree built as in mlmctdh_tree.")
         .def_static(
             "mps_tree",
-            static_cast<ntree<T> (*)(const std::vector<T> &, size_t &&,
-                                     size_t &&)>(ntree_builder<T>::mps_tree),
-            R"mydelim(
-                        Construct a new mps ntree for representing a tensor with dimensions specified in a list using an integer to specify the internal bond dimension. 
-                        Here the tree also automatically includes local optimised bases with the number of states being set by an integer. 
-
-                        :Parameters:    - **dims** (list[int]) - The local Hilbert space dimensions of each leaf of the tree
-                                        - **chi** (int) - A fixed internal bond dimension to use throughout the tree.
-                                        - **lhd** (int) - A vector specifying the local basis size.
-                        
-                        :returns: A MPS tree with the structure determined by the users inputs
-                        :rtype: :class:`ntree`
-
-                        )mydelim")
-        .def_static(
-            "mps_tree",
-            static_cast<ntree<T> (*)(const std::vector<T> &,
-                                     const std::function<size_t(size_t)> &)>(
-                ntree_builder<T>::mps_tree),
-            R"mydelim(
-                        Construct a new mps ntree for representing a tensor with dimensions specified in a list using an integer to specify the internal bond dimensions.
-
-                        :Parameters:    - **dims** (list[int]) - The local Hilbert space dimensions of each leaf of the tree
-                                        - **fchi** (callable(int)) - A function specifying the bond dimension as a function of depth.  
-                        
-                        :returns: A MPS tree with the structure determined by the users inputs
-                        :rtype: :class:`ntree`
-
-                        )mydelim")
-        .def_static(
-            "mps_tree",
-            static_cast<ntree<T> (*)(const std::vector<T> &,
-                                     const std::function<size_t(size_t)> &,
-                                     const std::function<size_t(size_t)> &)>(
-                ntree_builder<T>::mps_tree),
-            R"mydelim(
-                        Construct a new mps ntree for representing a tensor with dimensions specified in a list using a function that depends on the distance from the root to specify the internal bond dimensions. 
-                        Here the tree also automatically includes local optimised bases with the number of states being set by a second function. 
-
-                        :Parameters:    - **dims** (list[int]) - The local Hilbert space dimensions of each leaf of the tree
-                                        - **fchi** (callable(int)) - A function specifying the bond dimension as a function of depth.  
-                                        - **flhd** (callable(int)) - A function specifying the local basis size.
-                        
-                        :returns: A MPS tree with the structure determined by the users inputs
-                        :rtype: :class:`ntree`
-
-                        )mydelim")
-
-        .def_static("mps_tree",
-                    static_cast<ntree<T> (*)(const std::vector<T> &, size_t &&,
-                                             const std::vector<size_t> &)>(
-                        ntree_builder<T>::mps_tree),
-                    R"mydelim(
-                        Construct a new mps ntree for representing a tensor with dimensions specified in a list using an integer to specify the internal bond dimension. 
-                        Here the tree also automatically includes local optimised bases with the number of states being set by an array. 
-
-                        :Parameters:    - **dims** (list[int]) - The local Hilbert space dimensions of each leaf of the tree
-                                        - **chi** (int) - A fixed internal bond dimension to use throughout the tree.
-                                        - **lhd** (list[int]) - A vector specifying the local basis size.
-                        
-                        :returns: A MPS tree with the structure determined by the users inputs
-                        :rtype: :class:`ntree`
-
-                        )mydelim")
-        .def_static(
-            "mps_tree",
-            static_cast<ntree<T> (*)(
-                const std::vector<T> &, const std::function<size_t(size_t)> &,
-                const std::vector<size_t> &)>(ntree_builder<T>::mps_tree),
-            R"mydelim(
-                        Construct a new mps ntree for representing a tensor with dimensions specified in a list using a function that depends on the distance from the root to specify the internal bond dimensions. 
-                        Here the tree also automatically includes local optimised bases with the number of states being set by an array. 
-
-                        :Parameters:    - **dims** (list[int]) - The local Hilbert space dimensions of each leaf of the tree
-                                        - **fchi** (callable(int)) - A function specifying the bond dimension as a function of depth.  
-                                        - **lhd** (list[int]) - A vector specifying the local basis size.
-                        
-                        :returns: A MPS tree with the structure determined by the users inputs
-                        :rtype: :class:`ntree`
-
-                        )mydelim")
+            [](const std::vector<T> &dims, const py::object &chi, const py::object &lhd)
+            { return with_chi(chi, [&](auto &&c) { return with_mps_lhd<T>(lhd, [&](auto &&...l) { return ntree_builder<T>::mps_tree(dims, c, l...); }); }); },
+            py::arg(), py::arg(), py::arg("lhd") = py::none(),
+            "Construct an MPS tree over leaves of dimensions dims, with bond dimension chi (an int or a callable of the depth) and, unless lhd is None, local basis nodes of dimension lhd (an int, a callable of the site or a list).")
         .def_static(
             "mps_subtree",
-            static_cast<void (*)(ntree_node<ntree<T>> &, const std::vector<T> &,
-                                 size_t &&)>(ntree_builder<T>::mps_subtree),
-            R"mydelim(
-                        Append a new mps to a node in an ntree for representing a tensor with dimensions specified in a list using an integer to specify the internal bond dimensions.
-
-                        :Parameters:    - **node** (:class:`ntreeNode`) - The node to append the tree to
-                                        - **dims** (list[int]) - The local Hilbert space dimensions of each leaf of the tree
-                                        - **chi** (int) - A fixed internal bond dimension to use throughout the tree.
-                        )mydelim")
-        .def_static(
-            "mps_subtree",
-            static_cast<void (*)(ntree_node<ntree<T>> &, const std::vector<T> &,
-                                 size_t &&, size_t &&)>(
-                ntree_builder<T>::mps_subtree),
-            R"mydelim(
-                        Append a new mps to a node in an ntree  for representing a tensor with dimensions specified in a list using an integer to specify the internal bond dimension. 
-                        Here the tree also automatically includes local optimised bases with the number of states being set by an integer. 
-
-                        :Parameters:    - **node** (:class:`ntreeNode`) - The node to append the tree to
-                                        - **dims** (list[int]) - The local Hilbert space dimensions of each leaf of the tree
-                                        - **chi** (int) - A fixed internal bond dimension to use throughout the tree.
-                                        - **lhd** (int) - A vector specifying the local basis size.
-                        
-                        )mydelim")
-        .def_static(
-            "mps_subtree",
-            static_cast<void (*)(ntree_node<ntree<T>> &, const std::vector<T> &,
-                                 const std::function<size_t(size_t)> &)>(
-                ntree_builder<T>::mps_subtree),
-            R"mydelim(
-                        Append a new mps to a node in an ntree for representing a tensor with dimensions specified in a list using an integer to specify the internal bond dimensions.
-
-                        :Parameters:    - **node** (:class:`ntreeNode`) - The node to append the tree to
-                                        - **dims** (list[int]) - The local Hilbert space dimensions of each leaf of the tree
-                                        - **fchi** (callable(int)) - A function specifying the bond dimension as a function of depth.  
-
-                        )mydelim")
-        .def_static(
-            "mps_subtree",
-            static_cast<void (*)(ntree_node<ntree<T>> &, const std::vector<T> &,
-                                 const std::function<size_t(size_t)> &,
-                                 const std::function<size_t(size_t)> &)>(
-                ntree_builder<T>::mps_subtree),
-            R"mydelim(
-                        Append a new mps to a node in an ntree for representing a tensor with dimensions specified in a list using a function that depends on the distance from the root to specify the internal bond dimensions. 
-                        Here the tree also automatically includes local optimised bases with the number of states being set by a second function. 
-
-                        :Parameters:    - **node** (:class:`ntreeNode`) - The node to append the tree to
-                                        - **dims** (list[int]) - The local Hilbert space dimensions of each leaf of the tree
-                                        - **fchi** (callable(int)) - A function specifying the bond dimension as a function of depth.  
-                                        - **flhd** (callable(int)) - A function specifying the local basis size.
-
-                        )mydelim")
-        .def_static(
-            "mps_subtree",
-            static_cast<void (*)(ntree_node<ntree<T>> &, const std::vector<T> &,
-                                 size_t &&, const std::vector<size_t> &)>(
-                ntree_builder<T>::mps_subtree),
-            R"mydelim(
-                        Append a new mps to a node in an ntree for representing a tensor with dimensions specified in a list using an integer to specify the internal bond dimension. 
-                        Here the tree also automatically includes local optimised bases with the number of states being set by an array. 
-
-                        :Parameters:    - **node** (:class:`ntreeNode`) - The node to append the tree to
-                                        - **dims** (list[int]) - The local Hilbert space dimensions of each leaf of the tree
-                                        - **chi** (int) - A fixed internal bond dimension to use throughout the tree.
-                                        - **lhd** (list[int]) - A vector specifying the local basis size.
-
-                        )mydelim")
-        .def_static(
-            "mps_subtree",
-            static_cast<void (*)(ntree_node<ntree<T>> &, const std::vector<T> &,
-                                 const std::function<size_t(size_t)> &,
-                                 const std::vector<size_t> &)>(
-                ntree_builder<T>::mps_subtree),
-            R"mydelim(
-                        Append a new mps to a node in an ntree for representing a tensor with dimensions specified in a list using a function that depends on the distance from the root to specify the internal bond dimensions. 
-                        Here the tree also automatically includes local optimised bases with the number of states being set by an array. 
-
-                        :Parameters:    - **node** (:class:`ntreeNode`) - The node to append the tree to
-                                        - **dims** (list[int]) - The local Hilbert space dimensions of each leaf of the tree
-                                        - **fchi** (callable(int)) - A function specifying the bond dimension as a function of depth.  
-                                        - **lhd** (list[int]) - A vector specifying the local basis size.
-                        
-                        )mydelim");
+            [](ntree_node<ntree<T>> &node, const std::vector<T> &dims, const py::object &chi, const py::object &lhd)
+            { with_chi(chi, [&](auto &&c) { with_mps_lhd<T>(lhd, [&](auto &&...l) { ntree_builder<T>::mps_subtree(node, dims, c, l...); }); }); },
+            py::arg(), py::arg(), py::arg(), py::arg("lhd") = py::none(),
+            "Append to node an MPS subtree built as in mps_tree.");
 }
 
 void initialise_ntree(py::module &m);

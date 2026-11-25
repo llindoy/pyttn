@@ -2,6 +2,7 @@ import os
 import re
 import subprocess
 import sys
+import shutil
 from pathlib import Path
 
 from setuptools import Extension, setup, find_packages
@@ -13,12 +14,51 @@ try:
 except ImportError:
     _ninja_import = False
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"
+
+# Available ADD ONs
+# alias -> (env var, submodule directory, top-level package, default)
+ADDONS = {
+    "circuit":  ("PYTTN_BUILD_CIRCUIT",  "addons/pyttn-circuit",  "pyttn_circuit",  False),
+}
 
 
-# A CMakeExtension needs a sourcedir instead of a file list.
-# The name must be the _single_ output extension from the CMake build.
-# If you need multiple extensions, see scikit-build.
+def _env_flag(name, default):
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ("1", "true", "t", "yes", "y", "on")
+
+
+def _addon_packages():
+    """(packages, package_dir) contributions of every enabled add-on."""
+    here = Path(__file__).parent.resolve()
+    packages, package_dir = [], {}
+    for alias, (env, subdir, top, default) in ADDONS.items():
+        if not _env_flag(env, default):
+            print(f"pyttn: add-on {alias!r} not bundled ({env} is off)", file=sys.stderr)
+            continue
+        root = here / subdir
+        if not (root / top / "__init__.py").is_file():
+            raise SystemExit(
+                f"pyttn: {env} is enabled but the {alias!r} add-on source is "
+                f"missing at {subdir}/{top}/.\n"
+                f"  It is a git submodule - fetch it with:\n"
+                f"      git submodule update --init {subdir}\n"
+                f"  (or all of them with `git submodule update --init --recursive`)\n"
+                f"  To build without it instead, set {env}=0."
+            )
+        found = find_packages(where=str(root), include=[top, f"{top}.*"])
+        if top not in found:
+            raise SystemExit(f"pyttn: {subdir}/{top} is not an importable package")
+        packages += found
+        package_dir[top] = f"{subdir}/{top}"
+        print(f"pyttn: bundling add-on {alias!r} from {subdir}", file=sys.stderr)
+    return packages, package_dir
+
+
+_addon_packages_, _addon_package_dir_ = _addon_packages()
+
 class CMakeExtension(Extension):
     def __init__(self, name: str, sourcedir: str = "") -> None:
         super().__init__(name, sources=[])
@@ -31,7 +71,7 @@ class CMakeExtension(Extension):
         self.rebuild = rebuild
 
         parallel_build=os.environ.get('PYTTN_PARALLELISE_COMPILATION')
-        parallel=4
+        parallel=2
         if parallel_build is not None:
             if parallel_build.isdecimal():
                 parallel = int(parallel_build)
@@ -57,6 +97,9 @@ class CMakeExtension(Extension):
             if use_cuda.lower() in ('true', '1', 't'):
                 self.cuda = True
 
+        # Overrides CMAKE_CUDA_ARCHITECTURES defaults to native if not set.
+        self.cuda_arch = os.environ.get('PYTTN_CUDA_ARCH')
+
 class CMakeBuild(build_ext):
     def build_extension(self, ext: CMakeExtension) -> None:
         # Must be in this form due to bug in .resolve() only fixed in Python 3.10+
@@ -64,19 +107,11 @@ class CMakeBuild(build_ext):
         extdir = ext_fullpath.parent.resolve()
         self.parallel = ext.parallel
 
-        # Using this requires trailing slash for auto-detection & inclusion of
-        # auxiliary "native" libs
-
         debug = int(os.environ.get("DEBUG", 0)) if self.debug is None else self.debug
         cfg = "Debug" if debug else "Release"
 
-        # CMake lets you override the generator - we need to check this.
-        # Can be set with Conda-Build, for example.
         cmake_generator = os.environ.get("CMAKE_GENERATOR", "")
 
-        # Set Python_EXECUTABLE instead if you use PYBIND11_FINDPYTHON
-        # EXAMPLE_VERSION_INFO shows you how to pass a value into the C++ code
-        # from Python.
         cmake_args = [
             "-DBUILD_SRC=OFF",
             "-DBUILD_TESTS=OFF",
@@ -94,9 +129,13 @@ class CMakeBuild(build_ext):
 
         if ext.cuda:
             cmake_args.append("-DUSE_CUDA=ON")
-            print("building with OpenMP")
+            print("building with CUDA")
         else:
             cmake_args.append("-DUSE_CUDA=OFF")
+
+        if ext.cuda_arch is not None:
+            cmake_args.append(f"-DCMAKE_CUDA_ARCHITECTURES={ext.cuda_arch}")
+            print(f"building for CUDA architecture(s): {ext.cuda_arch}")
 
         if ext.cxx_compiler_path is not None:
             cmake_args.append(f"-DCMAKE_CXX_COMPILER={ext.cxx_compiler_path}")
@@ -104,7 +143,6 @@ class CMakeBuild(build_ext):
 
         build_args = []
         # Adding CMake arguments set as environment variable
-        # (needed e.g. to build for ARM OSx on conda-forge)
         if "CMAKE_ARGS" in os.environ:
             cmake_args += [item for item in os.environ["CMAKE_ARGS"].split(" ") if item]
 
@@ -112,11 +150,6 @@ class CMakeBuild(build_ext):
         cmake_args += [f"-DEXAMPLE_VERSION_INFO={self.distribution.get_version()}"]
 
         if self.compiler.compiler_type != "msvc":
-            # Using Ninja-build since it a) is available as a wheel and b)
-            # multithreads automatically. MSVC would require all variables be
-            # exported for Ninja to pick it up, which is a little tricky to do.
-            # Users can override the generator with CMAKE_GENERATOR in CMake
-            # 3.15+.
             if not cmake_generator or cmake_generator == "Ninja":
                 if _ninja_import:
 
@@ -129,16 +162,6 @@ class CMakeBuild(build_ext):
             # Single config generators are handled "normally"
             single_config = any(x in cmake_generator for x in {"NMake", "Ninja"})
 
-            # CMake allows an arch-in-generator style for backward compatibility
-            #contains_arch = any(x in cmake_generator for x in {"ARM", "Win64"})
-
-            # Specify the arch if using MSVC generator, but only if it doesn't
-            # contain a backward-compatibility arch spec already in the
-            # generator name.
-            #if not single_config and not contains_arch:
-            #    cmake_args += ["-A", PLAT_TO_CMAKE[self.plat_name]]
-
-            # Multi-config generators have a different way to specify configs
             if not single_config:
                 cmake_args += [
                     f"-DCMAKE_LIBRARY_OUTPUT_DIRECTORY_{cfg.upper()}={extdir}"
@@ -167,12 +190,19 @@ class CMakeBuild(build_ext):
             subprocess.run(
                 ["cmake", "--build", ".", *build_args], cwd=build_temp, check=True
             )
+
             subprocess.run(
                 ["cmake", "--build", ".", "--target", "install"], cwd=build_temp, check=True
             )
 
-# The information here can also be placed in setup.cfg - better separation of
-# logic and declaration, and simpler if you include description/version in a file.
+        built_module = extdir / "ttnpp.so"
+        in_tree_module = Path.cwd() / "pyttn" / "ttnpp.so"
+        source_module = built_module if built_module.exists() else in_tree_module
+        if source_module.exists():
+            ext_fullpath.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_module, ext_fullpath)
+
+
 setup(
     name="pyttn",
     version=__version__,
@@ -186,5 +216,6 @@ setup(
     extras_require={},
     python_requires=">=3.7",
     include_package_data=True,
-    packages=find_packages(),
+    packages=find_packages(include=["pyttn", "pyttn.*"]) + _addon_packages_,
+    package_dir=_addon_package_dir_,
 )

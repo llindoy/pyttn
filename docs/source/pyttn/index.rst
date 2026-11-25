@@ -15,10 +15,18 @@ Tree Tensor Network States
 Open Quantum System Dynamics
 ----------------------------
 
+The open quantum system layer (``pyttn.oqs``: baths, spectral densities, bath
+fitting, HEOM, pseudomodes, unitary chain mappings and the
+:class:`~pyttn.oqs.MethodBuilder` interface) is documented on its own
+:doc:`Open Quantum Systems </oqs/index>` page.
+
+Running Simulations
+-------------------
+
 .. toctree::
    :maxdepth: 3
 
-   pyttn.oqs
+   pyttn.simulation
 
 Utilities
 ---------

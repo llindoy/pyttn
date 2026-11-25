@@ -21,11 +21,7 @@ from pyttn.ttnpp import ntreeNode
 
 
 class BondDimensionSetter(metaclass=abc.ABCMeta):
-    """Abstract base class for setting bond dimensions.
-
-    Abstract base class for objects that set the bond dimension variables
-    stored in an ntree object dependent on the values in the children of the node.
-    """
+    """Abstract base class for setting bond dimensions."""
 
     @abc.abstractmethod
     def __call__(self, node: ntreeNode) -> None:
@@ -42,9 +38,6 @@ class NodeSumSetter(BondDimensionSetter):
     def __call__(self, node: ntreeNode) -> None:
         """Apply the NodeSumSetter class to an ntreeNode.
 
-        Sets the value of the bond dimension variable in the current node to the sum
-        of the bond dimensions associated with the child nodes
-
         :param node: The node which will have its bond dimension set
         :type node: ntreeNode
         """
@@ -56,18 +49,12 @@ class NodeSumSetter(BondDimensionSetter):
 
 class NodeIncrementSetter(BondDimensionSetter):
     """A class for setting the node by adding to the value of its children."""
-    def __init__(
-        self,
-        increment_value: int,
-        combination: str = "mean",
-        maxchi: Optional[int] = None,
-    ) -> None:
+    def __init__(self,increment_value: int,combination: str = "mean",maxchi: Optional[int] = None,) -> None:
         """Construct a NodeIncrementSetter object.
 
         :param increment_value: The value to increment the node value by
         :type increment_value: int
-        :param combination: How to combine the values of the child nodes to get the
-             value to increment by, defaults to "mean"
+        :param combination: How to combine the values of the child nodes to get the value to increment by, defaults to "mean"
         :type combination: {"mean", "min", "max"}, optional
         :param maxchi: The maximum allowed chi throughout the network
         :type maxchi: int, optional
@@ -83,9 +70,6 @@ class NodeIncrementSetter(BondDimensionSetter):
 
     def __call__(self, node: ntreeNode) -> None:
         """Apply the NodeIncrementSetter.
-
-        Set the value of the bond dimension variable in the current node to be
-        bond_dim = func(child_bond_dims) + inc
 
         :param node: The node which will have its bond dimension set
         :type node: ntreeNode

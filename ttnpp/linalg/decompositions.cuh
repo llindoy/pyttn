@@ -29,13 +29,16 @@
 
 #include "decompositions/eigensolvers/eigensolver.hpp"
 #include "decompositions/eigensolvers/eigensolver.cuh"
-#include "decompositions/generalised_eigensolvers/generalised_eigensolver.hpp"
 #include "decompositions/lu_decomposition/lu_decomposition.hpp"
 #include "decompositions/lu_decomposition/lu_decomposition.cuh"
-//#include "decompositions/qr/qr.hpp"
 #include "decompositions/singular_value_decomposition/singular_value_decomposition.hpp"
 #include "decompositions/singular_value_decomposition/singular_value_decomposition_cuda.cuh"
+#include "decompositions/singular_value_decomposition/host_svd_calibration.cuh"
+#include "decompositions/randomised_singular_value_decomposition/randomised_singular_value_decomposition.cuh"
 #include "decompositions/sparse/arnoldi_iteration.hpp"
-//#include "decompositions/tridiagonalisation/tridiagonalisation.hpp"
+
+#ifdef PYTTN_BUILD_EXTRA_LINALG
+#include "decompositions/generalised_eigensolvers/generalised_eigensolver.hpp"
+#endif
 
 #endif // PYTTN_LINALG_DECOMPOSITIONS_HPP_

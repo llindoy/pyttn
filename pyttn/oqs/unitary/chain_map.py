@@ -58,7 +58,8 @@ def gram_schmidt(U):
 
 # transform this into a basis of a collective mode and a set of random modes
 def extract_collective(M, tol=1e-14):
-    U = np.random.normal(loc=0.0, scale=1.0 / np.sqrt(M.shape[0]), size=M.shape)
+    # a fixed seed keeps the completed basis, and so every result built on it, the same from run to run
+    U = np.random.default_rng(0).normal(loc=0.0, scale=1.0 / np.sqrt(M.shape[0]), size=M.shape)
     U[:, 0] = 0
     U[0, :] = 0
     U[0, 0] = 1

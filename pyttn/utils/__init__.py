@@ -27,8 +27,9 @@ from pyttn.ttnpp.utils import (
 
 from .load_from_quantics import QuanticsInputs
 from .mode_combination import ModeCombination
-from .truncate import DepthTruncation, EnergyTruncation, TruncationBase
+from .truncate import DepthTruncation, DisplacementTruncation, EnergyTruncation, TruncationBase
 from .visualise_tree import visualise_tree
+from .visualise_graphs import visualise_interaction_graph, visualise_interaction_hypergraph
 
 __all__ = [
     "orthopol",
@@ -46,7 +47,10 @@ __all__ = [
     "TruncationBase",
     "DepthTruncation",
     "EnergyTruncation",
+    "DisplacementTruncation",
     "ModeCombination",
     "visualise_tree",
+    "visualise_interaction_graph",
+    "visualise_interaction_hypergraph",
     "QuanticsInputs",
 ]

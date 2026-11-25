@@ -55,12 +55,14 @@ namespace linalg
         using const_slice_type = tensor_slice<ArrType, typename std::add_const<U>::type, D - 1>;
 
         template <bool _mutable = is_mutable>
-        static inline typename std::enable_if<_mutable, slice_type>::type make(container_pointer a, size_type i) { return slice_type(a, a->buffer(), i); }
-        static inline const_slice_type make(const_container_pointer a, size_type i) { return const_slice_type(a, a->buffer(), i); }
+        static inline typename std::enable_if<_mutable, slice_type>::type make(container_pointer a, size_type i) { return slice_type(a, a->storage(), i); }
+        static inline const_slice_type make(const_container_pointer a, size_type i) { return const_slice_type(a, a->storage(), i); }
 
-        template <bool _mutable = is_mutable>
-        static inline typename std::enable_if<_mutable, slice_type>::type make(container_pointer a, device_pointer p, size_type i) { return slice_type(a, p, i); }
-        static inline const_slice_type make(const_container_pointer a, const_device_pointer p, size_type i) { return const_slice_type(a, p, i); }
+        //make a slice of the storage of a parent slice
+        template <typename Storage, bool _mutable = is_mutable>
+        static inline typename std::enable_if<_mutable, slice_type>::type make(container_pointer a, Storage storage, size_type i) { return slice_type(a, storage, i); }
+        template <typename Storage>
+        static inline const_slice_type make(const_container_pointer a, Storage storage, size_type i) { return const_slice_type(a, storage, i); }
     };
 
     template <typename ArrType, typename U>

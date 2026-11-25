@@ -12,115 +12,29 @@
 
 import numpy as np
 
+from pyttn._bound_classes import bound_classes, construct
+
+
+def _model(name, args, kwargs, dtype):
+    """Construct the blas model bound as name_complex or name_real."""
+    return construct(bound_classes(name, "models"), "blas", args, kwargs, dtype, name)
+
 
 def AIM(*args, dtype=np.complex128):
-    from pyttn.ttnpp.models import AIM_complex
-
-    try:
-        from pyttn.ttnpp.models import AIM_real
-
-        if dtype == np.complex128:
-            return AIM_complex(*args)
-        elif dtype == np.float64:
-            return AIM_real(*args)
-        else:
-            raise RuntimeError("Invalid dtype for AIM")
-    except ImportError:
-        if dtype == np.complex128:
-            return AIM_complex(*args)
-        else:
-            raise RuntimeError("Invalid dtype for AIM") from None
+    return _model("AIM", args, {}, dtype)
 
 
 def electronic_structure(*args, dtype=np.complex128, **kwargs):
-    from pyttn.ttnpp.models import electronic_structure_complex
-
-    try:
-        from pyttn.ttnpp.models import electronic_structure_real
-
-        if dtype == np.complex128:
-            return electronic_structure_complex(*args, **kwargs)
-        elif dtype == np.float64:
-            return electronic_structure_real(*args, **kwargs)
-        else:
-            raise RuntimeError("Invalid dtype for electronic_structure model")
-    except ImportError:
-        if dtype == np.complex128:
-            return electronic_structure_complex(*args, **kwargs)
-        else:
-            raise RuntimeError("Invalid dtype for electronic_structure model") from None
+    return _model("electronic_structure", args, kwargs, dtype)
 
 
 def TFIM(*args, dtype=np.complex128):
-    from pyttn.ttnpp.models import TFIM_complex
-
-    try:
-        from pyttn.ttnpp.models import TFIM_real
-
-        if dtype == np.complex128:
-            return TFIM_complex(*args)
-        elif dtype == np.float64:
-            return TFIM_real(*args)
-        else:
-            raise RuntimeError("Invalid dtype for TFIM")
-    except ImportError:
-        if dtype == np.complex128:
-            return TFIM_complex(*args)
-        else:
-            raise RuntimeError("Invalid dtype for TFIM") from None
-
-
-def __init_sb_type(sbt1, sbt2, *args, dtype=None):
-    if args:
-        if sbt2 is None:
-            return sbt1(*args)
-        else:
-            if args[-1].dtype == np.complex128 or dtype == np.complex128:
-                return sbt1(*args)
-            else:
-                return sbt2(*args)
-    else:
-        if sbt2 is None:
-            return sbt1()
-        else:
-            if dtype == np.complex128:
-                return sbt1()
-            elif dtype == np.float64:
-                return sbt2()
-            else:
-                raise RuntimeError("Invalid dtype for spin boson")
+    return _model("TFIM", args, {}, dtype)
 
 
 def spin_boson(*args, geom="star", dtype=np.complex128):
-    from pyttn.ttnpp.models import (
-        spin_boson_chain_complex,
-        spin_boson_chain_real,
-        spin_boson_generic_complex,
-        spin_boson_star_complex,
-    )
-
-    try:
-        from pyttn.ttnpp.models import (
-            spin_boson_chain_real,
-            spin_boson_generic_real,
-            spin_boson_star_real,
-        )
-    except ImportError:
-        spin_boson_generic_real = None
-        spin_boson_star_real = None
-        spin_boson_chain_real = None
-
-    if geom == "star":
-        return __init_sb_type(
-            spin_boson_star_complex, spin_boson_star_real, *args, dtype=dtype
-        )
-    elif geom == "chain":
-        return __init_sb_type(
-            spin_boson_chain_complex, spin_boson_chain_real, *args, dtype=dtype
-        )
-    elif geom == "generic":
-        return __init_sb_type(
-            spin_boson_generic_complex, spin_boson_generic_real, *args, dtype=dtype
-        )
-    else:
+    if geom not in ("star", "chain", "generic"):
         raise RuntimeError("Invalid geom for spin boson.")
+    if args and getattr(args[-1], "dtype", None) == np.complex128:
+        dtype = np.complex128
+    return _model("spin_boson_" + geom, args, {}, dtype)

@@ -1,0 +1,126 @@
+/**
+ * This files is part of the pyTTN package.
+ * (C) Copyright 2026 NPL Management Limited
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License
+ */
+
+#ifndef PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SHIFT_INVERT_DMRG_HPP_
+#define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SHIFT_INVERT_DMRG_HPP_
+
+#include "sweeping_algorithm.hpp"
+#include "environment/sum_of_product_operator_env.hpp"
+#include "update/shift_invert_gso_engine.hpp"
+#include "subspace_expansion/variance_subspace_expansion_engine.hpp"
+
+#include <optional>
+
+namespace ttns
+{
+
+    /*
+     * A one-site DMRG-style sweeping algorithm whose local update is a shift-invert Arnoldi solve 
+     */
+    template <typename T, typename backend, template <typename, typename> class ttn_class>
+    class _one_site_shift_invert_dmrg : public sweeping_algorithm<T, backend, ttn_class, shift_invert_gso_engine, sop_environment, single_site>
+    {
+    public:
+        using base_type = sweeping_algorithm<T, backend, ttn_class, shift_invert_gso_engine, sop_environment, single_site>;
+        using size_type = typename base_type::size_type;
+        using ttn_type = typename base_type::ttn_type;
+        using env_type = typename base_type::env_type;
+
+    public:
+        _one_site_shift_invert_dmrg() : base_type() {}
+        _one_site_shift_invert_dmrg(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, ham, {krylov_dim, 1}, {nthreads, allocate_full}, {})
+        {
+        }
+
+        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
+        {
+            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, 1}, {nthreads, allocate_full}, {}));
+        }
+
+        // shift invert local solves
+        bool operator()(ttn_type &A, env_type &op, bool update_environment = false)
+        {
+            A.orthogonality_engine().decomposition_mode() = orthogonality::decomposition_mode::gesvd;
+            CALL_AND_RETHROW(return base_type::operator()(A, op, update_environment));
+        }
+
+#ifdef CEREAL_LIBRARY_FOUND
+    public:
+        template <typename archive>
+        void save(archive &ar) const
+        {
+            CALL_AND_HANDLE(ar(cereal::base_class<base_type>(this)), "Failed to serialise one site shift invert dmrg object.");
+        }
+        template <typename archive>
+        void load(archive &ar)
+        {
+            CALL_AND_HANDLE(ar(cereal::base_class<base_type>(this)), "Failed to serialise one site shift invert dmrg object.");
+        }
+#endif
+    };
+
+    template <typename T, typename backend>
+    using one_site_shift_invert_dmrg = _one_site_shift_invert_dmrg<T, backend, ttn>;
+
+    template <typename T, typename backend>
+    using multiset_one_site_shift_invert_dmrg = _one_site_shift_invert_dmrg<T, backend, ms_ttn>;
+
+    template <typename T, typename backend, template <typename, typename> class ttn_class>
+    class _adaptive_one_site_shift_invert_dmrg : public sweeping_algorithm<T, backend, ttn_class, shift_invert_gso_engine, sop_environment, variance_subspace_expansion>
+    {
+    public:
+        using base_type = sweeping_algorithm<T, backend, ttn_class, shift_invert_gso_engine, sop_environment, variance_subspace_expansion>;
+        using size_type = typename base_type::size_type;
+        using ttn_type = typename base_type::ttn_type;
+        using env_type = typename base_type::env_type;
+
+    public:
+        _adaptive_one_site_shift_invert_dmrg() : base_type() {}
+        _adaptive_one_site_shift_invert_dmrg(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, ham, {krylov_dim, 1}, {nthreads, allocate_full}, {eigensolver_krylov_dim, neigenvalues})
+        {
+        }
+
+        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
+        {
+            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, 1}, {nthreads, allocate_full}, {eigensolver_krylov_dim, neigenvalues}));
+        }
+
+        // shift-invert local solves 
+        bool operator()(ttn_type &A, env_type &op, bool update_environment = false)
+        {
+            A.orthogonality_engine().decomposition_mode() = orthogonality::decomposition_mode::gesvd;
+            CALL_AND_RETHROW(return base_type::operator()(A, op, update_environment));
+        }
+
+#ifdef CEREAL_LIBRARY_FOUND
+    public:
+        template <typename archive>
+        void save(archive &ar) const
+        {
+            CALL_AND_HANDLE(ar(cereal::base_class<base_type>(this)), "Failed to serialise adaptive one site shift invert dmrg object.");
+        }
+        template <typename archive>
+        void load(archive &ar)
+        {
+            CALL_AND_HANDLE(ar(cereal::base_class<base_type>(this)), "Failed to serialise adaptive one site shift invert dmrg object.");
+        }
+#endif
+    };
+
+    template <typename T, typename backend>
+    using adaptive_one_site_shift_invert_dmrg = _adaptive_one_site_shift_invert_dmrg<T, backend, ttn>;
+
+} // namespace ttns
+
+#endif // PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_SHIFT_INVERT_DMRG_HPP_

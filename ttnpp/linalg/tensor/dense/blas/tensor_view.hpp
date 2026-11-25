@@ -41,7 +41,7 @@ namespace linalg
         using slice_traits = tensor_slice_traits<self_type, T, D>;
 
     protected:
-        using base_type::m_buffer;
+        using base_type::m_storage;
         using base_type::m_shape;
         using base_type::m_stride;
         using base_type::m_totsize;
@@ -78,17 +78,17 @@ namespace linalg
         }
 
         // accessor which accesses the tensor as a 1d array
-        inline reference operator()(size_type index) { return m_buffer[index]; }
-        inline const_reference operator()(size_type index) const { return m_buffer[index]; }
+        inline reference operator()(size_type index) { return this->host_elements()[index]; }
+        inline const_reference operator()(size_type index) const { return this->host_elements()[index]; }
         inline reference at(size_type i)
         {
             ASSERT(internal::compare_bounds(i, m_totsize), "Unable to access tensor element using at.  Index out of bounds.");
-            return m_buffer[i];
+            return this->host_elements()[i];
         }
         inline const_reference at(size_type i) const
         {
             ASSERT(internal::compare_bounds(i, m_totsize), "Unable to access tensor element using at.  Index out of bounds.");
-            return m_buffer[i];
+            return this->host_elements()[i];
         }
 
         // general accessor functions
@@ -96,14 +96,14 @@ namespace linalg
         inline reference operator()(Inds... indices)
         {
             static_assert(sizeof...(Inds) == D, "Failed to access element of tensor object.  The input index list does not have the correct size.");
-            return m_buffer[NDIndex<D>::flatten(m_stride, indices...)];
+            return this->host_elements()[NDIndex<D>::flatten(m_stride, indices...)];
         }
 
         template <typename... Inds>
         inline const_reference operator()(Inds... indices) const
         {
             static_assert(sizeof...(Inds) == D, "Failed to access element of tensor object.  The input index list does not have the correct size.");
-            return m_buffer[NDIndex<D>::flatten(m_stride, indices...)];
+            return this->host_elements()[NDIndex<D>::flatten(m_stride, indices...)];
         }
 
         template <typename... Inds>
@@ -112,7 +112,7 @@ namespace linalg
             static_assert(sizeof...(Inds) == D, "Failed to access element of tensor object.  The input index list does not have the correct size.");
             size_type index;
             CALL_AND_HANDLE(index = NDIndex<D>::flatten_check(m_shape, m_stride, indices...), "Unable to access tensor element.  Failed to determine flattened index.");
-            return m_buffer[index];
+            return this->host_elements()[index];
         }
 
         template <typename... Inds>
@@ -121,7 +121,7 @@ namespace linalg
             static_assert(sizeof...(Inds) == D, "Failed to access element of tensor object.  The input index list does not have the correct size.");
             size_type index;
             CALL_AND_HANDLE(index = NDIndex<D>::flatten_check(m_shape, m_stride, indices...), "Unable to access tensor element.  Failed to determine flattened index.");
-            return m_buffer[index];
+            return this->host_elements()[index];
         }
     };
 
@@ -142,7 +142,7 @@ namespace linalg
         using const_reference = typename std::add_lvalue_reference<typename std::add_const<T>::type>::type;
 
     protected:
-        using base_type::m_buffer;
+        using base_type::m_storage;
         using base_type::m_totsize;
 
     public:
@@ -161,30 +161,30 @@ namespace linalg
             return *this;
         }
 
-        inline reference operator[](size_type i) { return m_buffer[i]; }
-        inline reference operator()(size_type i) { return m_buffer[i]; }
-        inline const_reference operator[](size_type i) const { return m_buffer[i]; }
-        inline const_reference operator()(size_type i) const { return m_buffer[i]; }
+        inline reference operator[](size_type i) { return this->host_elements()[i]; }
+        inline reference operator()(size_type i) { return this->host_elements()[i]; }
+        inline const_reference operator[](size_type i) const { return this->host_elements()[i]; }
+        inline const_reference operator()(size_type i) const { return this->host_elements()[i]; }
 
         inline reference slice(size_type i)
         {
             ASSERT(internal::compare_bounds(i, m_totsize), "Failed to access slice. Index out of bounds.");
-            return m_buffer[i];
+            return this->host_elements()[i];
         }
         inline reference at(size_type i)
         {
             ASSERT(internal::compare_bounds(i, m_totsize), "Failed to access slice. Index out of bounds.");
-            return m_buffer[i];
+            return this->host_elements()[i];
         }
         inline const_reference slice(size_type i) const
         {
             ASSERT(internal::compare_bounds(i, m_totsize), "Failed to access slice. Index out of bounds.");
-            return m_buffer[i];
+            return this->host_elements()[i];
         }
         inline const_reference at(size_type i) const
         {
             ASSERT(internal::compare_bounds(i, m_totsize), "Failed to access slice. Index out of bounds.");
-            return m_buffer[i];
+            return this->host_elements()[i];
         }
     };
 } // namespace linalg

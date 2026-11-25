@@ -93,12 +93,6 @@ namespace linalg
             void ctrevc_(const char *SIDE, const char *HOWMNY, const bool *SELECT, const blas_int_type *N, std::complex<float> *T, const blas_int_type *LDT, std::complex<float> *VL, const blas_int_type *LDVL, std::complex<float> *VR, const blas_int_type *LDVR, const blas_int_type *MM, const blas_int_type *M, std::complex<float> *WORK, float *RWORK, blas_int_type *INFO);
             void ztrevc_(const char *SIDE, const char *HOWMNY, const bool *SELECT, const blas_int_type *N, std::complex<double> *T, const blas_int_type *LDT, std::complex<double> *VL, const blas_int_type *LDVL, std::complex<double> *VR, const blas_int_type *LDVR, const blas_int_type *MM, const blas_int_type *M, std::complex<double> *WORK, double *RWORK, blas_int_type *INFO);
 
-            // functions for computing the eigenvalues and eigenvectors of a general matrix
-            void sgeev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, float *A, const blas_int_type *LDA, float *WR, float *WI, float *VL, const blas_int_type *LDVL, float *VR, const blas_int_type *LDVR, float *WORK, const blas_int_type *LWORK, blas_int_type *INFO);
-            void dgeev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, double *A, const blas_int_type *LDA, double *WR, double *WI, double *VL, const blas_int_type *LDVL, double *VR, const blas_int_type *LDVR, double *WORK, const blas_int_type *LWORK, blas_int_type *INFO);
-            void cgeev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, std::complex<float> *A, const blas_int_type *LDA, std::complex<float> *W, std::complex<float> *VL, const blas_int_type *LDVL, std::complex<float> *VR, const blas_int_type *LDVR, std::complex<float> *WORK, const blas_int_type *LWORK, float *RWORK, blas_int_type *INFO);
-            void zgeev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, std::complex<double> *A, const blas_int_type *LDA, std::complex<double> *W, std::complex<double> *VL, const blas_int_type *LDVL, std::complex<double> *VR, const blas_int_type *LDVR, std::complex<double> *WORK, const blas_int_type *LWORK, double *RWORK, blas_int_type *INFO);
-
             // functions for computing the eigenvalues of hermitian matrices (real symmetric in the case of real matrices)
             void ssyev_(const char *JOBZ, const char *UPLO, const blas_int_type *N, float *A, const blas_int_type *LDA, float *W, float *WORK, const blas_int_type *LWORK, blas_int_type *INFO);
             void dsyev_(const char *JOBZ, const char *UPLO, const blas_int_type *N, double *A, const blas_int_type *LDA, double *W, double *WORK, const blas_int_type *LWORK, blas_int_type *INFO);
@@ -108,9 +102,8 @@ namespace linalg
             // functions for diagonalising a symmetric tridiagonal matrix
             void sstev_(const char *COMPZ, const blas_int_type *N, float *D, float *E, float *Z, const blas_int_type *LDZ, float *WORK, blas_int_type *INFO);
             void dstev_(const char *COMPZ, const blas_int_type *N, double *D, double *E, double *Z, const blas_int_type *LDZ, double *WORK, blas_int_type *INFO);
-            // void cstedc_(const char* COMPZ, const blas_int_type* N,  std::complex<float>* D,  std::complex<float>* E,  std::complex<float>* Z, const blas_int_type* LDZ,  std::complex<float>* WORK, const blas_int_type* LWORK,  float* RWORK, const blas_int_type* LRWORK, blas_int_type* IWORK, const blas_int_type* LIWORK, blas_int_type* INFO);
-            // void zstedc_(const char* COMPZ, const blas_int_type* N,  std::complex<double>* D,  std::complex<double>* E,  std::complex<double>* Z, const blas_int_type* LDZ,  std::complex<double>* WORK, const blas_int_type* LWORK,  double* RWORK, const blas_int_type* LRWORK, blas_int_type* IWORK, const blas_int_type* LIWORK, blas_int_type* INFO);
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
             // function for computing a symmetric tridiagonalisation of a general hermitian matrix
             void ssytrd_(const char *UPLO, const blas_int_type *N, float *A, const blas_int_type *LDA, float *D, float *E, float *TAU, float *WORK, const blas_int_type *LWORK, blas_int_type *INFO);
             void dsytrd_(const char *UPLO, const blas_int_type *N, double *A, const blas_int_type *LDA, double *D, double *E, double *TAU, double *WORK, const blas_int_type *LWORK, blas_int_type *INFO);
@@ -124,6 +117,19 @@ namespace linalg
             void cunmtr_(const char *side, const char *UPLO, const char *TRANS, const blas_int_type *M, const blas_int_type *N, std::complex<float> *A, const blas_int_type *LDA, std::complex<float> *TAU, std::complex<float> *C, const blas_int_type *LDC, std::complex<float> *work, const blas_int_type *LWORK, blas_int_type *INFO);
             void zunmtr_(const char *side, const char *UPLO, const char *TRANS, const blas_int_type *M, const blas_int_type *N, std::complex<double> *A, const blas_int_type *LDA, std::complex<double> *TAU, std::complex<double> *C, const blas_int_type *LDC, std::complex<double> *work, const blas_int_type *LWORK, blas_int_type *INFO);
 
+            // functions for computing the eigenvalues and eigenvectors of a general matrix
+            void sgeev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, float *A, const blas_int_type *LDA, float *WR, float *WI, float *VL, const blas_int_type *LDVL, float *VR, const blas_int_type *LDVR, float *WORK, const blas_int_type *LWORK, blas_int_type *INFO);
+            void dgeev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, double *A, const blas_int_type *LDA, double *WR, double *WI, double *VL, const blas_int_type *LDVL, double *VR, const blas_int_type *LDVR, double *WORK, const blas_int_type *LWORK, blas_int_type *INFO);
+            void cgeev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, std::complex<float> *A, const blas_int_type *LDA, std::complex<float> *W, std::complex<float> *VL, const blas_int_type *LDVL, std::complex<float> *VR, const blas_int_type *LDVR, std::complex<float> *WORK, const blas_int_type *LWORK, float *RWORK, blas_int_type *INFO);
+            void zgeev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, std::complex<double> *A, const blas_int_type *LDA, std::complex<double> *W, std::complex<double> *VL, const blas_int_type *LDVL, std::complex<double> *VR, const blas_int_type *LDVR, std::complex<double> *WORK, const blas_int_type *LWORK, double *RWORK, blas_int_type *INFO);
+
+            // functions for computing the generalised eigenvalues and eigenvectors of a general matrix
+            void sggev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, float *A, const blas_int_type *LDA, float *B, const blas_int_type *LDB, float *ALPHAR, float *ALPHAI, float *BETA, float *VL, const blas_int_type *LDVL, float *VR, const blas_int_type *LDVR, float *WORK, const blas_int_type *LWORK, blas_int_type *INFO);
+            void dggev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, double *A, const blas_int_type *LDA, double *B, const blas_int_type *LDB, double *ALPHAR, double *ALPHAI, double *BETA, double *VL, const blas_int_type *LDVL, double *VR, const blas_int_type *LDVR, double *WORK, const blas_int_type *LWORK, blas_int_type *INFO);
+            void cggev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, std::complex<float> *A, const blas_int_type *LDA, std::complex<float> *B, const blas_int_type *LDB, std::complex<float> *ALPHA, std::complex<float> *BETA, std::complex<float> *VL, const blas_int_type *LDVL, std::complex<float> *VR, const blas_int_type *LDVR, std::complex<float> *WORK, const blas_int_type *LWORK, const float *RWORK, blas_int_type *INFO);
+            void zggev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, std::complex<double> *A, const blas_int_type *LDA, std::complex<double> *B, const blas_int_type *LDB, std::complex<double> *ALPHA, std::complex<double> *BETA, std::complex<double> *VL, const blas_int_type *LDVL, std::complex<double> *VR, const blas_int_type *LDVR, std::complex<double> *WORK, const blas_int_type *LWORK, const double *RWORK, blas_int_type *INFO);
+#endif
+
             // functions for computing the LU decomposition of a matrix
             void sgetrf_(const blas_int_type *M, const blas_int_type *N, float *A, const blas_int_type *LDA, blas_int_type *IPIV, blas_int_type *INFO);
             void dgetrf_(const blas_int_type *M, const blas_int_type *N, double *A, const blas_int_type *LDA, blas_int_type *IPIV, blas_int_type *INFO);
@@ -136,11 +142,6 @@ namespace linalg
             void cgetrs_(const char *TRANS, const blas_int_type *N, const blas_int_type *NRHS, std::complex<float> *A, const blas_int_type *LDA, blas_int_type *IPIV, std::complex<float> *B, const blas_int_type *LDB, blas_int_type *INFO);
             void zgetrs_(const char *TRANS, const blas_int_type *N, const blas_int_type *NRHS, std::complex<double> *A, const blas_int_type *LDA, blas_int_type *IPIV, std::complex<double> *B, const blas_int_type *LDB, blas_int_type *INFO);
 
-            // functions for computing the generalised eigenvalues and eigenvectors of a general matrix
-            void sggev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, float *A, const blas_int_type *LDA, float *B, const blas_int_type *LDB, float *ALPHAR, float *ALPHAI, float *BETA, float *VL, const blas_int_type *LDVL, float *VR, const blas_int_type *LDVR, float *WORK, const blas_int_type *LWORK, blas_int_type *INFO);
-            void dggev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, double *A, const blas_int_type *LDA, double *B, const blas_int_type *LDB, double *ALPHAR, double *ALPHAI, double *BETA, double *VL, const blas_int_type *LDVL, double *VR, const blas_int_type *LDVR, double *WORK, const blas_int_type *LWORK, blas_int_type *INFO);
-            void cggev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, std::complex<float> *A, const blas_int_type *LDA, std::complex<float> *B, const blas_int_type *LDB, std::complex<float> *ALPHA, std::complex<float> *BETA, std::complex<float> *VL, const blas_int_type *LDVL, std::complex<float> *VR, const blas_int_type *LDVR, std::complex<float> *WORK, const blas_int_type *LWORK, const float *RWORK, blas_int_type *INFO);
-            void zggev_(const char *JOBVL, const char *JOBVR, const blas_int_type *N, std::complex<double> *A, const blas_int_type *LDA, std::complex<double> *B, const blas_int_type *LDB, std::complex<double> *ALPHA, std::complex<double> *BETA, std::complex<double> *VL, const blas_int_type *LDVL, std::complex<double> *VR, const blas_int_type *LDVR, std::complex<double> *WORK, const blas_int_type *LWORK, const double *RWORK, blas_int_type *INFO);
         }
 #endif
 

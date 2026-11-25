@@ -30,6 +30,7 @@ namespace linalg
             static_assert(is_number<T>::value, "Failed to initialise hermitian eigensolver working space object.");
             using size_type = typename traits<cuda_backend>::size_type;
             using int_type = typename traits<cuda_backend>::int_type;
+            using device_value_type = typename device_type<T, cuda_backend>::type;
 
             struct additional_working
             {
@@ -40,13 +41,15 @@ namespace linalg
                     if (m_gpu_info.size() == 0)
                     {
                         m_gpu_info.resize(1);
+                        m_gpu_info.fill_zeros();
                         m_cpu_info.resize(1);
                     }
                 }
                 void clear() {}
             };
 
-            static inline void call(const char JOBZ, const char UPLO, const int_type N, T *A, const int_type LDA, typename get_real_type<T>::type *W, T *WORK, const int_type LWORK, additional_working &working)
+            template <typename ops_type>
+            static inline void call(ops_type ops, const char JOBZ, const char UPLO, const int_type N, device_value_type *A, const int_type LDA, typename get_real_type<T>::type *W, device_value_type *WORK, const int_type LWORK, additional_working &working)
             {
                 int_type n = N;
                 int_type lda = LDA;
@@ -56,12 +59,13 @@ namespace linalg
                 fill_mode uplo;
                 CALL_AND_RETHROW(uplo = get_uplo(UPLO));
 
-                CALL_AND_RETHROW(backend_algebra<cuda_backend>::heev(jobz, uplo, n, A, lda, W, WORK, lwork, working.m_gpu_info.buffer());)
+                CALL_AND_RETHROW(ops.heev(jobz, uplo, n, A, lda, W, WORK, lwork, working.m_gpu_info.write());)
                 working.m_cpu_info = working.m_gpu_info;
                 CALL_AND_RETHROW(cusolver::heev_error_handling(working.m_cpu_info(0), 'a'));
             }
 
-            static inline int_type query_worksize(const char JOBZ, const char UPLO, const int_type N, T *A, const int_type LDA, typename get_real_type<T>::type *W, additional_working & /* working */)
+            template <typename ops_type>
+            static inline int_type query_worksize(ops_type ops, const char JOBZ, const char UPLO, const int_type N, device_value_type *A, const int_type LDA, typename get_real_type<T>::type *W, additional_working & /* working */)
             {
                 int_type n = N;
                 int_type lda = LDA;
@@ -70,7 +74,7 @@ namespace linalg
                 fill_mode uplo;
                 CALL_AND_RETHROW(uplo = get_uplo(UPLO));
                 int_type worksize;
-                CALL_AND_RETHROW(backend_algebra<cuda_backend>::heev_buffersize(jobz, uplo, n, A, lda, W, &worksize);)
+                CALL_AND_RETHROW(ops.heev_buffersize(jobz, uplo, n, A, lda, W, &worksize);)
                 return worksize;
             }
 

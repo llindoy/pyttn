@@ -20,6 +20,7 @@
 #include <ttns_lib/ttn/ttn.hpp>
 #include <ttns_lib/ttn/ms_ttn.hpp>
 #include <ttns_lib/sweeping_algorithm/dmrg.hpp>
+#include <ttns_lib/sweeping_algorithm/shift_invert_dmrg.hpp>
 
 #include <pybind11/operators.h>
 #include <pybind11/stl.h>
@@ -31,16 +32,21 @@
 
 namespace py = pybind11;
 
-void initialise_dmrg_onesite_ttn(py::module &m);
-void initialise_dmrg_adaptive_ttn(py::module &m);
+// The truncation_mode and eigenvalue_target enums used by the algorithm engines, registered before any algorithm is bound.
+void initialise_truncation_mode(py::module &m);
 
-void initialise_dmrg_onesite_msttn(py::module &m);
+// The bindings of each algorithm for one kind of state (ttns::ttn or ttns::ms_ttn) on one backend.  Every combination is
+// explicitly instantiated in its own translation unit, which bounds the memory of a single compile.
+template <template <typename, typename> class ttn_class, typename backend>
+void initialise_dmrg_onesite(py::module &m);
+
+template <template <typename, typename> class ttn_class, typename backend>
+void initialise_dmrg_adaptive(py::module &m);
+
+void initialise_shift_invert_dmrg_ttn(py::module &m);
 
 #ifdef PYTTN_BUILD_CUDA
-void initialise_dmrg_onesite_ttn_cuda(py::module &m);
-void initialise_dmrg_adaptive_ttn_cuda(py::module &m);
-
-void initialise_dmrg_onesite_msttn_cuda(py::module &m);
+void initialise_shift_invert_dmrg_ttn_cuda(py::module &m);
 #endif
 
 

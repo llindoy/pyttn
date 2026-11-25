@@ -72,6 +72,13 @@ namespace linalg
     struct is_sparse : public std::is_base_of<sparse_type, typename remove_cvref<type>::type>
     {
     };
+    // type trait for determining whether an object is a tensor whose rank is only known at runtime.
+    // Such objects have a static rank of 0 and so are excluded from all of the fixed rank tensor
+    // predicates (is_matrix, is_vector, is_dense_tensor_rank_3, ...) by construction.
+    template <typename type>
+    struct is_dynamic_rank : public std::is_base_of<dynamic_type, typename remove_cvref<type>::type>
+    {
+    };
 
     template <typename type>
     struct is_linalg_object
@@ -165,10 +172,14 @@ namespace linalg
     template <typename type>
     using is_dense_tensor_rank_3 = _is_rank_tensor<is_dense_tensor, type, 3>;
 
+    // two objects have the same rank if their static ranks agree, or if either of them only has its
+    // rank determined at runtime.  In the latter case the ranks are compared at runtime instead.
     template <typename T1, typename T2>
     struct is_same_rank
     {
-        static constexpr bool value = (traits<typename remove_cvref<T1>::type>::rank == traits<typename remove_cvref<T2>::type>::rank);
+        static constexpr bool value = is_dynamic_rank<typename remove_cvref<T1>::type>::value ||
+                                      is_dynamic_rank<typename remove_cvref<T2>::type>::value ||
+                                      (traits<typename remove_cvref<T1>::type>::rank == traits<typename remove_cvref<T2>::type>::rank);
     };
     template <typename T1, typename T2>
     struct is_same_backend : public std::is_same<typename traits<typename remove_cvref<T1>::type>::backend_type, typename traits<typename remove_cvref<T2>::type>::backend_type>
@@ -579,6 +590,7 @@ namespace linalg
         {
         };
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
         // valid rank 2 matrix rank 3 matrix to rank 3 matrix contraction.
         template <typename T1, typename T2>
         struct is_valid_ddttc2
@@ -593,6 +605,7 @@ namespace linalg
         struct is_valid_ttc2 : public std::conditional<is_valid_ddttc2<T1, T2>::value, std::true_type, std::false_type>::type
         {
         };
+#endif
 
     } // namespace expression_templates
 

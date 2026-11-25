@@ -22,16 +22,16 @@
 #include <linalg/linalg.hpp>
 #include <common/tmp_funcs.hpp>
 
+#include "serialisation_helper.hpp"
+
 #ifdef CEREAL_LIBRARY_FOUND
 #include <cereal/types/polymorphic.hpp>
+#endif
+#ifdef TTNS_SERIALISATION_REGISTRATION_TU
 #include <cereal/archives/portable_binary.hpp>
 #include <cereal/archives/binary.hpp>
 #include <cereal/archives/json.hpp>
-
-
 #endif
-
-#include "serialisation_helper.hpp"
 
 
 
@@ -39,6 +39,9 @@ namespace ttns
 {
     namespace ops
     {
+
+        // what a primitive operator is, for code that applies some kinds other than through apply() (other: only through it)
+        enum class primitive_kind { dense, diagonal, sparse, other };
 
         template <typename T, typename backend = linalg::blas_backend>
         class primitive
@@ -96,13 +99,26 @@ namespace ttns
             virtual void apply(const tensview &A, restensview &HA) = 0;
             virtual void apply(const tensview &A, restensview &HA, real_type t, real_type dt) = 0;
 
+            // apply with a caller-owned scratch vector, so that concurrent applications of one operator never share storage.
+            // Operators that need no scratch ignore it.
+            virtual void apply(const_matrix_ref A, matrix_ref HA, vector_ref /*scratch*/) { CALL_AND_RETHROW(apply(A, HA)); }
+            virtual void apply(const_vector_ref A, vector_ref HA, vector_ref /*scratch*/) { CALL_AND_RETHROW(apply(A, HA)); }
+            virtual void apply(const resview &A, resview &HA, vector_ref /*scratch*/) { CALL_AND_RETHROW(apply(A, HA)); }
+            virtual void apply(const matview &A, resview &HA, vector_ref /*scratch*/) { CALL_AND_RETHROW(apply(A, HA)); }
+            virtual void apply(const restensview &A, restensview &HA, vector_ref /*scratch*/) { CALL_AND_RETHROW(apply(A, HA)); }
+            virtual void apply(const tensview &A, restensview &HA, vector_ref /*scratch*/) { CALL_AND_RETHROW(apply(A, HA)); }
+
             // function for allowing you to update time-dependent Hamiltonians
             virtual void update(real_type t, real_type dt) = 0;
 
+            virtual primitive_kind kind() const { return primitive_kind::other; }
             virtual bool is_resizable() const { return true; }
             virtual void resize(size_type n) { m_size = n; }
             virtual std::shared_ptr<primitive> clone() const = 0;
             virtual std::string to_string() const = 0;
+
+            // make the operator's buffers valid on side ahead of concurrent applications there
+            virtual void prepare_read(linalg::compute_side) const {}
 
             size_type size() const { return m_size; }
             bool is_identity() const { return m_is_identity; }
@@ -111,12 +127,8 @@ namespace ttns
             template <typename archive>
             void serialize(archive &ar) 
             {
-                CALL_AND_HANDLE(
-                    ar(cereal::make_nvp("size", m_size)),
-                    "Failed to primitive operator.  Failed to serialise its size.");
-                CALL_AND_HANDLE(
-                    ar(cereal::make_nvp("is_identity", m_is_identity)),
-                    "Failed to primitive operator.  Failed to serialise whether or not it is the identity operator.");
+                CALL_AND_HANDLE(ar(cereal::make_nvp("size", m_size)),"Failed to primitive operator.  Failed to serialise its size.");
+                CALL_AND_HANDLE(ar(cereal::make_nvp("is_identity", m_is_identity)),"Failed to primitive operator.  Failed to serialise whether or not it is the identity operator.");
             }
 #endif
         };
@@ -140,6 +152,7 @@ namespace ttns
             using typename base_type::resview;
             using typename base_type::size_type;
             using typename base_type::tensview;
+            using base_type::apply;
             using typename base_type::vector_ref;
             using typename base_type::vector_type;
 
@@ -154,8 +167,7 @@ namespace ttns
 
             linalg::matrix<T> todense() const
             {
-                linalg::matrix<T> ret(base_type::m_size, base_type::m_size, [](size_type i, size_type j)
-                                      { return i == j ? T(1) : T(0); });
+                linalg::matrix<T> ret(base_type::m_size, base_type::m_size, [](size_type i, size_type j){ return i == j ? T(1) : T(0); });
                 return ret;
             }
 
@@ -187,9 +199,7 @@ namespace ttns
             template <typename archive>
             void serialize(archive &ar) 
             {
-                CALL_AND_HANDLE(
-                    ar(cereal::virtual_base_class<primitive<T, backend>>(this)),
-                    "Failed to serialise identity operator object.  Error when serialising the base object.");
+                CALL_AND_HANDLE(ar(cereal::virtual_base_class<primitive<T, backend>>(this)),"Failed to serialise identity operator object.  Error when serialising the base object.");
             }
 #endif
         };
@@ -197,12 +207,10 @@ namespace ttns
     } // namespace ops
 } // namespace ttns
 
-#ifdef CEREAL_LIBRARY_FOUND
+#ifdef TTNS_SERIALISATION_REGISTRATION_TU
 #ifdef PYTTN_BUILD_CUDA
 #define SERIALIZE_CUDA_TYPES
 #endif
-#include <cereal/archives/binary.hpp>
-#include <cereal/archives/json.hpp>
 TTNS_REGISTER_SERIALIZATION(ttns::ops::identity, ttns::ops::primitive)
 #endif
 

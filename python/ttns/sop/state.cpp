@@ -113,7 +113,6 @@ void init_state(py::module &m, const std::string &label)
          .def("nnz", &_sepState::nnz, "For details see :meth:`pyttn.sepState_dtype.nnz`")
          .def("state", [](_sepState &o)
               { return o.state(); }, "For details see :meth:`pyttn.sepState_dtype.state`")
-         //.def("__str__", [](const _sepState &o){std::ostringstream oss; oss << o; return oss.str();})
 
          .def("__eq__", [](const _sepState &a, const _sepState &b)
               { return a == b; })
@@ -131,9 +130,9 @@ void init_state(py::module &m, const std::string &label)
               { return a * value_type(b); })
          .def("__rmul__", [](const _sepState &a, const numpy_complex_type &b)
               { return a * complex_type(b); })
-         .def("__imul__", [](_sepState &a, const real_type &b)
+         .def("__imul__", [](_sepState &a, const real_type &b) -> _sepState &
               { return a *= b; })
-         .def("__imul__", [](_sepState &a, const numpy_value_type &b)
+         .def("__imul__", [](_sepState &a, const numpy_value_type &b) -> _sepState &
               { return a *= value_type(b); })
 
          .def("__truediv__", [](const _sepState &a, const real_type &b)
@@ -142,9 +141,9 @@ void init_state(py::module &m, const std::string &label)
               { return a / value_type(b); })
          .def("__truediv__", [](const _sepState &a, const numpy_complex_type &b)
               { return a / complex_type(b); })
-         .def("__itruediv__", [](_sepState &a, const real_type &b)
+         .def("__itruediv__", [](_sepState &a, const real_type &b) -> _sepState &
               { return a /= b; })
-         .def("__itruediv__", [](_sepState &a, const numpy_value_type &b)
+         .def("__itruediv__", [](_sepState &a, const numpy_value_type &b) -> _sepState &
               { return a /= value_type(b); })
 
          .def("__add__", [](_sepState &a, _sepState &b)
@@ -209,27 +208,27 @@ void init_state(py::module &m, const std::string &label)
          .def("__iter__", [](_ket &s)
               { return py::make_iterator(s.begin(), s.end()); }, py::keep_alive<0, 1>())
 
-         .def("__imul__", [](_ket &a, const real_type &b)
+         .def("__imul__", [](_ket &a, const real_type &b) -> _ket &
               { return a *= b; })
-         .def("__imul__", [](_ket &a, const numpy_value_type &b)
+         .def("__imul__", [](_ket &a, const numpy_value_type &b) -> _ket &
               { return a *= value_type(b); })
-         .def("__itruediv__", [](_ket &a, const real_type &b)
+         .def("__itruediv__", [](_ket &a, const real_type &b) -> _ket &
               { return a /= b; })
-         .def("__itruediv__", [](_ket &a, const numpy_value_type &b)
+         .def("__itruediv__", [](_ket &a, const numpy_value_type &b) -> _ket &
               { return a /= value_type(b); })
 
-         .def("__iadd__", [](_ket &a, stateStr &b)
+         .def("__iadd__", [](_ket &a, stateStr &b) -> _ket &
               { return a += b; })
-         .def("__iadd__", [](_ket &a, _sepState &b)
+         .def("__iadd__", [](_ket &a, _sepState &b) -> _ket &
               { return a += b; })
-         .def("__iadd__", [](_ket &a, _ket &b)
+         .def("__iadd__", [](_ket &a, _ket &b) -> _ket &
               { return a += b; })
 
-         .def("__isub__", [](_ket &a, stateStr &b)
+         .def("__isub__", [](_ket &a, stateStr &b) -> _ket &
               { return a -= b; })
-         .def("__isub__", [](_ket &a, _sepState &b)
+         .def("__isub__", [](_ket &a, _sepState &b) -> _ket &
               { return a -= b; })
-         .def("__isub__", [](_ket &a, _ket &b)
+         .def("__isub__", [](_ket &a, _ket &b) -> _ket &
               { return a -= b; })
 
          .def("__add__", [](_ket &a, _sepState &b)

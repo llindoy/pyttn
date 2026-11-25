@@ -16,6 +16,7 @@
 #define PYTTN_TTNS_LIB_OP_HPP_
 
 #include <linalg/linalg.hpp>
+#include <linalg/backends/dispatch.hpp>
 
 namespace ttns
 {
@@ -150,6 +151,63 @@ namespace ttns
             return true;
         }
 
+        // Truncate an SVD in place to nbmax and relative tol; a negative value means no limit.
+        template <typename Stype, typename Utype, typename Vtype>
+        static void truncate_svd(Stype &S, Utype &U, Vtype &Vh, int nbmax, real_type tol)
+        {
+            size_type nsv = S.size();
+            if (nsv == 0)
+            {
+                return;
+            }
+
+            size_type chi = nsv;
+            if (tol >= real_type(0))
+            {
+                // from_host() must be called explicitly so a reused S on cuda holds the current values.
+                S.from_host();
+
+                // S comes back from the svd in descending order, so the first value below
+                // the threshold ends the retained block.
+                real_type smax = std::abs(S(0, 0));
+                real_type thresh = tol * smax;
+                size_type nkeep = 0;
+                while (nkeep < nsv && std::abs(S(nkeep, nkeep)) > thresh)
+                {
+                    ++nkeep;
+                }
+                chi = nkeep == 0 ? 1 : nkeep;
+            }
+            if (nbmax >= 0)
+            {
+                size_type cap = static_cast<size_type>(nbmax) == 0 ? 1 : static_cast<size_type>(nbmax);
+                chi = std::min(chi, cap);
+            }
+
+            if (chi == nsv)
+            {
+                return;
+            }
+
+            // U is (m x nsv): keep the leading chi columns.  Vh is (nsv x n): its leading chi
+            // rows are already contiguous, so only the row count changes.
+            linalg::matrix<T, backend> utmp(U.shape(0), chi);
+            CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(U.shape(0), chi, U.read(), U.shape(1), utmp.write(), chi); }),
+                            "Failed to truncate the U factor.");
+
+            linalg::matrix<T, backend> vtmp(chi, Vh.shape(1));
+            CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(chi, Vh.shape(1), Vh.read(), Vh.shape(1), vtmp.write(), Vh.shape(1)); }),
+                            "Failed to truncate the Vh factor.");
+
+            linalg::diagonal_matrix<real_type, backend> stmp(chi, chi);
+            CALL_AND_HANDLE(linalg::dispatch<backend>([&](auto ops){ ops.copy_matrix_subblock(1, chi, S.read(), nsv, stmp.write(), chi); }),
+                            "Failed to truncate the singular values.");
+
+            CALL_AND_HANDLE(U = utmp, "Failed to store the truncated U factor.");
+            CALL_AND_HANDLE(Vh = vtmp, "Failed to store the truncated Vh factor.");
+            CALL_AND_HANDLE(S = stmp, "Failed to store the truncated singular values.");
+        }
+
         // function for converting the operator into a list of vector which when contracted together give this vector
         std::vector<linalg::tensor<T, 4, backend>> as_mpo(int nbmax = -1, real_type tol = -1) const
         {
@@ -199,6 +257,7 @@ namespace ttns
                     // now attempt to truncate the result if needed
                     if (nbmax >= 0 || tol >= 0)
                     {
+                        CALL_AND_HANDLE(truncate_svd(S, _U, _Vh, nbmax, tol), "Failed to truncate the mpo bond dimension.");
                     }
 
                     // and extract the site tensor from it while passing the result on to be contracted

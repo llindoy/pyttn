@@ -20,6 +20,8 @@
 #include "../../../linalg_type_traits.hpp"
 #include "../../../backends/backend.hpp"
 
+#include <vector>
+
 // TODO: comment this file
 
 namespace linalg
@@ -46,6 +48,18 @@ namespace linalg
             static constexpr size_t rank = D;
             using type = dense_tensor_type<rank>;
             using shape_type = std::array<typename traits<backend_type>::size_type, rank>;
+            using const_shape_reference = const shape_type &;
+        };
+
+        // result type of the dynamic rank dense tensor type.  
+        template <typename T, typename backend>
+        struct result_type<dynTensor<T, backend>>
+        {
+            using value_type = T;
+            using backend_type = backend;
+            static constexpr size_t rank = 0;
+            using type = dynamic_dense_tensor_type;
+            using shape_type = std::vector<typename traits<backend_type>::size_type>;
             using const_shape_reference = const shape_type &;
         };
 

@@ -62,17 +62,6 @@ namespace ttns
         size_t operator[](size_t i) const { return m_op_indices[i]; }
         size_t &operator[](size_t i) { return m_op_indices[i]; }
 
-        // std::string label(const std::vector<std::string>& opdict) const
-        //{
-        //     std::string ret;
-        //     for(auto ind : m_op_indices)
-        //     {
-        //         ASSERT(ind  < opdict.size(), "failed to get label for compositeSiteOperator.");
-        //         ret += opdict[ind];
-        //     }
-        //     return ret;
-        // }
-
         std::string label(const std::vector<std::pair<size_t, size_t>> &copdict, const std::vector<std::vector<std::string>> &opdict) const
         {
             std::string ret;
@@ -84,17 +73,6 @@ namespace ttns
             }
             return ret;
         }
-
-        // sPOP as_product_operator(const std::vector<std::string>& opdict, size_t mode) const
-        //{
-        //     sPOP ret;
-        //     for(auto ind : m_op_indices)
-        //     {
-        //         ASSERT(ind  < opdict.size(), "failed to get label for compositeSiteOperator.");
-        //         ret *= sOP(opdict[ind], mode);
-        //     }
-        //     return ret;
-        // }
 
         sPOP as_product_operator(const std::vector<std::pair<size_t, size_t>> &copdict, const std::vector<std::vector<std::string>> &opdict) const
         {
@@ -652,34 +630,6 @@ namespace ttns
     std::ostream &operator<<(std::ostream &/*os*/, const compressedSOP<T> &/*op*/)
     {
         RAISE_EXCEPTION("Stream operator not currently working for compressedSOP operator.");
-        // if(!op.label().empty()){os << op.label() << ": " << std::endl;}
-
-        // for(size_t i = 0; i < op.m_coeff.size(); ++i)
-        //{
-        //     os << "(" << i << "," << op.m_coeff[i] << ")" << " ";
-        // }
-        // os << std::endl;
-        ////print out the sparse mode operators info info
-        // for(size_t nu = 0; nu < op.m_mode_operators.size(); ++nu)
-        //{
-        //     os << "mode: " << nu << std::endl;
-        //     os << "labels: { ";
-        //     for(const auto& id : op.m_op_dict[nu])
-        //     {
-        //         os << id << " ";
-        //     }
-        //     os <<"}" << std::endl;
-
-        //    size_t i = 0;
-        //    for( auto& mop : op.m_mode_operators[nu])
-        //    {
-        //        os << i << ": " << std::get<0>(mop).label(op.m_op_dict[nu]) << " " << std::get<1>(mop) << std::endl;
-        //        ++i;
-        //    }
-        //    os << std::endl;
-        //}
-        //
-        // return os;
     }
 
 } // namespace ttns

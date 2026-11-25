@@ -11,89 +11,58 @@
 # limitations under the License
 
 from abc import ABCMeta, abstractmethod
-from typing import Union
+from typing import Union, Optional
 
-from pyttn.ttnpp import (
-    adaptive_one_site_dmrg_complex,
-    multiset_one_site_dmrg_complex,
-    one_site_dmrg_complex,
-)
+from pyttn.ttnpp import eigenvalue_target
+from pyttn._bound_classes import engine_table, register
+from pyttn.ttns.algorithms._state_kind import select_engine
+from pyttn.ttns.algorithms._subspace_expansion_kwargs import SUBSPACE_EXPANSION_DEFAULTS, reject_subspace_expansion_kwargs
 from pyttn.ttns.operators.mssopOperatorExt import ms_sop_operator
 from pyttn.ttns.operators.sopOperatorExt import sop_operator
 from pyttn.ttns.ttns.msttnExt import ms_ttn
 from pyttn.ttns.ttns.ttnExt import ttn
 
-# and attempt to import the cuda backend
-try:
-    from pyttn.ttnpp.cuda import multiset_one_site_dmrg_complex as multiset_one_site_dmrg_complex_cuda
-    from pyttn.ttnpp.cuda import one_site_dmrg_complex as one_site_dmrg_complex_cuda
-    #from pyttn.ttnpp.cuda import adaptive_one_site_dmrg_complex as adaptive_one_site_dmrg_complex_cuda
-    
-    _cuda_import = True
-
-except ImportError:
-    _cuda_import = False
+_ONE_SITE_DMRG = engine_table("one_site_dmrg")
+_SUBSPACE_DMRG = engine_table("adaptive_one_site_dmrg")
+_SHIFT_INVERT_DMRG = engine_table("one_site_shift_invert_dmrg")
+_SUBSPACE_SHIFT_INVERT_DMRG = engine_table("adaptive_one_site_shift_invert_dmrg")
+_cuda_import = ("dense", "cuda") in _ONE_SITE_DMRG
 
 
-def _one_site_dmrg_blas(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return one_site_dmrg_complex(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        return multiset_one_site_dmrg_complex(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site dmrg")
-
-
-def _one_site_dmrg_cuda(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return one_site_dmrg_complex_cuda(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        return multiset_one_site_dmrg_complex_cuda(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site dmrg")
-
-
-def _one_site_dmrg(A, H, **kwargs):
-    if A.backend() == "blas" and H.backend() == "blas":
-        return _one_site_dmrg_blas(A, H, **kwargs)
-    elif _cuda_import and A.backend() == "cuda" and H.backend() == "cuda":
-        return _one_site_dmrg_cuda(A, H, **kwargs)
-    else:
+def _check_backends(A, H):
+    """Raise unless A and H share a backend that this build supports."""
+    if not (A.backend() == H.backend() == "blas" or (_cuda_import and A.backend() == H.backend() == "cuda")):
         raise RuntimeError("Invalid backend arguments.")
 
 
-def _subspace_dmrg_blas(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return adaptive_one_site_dmrg_complex(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        raise RuntimeError(
-            "Subspace expansion based integrator has not yet been implemented for Multiset TTNs"
-        )
-    else:
-        raise RuntimeError("Invalid inputs for one site dmrg")
+def _target(target):
+    """The eigenvalue_target given by itself or by its name."""
+    return getattr(eigenvalue_target, target) if isinstance(target, str) else target
 
 
-def _subspace_dmrg_cuda(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        #return adaptive_one_site_dmrg_complex_cuda(A, H, **kwargs)
-        raise RuntimeError("Invalid inputs for one site dmrg")
-
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        raise RuntimeError(
-            "Subspace expansion based integrator has not yet been implemented for Multiset TTNs"
-        )
-    else:
-        raise RuntimeError("Invalid inputs for one site dmrg")
+def _one_site_dmrg(A, H, target="smallest_real", **kwargs):
+    reject_subspace_expansion_kwargs(kwargs, "onesite")
+    _check_backends(A, H)
+    return select_engine(_ONE_SITE_DMRG, A, H, "Invalid inputs for one site dmrg")(A, H, target=_target(target), **kwargs)
 
 
-def _subspace_dmrg(A, H, **kwargs):
-    print(_cuda_import)
-    if A.backend() == "blas":
-        return _subspace_dmrg_blas(A, H, **kwargs)
-    elif _cuda_import and A.backend() == "cuda":
-        return _subspace_dmrg_cuda(A, H, **kwargs)
-    else:
+def _subspace_dmrg(A, H, target="smallest_real", **kwargs):
+    if not (A.backend() == "blas" or (_cuda_import and A.backend() == "cuda")):
         raise RuntimeError("Backend not recognised.")
+    return select_engine(_SUBSPACE_DMRG, A, H, "Invalid inputs for one site dmrg")(A, H, target=_target(target), **{**SUBSPACE_EXPANSION_DEFAULTS, **kwargs})
+
+
+def _shift_invert_dmrg(A, H, **kwargs):
+    reject_subspace_expansion_kwargs(kwargs, "onesite")
+    _check_backends(A, H)
+    return select_engine(_SHIFT_INVERT_DMRG, A, H, "Invalid inputs for one site shift invert dmrg")(A, H, **kwargs)
+
+
+def _subspace_shift_invert_dmrg(A, H, **kwargs):
+    _check_backends(A, H)
+    return select_engine(
+        _SUBSPACE_SHIFT_INVERT_DMRG, A, H, "Invalid inputs for subspace expansion shift invert dmrg.  Only single set ttns are supported."
+    )(A, H, **{**SUBSPACE_EXPANSION_DEFAULTS, **kwargs})
 
 
 class DMRG(metaclass=ABCMeta):
@@ -106,8 +75,7 @@ class DMRG(metaclass=ABCMeta):
         expansion: str = "onesite",
         **kwargs,
     ) -> "DMRG":
-        """A factory method for constructing an object used for performing either single or multi set DMRG calculations.
-        Which type to construct is determined by the types of the input A and h matrices.
+        """Construct a single or multiset DMRG engine, chosen by the types of A and H.
 
         :param A: Tree Tensor Network that the DMRG algorithm will act on
         :type A: ttn | ms_ttn
@@ -118,10 +86,23 @@ class DMRG(metaclass=ABCMeta):
         :param `**kwargs`: Keyword arguments to pass to the tdvp engine constructor. The allowed values depend on the choice of expansion:
     
             - **krylov_dim** (int, optional): The krylov subspace dimension used for the eigensolver steps. (Default: 16)
-            - **num_threads** (int, optional): The number of openmp threads to be used by the solver for parallelising over sum of terms. (Default: 1)
+            - **target** (eigenvalue_target | str, optional): Which eigenvalue of the local effective operator each update targets: "smallest_real" (the ground state of a Hermitian operator), "largest_real" (e.g. the zero eigenvalue of a generator whose other eigenvalues decay) or "largest_magnitude". (Default: "smallest_real")
+            - **nthreads** (int, optional): The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
             - **subspace_krylov_dim** (int, optional): Only when expansion="subspace". The subspace expansion based krylov subspace dimension. This is only used if expansion="subspace". (Default: 6)
             - **subspace_neigs** (int, optional): Only when expansion="subspace".The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
-            - **set_var_num_threads** (int, optional): The number of openmp threads to be used by the solver for parallelising over the set variable. (Default: 1)
+            - **spawning_threshold** (float, optional): Only when expansion="subspace". The singular value threshold used to decide whether to spawn a new basis vector from the two-site energy variance criterion; raises ValueError if given with any other expansion. (Default: 1e-6)
+            - **unoccupied_threshold** (float, optional): Only when expansion="subspace". The threshold used to decide whether to spawn a new basis vector based on occupancy of the existing ones; raises ValueError if given with any other expansion. (Default: 1e-5)
+            - **minimum_unoccupied** (int, optional): Only when expansion="subspace". The minimum number of unoccupied basis vectors required at each subspace expansion step; raises ValueError if given with any other expansion. (Default: 1)
+            - **subspace_eigensolver_tol**, **subspace_eigensolver_reltol**, **subspace_weighting_factor**, **only_apply_when_no_unoccupied**, **eval_but_dont_apply**, **maximum_bond_dimension**, **truncation_mode**: Only when expansion="subspace". Further subspace-expansion engine properties, forwarded unchanged and left at the engine's own default when omitted; raises ValueError if given with any other expansion.
+            - **num_threads**, **set_var_num_threads** (int, optional): Deprecated aliases of nthreads; raise a DeprecationWarning.
+            - **allocate_full** (bool, optional): Whether the scratch buffers this object owns are sized at the maximum bond dimension up front (True) or from A's current bond dimension, growing at expansion events (False); None follows A's own allocate_full. (Default: None)
+            - Any other settable property of the engine (for example **restarts**, **eigensolver_tol**, **freeze_saturated_nodes**), set after construction, so that one dictionary of keywords can hold every setting.
+
+        .. note::
+           On the cuda backend each node runs on the host or the device by the `gpu_threshold`/`gpu_return_threshold` set on the ttn/ms_ttn before the engine is constructed; passing them here raises `TypeError`.
+
+        .. note::
+           A numpy view from a node's `as_matrix()` is invalidated by any bond growth, so re-fetch it after any operation that can grow the tree.
 
         :returns: The DMRG evaluation object
         :rtype: DMRG
@@ -246,8 +227,11 @@ class OneSiteDMRG(DMRG):
         A: Union[ttn, ms_ttn],
         H: Union[sop_operator, ms_sop_operator],
         krylov_dim: int = 16,
-        num_threads: int = 1,
-        set_var_num_threads: int = 1,
+        nthreads: Optional[int] = None,
+        set_var_num_threads: Optional[int] = None,
+        num_threads: Optional[int] = None,
+        target: Union[eigenvalue_target, str] = "smallest_real",
+        **kwargs,
     ) -> "OneSiteDMRG":
         """A factory method for constructing an object used for performing single set DMRG calculations
 
@@ -257,10 +241,15 @@ class OneSiteDMRG(DMRG):
         :type H: Union[sop_operator, ms_sop_operator]
         :param krylov_dim: The krylov subspace dimension used for the eigensolver steps. (Default: 16)
         :type krylov_dim: int, optional
-        :param num_threads: The number of openmp threads to be used by the solver for parallelising over the Hamiltonian sum. (Default: 1)
-        :type num_threads: int, optional
-        :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable. (Default: 1)
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
+        :param set_var_num_threads: Deprecated alias of nthreads. (Default: None)
         :type set_var_num_threads: int, optional
+        :param num_threads: Deprecated alias of nthreads. (Default: None)
+        :type num_threads: int, optional
+        :param target: Which eigenvalue of the local effective operator each update targets: "smallest_real", "largest_real" or "largest_magnitude". (Default: "smallest_real")
+        :type target: eigenvalue_target | str, optional
+        :param kwargs: Any other settable property of the engine, set after construction, so that one dictionary of keywords can hold every setting.
         :returns: The DMRG evaluation object
         :rtype: OneSiteDMRG
         """
@@ -269,13 +258,15 @@ class OneSiteDMRG(DMRG):
                 "Hamiltonian and operator do not have compatible backends."
             )
 
-        return _one_site_dmrg(A, H, krylov_dim=krylov_dim, num_threads=num_threads, set_var_num_threads=set_var_num_threads)
+        # the subspace-expansion keywords are as unknown here as any other, so they raise a TypeError
+        reject_subspace_expansion_kwargs(kwargs, "onesite", TypeError)
+        return _one_site_dmrg(A, H, target=target, krylov_dim=krylov_dim, nthreads=nthreads, num_threads=num_threads, set_var_num_threads=set_var_num_threads, **kwargs)
 
     def initialise(
         A: Union[ttn, ms_ttn],
         H: Union[sop_operator, ms_sop_operator],
         krylov_dim: int = 16,
-        num_threads: int = 1,
+        nthreads: Optional[int] = None,
     ) -> "OneSiteDMRG":
         """Initialise the internal buffers of the DMRG object needed to perform DMRG on a Tree Tensor Network A, with Hamiltonian H.
 
@@ -285,8 +276,8 @@ class OneSiteDMRG(DMRG):
         :type H: Union[sop_operator, ms_sop_operator]
         :param krylov_dim: The krylov subspace dimension used for the eigensolver steps. (Default: 16)
         :type krylov_dim: int, optional
-        :param num_threads: The number of openmp threads to be used by the solver. (Default: 1)
-        :type num_threads: int, optional
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
 
         :returns: The DMRG evaluation object
         :rtype: OneSiteDMRG
@@ -296,31 +287,20 @@ class OneSiteDMRG(DMRG):
                 "Hamiltonian and operator do not have compatible backends."
             )
 
-        return _one_site_dmrg(A, H, krylov_dim=krylov_dim, num_threads=num_threads)
+        return _one_site_dmrg(A, H, krylov_dim=krylov_dim, nthreads=nthreads)
 
 
-OneSiteDMRG.register(one_site_dmrg_complex)
-OneSiteDMRG.register(multiset_one_site_dmrg_complex)
-if _cuda_import:
-    OneSiteDMRG.register(one_site_dmrg_complex_cuda)
-    OneSiteDMRG.register(multiset_one_site_dmrg_complex_cuda)
+register(OneSiteDMRG, _ONE_SITE_DMRG)
 
 
 class SubspaceExpansionDMRG(DMRG):
-    """The base class for all subspace expansion based DMRG implementations.  This set of implementations
-    allows for adaptive growth of the bond dimensions used throughout the tensor network throughout the
-    optimisation process.  In order to do this, the code uses two metrics:
+    """The base class of the subspace expansion DMRG engines, which grow the bond dimensions adaptively using two metrics.
 
     :Two-site Energy Variance:
-        This criteria expands the basis based on the use of the variance of the two-site energy.  In particular,
-        this finds the dominant contribution to the two-site energy variance that does not lay in the current
-        one-site manifold and expands the one-site tensors in these directions, if the weighting of these through
-        an update step is larger than some user defined tolerance.
+        Expand the one-site tensors along the dominant directions of the two-site energy variance outside the current one-site manifold whose weight exceeds a tolerance.
 
     :One-site Natural Population:
-        This criteria expands the basis based on the occupancy of the one-site energy density matrix.  This spawns
-        new random basis functions if there are not sufficiently many (a parameter controllued by the user)
-        unoccupied basis functions, with the threshold for unoccupied being set by the user.
+        Spawn new random basis functions when fewer than a set number of basis functions are unoccupied.
     """
 
     def __new__(
@@ -330,7 +310,13 @@ class SubspaceExpansionDMRG(DMRG):
         krylov_dim: int = 16,
         subspace_krylov_dim: int = 4,
         subspace_neigs: int = 2,
-        num_threads: int = 1,
+        nthreads: Optional[int] = None,
+        spawning_threshold: float = SUBSPACE_EXPANSION_DEFAULTS["spawning_threshold"],
+        unoccupied_threshold: float = SUBSPACE_EXPANSION_DEFAULTS["unoccupied_threshold"],
+        minimum_unoccupied: int = SUBSPACE_EXPANSION_DEFAULTS["minimum_unoccupied"],
+        num_threads: Optional[int] = None,
+        target: Union[eigenvalue_target, str] = "smallest_real",
+        **kwargs,
     ) -> "SubspaceExpansionDMRG":
         """A factory method for constructing an object used for performing single set DMRG calculations
 
@@ -344,8 +330,17 @@ class SubspaceExpansionDMRG(DMRG):
         :type subspace_krylov_dim: int, optional
         :param subspace_neigs: The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
         :type subspace_neigs: int, optional
-        :param num_threads: The number of openmp threads to be used by the solver. (Default: 1)
-        :type num_threads: int, optional
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
+        :param spawning_threshold: The singular value threshold used to spawn a new basis vector from the two-site energy variance criterion. (Default: 1e-6)
+        :type spawning_threshold: float, optional
+        :param unoccupied_threshold: The threshold used to spawn a new basis vector based on occupancy of the existing ones. (Default: 1e-5)
+        :type unoccupied_threshold: float, optional
+        :param minimum_unoccupied: The minimum number of unoccupied basis vectors required at each subspace expansion step. (Default: 1)
+        :type minimum_unoccupied: int, optional
+        :param target: Which eigenvalue of the local effective operator each update targets: "smallest_real", "largest_real" or "largest_magnitude". (Default: "smallest_real")
+        :type target: eigenvalue_target | str, optional
+        :param kwargs: Any other settable property of the engine, set after construction, so that one dictionary of keywords can hold every setting.
 
         :returns: The DMRG evaluation object
         :rtype: SubspaceExpansionDMRG
@@ -361,7 +356,13 @@ class SubspaceExpansionDMRG(DMRG):
             krylov_dim=krylov_dim,
             subspace_krylov_dim=subspace_krylov_dim,
             subspace_neigs=subspace_neigs,
+            nthreads=nthreads,
             num_threads=num_threads,
+            spawning_threshold=spawning_threshold,
+            unoccupied_threshold=unoccupied_threshold,
+            minimum_unoccupied=minimum_unoccupied,
+            target=target,
+            **kwargs,
         )
 
     def initialise(
@@ -370,7 +371,7 @@ class SubspaceExpansionDMRG(DMRG):
         krylov_dim: int = 16,
         subspace_krylov_dim: int = 4,
         subspace_neigs: int = 2,
-        num_threads: int = 1,
+        nthreads: Optional[int] = None,
     ) -> "SubspaceExpansionDMRG":
         """ Initialise adaptive one-site DMRG object initialising all buffers needed to perform DMRG on a Tree Tensor Network A, with Hamiltonian H.
 
@@ -384,8 +385,8 @@ class SubspaceExpansionDMRG(DMRG):
         :type subspace_krylov_dim: int, optional
         :param subspace_neigs: The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
         :type subspace_neigs: int, optional
-        :param num_threads: The number of openmp threads to be used by the solver. (Default: 1)
-        :type num_threads: int, optional
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
         """
 
     @property
@@ -423,15 +424,13 @@ class SubspaceExpansionDMRG(DMRG):
         pass
 
     @property 
-    def eval_but_dont_aply(self) -> bool:
-        """A flag to set whether to evaluate the metric for subspace expansion but not to apply the 
-        results. This should only be used for timing executation of the subspace expansion scheme."""
+    def eval_but_dont_apply(self) -> bool:
+        """A flag to evaluate the subspace expansion metric without applying it, only for timing the subspace expansion scheme."""
         pass
 
     @property
     def minimum_unoccupied(self) -> int:
-        """The minimum number of unoccupied variables required at each subspace expansion step.  
-        If fewer are detected, additional vectors will be added to reach this limit."""
+        """The minimum number of unoccupied vectors at each subspace expansion step, vectors being added when fewer are found."""
         pass
 
     @property
@@ -439,8 +438,119 @@ class SubspaceExpansionDMRG(DMRG):
         """The maximum bond dimension we can expand to through a subspace expansion step."""
         pass
 
-SubspaceExpansionDMRG.register(adaptive_one_site_dmrg_complex)
-#if _cuda_import:
-#    SubspaceExpansionDMRG.register(adaptive_one_site_dmrg_complex_cuda)
+register(SubspaceExpansionDMRG, _SUBSPACE_DMRG)
+
+
+class ShiftInvertDMRG(DMRG):
+    """The  shift-invert DMRG targetting interior eigenvalues of the Hamiltonian.
+    """
+
+    def __new__(
+        cls,
+        A: Union[ttn, ms_ttn],
+        H: Union[sop_operator, ms_sop_operator],
+        krylov_dim: int = 16,
+        nthreads: Optional[int] = None,
+        set_var_num_threads: Optional[int] = None,
+        num_threads: Optional[int] = None,
+        **kwargs,
+    ) -> "ShiftInvertDMRG":
+        """A factory method for shift-invert DMRG objects
+
+        :param A: Tree Tensor Network that the DMRG algorithm will act on
+        :type A: Union[ttn, ms_ttn]
+        :param H: The Hamiltonian sop operator object
+        :type H: Union[sop_operator, ms_sop_operator]
+        :param krylov_dim: The krylov subspace dimension used for the eigensolver steps. (Default: 16)
+        :type krylov_dim: int, optional
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
+        :param set_var_num_threads: Deprecated alias of nthreads. (Default: None)
+        :type set_var_num_threads: int, optional
+        :param num_threads: Deprecated alias of nthreads. (Default: None)
+        :type num_threads: int, optional
+        :param `**kwargs`: Allocation kwargs and any settable property of the engine, forwarded to the constructed engine - see :class:`DMRG` for the full semantics:
+
+            - **allocate_full** (bool, optional): Which capacity the environment/Krylov/orthogonality scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front; False sizes from A's current physical bond dimension and grows at expansion events; None (the default) follows A's own allocate_full. (Default: None)
+
+        :returns: The shift-invert DMRG evaluation object
+        :rtype: ShiftInvertDMRG
+        """
+        if A.backend() != H.backend():
+            raise RuntimeError(
+                "Hamiltonian and operator do not have compatible backends."
+            )
+
+        return _shift_invert_dmrg(A, H, krylov_dim=krylov_dim, nthreads=nthreads, num_threads=num_threads, set_var_num_threads=set_var_num_threads, **kwargs)
+
+
+register(ShiftInvertDMRG, _SHIFT_INVERT_DMRG)
+
+
+class SubspaceExpansionShiftInvertDMRG(DMRG):
+    """Shift-invert DMRG with subspace-expansion based bond dimension adaptation.
+    """
+
+    def __new__(
+        cls,
+        A: ttn,
+        H: sop_operator,
+        krylov_dim: int = 16,
+        subspace_krylov_dim: int = 6,
+        subspace_neigs: int = 2,
+        nthreads: Optional[int] = None,
+        set_var_num_threads: Optional[int] = None,
+        num_threads: Optional[int] = None,
+        **kwargs,
+    ) -> "SubspaceExpansionShiftInvertDMRG":
+        """A factory method for constructing an object used for performing adaptive bond dimension shift-invert DMRG calculations
+
+        :param A: Tree Tensor Network that the DMRG algorithm will act on
+        :type A: ttn
+        :param H: The Hamiltonian sop operator object
+        :type H: sop_operator
+        :param krylov_dim: The krylov subspace dimension used for the eigensolver steps. (Default: 16)
+        :type krylov_dim: int, optional
+        :param subspace_krylov_dim: The krylov subspace dimension used for the subspace expansion steps. (Default: 6)
+        :type subspace_krylov_dim: int, optional
+        :param subspace_neigs: The number of eigenvalues evaluated through the subspace expansion step. (Default: 2)
+        :type subspace_neigs: int, optional
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
+        :param set_var_num_threads: Deprecated alias of nthreads. (Default: None)
+        :type set_var_num_threads: int, optional
+        :param num_threads: Deprecated alias of nthreads. (Default: None)
+        :type num_threads: int, optional
+        :param `**kwargs`: Allocation kwargs and any settable property of the engine, forwarded to the constructed engine - see :class:`DMRG` for the full semantics:
+
+            - **allocate_full** (bool, optional): Which capacity the environment/Krylov/subspace-expansion/orthogonality scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front; False sizes from A's current physical bond dimension and grows at expansion events; None (the default) follows A's own allocate_full. (Default: None)
+            - **spawning_threshold** (float, optional): The singular value threshold used to spawn a new basis vector from the two-site energy variance criterion. (Default: 1e-6)
+            - **unoccupied_threshold** (float, optional): The threshold used to spawn a new basis vector based on occupancy of the existing ones. (Default: 1e-5)
+            - **minimum_unoccupied** (int, optional): The minimum number of unoccupied basis vectors required at each subspace expansion step. (Default: 1)
+            - **subspace_eigensolver_tol**, **subspace_eigensolver_reltol**, **subspace_weighting_factor**: Further subspace-expansion engine properties, forwarded unchanged and left at the engine's own default when omitted.
+
+        :returns: The adaptive shift-invert DMRG evaluation object
+        :rtype: SubspaceExpansionShiftInvertDMRG
+        """
+        if A.backend() != H.backend():
+            raise RuntimeError(
+                "Hamiltonian and operator do not have compatible backends."
+            )
+
+        return _subspace_shift_invert_dmrg(
+            A,
+            H,
+            krylov_dim=krylov_dim,
+            subspace_krylov_dim=subspace_krylov_dim,
+            subspace_neigs=subspace_neigs,
+            nthreads=nthreads,
+            num_threads=num_threads,
+            set_var_num_threads=set_var_num_threads,
+            **kwargs,
+        )
+
+
+register(SubspaceExpansionShiftInvertDMRG, _SUBSPACE_SHIFT_INVERT_DMRG)
 
 dmrg = DMRG
+shift_invert_dmrg = ShiftInvertDMRG

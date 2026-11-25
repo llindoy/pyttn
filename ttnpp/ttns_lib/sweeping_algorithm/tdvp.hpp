@@ -22,6 +22,8 @@
 #include "subspace_expansion/variance_subspace_expansion_engine.hpp"
 #include "subspace_expansion/variance_subspace_expansion_engine_full_two_site.hpp"
 
+#include <optional>
+
 namespace ttns
 {
 
@@ -30,41 +32,19 @@ namespace ttns
     {
     public:
         using base_type = sweeping_algorithm<T, backend, ttn_class, tdvp_engine, sop_environment, single_site>;
-
-        using update_type = typename base_type::update_type;
-        using subspace_type = typename base_type::subspace_type;
-        using environment_type = typename base_type::environment_type;
-
-        using update_params = typename update_type::parameter_list;
-        using subspace_params = typename subspace_type::parameter_list;
-        using environment_params = typename environment_type::parameter_list;
-
         using size_type = typename base_type::size_type;
-        using real_type = typename base_type::real_type;
-
-        using ttn_type = ttn_class<T, backend>;
-        using env_container_type = typename base_type::env_container_type;
-        using env_node_type = typename base_type::env_node_type;
-        using env_data_type = typename base_type::env_data_type;
+        using ttn_type = typename base_type::ttn_type;
         using env_type = typename base_type::env_type;
 
     public:
         _one_site_tdvp() : base_type() {}
-        _one_site_tdvp(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type hamiltonian_sum_threads = 1, size_type set_var_threads = 1) : base_type(A, ham, {krylov_dim, nstep}, {hamiltonian_sum_threads}, {}, set_var_threads) 
+        _one_site_tdvp(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, ham, {krylov_dim, nstep}, {nthreads, allocate_full}, {})
         {
-            ASSERT(hamiltonian_sum_threads == 1 || set_var_threads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");     
         }
 
-        _one_site_tdvp(const _one_site_tdvp &o) = default;
-        _one_site_tdvp(_one_site_tdvp &&o) = default;
-
-        _one_site_tdvp &operator=(const _one_site_tdvp &o) = default;
-        _one_site_tdvp &operator=(_one_site_tdvp &&o) = default;
-
-        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type hamiltonian_sum_threads = 1, size_type set_var_threads = 1)
+        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
         {
-            ASSERT(hamiltonian_sum_threads == 1 || set_var_threads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
-            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, nstep}, {hamiltonian_sum_threads}, {}, set_var_threads));
+            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, nstep}, {nthreads, allocate_full}, {}));
         }
     };
 
@@ -79,41 +59,19 @@ namespace ttns
     {
     public:
         using base_type = sweeping_algorithm<T, backend, ttn_class, tdvp_engine, sop_environment, variance_subspace_expansion>;
-
-        using update_type = typename base_type::update_type;
-        using subspace_type = typename base_type::subspace_type;
-        using environment_type = typename base_type::environment_type;
-
-        using update_params = typename update_type::parameter_list;
-        using subspace_params = typename subspace_type::parameter_list;
-        using environment_params = typename environment_type::parameter_list;
-
         using size_type = typename base_type::size_type;
-        using real_type = typename base_type::real_type;
-
-        using ttn_type = ttn_class<T, backend>;
-        using env_container_type = typename base_type::env_container_type;
-        using env_node_type = typename base_type::env_node_type;
-        using env_data_type = typename base_type::env_data_type;
+        using ttn_type = typename base_type::ttn_type;
         using env_type = typename base_type::env_type;
 
     public:
         _adaptive_one_site_tdvp() : base_type() {}
-        _adaptive_one_site_tdvp(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type hamiltonian_sum_threads = 1, size_type set_var_threads = 1) : base_type(A, ham, {krylov_dim, nstep}, {hamiltonian_sum_threads}, {eigensolver_krylov_dim, neigenvalues}, set_var_threads) 
+        _adaptive_one_site_tdvp(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, ham, {krylov_dim, nstep}, {nthreads, allocate_full}, {eigensolver_krylov_dim, neigenvalues})
         {
-            ASSERT(hamiltonian_sum_threads == 1 || set_var_threads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
         }
 
-        _adaptive_one_site_tdvp(const _adaptive_one_site_tdvp &o) = default;
-        _adaptive_one_site_tdvp(_adaptive_one_site_tdvp &&o) = default;
-
-        _adaptive_one_site_tdvp &operator=(const _adaptive_one_site_tdvp &o) = default;
-        _adaptive_one_site_tdvp &operator=(_adaptive_one_site_tdvp &&o) = default;
-
-        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type hamiltonian_sum_threads = 1, size_type set_var_threads = 1)
+        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type eigensolver_krylov_dim = 4, size_type neigenvalues = 2, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
         {
-            ASSERT(hamiltonian_sum_threads == 1 || set_var_threads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
-            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, nstep}, {hamiltonian_sum_threads}, {eigensolver_krylov_dim, neigenvalues}, set_var_threads));
+            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, nstep}, {nthreads, allocate_full}, {eigensolver_krylov_dim, neigenvalues}));
         }
 
         template <typename... Args>
@@ -143,49 +101,27 @@ namespace ttns
     template <typename T, typename backend>
     using adaptive_one_site_tdvp = _adaptive_one_site_tdvp<T, backend, ttn>;
 
-    // template <typename T, typename backend>
-    // using multiset_adaptive_one_site_tdvp = _adaptive_one_site_tdvp<T, backend, ms_ttn>;
+    template <typename T, typename backend>
+    using multiset_adaptive_one_site_tdvp = _adaptive_one_site_tdvp<T, backend, ms_ttn>;
 
     template <typename T, typename backend, template <typename, typename> class ttn_class>
     class _subspace_two_site_cost_tdvp : public sweeping_algorithm<T, backend, ttn_class, tdvp_engine, sop_environment, variance_subspace_expansion_full_two_site>
     {
     public:
         using base_type = sweeping_algorithm<T, backend, ttn_class, tdvp_engine, sop_environment, variance_subspace_expansion_full_two_site>;
-
-        using update_type = typename base_type::update_type;
-        using subspace_type = typename base_type::subspace_type;
-        using environment_type = typename base_type::environment_type;
-
-        using update_params = typename update_type::parameter_list;
-        using subspace_params = typename subspace_type::parameter_list;
-        using environment_params = typename environment_type::parameter_list;
-
         using size_type = typename base_type::size_type;
-        using real_type = typename base_type::real_type;
-
-        using ttn_type = ttn_class<T, backend>;
-        using env_container_type = typename base_type::env_container_type;
-        using env_node_type = typename base_type::env_node_type;
-        using env_data_type = typename base_type::env_data_type;
+        using ttn_type = typename base_type::ttn_type;
         using env_type = typename base_type::env_type;
 
     public:
         _subspace_two_site_cost_tdvp() : base_type() {}
-        _subspace_two_site_cost_tdvp(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type hamiltonian_sum_threads = 1, size_type set_var_threads = 1) : base_type(A, ham, {krylov_dim, nstep}, {hamiltonian_sum_threads}, {}, set_var_threads)
+        _subspace_two_site_cost_tdvp(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt) : base_type(A, ham, {krylov_dim, nstep}, {nthreads, allocate_full}, {})
         {
-            ASSERT(hamiltonian_sum_threads == 1 || set_var_threads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
         }
 
-        _subspace_two_site_cost_tdvp(const _subspace_two_site_cost_tdvp &o) = default;
-        _subspace_two_site_cost_tdvp(_subspace_two_site_cost_tdvp &&o) = default;
-
-        _subspace_two_site_cost_tdvp &operator=(const _subspace_two_site_cost_tdvp &o) = default;
-        _subspace_two_site_cost_tdvp &operator=(_subspace_two_site_cost_tdvp &&o) = default;
-
-        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type hamiltonian_sum_threads = 1, size_type set_var_threads = 1)
+        void initialise(const ttn_type &A, const env_type &ham, size_type krylov_dim = 16, size_type nstep = 1, size_type nthreads = 1, std::optional<bool> allocate_full = std::nullopt)
         {
-            ASSERT(hamiltonian_sum_threads == 1 || set_var_threads == 1, "Parallelism over both Hamiltonian sum and set variables is currently not supported.");
-            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, nstep}, {hamiltonian_sum_threads}, {}, set_var_threads));
+            CALL_AND_RETHROW(base_type::initialise(A, ham, {krylov_dim, nstep}, {nthreads, allocate_full}, {}));
         }
 
         template <typename... Args>

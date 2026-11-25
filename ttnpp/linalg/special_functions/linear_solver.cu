@@ -16,6 +16,7 @@
 #define PYTTN_LINALG_SPECIAL_FUNCTIONS_LINEAR_SOLVE_CUH_
 
 #include "../decompositions/lu_decomposition/lu_decomposition.hpp"
+#include "../backends/dispatch.hpp"
 
 namespace linalg
 {
@@ -65,7 +66,7 @@ namespace linalg
         {
             ASSERT(m.shape(0) == m.shape(1), "Failed to compute linear_solver.  The input matrix is not square.");
             ASSERT(B.shape(0) == m.shape(0), "Failed to compute linear_solver.  The input vector is not compatible with the input matrix.");
-            CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(backend_type::op_t, m.size(1), 1, m.buffer(), m.size(1), m_ipiv.buffer(), B.buffer(), B.size(), m_gpu_info.buffer()), "Failed to solve linear system.  Lapack call failed.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.getrf(backend_type::op_t, m.size(1), 1, m.read_write(), m.size(1), m_ipiv.read_write(), B.read_write(), B.size(), m_gpu_info.write()); }), "Failed to solve linear system.  Lapack call failed.");
             m_cpu_info = m_gpu_info;
             ASSERT(m_cpu_info[0] == 0, "Invalid return code from getrs.");
         }
@@ -78,7 +79,7 @@ namespace linalg
             CALL_AND_HANDLE(resize(m.shape(0), true), "Failed to compute linear_solver.  Failed to resize the temporary buffers.");
             CALL_AND_HANDLE(m_temp = m, "Failed to compute linear_solver.  Failed to copy array into temporary array.");
             CALL_AND_HANDLE(m_lu(m, m_temp, m_ipiv), "Failed to compute linear_solver.  LU decomposition failed.");
-            CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(backend_type::op_t, m_temp.size(1), 1, m_temp.buffer(), m_temp.size(1), m_ipiv.buffer(), B.buffer(), B.size(), m_gpu_info.buffer()), "Failed to solve linear system.  Lapack call failed.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.getrf(backend_type::op_t, m_temp.size(1), 1, m_temp.read_write(), m_temp.size(1), m_ipiv.read_write(), B.read_write(), B.size(), m_gpu_info.write()); }), "Failed to solve linear system.  Lapack call failed.");
         }
 
         template <typename mat_type, typename vec_type>
@@ -92,13 +93,13 @@ namespace linalg
                 CALL_AND_HANDLE(m_temp = m, "Failed to compute linear_solver.  Failed to copy array into temporary array.");
                 CALL_AND_HANDLE(m_lu(m, m_temp, m_ipiv), "Failed to compute linear_solver.  LU decomposition failed.");
 
-                CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(backend_type::op_t, m_temp.size(1), 1, m_temp.buffer(), m_temp.size(1), m_ipiv.buffer(), B.buffer(), B.size(), m_gpu_info.buffer()), "Failed to solve linear system.  Lapack call failed.");
+                CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.getrf(backend_type::op_t, m_temp.size(1), 1, m_temp.read_write(), m_temp.size(1), m_ipiv.read_write(), B.read_write(), B.size(), m_gpu_info.write()); }), "Failed to solve linear system.  Lapack call failed.");
             }
             else
             {
                 CALL_AND_HANDLE(m_lu(m, m_ipiv), "Failed to compute linear_solver.  LU decomposition failed.");
                 // now we compute the linear_solver from the LU decomposition
-                CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(backend_type::op_t, m.size(1), 1, m.buffer(), m.size(1), m_ipiv.buffer(), B.buffer(), B.size(), m_gpu_info.buffer()), "Failed to solve linear system.  Lapack call failed.");
+                CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.getrf(backend_type::op_t, m.size(1), 1, m.read_write(), m.size(1), m_ipiv.read_write(), B.read_write(), B.size(), m_gpu_info.write()); }), "Failed to solve linear system.  Lapack call failed.");
             }
         }
 
@@ -112,7 +113,7 @@ namespace linalg
             CALL_AND_HANDLE(m_temp = m, "Failed to compute linear_solver.  Failed to copy array into temporary array.");
             CALL_AND_HANDLE(m_lu(m, m_temp, m_ipiv), "Failed to compute linear_solver.  LU decomposition failed.");
             X = B;
-            CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(backend_type::op_t, m_temp.size(1), 1, m_temp.buffer(), m_temp.size(1), m_ipiv.buffer(), X.buffer(), B.size(), m_gpu_info.buffer()), "Failed to solve linear system.  Lapack call failed.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.getrf(backend_type::op_t, m_temp.size(1), 1, m_temp.read_write(), m_temp.size(1), m_ipiv.read_write(), X.read_write(), B.size(), m_gpu_info.write()); }), "Failed to solve linear system.  Lapack call failed.");
         }
 
         template <typename mat_type, typename vec_type, typename x_type>
@@ -127,14 +128,14 @@ namespace linalg
                 CALL_AND_HANDLE(m_temp = m, "Failed to compute linear_solver.  Failed to copy array into temporary array.");
                 CALL_AND_HANDLE(m_lu(m, m_temp, m_ipiv), "Failed to compute linear_solver.  LU decomposition failed.");
                 X = B;
-                CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(backend_type::op_t, m_temp.size(1), 1, m_temp.buffer(), m_temp.size(1), m_ipiv.buffer(), X.buffer(), B.size(), m_gpu_info.buffer()), "Failed to solve linear system.  Lapack call failed.");
+                CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.getrf(backend_type::op_t, m_temp.size(1), 1, m_temp.read_write(), m_temp.size(1), m_ipiv.read_write(), X.read_write(), B.size(), m_gpu_info.write()); }), "Failed to solve linear system.  Lapack call failed.");
             }
             else
             {
                 CALL_AND_HANDLE(m_lu(m, m_ipiv), "Failed to compute linear_solver.  LU decomposition failed.");
                 // now we compute the linear_solver from the LU decomposition
                 X = B;
-                CALL_AND_HANDLE(backend_algebra<backend_type>::getrf(backend_type::op_t, m.size(1), 1, m.buffer(), m.size(1), m_ipiv.buffer(), X.buffer(), B.size(), m_gpu_info.buffer()), "Failed to solve linear system.  Lapack call failed.");
+                CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.getrf(backend_type::op_t, m.size(1), 1, m.read_write(), m.size(1), m_ipiv.read_write(), X.read_write(), B.size(), m_gpu_info.write()); }), "Failed to solve linear system.  Lapack call failed.");
             }
         }
 
@@ -172,13 +173,16 @@ namespace linalg
         value_type compute_determinant(mat_type &m)
         {
             size_type N = m.size(1);
-            m_tred.fill(
-                [] __host__ __device__(size_type i, value_type * mbuf, int *ipiv, size_type n)
-                {
-                    return mbuf[i * (n + 1)] * ((ipiv[i] != i + 1) ? -1.0 : 1.0);
-                },
-                m.buffer(), m_ipiv.buffer(), N);
-            return backend_algebra<backend_type>::determinant_reduction(m_tred.buffer(), N);
+            return dispatch<backend_type>([&](auto ops)
+            {
+                ops.func_fill_1(m_tred.write(), N,
+                    [] __host__ __device__(size_type i, const auto * mbuf, const int *ipiv, size_type n)
+                    {
+                        return mbuf[i * (n + 1)] * ((ipiv[i] != i + 1) ? -1.0 : 1.0);
+                    },
+                    m.read(), m_ipiv.read(), N);
+                return ops.determinant_reduction(m_tred.read_write(), N);
+            });
         }
 
     }; // class linear_solver

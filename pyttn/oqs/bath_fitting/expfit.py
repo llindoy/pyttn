@@ -22,6 +22,8 @@ from .aaa import AAA_algorithm
 from .ESPRIT import ESPRIT, ESPRIT_frequencies
 from .softmspace import softmspace
 
+from .pole_refinement import refine_poles
+
 try:
     from scipy.interpolate import AAA
 
@@ -145,10 +147,7 @@ def ESPRIT_support_points(
     :type Nt: int or None, optional
     """
     if isinstance(t, (list, np.ndarray)):
-        if isinstance(ESPRIT_support_points, list):
-            return np.array(ESPRIT_support_points)
-        else:
-            return ESPRIT_support_points
+        return np.asarray(t)
     else:
         if tmax is None:
             raise RuntimeError("Invalid tmax.")
@@ -165,6 +164,10 @@ class ESPRITDecomposition(CtExpFitDecomposition):
     :type K: int
     :param t: Either the support points orr a key word used to generate the support points.  For details see the ESPRIT_support_points function.  (Default: "linear")
     :type t: str or np.ndarray or list, optional
+    :param refine_poles: Options for the constrained pole refinement applied after the fit, defaults to None
+    :type refine_poles: dict, optional
+    :param fast: Whether to extract the signal subspace with the fast partial-SVD ESPRIT (FFT-accelerated Hankel products and a Lanczos partial SVD, after Potts and Tasche); identical output at a fraction of the cost for large numbers of support points, defaults to True.  Set False for the dense-SVD reference path.
+    :type fast: bool, optional
     :param `**kwargs`: Keyword arguments to pass to ESPRIT_support_points
 
     Callable arguments:
@@ -178,9 +181,13 @@ class ESPRITDecomposition(CtExpFitDecomposition):
 
     """
 
-    def __init__(self, K: int, t: Union[str, list, np.ndarray] = "linear", **kwargs):
+    def __init__(self, K: int, t: Union[str, list, np.ndarray] = "linear",
+                 refine_poles: Optional[dict] = None, fast: bool = True, **kwargs):
         self.t = ESPRIT_support_points(t=t, **kwargs)
         self.K = K
+        self.refine_poles = refine_poles
+        self.refine_info = None
+        self.fast = fast
 
     def __call__(
         self, Ct: Callable[[np.ndarray], np.ndarray]
@@ -191,8 +198,20 @@ class ESPRITDecomposition(CtExpFitDecomposition):
     ]:
         dt = self.t[1] - self.t[0]
         C = Ct(self.t)
-        dk, zk, Ctres = ESPRIT(C, self.K)
+        if self.fast:
+            from .ESPRIT import fast_ESPRIT
+
+            dk, zk, Ctres = fast_ESPRIT(C, self.K)
+        else:
+            dk, zk, Ctres = ESPRIT(C, self.K)
         zk = zk / dt
+        if self.refine_poles is not None:
+            # refine on the SAME support points the fit was made on, so the
+            # refinement cannot improve the fit where it was never tested
+            opts = dict(self.refine_poles)
+            opts.setdefault("window", float(np.abs(self.t[-1])))
+            dk, zk, self.refine_info = refine_poles(
+                dk, zk, Ct=Ct, t=self.t, return_info=True, **opts)
         return dk, zk, Ctres
 
     def fit_correlated(
@@ -216,7 +235,12 @@ class ESPRITDecomposition(CtExpFitDecomposition):
         Ct1 = scalar_func(self.t)
 
         # extract the frequencies in the signal using ESPRIT
-        expnu = ESPRIT_frequencies(Ct1, self.K)
+        if self.fast:
+            from .ESPRIT import fast_ESPRIT_frequencies
+
+            expnu = fast_ESPRIT_frequencies(Ct1, self.K)
+        else:
+            expnu = ESPRIT_frequencies(Ct1, self.K)
 
         # construct the time dependence of each of the frequency signals
         ENU, Kn = np.meshgrid(expnu, np.arange(Ct1.shape[0]))
@@ -295,16 +319,11 @@ def AAA_support_points(
 
 
 class AAADecomposition(SwExpFitDecomposition):
-    """A class providing an easy to use interface for applying the AAA based rational function
-    decomposition to approximate a bath spectral density.  This class includes tools used for
-    automatic generation of support points, as well as manually specified support points to
-    allow for both easy general use and flexibility when handling more complex spectral densities.
-
-    Constructor arguments:
+    """A decomposition of a bath spectral density by an AAA rational approximation, from automatically generated or user supplied support points.
 
     :param tol: The tolerance used within the AAA algorithm. (Default: 1e-4)
     :type tol: float, optional
-    :param K: The maximum number of poles to fit. (default: None)
+    :param K: The maximum number of terms of the AAA rational approximation, of which only the poles giving decaying exponentials are kept, roughly half. (default: None, meaning 100)
     :type K: int or None, optional
     :param w: Either the support points or a key word used to generate the support points.  For details see the AAA_support_points function.  (Default: "linear")
     :type w: str or np.ndarray or list, optional
@@ -355,7 +374,8 @@ class AAADecomposition(SwExpFitDecomposition):
         """
         pp = coeff * p * 1.0j
         rr = -1.0j * r / (np.pi)
-        inds = pp.real > 0
+        # Froissart doublets AAA leaves on the real axis where the function is negligible would be undamped modes: keep only decaying exponentials
+        inds = pp.real > np.sqrt(np.finfo(float).eps) * np.max(np.abs(pp))
         pp = pp[inds]
         rr = rr[inds]
         return rr, pp
@@ -383,13 +403,14 @@ class AAADecomposition(SwExpFitDecomposition):
                 w=self.w, wmin=self.wmin, wmax=self.wmax, Naaa=self.Naaa
             )
 
+        K = 100 if self.K is None else self.K
         if self.use_scipy:
             # first compute the aaa decomposition of the spectral function
-            func1, p, r, _ = AAA_algorithm_scipy(S, self.Z1, tol=self.aaa_tol, K=self.K)
+            func1, p, r, _ = AAA_algorithm_scipy(S, self.Z1, tol=self.aaa_tol, K=K)
             r = r * 2 * np.pi
         else:
             # first compute the aaa decomposition of the spectral function
-            func1, p, r, _ = AAA_algorithm(S, self.Z1, tol=self.aaa_tol, K=self.K)
+            func1, p, r, _ = AAA_algorithm(S, self.Z1, tol=self.aaa_tol, K=K)
 
         # and convert that to the heom correlation function coefficients
         dk, zk = AAADecomposition.__AAA_to_HEOM(p, r, coeff=self.coeff)

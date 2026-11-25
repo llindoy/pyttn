@@ -16,8 +16,16 @@
 #define PYTHON_BINDING_TTNS_SOP_OPERATOR_TPP
 
 #include "sop_operator.hpp"
+#include <ttns_lib/ttn/node_policy.hpp>
 
 namespace py = pybind11;
+
+// The constructor of an operator from Args, declared hermitian when asked
+template <typename Op, typename... Args>
+auto init_hermitian()
+{
+    return py::init([](Args... args, bool hermitian){ auto o = std::make_unique<Op>(args...); o->set_hermitian(hermitian); return o; });
+}
 
 template <typename T, typename backend>
 void init_sop_operator(py::module &m, const std::string &label)
@@ -37,10 +45,10 @@ void init_sop_operator(py::module &m, const std::string &label)
     py::class_<_sop>(m, (std::string("sop_operator_") + label).c_str())
         .def(py::init())
         .def(py::init<const _sop &>())
-        .def(py::init<SOP<T> &, const ttn_type &, const system_modes &, bool, bool, bool>(),
-             py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true)
-        .def(py::init<SOP<T> &, const ttn_type &, const system_modes &, const opdict &, bool, bool, bool>(),
-             py::arg(), py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true)
+        .def(init_hermitian<_sop, SOP<T> &, const ttn_type &, const system_modes &, bool, bool, bool>(),
+             py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true, py::arg("hermitian") = false)
+        .def(init_hermitian<_sop, SOP<T> &, const ttn_type &, const system_modes &, const opdict &, bool, bool, bool>(),
+             py::arg(), py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true, py::arg("hermitian") = false)
         .def("assign", [](_sop &self, const _sop &o)
              { self = o; })
         .def("__copy__", [](const _sop &o)
@@ -51,6 +59,7 @@ void init_sop_operator(py::module &m, const std::string &label)
                       { o.set_Eshift(i); })
         .def("set_Eshift", [](_sop& o, const T& i){o.set_Eshift(i);})
         .def("set_Eshift", [](_sop& o, const coef& i){o.set_Eshift(i);})
+        .def_property("hermitian", &_sop::hermitian, &_sop::set_hermitian, "Whether the operator is declared Hermitian, which lets the Krylov solvers diagonalise real tridiagonal matrices.")
 
         .def("initialise", [](_sop &o, SOP<T> &sop, const ttn_type &A, const system_modes &sys, bool compress, bool exploit_identity, bool use_sparse)
              { o.initialise(sop, A, sys, compress, exploit_identity, use_sparse); }, py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true)
@@ -67,6 +76,11 @@ void init_sop_operator(py::module &m, const std::string &label)
              {;  o.bond_dimensions(res); }, "For details see :meth:`pyttn.ttn_dtype.bond_dimensions`")
         .def("complex_dtype", [](const _sop &)
              { return !std::is_same<T, real_type>::value; })
+         .def_property_readonly("dtype", [](const _sop &){
+               if constexpr (std::is_same<T, real_type>::value){return py::dtype::of<real_type>();}
+               else{return py::dtype::of<T>();} })
+        .def_property_readonly("state_kind", [](const _sop &)
+             { return std::string(node_policy<ttn_type>::state_kind); }, "The kind of state this operator acts on, which the python layer dispatches on: \"dense\" for a ttn.")
         .def("backend", [](const _sop &)
              { return linalg::traits<backend>::label(); })
 #ifdef CEREAL_LIBRARY_FOUND
@@ -86,10 +100,10 @@ void init_sop_operator(py::module &m, const std::string &label)
     py::class_<_mssop>(m, (std::string("multiset_sop_operator_") + label).c_str())
         .def(py::init())
         .def(py::init<const _mssop &>())
-        .def(py::init<multiset_SOP<T> &, const ms_ttn_type &, const system_modes &, bool, bool, bool>(),
-             py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true)
-        .def(py::init<multiset_SOP<T> &, const ms_ttn_type &, const system_modes &, const opdict &, bool, bool, bool>(),
-             py::arg(), py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true)
+        .def(init_hermitian<_mssop, multiset_SOP<T> &, const ms_ttn_type &, const system_modes &, bool, bool, bool, size_t, SOP<T> *>(),
+             py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true, py::arg("nthreads") = 1, py::arg("common_diagonal") = static_cast<SOP<T> *>(nullptr), py::arg("hermitian") = false)
+        .def(init_hermitian<_mssop, multiset_SOP<T> &, const ms_ttn_type &, const system_modes &, const opdict &, bool, bool, bool, size_t, SOP<T> *>(),
+             py::arg(), py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true, py::arg("nthreads") = 1, py::arg("common_diagonal") = static_cast<SOP<T> *>(nullptr), py::arg("hermitian") = false)
         .def("assign", [](_mssop &self, const _mssop &o)
              { self = o; })
         .def("__copy__", [](const _mssop &o)
@@ -99,16 +113,22 @@ void init_sop_operator(py::module &m, const std::string &label)
         .def("Eshift", static_cast<const T &(_mssop::*)(size_t, size_t) const>(&_mssop::Eshift))
         .def("set_Eshift", [](_mssop& o, size_t i, size_t j, const T& a){o.set_Eshift(i, j, a);})
         .def("set_Eshift", [](_mssop& o, size_t i, size_t j, const coef& a){o.set_Eshift(i, j, a);})
-        .def("initialise", [](_mssop &o, multiset_SOP<T> &sop, const ms_ttn_type &A, const system_modes &sys, bool compress, bool exploit_identity, bool use_sparse)
-             { o.initialise(sop, A, sys, compress, exploit_identity, use_sparse); }, py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true)
-        .def("initialise", [](_mssop &o, multiset_SOP<T> &sop, const ms_ttn_type &A, const system_modes &sys, const opdict &opd, bool compress, bool exploit_identity, bool use_sparse)
-             { o.initialise(sop, A, sys, opd, compress, exploit_identity, use_sparse); }, py::arg(), py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true)
+        .def_property("hermitian", &_mssop::hermitian, &_mssop::set_hermitian, "Whether the operator is declared Hermitian, which lets the Krylov solvers diagonalise real tridiagonal matrices.")
+        .def("initialise", [](_mssop &o, multiset_SOP<T> &sop, const ms_ttn_type &A, const system_modes &sys, bool compress, bool exploit_identity, bool use_sparse, size_t nthreads, SOP<T> *common_diagonal)
+             { o.initialise(sop, A, sys, compress, exploit_identity, use_sparse, nthreads, common_diagonal); }, py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true, py::arg("nthreads") = 1, py::arg("common_diagonal") = static_cast<SOP<T> *>(nullptr))
+        .def("initialise", [](_mssop &o, multiset_SOP<T> &sop, const ms_ttn_type &A, const system_modes &sys, const opdict &opd, bool compress, bool exploit_identity, bool use_sparse, size_t nthreads)
+             { o.initialise(sop, A, sys, opd, compress, exploit_identity, use_sparse, nthreads); }, py::arg(), py::arg(), py::arg(), py::arg(), py::arg("compress") = true, py::arg("identity_opt") = true, py::arg("use_sparse") = true, py::arg("nthreads") = 1)
         .def("clear", &_mssop::clear)
         .def("update", &_mssop::template update<real_type>)
         .def("nset", &_mssop::nset)
         .def("complex_dtype", [](const _mssop &)
              { return !std::is_same<T, real_type>::value; })
+         .def_property_readonly("dtype", [](const _mssop &){
+               if constexpr (std::is_same<T, real_type>::value){return py::dtype::of<real_type>();}
+               else{return py::dtype::of<T>();} })
         .def("nmodes", &_mssop::nmodes)
+        .def_property_readonly("state_kind", [](const _mssop &)
+             { return std::string(node_policy<ms_ttn_type>::state_kind); }, "The kind of state this operator acts on, which the python layer dispatches on: \"multiset\" for an ms_ttn.")
         .def("backend", [](const _mssop &)
              { return linalg::traits<backend>::label(); })
 #ifdef CEREAL_LIBRARY_FOUND

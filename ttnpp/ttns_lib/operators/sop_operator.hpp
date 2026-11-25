@@ -15,18 +15,21 @@
 #ifndef PYTTN_TTNS_LIB_OPERATORS_SOP_OPERATOR_HPP_
 #define PYTTN_TTNS_LIB_OPERATORS_SOP_OPERATOR_HPP_
 
-#include <linalg/linalg.hpp>
+#include <atomic>
 #include <common/zip.hpp>
 
+#include <array>
 #include <memory>
-#include <list>
 #include <vector>
 #include <algorithm>
 #include <map>
+#include <type_traits>
 
 #include <linalg/linalg.hpp>
 #include "../sop/system_information.hpp"
 #include "site_operators/site_operator.hpp"
+#include "sparse_section.hpp"
+#include "dense_section.hpp"
 #include "../sop/SOP.hpp"
 #include "../sop/autoSOP.hpp"
 #include "../sop/coeff_type.hpp"
@@ -39,51 +42,116 @@
 namespace ttns
 {
 
-    template <typename T>
+    template <typename T, typename backend = linalg::blas_backend>
     class sttn_node_data
     {
     public:
+        using value_type = T;
+        using backend_type = backend;
         using real_type = typename linalg::get_real_type<T>::type;
         using elem_type = operator_contraction_info<T>;
 
         template <typename Y, typename V>
         friend class operator_container;
 
+    public:
+        using sparse_type = sparse_section<T>;
+        using dense_type = dense_section<T, backend>;
+
     protected:
-        std::vector<operator_contraction_info<T>> m_terms;
+        // the terms of the node, shared between copies until one of them writes
+        struct data
+        {
+            sparse_section<T> sparse;
+            dense_section<T, backend> dense;
+
+#ifdef CEREAL_LIBRARY_FOUND
+            template <typename archive>
+            void serialize(archive &ar)
+            {
+                CALL_AND_RETHROW(sparse.serialize_fields(ar));
+                CALL_AND_RETHROW(dense.serialize_fields(ar));
+            }
+#endif
+        };
+
+        std::shared_ptr<data> m_data;
         size_t m_i_index = 0;
         size_t m_j_index = 0;
+        // an identity no other object ever has: fresh on construction, copy, assignment and any write that may change the structure
+        // (not a coefficient update), so that what is built from this node can be kept for exactly as long as it is valid
+        size_t m_uid = next_uid();
+
+        static size_t next_uid() { static std::atomic<size_t> count{0}; return ++count; }
+
+        static const data &empty_data()
+        {
+            static const data e{};
+            return e;
+        }
+
+        const data &read_data() const { return m_data ? *m_data : empty_data(); }
+
+        data &write_data()
+        {
+            m_uid = next_uid();
+            return write_data_keep_uid();
+        }
+
+        // the data to write without a change of structure
+        data &write_data_keep_uid()
+        {
+            if (!m_data)
+            {
+                m_data = std::make_shared<data>();
+            }
+            else if (m_data.use_count() > 1)
+            {
+                m_data = std::make_shared<data>(*m_data);
+            }
+            return *m_data;
+        }
 
     public:
         sttn_node_data() {}
 
-        sttn_node_data(const sttn_node_data &o) = default;
-        sttn_node_data(sttn_node_data &&o) = default;
-        sttn_node_data &operator=(const sttn_node_data &o) = default;
-        sttn_node_data &operator=(sttn_node_data &&o) = default;
+        sttn_node_data(const sttn_node_data &o) : m_data(o.m_data), m_i_index(o.m_i_index), m_j_index(o.m_j_index) {}
+        sttn_node_data(sttn_node_data &&o) : m_data(std::move(o.m_data)), m_i_index(o.m_i_index), m_j_index(o.m_j_index) {}
+        sttn_node_data &operator=(const sttn_node_data &o) { m_data = o.m_data; m_i_index = o.m_i_index; m_j_index = o.m_j_index; m_uid = next_uid(); return *this; }
+        sttn_node_data &operator=(sttn_node_data &&o) { m_data = std::move(o.m_data); m_i_index = o.m_i_index; m_j_index = o.m_j_index; m_uid = next_uid(); return *this; }
+
+        size_t uid() const { return m_uid; }
+
+        void share_data_from(const sttn_node_data &o) { m_data = o.m_data; m_uid = next_uid(); }
+
+        bool data_shared() const { return bool(m_data) && m_data.use_count() > 1; }
+
+        bool data_time_dependent() const { return read_data().sparse.is_time_dependent(); }
 
         void set_contraction_info(const std::vector<operator_contraction_info<T>> &o)
         {
-            m_terms.clear();
-            m_terms.resize(o.size());
-            for (size_t i = 0; i < o.size(); ++i)
-            {
-                m_terms[i] = o[i];
-            }
+            CALL_AND_RETHROW(write_data().sparse.set_terms(o));
         }
+
+        void set_dense(const linalg::matrix<T, backend> &dense, const std::vector<size_t> &child_dense_dims)
+        {
+            CALL_AND_RETHROW(write_data().dense.set(dense, child_dense_dims));
+        }
+
+        void clear_dense()
+        {
+            if (!m_data){return;}
+            CALL_AND_RETHROW(write_data().dense.clear());
+        }
+
+
+        void set_dense_mf_width(size_t w) { write_data().dense.set_mf_width(w); }
 
         ~sttn_node_data() {}
 
         void clear()
         {
-            try
-            {
-                for (size_t i = 0; i < m_terms.size(); ++i)
-                {
-                    m_terms[i].clear();
-                }
-                m_terms.clear();
-            }
+            try{m_data.reset(); m_uid = next_uid();}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -93,43 +161,76 @@ namespace ttns
 
         void update_coefficients(real_type t, bool force_update = true)
         {
-            for (size_t i = 0; i < m_terms.size(); ++i)
-            {
-                m_terms[i].update_coefficients(t, force_update);
-            }
+            if (!m_data){return;}
+            if (m_data.use_count() > 1 && !data_time_dependent()){return;}
+            CALL_AND_RETHROW(write_data_keep_uid().sparse.update_coefficients(t, force_update));
         }
 
-        size_t nterms() const { return m_terms.size(); }
+    public:
+        // Direct access to the two sections.
+        const sparse_section<T> &sparse() const { return read_data().sparse; }
+        sparse_section<T> &sparse() { return write_data().sparse; }
+
+        const dense_section<T, backend> &dense() const { return read_data().dense; }
+        dense_section<T, backend> &dense() { return write_data().dense; }
+
+        // Half open index ranges of the two sections within the concatenated index space.
+        std::array<size_t, 2> dense_range() const { return {{size_t(0), dense_width()}}; }
+        std::array<size_t, 2> sparse_range() const { return {{dense_width(), nterms()}}; }
+
+        size_t dense_width() const { return read_data().dense.width(); }
+
+        bool is_dense_index(size_t i) const { return i < dense_width(); }
+
+        const linalg::matrix<T, backend> &dense_tensor() const { return read_data().dense.coefficients(); }
+        linalg::matrix<T, backend> &dense_tensor() { return write_data().dense.coefficients(); }
+
+        const std::vector<size_t> &dense_child_dims() const { return read_data().dense.child_ranks(); }
+
+        size_t nterms() const { return dense_width() + read_data().sparse.nterms(); }
 
         const elem_type &term(size_t i) const
         {
-            ASSERT(i < m_terms.size(), "Index out of bounds.");
-            return m_terms[i];
+            ASSERT(!is_dense_index(i), "Index refers to the dense section - term() only accesses sparse terms.");
+            size_t si = i - dense_width();
+            return read_data().sparse.term(si);
         }
 
         elem_type &term(size_t i)
         {
-            ASSERT(i < m_terms.size(), "Index out of bounds.");
-            return m_terms[i];
+            ASSERT(!is_dense_index(i), "Index refers to the dense section - term() only accesses sparse terms.");
+            size_t si = i - dense_width();
+            return write_data().sparse.term(si);
         }
 
-        const elem_type &operator[](size_t i) const { return m_terms[i]; }
-        elem_type &operator[](size_t i) { return m_terms[i]; }
+        const elem_type &operator[](size_t i) const { return term(i); }
+        elem_type &operator[](size_t i) { return term(i); }
+
+        size_t dense_mf_width() const { return read_data().dense.mf_width(); }
+
+        T coeff_at(size_t i) const { return is_dense_index(i) ? T(1.0) : term(i).coeff(); }
+
+        bool is_identity_spf_at(size_t i) const { return is_dense_index(i) ? false : term(i).is_identity_spf(); }
+
+        bool is_identity_mf_at(size_t i) const
+        {
+            if (i < dense_mf_width()){return false;}
+            return is_dense_index(i) ? true : term(i).is_identity_mf();
+        }
+
+        // Dense section coefficients are purely numeric and never time dependent.
+        bool is_time_dependent_at(size_t i) const { return is_dense_index(i) ? false : term(i).is_time_dependent(); }
 
         const size_t &row() const { return m_i_index; }
-        size_t &row() { return m_i_index; }
+        size_t &row() { m_uid = next_uid(); return m_i_index; }
 
         const size_t &col() const { return m_j_index; }
-        size_t &col() { return m_j_index; }
+        size_t &col() { m_uid = next_uid(); return m_j_index; }
 
         size_t nnz() const
         {
-            size_t ret = 0;
-            for (const auto &t : m_terms)
-            {
-                ret += t.nspf_terms();
-            }
-            return ret;
+            const data &d = read_data();
+            return d.dense.width() * d.dense.nrows() + d.sparse.nnz();
         }
 
 #ifdef CEREAL_LIBRARY_FOUND
@@ -137,29 +238,29 @@ namespace ttns
         template <typename archive>
         void serialize(archive &ar)
         {
-            CALL_AND_HANDLE(ar(cereal::make_nvp("terms", m_terms)), "Failed to serialise operator node object.  Error when serialising the terms.");
+            // shared data round-trips as aliases (cereal tracks shared_ptr identity), preserving the memory collapse across save/load.
+            // The key stays "payload" so that archives written before the rename still load.
+            CALL_AND_HANDLE(ar(cereal::make_nvp("payload", m_data)), "Failed to serialise operator node object.  Error when serialising the node data.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("i_index", m_i_index)), "Failed to serialise operator node object.  Error when serialising i index.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("j_index", m_j_index)), "Failed to serialise operator node object.  Error when serialising j index.");
+            if (archive::is_loading::value){m_uid = next_uid();}
         }
 #endif
 
-    }; // sop_node_data
+    }; // sttn_node_data
 
     namespace node_data_traits
     {
         // clear traits for the operator node data object
-        template <typename T>
-        struct clear_traits<sttn_node_data<T>>
-        {
-            void operator()(sttn_node_data<T> &t) { CALL_AND_RETHROW(t.clear()); }
-        };
+        template <typename T, typename backend>
+        struct clear_traits<sttn_node_data<T, backend>>{void operator()(sttn_node_data<T, backend> &t) { CALL_AND_RETHROW(t.clear()); }};
 
         // assignment traits for the tensor and matrix objects
-        template <typename T>
-        struct assignment_traits<sttn_node_data<T>, sttn_node_data<T>>
+        template <typename T, typename backend>
+        struct assignment_traits<sttn_node_data<T, backend>, sttn_node_data<T, backend>>
         {
             using is_applicable = std::true_type;
-            inline void operator()(sttn_node_data<T> &o, const sttn_node_data<T> &i) { CALL_AND_RETHROW(o = i); }
+            inline void operator()(sttn_node_data<T, backend> &o, const sttn_node_data<T, backend> &i) { CALL_AND_RETHROW(o = i); }
         };
     } // namespace node_data_traits
 
@@ -175,7 +276,7 @@ namespace ttns
         using op_type = ops::primitive<T, backend>;
         using element_type = site_operator<T, backend>;
 
-        using tree_type = tree<sttn_node_data<T>>;
+        using tree_type = tree<sttn_node_data<T, backend>>;
         using node_type = typename tree_type::node_type;
 
         using mode_terms_type = std::vector<element_type>;
@@ -201,6 +302,8 @@ namespace ttns
         T m_Eshift;
         bool m_time_dependent_operators = false;
         bool m_time_dependent_coefficients = false;
+        // declared by the user: the Krylov solvers of the engines then diagonalise real tridiagonal matrices
+        bool m_hermitian = false;
 
     public:
         sop_operator() : _m_Eshift(T(0.0)), m_Eshift(T(0.0)) {}
@@ -213,6 +316,13 @@ namespace ttns
         sop_operator(SOP<T> &sop, const ttn_type &A, const system_modes &sys, const operator_dictionary<T, backend> &opdict, bool compress = true, bool exploit_identity = true, bool use_sparse = true) : _m_Eshift(T(0.0)), m_Eshift(T(0.0))
         {
             CALL_AND_HANDLE(initialise(sop, A, sys, opdict, compress, exploit_identity, use_sparse), "Failed to construct sop operator.");
+        }
+
+        sop_operator(tree_type contraction_info, container_type mode_operators, T Eshift = T(0.0))
+            : m_contraction_info(std::move(contraction_info)), m_mode_operators(std::move(mode_operators)), _m_Eshift(literal::coeff<T>(Eshift)), m_Eshift(Eshift)
+        {
+            setup_time_dependence();
+            update_coefficients(real_type(0.0), true);
         }
 
         sop_operator &operator=(const sop_operator &o) = default;
@@ -277,10 +387,7 @@ namespace ttns
             return m_contraction_info.root()().nterms() == 0;
         }
 
-        bool is_scalar() const
-        {
-            return m_contraction_info.root()().nterms() == 0;
-        }
+        bool is_scalar() const{return m_contraction_info.root()().nterms() == 0;}
 
         size_t nrow(size_t i) const
         {
@@ -293,43 +400,22 @@ namespace ttns
             return 0;
         }
 
-        const mode_terms_type &operators(size_type nu) const
-        {
-            return m_mode_operators[nu];
-        }
-
-        const mode_terms_type &operator[](size_type nu) const
-        {
-            return m_mode_operators[nu];
-        }
-
-        const mode_terms_type &operator()(size_type nu) const
-        {
-            return m_mode_operators[nu];
-        }
-
-        const element_type &operator()(size_type nu, size_type k) const
-        {
-            return m_mode_operators[nu][k];
-        }
+        const mode_terms_type &operators(size_type nu) const{return m_mode_operators[nu];}
+        const mode_terms_type &operator[](size_type nu) const{return m_mode_operators[nu];}
+        const mode_terms_type &operator()(size_type nu) const{return m_mode_operators[nu];}
+        const element_type &operator()(size_type nu, size_type k) const{return m_mode_operators[nu][k];}
 
         template <typename RT>
         void update(size_type nu, RT t, RT dt)
         {
-            for (size_t term = 0; term < m_mode_operators[nu].size(); ++term)
-            {
-                m_mode_operators[nu][term].update(t, dt);
-            }
+            for (size_t term = 0; term < m_mode_operators[nu].size(); ++term){m_mode_operators[nu][term].update(t, dt);}
         }
 
         void bond_dimensions(hrank_info &binfo) const
         {
             for (const auto &a : m_contraction_info)
             {
-                if (!a.is_root())
-                {
-                    binfo[std::make_pair(a.id(), a.parent().id())] = a().nterms();
-                }
+                if (!a.is_root()){binfo[std::make_pair(a.id(), a.parent().id())] = a().nterms();}
             }
         }
 
@@ -352,103 +438,52 @@ namespace ttns
     public:
         size_type nset() const { return 1; }
         bool is_time_dependent() const { return m_time_dependent_coefficients || m_time_dependent_operators; }
+
+        // whether the user declared the operator Hermitian
+        bool hermitian() const { return m_hermitian; }
+        void set_hermitian(bool h) { m_hermitian = h; }
         bool has_time_dependent_coefficients() const { return m_time_dependent_coefficients; }
         bool has_time_dependent_operators() const { return m_time_dependent_operators; }
 
     protected:
         void setup_time_dependence()
         {
-            // iterate through the coefficient tree and set the node to be time dependent if either its coefficients are time dependent
-            // or it is a parent of a time dependent node
+            // a term is time dependent if its own accumulation coefficients are, or (at a branch) the single particle operators of the
+            // children it is built from; the coefficients are time dependent if any coefficient is
             for (auto it = m_contraction_info.rbegin(); it != m_contraction_info.rend(); ++it)
             {
                 auto &n = *it;
                 auto &cinf = n();
-                if (n.is_leaf())
+                for (size_type ind = cinf.dense_width(); ind < cinf.nterms(); ++ind)
                 {
-                    for (size_type ind = 0; ind < cinf.nterms(); ++ind)
+                    bool time_dependent = false;
+                    for (size_type i = 0; i < cinf[ind].nspf_terms(); ++i)
                     {
-                        bool time_dependent = false;
-                        for (size_type i = 0; i < cinf[ind].nspf_terms(); ++i)
+                        if (cinf[ind].time_dependent_spf_coeff(i)){time_dependent = true;}
+                        if (n.is_leaf()){continue;}
+                        for (const auto &spind : cinf[ind].spf_indexing()[i])
                         {
-                            if (cinf[ind].time_dependent_spf_coeff(i))
-                            {
-                                time_dependent = true;
-                                m_time_dependent_operators = true;
-                                m_time_dependent_coefficients = true;
-                            }
+                            if (n[spind[0]]()[spind[1]].is_time_dependent()){time_dependent = true;}
                         }
-
-                        if (cinf[ind].time_dependent_coeff())
-                        {
-                            m_time_dependent_coefficients = true;
-                        }
-                        if (!m_time_dependent_coefficients)
-                        {
-                            for (size_type i = 0; i < cinf[ind].nmf_terms(); ++i)
-                            {
-                                if (cinf[ind].time_dependent_mf_coeff(i))
-                                {
-                                    m_time_dependent_coefficients = true;
-                                }
-                            }
-                        }
-
-                        cinf[ind].set_is_time_dependent(time_dependent);
                     }
-                }
-                else
-                {
-                    for (size_type ind = 0; ind < cinf.nterms(); ++ind)
+                    if (time_dependent)
                     {
-                        bool time_dependent = false;
-                        for (size_type i = 0; i < cinf[ind].nspf_terms(); ++i)
-                        {
-                            // check its accumulation coefficients
-                            if (cinf[ind].time_dependent_spf_coeff(i))
-                            {
-                                time_dependent = true;
-                                m_time_dependent_operators = true;
-                                m_time_dependent_coefficients = true;
-                            }
-
-                            // check the children spfs
-                            const auto &spinds = cinf[ind].spf_indexing()[i];
-                            for (size_type ni = 0; ni < spinds.size(); ++ni)
-                            {
-                                size_type nu = spinds[ni][0];
-                                size_type cri = spinds[ni][1];
-                                if (n[nu]()[cri].is_time_dependent())
-                                {
-                                    time_dependent = true;
-                                    m_time_dependent_operators = true;
-                                    m_time_dependent_coefficients = true;
-                                }
-                            }
-                        }
-
-                        if (cinf[ind].time_dependent_coeff())
-                        {
-                            m_time_dependent_coefficients = true;
-                        }
-                        if (!m_time_dependent_coefficients)
-                        {
-                            for (size_type i = 0; i < cinf[ind].nmf_terms(); ++i)
-                            {
-                                if (cinf[ind].time_dependent_mf_coeff(i))
-                                {
-                                    m_time_dependent_coefficients = true;
-                                }
-                            }
-                        }
-                        cinf[ind].set_is_time_dependent(time_dependent);
+                        m_time_dependent_operators = true;
+                        m_time_dependent_coefficients = true;
                     }
+
+                    if (cinf[ind].time_dependent_coeff()){m_time_dependent_coefficients = true;}
+                    if (!m_time_dependent_coefficients)
+                    {
+                        for (size_type i = 0; i < cinf[ind].nmf_terms(); ++i)
+                        {
+                            if (cinf[ind].time_dependent_mf_coeff(i)){m_time_dependent_coefficients = true;}
+                        }
+                    }
+                    cinf[ind].set_is_time_dependent(time_dependent);
                 }
             }
-            if (_m_Eshift.is_time_dependent())
-            {
-                m_time_dependent_coefficients = true;
-            }
+            if (_m_Eshift.is_time_dependent()){m_time_dependent_coefficients = true;}
         }
 
         void setup_indexing_tree(SOP<T> &sop, const ttn_type &A, const system_modes &sysinf, bool compress, bool exploit_identity, site_ops_type &site_ops)
@@ -493,222 +528,74 @@ namespace ttns
             }
         }
 
-    protected:
-        static void setup_mode_operator(container_type &mode_operators, const system_modes &sys, size_t mode, size_t lmode, std::shared_ptr<op_type> op, bool is_composite_mode)
-        {
-            size_t smode = sys.mode_index(mode);
-            // if this isn't a composite mode then we just bind the operator
-            if (!is_composite_mode)
-            {
-                mode_operators[smode].push_back(element_type(op, smode));
-                op = nullptr;
-            }
-            // otherwise we use this to construct a site operator object
-            else
-            {
-                std::vector<size_t> mode_dims(sys[mode].nmodes());
-                for (size_t lmi = 0; lmi < sys[mode].nmodes(); ++lmi)
-                {
-                    mode_dims[lmi] = sys[mode][lmi].lhd();
-                }
-                std::vector<std::vector<std::shared_ptr<op_type>>> ops(sys[mode].nmodes());
-                ops[lmode].push_back(op);
-                CALL_AND_HANDLE(mode_operators[smode].push_back(element_type(ops::site_product_operator<T, backend>{mode_dims, ops}, smode)), "Failed to insert new element in mode operator");
-            }
-        }
-
     public:
         static void set_primitive_operators(container_type &mode_operators, const system_modes &sys, site_ops_type &site_ops, bool use_sparse = true)
         {
             using dfop_dict = operator_from_default_dictionaries<T, backend>;
-
-            // now go though and set up the system operator solely using the default dictionaries
-            mode_operators.clear();
-            mode_operators.resize(sys.nmodes());
-
-            // now we go through and attempt to create the site operators for this class.
-            for (size_t mode = 0; mode < sys.nmodes(); ++mode)
+            CALL_AND_RETHROW(set_primitive_operators_from(mode_operators, sys, site_ops, [&](size_t nu, const std::string &label, const std::shared_ptr<utils::occupation_number_basis> &basis)
             {
-                // get the tree mode index corresponding to this system mode index.  Here we note that the compressedSOP object has already reordered
-                // everything to tree mode indexing so we will need to access the site_ops from cmode
-                size_t cmode = sys.mode_index(mode);
-                bool is_composite_mode = sys[mode].nmodes() > 1;
-
-                for (size_t j = 0; j < site_ops[cmode].size(); ++j)
-                {
-                    // construct a product operator from the site_ops information.  Noting that at this stage the nu is back in primitive node indexing.
-                    sPOP t = site_ops[cmode][j];
-
-                    if (t.size() == 1)
-                    {
-                        // work out the primitive mode it acts on and its label
-                        size_t nu = t.ops().front().mode();
-                        std::string label = t.ops().front().op();
-
-                        // now get the composite mode index information
-                        std::pair<size_t, size_t> op_mode_info = sys.primitive_mode_index(nu);
-                        size_t _mode = std::get<0>(op_mode_info);
-                        size_t lmode = std::get<1>(op_mode_info);
-
-                        // and make sure that this is consistent with the modes we are iterating over
-                        ASSERT(_mode == mode, "Invalid mode encountered.");
-
-                        // construct the basis object for this mode
-                        size_t hilbert_space_dimension = sys[mode][lmode].lhd();
-                        std::shared_ptr<utils::occupation_number_basis> basis = std::make_shared<utils::direct_product_occupation_number_basis>(hilbert_space_dimension, 1);
-
-                        // query the mode from the default dictionaries
-                        std::shared_ptr<op_type> op;
-                        CALL_AND_HANDLE(op = dfop_dict::query(label, basis, sys.primitive_mode(nu).type(), use_sparse), "Failed to query operator from dictionary.");
-
-                        // and set up the mode operator
-                        setup_mode_operator(mode_operators, sys, mode, lmode, op, is_composite_mode);
-                    }
-                    else
-                    {
-                        // determine the mode dimensions for this mode
-                        std::vector<size_t> mode_dims(sys[mode].nmodes());
-                        for (size_t lmi = 0; lmi < sys[mode].nmodes(); ++lmi)
-                        {
-                            mode_dims[lmi] = sys[mode][lmi].lhd();
-                        }
-
-                        // and build the list of all operators acting on it
-                        std::vector<std::vector<std::shared_ptr<op_type>>> ops(sys[mode].nmodes());
-
-                        // iterate over the set of modes
-                        for (const auto &op : t.ops())
-                        {
-                            // get there primitive mode dimension and label
-                            size_t nu = op.mode();
-                            std::string label = op.op();
-
-                            std::pair<size_t, size_t> op_mode_info = sys.primitive_mode_index(nu);
-                            size_t _mode = std::get<0>(op_mode_info);
-                            size_t lmode = std::get<1>(op_mode_info);
-                            ASSERT(_mode == mode, "Invalid mode encountered.");
-
-                            // construct the local basis object
-                            size_t hilbert_space_dimension = sys[mode][lmode].lhd();
-                            std::shared_ptr<utils::occupation_number_basis> basis = std::make_shared<utils::direct_product_occupation_number_basis>(hilbert_space_dimension, 1);
-
-                            // and add the new primitive mode operator to act on the correct local mode of the composite mode operator
-                            CALL_AND_HANDLE(ops[lmode].push_back(dfop_dict::query(label, basis, sys.primitive_mode(nu).type(), use_sparse)), "Failed to insert new element in mode operator.");
-                        }
-
-                        // now construct the mode operator object from this local mode information.
-                        CALL_AND_HANDLE(mode_operators[cmode].push_back(element_type(ops::site_product_operator<T, backend>{mode_dims, ops}, cmode)), "Failed to insert new element in mode operator");
-                    }
-                }
-            }
+                return dfop_dict::query(label, basis, sys.primitive_mode(nu), use_sparse);
+            }));
         }
 
         static void set_primitive_operators(container_type &mode_operators, const system_modes &sys, const operator_dictionary<T, backend> &opdict, site_ops_type &site_ops, bool use_sparse = true)
         {
             using dfop_dict = operator_from_default_dictionaries<T, backend>;
+            // the user's dictionary first, then the default ones
+            CALL_AND_RETHROW(set_primitive_operators_from(mode_operators, sys, site_ops, [&](size_t nu, const std::string &label, const std::shared_ptr<utils::occupation_number_basis> &basis)
+            {
+                std::shared_ptr<op_type> op;
+                CALL_AND_HANDLE(op = opdict.query(nu, label), "Failed to query operator from user defined dictionary.");
+                if (op == nullptr){return dfop_dict::query(label, basis, sys.primitive_mode(nu), use_sparse);}
+                ASSERT(op->size() == basis->nstates(), "Failed to construct sop_operator.  Mode operator from operator dictionary has incorrect size.");
+                return op;
+            }));
+        }
 
-            // now go though and set up the system operator solely using the default dictionaries
+    protected:
+        // The site operators of every mode from the site_ops of the autoSOP (in tree mode indexing), each primitive operator given by
+        // query(primitive mode, label, basis).  A single operator on a mode that is not composite is bound as it is; anything else
+        // acts on the local modes of the mode as a site product operator.
+        template <typename Query>
+        static void set_primitive_operators_from(container_type &mode_operators, const system_modes &sys, site_ops_type &site_ops, Query &&query)
+        {
             mode_operators.clear();
             mode_operators.resize(sys.nmodes());
 
-            // now we go through and attempt to create the site operators for this class.
             for (size_t mode = 0; mode < sys.nmodes(); ++mode)
             {
-                bool is_composite_mode = sys[mode].nmodes() > 1;
-                // get the tree mode index corresponding to this system mode index.  Here we note that the compressedSOP object has already reordered
-                // everything to tree mode indexing so we will need to access the site_ops from cmode
-                size_t cmode = sys.mode_index(mode);
+                const size_t cmode = sys.mode_index(mode);
+                const bool is_composite_mode = sys[mode].nmodes() > 1;
+
+                std::vector<size_t> mode_dims(sys[mode].nmodes());
+                for (size_t lmi = 0; lmi < sys[mode].nmodes(); ++lmi){mode_dims[lmi] = sys[mode][lmi].lhd();}
 
                 for (size_t j = 0; j < site_ops[cmode].size(); ++j)
                 {
-                    // construct a product operator from the site_ops information.  Noting that at this stage the nu is back in primitive node indexing.
+                    // the product of operators of this term, in primitive mode indexing
                     sPOP t = site_ops[cmode][j];
 
-                    if (t.size() == 1)
+                    std::vector<std::vector<std::shared_ptr<op_type>>> ops(sys[mode].nmodes());
+                    std::shared_ptr<op_type> single;
+                    for (const auto &op : t.ops())
                     {
-                        // work out the primitive mode it acts on and its label
-                        size_t nu = t.ops().front().mode();
-                        std::string label = t.ops().front().op();
+                        const size_t nu = op.mode();
+                        const std::pair<size_t, size_t> op_mode_info = sys.primitive_mode_index(nu);
+                        const size_t lmode = std::get<1>(op_mode_info);
+                        ASSERT(std::get<0>(op_mode_info) == mode, "Invalid mode encountered.");
 
-                        // now get the composite mode index information
-                        std::pair<size_t, size_t> op_mode_info = sys.primitive_mode_index(nu);
-                        size_t _mode = std::get<0>(op_mode_info);
-                        size_t lmode = std::get<1>(op_mode_info);
-
-                        // and make sure that this is consistent with the modes we are iterating over
-                        ASSERT(_mode == mode, "Invalid mode encountered.");
-
-                        // construct the basis object for this mode
-                        size_t hilbert_space_dimension = sys[mode][lmode].lhd();
-                        std::shared_ptr<utils::occupation_number_basis> basis = std::make_shared<utils::direct_product_occupation_number_basis>(hilbert_space_dimension, 1);
-
-                        // query the mode from the default dictionaries
-                        std::shared_ptr<op_type> op;
-                        CALL_AND_HANDLE(op = opdict.query(nu, label), "Failed to query operatro from user defined dictionary.");
-
-                        if (op != nullptr)
-                        {
-                            ASSERT(op->size() == hilbert_space_dimension, "Failed to construct sop_operator.  Mode operator from operator dictionary has incorrect size.");
-                        }
-                        else
-                        {
-                            CALL_AND_HANDLE(op = dfop_dict::query(label, basis, sys.primitive_mode(nu).type(), use_sparse), "Failed to query operator from dictionary.");
-                        }
-
-                        // and set up the mode operator
-                        setup_mode_operator(mode_operators, sys, mode, lmode, op, is_composite_mode);
+                        std::shared_ptr<utils::occupation_number_basis> basis = std::make_shared<utils::direct_product_occupation_number_basis>(sys[mode][lmode].lhd(), 1);
+                        CALL_AND_HANDLE(single = query(nu, op.op(), basis), "Failed to query operator from dictionary.");
+                        CALL_AND_HANDLE(ops[lmode].push_back(single), "Failed to insert new element in mode operator.");
                     }
-                    else
-                    {
-                        // determine the mode dimensions for this mode
-                        std::vector<size_t> mode_dims(sys[mode].nmodes());
-                        for (size_t lmi = 0; lmi < sys[mode].nmodes(); ++lmi)
-                        {
-                            mode_dims[lmi] = sys[mode][lmi].lhd();
-                        }
 
-                        // and build the list of all operators acting on it
-                        std::vector<std::vector<std::shared_ptr<op_type>>> ops(sys[mode].nmodes());
-
-                        // iterate over the set of modes
-                        for (const auto &op : t.ops())
-                        {
-                            // get there primitive mode dimension and label
-                            size_t nu = op.mode();
-                            std::string label = op.op();
-
-                            std::pair<size_t, size_t> op_mode_info = sys.primitive_mode_index(nu);
-                            size_t _mode = std::get<0>(op_mode_info);
-                            size_t lmode = std::get<1>(op_mode_info);
-                            ASSERT(_mode == mode, "Invalid mode encountered.");
-
-                            // construct the local basis object
-                            size_t hilbert_space_dimension = sys[mode][lmode].lhd();
-                            std::shared_ptr<utils::occupation_number_basis> basis = std::make_shared<utils::direct_product_occupation_number_basis>(hilbert_space_dimension, 1);
-
-                            std::shared_ptr<op_type> _op;
-                            CALL_AND_HANDLE(_op = opdict.query(nu, label), "Failed to query operatro from user defined dictionary.");
-
-                            if (_op != nullptr)
-                            {
-                                ASSERT(_op->size() == hilbert_space_dimension, "Failed to construct sop_operator.  Mode operator from operator dictionary has incorrect size.");
-                            }
-                            else
-                            {
-                                CALL_AND_HANDLE(_op = dfop_dict::query(label, basis, sys.primitive_mode(nu).type(), use_sparse), "Failed to query operator from dictionary.");
-                            }
-
-                            // and add the new primitive mode operator to act on the correct local mode of the composite mode operator
-                            CALL_AND_HANDLE(ops[lmode].push_back(_op), "Failed to insert new element in mode operator.");
-                        }
-
-                        // now construct the mode operator object from this local mode information.
-                        CALL_AND_HANDLE(mode_operators[cmode].push_back(element_type(ops::site_product_operator<T, backend>{mode_dims, ops}, cmode)), "Failed to insert new element in mode operator");
-                    }
+                    if (t.size() == 1 && !is_composite_mode){CALL_AND_HANDLE(mode_operators[cmode].push_back(element_type(single, cmode)), "Failed to insert new element in mode operator");}
+                    else{CALL_AND_HANDLE(mode_operators[cmode].push_back(element_type(ops::site_product_operator<T, backend>{mode_dims, ops}, cmode)), "Failed to insert new element in mode operator");}
                 }
             }
         }
 
+    public:
         const T &Eshift_val(size_t i, size_t j) const
         {
             ASSERT(i == 0 && j == 0, "Index out of bounds.");
@@ -741,15 +628,8 @@ namespace ttns
             // we don't need the rest of the operator to be time dependent to update the Eshift term.
             if (m_time_dependent_coefficients || force_update)
             {
-                if (_m_Eshift.is_time_dependent() || force_update)
-                {
-                    m_Eshift = _m_Eshift(t);
-                }
-
-                for (auto &n : m_contraction_info)
-                {
-                    n().update_coefficients(t, force_update);
-                }
+                if (_m_Eshift.is_time_dependent() || force_update){m_Eshift = _m_Eshift(t);}
+                for (auto &n : m_contraction_info){n().update_coefficients(t, force_update);}
             }
         }
 

@@ -10,11 +10,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
+import copy
 from typing import Callable, Optional, Union
 
 import numpy as np
 
-from pyttn.ttns import OPBase
 
 from ..bath_fitting import (
     BathDiscretisation,
@@ -31,15 +31,10 @@ from .bosonic_bath import (
 
 
 class CorrelatedBosonicBath(Bath):
-    """A class for managing a continuous correlated bosonic gaussian bath.  This provides
-    functions for computing non-interacting bath correlation functions, as well as
-    decomposing the correlation function into a linear combination of
-    complex valued exponentials (expfit) or oscillator terms (discretise)
+    """A continuous correlated bosonic Gaussian bath, with its correlation function and its decompositions into exponentials (expfit) or oscillators (discretise).
 
     :param Jw: The matrix valued bath spectral function defining the non-interacting correlation function
     :type Jw: CorrelatedSpectralDensity,
-    :param S: The system operator
-    :type S: list[OPBase], optional
     :param beta: The inverse temperature of the bath, defaults to None
     :type beta: float, optional
     :param wmax: the maximum frequency bound, defaults to np.inf
@@ -53,7 +48,6 @@ class CorrelatedBosonicBath(Bath):
     def __init__(
         self,
         Jw: CorrelatedSpectralDensity,
-        S: Optional[list[OPBase]] = None,
         beta: Optional[float] = None,
         wmax: float = np.inf,
         wmin: Optional[float] = None,
@@ -62,7 +56,6 @@ class CorrelatedBosonicBath(Bath):
         ] = "trace",
     ):
         self.Jw = Jw
-        self.S = S
         self.beta = beta
         if wmin is None:
             wmin = self.find_wmin(wmax)
@@ -72,9 +65,7 @@ class CorrelatedBosonicBath(Bath):
         self.scalarFunc = scalar_func
 
     def find_wmin(self, wmax: float, npoints: int = 1000) -> float:
-        """Computes an estimate of the minimum frequency used for discretising a bath.
-        Here this is done by taking the maximum frequency and finding the largest value in
-        the range from [-wmax, 0] that has the same spectral weight as the upper bound.
+        """Estimate the minimum frequency for discretising the bath as the largest value in [-wmax, 0] with the same spectral weight as wmax.
 
         :param wmax: the maximum frequency bound, defaults to self.wmax
         :type wmax: float, optional
@@ -359,13 +350,13 @@ class CorrelatedBosonicBath(Bath):
         :rtype: np.ndarray, np.ndarray
         """
 
+        # unset bounds are filled in on a copy, so an engine shared between baths or channels is never changed
+        if discretisation_engine.wmin is None or discretisation_engine.wmax is None:
+            discretisation_engine = copy.copy(discretisation_engine)
         if discretisation_engine.wmin is None:
-            if self.wmin is None:
-                discretisation_engine.wmin = -self.wmax
-            else:
-                discretisation_engine.wmin = self.wmin
+            discretisation_engine.wmin = -self.wmax if self.wmin is None else self.wmin
         if discretisation_engine.wmax is None:
-            discretisation_engine.wmin = 2 * self.wmax
+            discretisation_engine.wmax = self.wmax
         return discretisation_engine.fit_correlated(
             self.Sw, lambda x: self.scalarSw(x, scalar_func=scalar_func), self.Jw.shape[0]
         )
@@ -393,8 +384,10 @@ class CorrelatedBosonicBath(Bath):
         dk = None
         zk = None
         if isinstance(fitting_engine, SwExpFitDecomposition):
+           if fitting_engine.wmin is None or fitting_engine.wmax is None:
+               fitting_engine = copy.copy(fitting_engine)
            if fitting_engine.wmax is None:
-               fitting_engine.wmin = 2 * self.wmax
+               fitting_engine.wmax = 2 * self.wmax
            if fitting_engine.wmin is None:
                if self.wmin is None or np.abs(self.wmin) < 1e-12:
                    fitting_engine.wmin = -2 * self.wmax

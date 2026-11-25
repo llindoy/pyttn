@@ -19,6 +19,9 @@
 
 #include <ttns_lib/sop/coeff_type.hpp>
 #include <ttns_lib/sop/sSOP.hpp>
+#include <ttns_lib/sop/multiset_sSOP.hpp>
+#include <ttns_lib/sop/operator_dictionaries/operator_dictionary.hpp>
+#include <ttns_lib/sop/toDense.hpp>
 
 #include <pybind11/operators.h>
 #include <pybind11/stl.h>
@@ -27,6 +30,7 @@
 #include <pybind11/pytypes.h>
 #include <pybind11/complex.h>
 #include <pybind11/functional.h>
+#include <pybind11/numpy.h>
 
 namespace py = pybind11;
 

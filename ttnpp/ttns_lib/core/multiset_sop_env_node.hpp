@@ -16,6 +16,8 @@
 #define PYTTN_TTNS_LIB_CORE_MULTISET_SOP_ENV_NODE_HPP_
 
 #include <common/exception_handling.hpp>
+#include <array>
+
 #include <linalg/linalg.hpp>
 
 #include "sop_env_node.hpp"
@@ -42,7 +44,7 @@ namespace ttns
         ms_sop_env_node_data &operator=(ms_sop_env_node_data &&o) = default;
 
         template <typename hnode>
-        void initialise(const multiset_sttn_node_data<T> &h, const hnode &a)
+        void initialise(const multiset_sttn_node_data<T, backend_type> &h, const hnode &a)
         {
             m_data.clear();
             m_data.resize(h.size());
@@ -53,12 +55,11 @@ namespace ttns
                 {
                     size_t col = h[row][ci].col();
                     CALL_AND_RETHROW(m_data[row][ci].resize(h[row][ci].nterms()));
-                    CALL_AND_RETHROW(m_data[row][ci].reallocate_matrices(a(col).hrank(true) * a(col).hrank(true)));
-                    CALL_AND_RETHROW(m_data[row][ci].resize_matrices(a(col).hrank(), a(col).hrank()));
-                    if (row != col)
-                    {
-                        m_data[row][ci].store_identity();
-                    }
+
+                    CALL_AND_RETHROW(m_data[row][ci].set_reserve_max(a(row).hrank(true) * a(col).hrank(true)));
+                    CALL_AND_RETHROW(m_data[row][ci].reallocate_matrices(a(row).hrank_reserve() * a(col).hrank_reserve()));
+                    CALL_AND_RETHROW(m_data[row][ci].resize_matrices(a(row).hrank(), a(col).hrank()));
+                    if (row != col){m_data[row][ci].store_identity();}
                 }
             }
         }
@@ -76,6 +77,12 @@ namespace ttns
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to copy assign operator term.");
             }
+        }
+
+        void resize_matrices(size_t row, size_t ci, size_type n, size_type m, bool preserve_spf = false)
+        {
+            ASSERT(row < m_data.size() && ci < m_data[row].size(), "Index out of bounds.");
+            CALL_AND_RETHROW(m_data[row][ci].resize_matrices(n, m, preserve_spf));
         }
 
         sop_env_node_data<T, B> &operator()(size_t i, size_t c)
@@ -106,20 +113,14 @@ namespace ttns
         {
             for (size_t row = 0; row < m_data.size(); ++row)
             {
-                for (size_t ci = 0; ci < m_data[row].size(); ++ci)
-                {
-                    m_data[row][ci].initialise_root();
-                }
+                for (size_t ci = 0; ci < m_data[row].size(); ++ci){m_data[row][ci].initialise_root();}
             }
         }
 
     public:
         void clear()
         {
-            try
-            {
-                m_data.clear();
-            }
+            try{m_data.clear();}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -154,10 +155,7 @@ namespace ttns
         };
 
         template <typename T, typename be>
-        struct clear_traits<ms_sop_env_node_data<T, be>>
-        {
-            void operator()(ms_sop_env_node_data<T, be> &t) { CALL_AND_RETHROW(t.clear()); }
-        };
+        struct clear_traits<ms_sop_env_node_data<T, be>>{void operator()(ms_sop_env_node_data<T, be> &t) { CALL_AND_RETHROW(t.clear()); }};
 
     } // namespace node_data_traits
 
@@ -175,6 +173,13 @@ namespace ttns
         ms_sop_env_slice parent() const { return ms_sop_env_slice(m_obj.parent(), m_i, m_c); }
         ms_sop_env_slice operator[](size_t i) const { return ms_sop_env_slice(m_obj[i], m_i, m_c); }
 
+        // See sop_env_node_data::dense_range.
+        template <typename cinftype>
+        static std::array<size_t, 2> dense_range(const cinftype &h) { return {{size_t(0), size_t(h.dense_width())}}; }
+
+        template <typename cinftype>
+        static std::array<size_t, 2> sparse_range(const cinftype &h) { return {{size_t(h.dense_width()), size_t(h.nterms())}}; }
+
         size_t size() const { return m_obj.size(); }
         bool is_root() const { return m_obj.is_root(); }
         bool is_leaf() const { return m_obj.is_leaf(); }
@@ -186,10 +191,7 @@ namespace ttns
     };
 
     template <typename T, typename B>
-    ms_sop_env_slice<T, B> ms_slice(typename tree_base<ms_sop_env_node_data<T, B>>::node_type &obj, size_t i, size_t j)
-    {
-        return ms_sop_env_slice(obj, i, j);
-    }
+    ms_sop_env_slice<T, B> ms_slice(typename tree_base<ms_sop_env_node_data<T, B>>::node_type &obj, size_t i, size_t j){return ms_sop_env_slice(obj, i, j);}
 
 } // namespace ttns
 

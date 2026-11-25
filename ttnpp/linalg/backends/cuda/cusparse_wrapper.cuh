@@ -23,10 +23,6 @@
 
 #include "cublas_wrapper.cuh"
 
-// detect if the cuda runtime version is less than or equal to 10.0 in which case we still have the older version of
-// cusparse and it is necessary to define some of the helper functions included in later version.  We will additionally
-// define the LINALG_CUSPARSE_USE_OLD macro which will be checked when performing operations to use the old implementation
-// if required.
 #if CUDART_VERSION <= 10000
 #define LINALG_CUSPARSE_OLD
 static const char *cusparseGetErrorName(cusparseStatus_t error)
@@ -132,9 +128,12 @@ namespace linalg
             // construct the sparse matrix descriptor
             cusparse_safe_call(cusparseCreateConstCsr(&matA, m, n, nnz, static_cast<const void *>(rowptr), static_cast<const void *>(colind), static_cast<const void *>(A), offset_type, offset_type, CUSPARSE_INDEX_BASE_ZERO, value_type));
 
-            // construct the dense matrix descriptors
-            cusparse_safe_call(cusparseCreateConstDnVec(&vecX, n, static_cast<const void *>(X), value_type));
-            cusparse_safe_call(cusparseCreateDnVec(&vecY, m, static_cast<void *>(Y), value_type));
+            // construct the dense vector descriptors.
+            const bool trans = (opA == CUSPARSE_OPERATION_TRANSPOSE || opA == CUSPARSE_OPERATION_CONJUGATE_TRANSPOSE);
+            const size_type xlen = (trans ? m : n);
+            const size_type ylen = (trans ? n : m);
+            cusparse_safe_call(cusparseCreateConstDnVec(&vecX, xlen, static_cast<const void *>(X), value_type));
+            cusparse_safe_call(cusparseCreateDnVec(&vecY, ylen, static_cast<void *>(Y), value_type));
 
             void *buffer;
             size_t bufferSize = 0;

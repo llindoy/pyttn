@@ -400,3 +400,15 @@ def test_diagonal_serialise(mat, mode):
     assert np.allclose(np.array(siteopT.todense()), np.diag(mat).T)
 
     apply_test(np.diag(mat).T, siteopT)
+
+@pytest.mark.parametrize("mode", [0, 3])
+def test_mode_keyword(mode):
+    siteop = site_operator(ops.identity(4), mode=mode)
+    assert siteop.mode == mode
+    assert site_operator(siteop).mode == mode
+    assert site_operator(siteop, mode=mode + 1).mode == mode + 1
+    assert site_operator(np.eye(2), optype="matrix", mode=mode).mode == mode
+
+
+def test_default_constructed_mode_is_zero():
+    assert site_operator().mode == 0

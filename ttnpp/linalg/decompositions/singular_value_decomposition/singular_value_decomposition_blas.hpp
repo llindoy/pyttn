@@ -15,9 +15,14 @@
 #ifndef PYTTN_LINALG_DECOMPOSITIONS_SINGULAR_VALUE_DECOMPOSITION_BLAS_HPP_
 #define PYTTN_LINALG_DECOMPOSITIONS_SINGULAR_VALUE_DECOMPOSITION_BLAS_HPP_
 
+#include <algorithm>
+#include <exception>
+#include <vector>
+
 #include "singular_value_decomposition_base.hpp"
 #include "../../backends/blas/blas_algebra.hpp"
 #include "../../backends/blas/blas_backend.hpp"
+#include "../qr/qr.hpp"
 
 
 namespace linalg
@@ -25,6 +30,23 @@ namespace linalg
 
     namespace internal
     {
+
+        // Run the divide and conquer driver
+        template <typename V, typename int_type, typename DC, typename QR>
+        inline void gesdd_with_fallback(V *A, int_type lda, int_type ncols, std::vector<V> &backup, DC &&dc, QR &&qr)
+        {
+            const std::size_t n = static_cast<std::size_t>(lda) * static_cast<std::size_t>(ncols);
+            backup.assign(A, A + n);
+            try
+            {
+                dc();
+            }
+            catch (const std::exception &)
+            {
+                std::copy(backup.begin(), backup.end(), A);
+                CALL_AND_HANDLE(qr(), "The divide and conquer singular value decomposition failed, and so did the QR iteration fallback.");
+            }
+        }
 
         template <typename T>
         struct singular_value_decomposition_helper<T, blas_backend, false>
@@ -45,7 +67,7 @@ namespace linalg
             static inline void call(bool compute_vectors, const int_type M, const int_type N, T *A, const int_type LDA, T *S, T *U, const int_type LDU, T *VT, const int_type LDVT, T *WORK, const int_type LWORK, additional_working & /* working */)
             {
                 char JOBZ = (compute_vectors ? 'A' : 'N');
-                CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd(JOBZ, JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, WORK, LWORK));
+                CALL_AND_RETHROW(backend_algebra<blas_backend>::gesvd(JOBZ, JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, WORK, LWORK));
             }
 
             static inline int_type query_worksize(bool compute_vectors, const int_type M, const int_type N, T *A, const int_type LDA, T *S, T *U, const int_type LDU, T *VT, const int_type LDVT, additional_working & /* working */)
@@ -53,7 +75,7 @@ namespace linalg
                 T worksize;
                 int_type lwork = -1;
                 char JOBZ = (compute_vectors ? 'A' : 'N');
-                CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd(JOBZ, JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, &worksize, lwork));
+                CALL_AND_RETHROW(backend_algebra<blas_backend>::gesvd(JOBZ, JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, &worksize, lwork));
                 CALL_AND_RETHROW(return internal::worksize_as_integer(worksize));
             }
 
@@ -65,12 +87,12 @@ namespace linalg
                 // if MM < NN then the second possible result argument (U^T) is not referenced so R must store (VT^T) and A will store U^T on exit
                 if (MM < NN)
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd('A', 'O', MM, NN, A, LDA, S, R, LDR, &nref, 1, WORK, LWORK));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesvd('A', 'O', MM, NN, A, LDA, S, R, LDR, &nref, 1, WORK, LWORK));
                 }
                 // otherwise the first result argument (VT^T) is not referenced
                 else
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd('O', 'A', MM, NN, A, LDA, S, &nref, 1, R, LDR, WORK, LWORK));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesvd('O', 'A', MM, NN, A, LDA, S, &nref, 1, R, LDR, WORK, LWORK));
                 }
             }
 
@@ -83,12 +105,12 @@ namespace linalg
                 // if MM < NN then the second possible result argument (U^T) is not referenced so R must store (VT^T) and A will store U^T on exit
                 if (MM < NN)
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd('A', 'O', MM, NN, A, LDA, S, R, LDR, &nref, 1, &worksize, lwork));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesvd('A', 'O', MM, NN, A, LDA, S, R, LDR, &nref, 1, &worksize, lwork));
                 }
                 // otherwise the first result argument (VT^T) is not referenced
                 else
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd('O', 'A', MM, NN, A, LDA, S, &nref, 1, R, LDR, &worksize, lwork));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesvd('O', 'A', MM, NN, A, LDA, S, &nref, 1, R, LDR, &worksize, lwork));
                 }
 
                 CALL_AND_RETHROW(return internal::worksize_as_integer(worksize));
@@ -118,7 +140,7 @@ namespace linalg
             static inline void call(bool compute_vectors, const int_type M, const int_type N, std::complex<T> *A, const int_type LDA, T *S, std::complex<T> *U, const int_type LDU, std::complex<T> *VT, const int_type LDVT, std::complex<T> *WORK, const int_type LWORK, additional_working &working)
             {
                 char JOBZ = (compute_vectors ? 'A' : 'N');
-                CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd(JOBZ, JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, WORK, LWORK, working.m_rwork.buffer()));
+                CALL_AND_RETHROW(backend_algebra<blas_backend>::gesvd(JOBZ, JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, WORK, LWORK, working.m_rwork.read_write()));
             }
 
             static inline int_type query_worksize(bool compute_vectors, const int_type M, const int_type N, std::complex<T> *A, const int_type LDA, T *S, std::complex<T> *U, const int_type LDU, std::complex<T> *VT, const int_type LDVT, additional_working &working)
@@ -126,7 +148,7 @@ namespace linalg
                 std::complex<T> worksize;
                 int_type lwork = -1;
                 char JOBZ = (compute_vectors ? 'A' : 'N');
-                CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd(JOBZ, JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, &worksize, lwork, working.m_rwork.buffer()));
+                CALL_AND_RETHROW(backend_algebra<blas_backend>::gesvd(JOBZ, JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, &worksize, lwork, working.m_rwork.read_write()));
                 CALL_AND_RETHROW(return internal::worksize_as_integer(worksize));
             }
 
@@ -138,12 +160,12 @@ namespace linalg
                 // if MM < NN then the second possible result argument (U^T) is not referenced so R must store (VT^T) and A will store U^T on exit
                 if (MM < NN)
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd('A', 'O', MM, NN, A, LDA, S, R, LDR, &nref, 1, WORK, LWORK, working.m_rwork.buffer()));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesvd('A', 'O', MM, NN, A, LDA, S, R, LDR, &nref, 1, WORK, LWORK, working.m_rwork.read_write()));
                 }
                 // otherwise the first result argument (VT^T) is not referenced
                 else
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd('O', 'A', MM, NN, A, LDA, S, &nref, 1, R, LDR, WORK, LWORK, working.m_rwork.buffer()));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesvd('O', 'A', MM, NN, A, LDA, S, &nref, 1, R, LDR, WORK, LWORK, working.m_rwork.read_write()));
                 }
             }
 
@@ -156,12 +178,12 @@ namespace linalg
                 // if MM < NN then the second possible result argument (U^T) is not referenced so R must store (VT^T) and A will store U^T on exit
                 if (MM < NN)
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd('A', 'O', MM, NN, A, LDA, S, R, LDR, &nref, 1, &worksize, lwork, working.m_rwork.buffer()));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesvd('A', 'O', MM, NN, A, LDA, S, R, LDR, &nref, 1, &worksize, lwork, working.m_rwork.read_write()));
                 }
                 // otherwise the first result argument (VT^T) is not referenced
                 else
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesvd('O', 'A', MM, NN, A, LDA, S, &nref, 1, R, LDR, &worksize, lwork, working.m_rwork.buffer()));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesvd('O', 'A', MM, NN, A, LDA, S, &nref, 1, R, LDR, &worksize, lwork, working.m_rwork.read_write()));
                 }
                 CALL_AND_RETHROW(return internal::worksize_as_integer(worksize));
             }
@@ -180,19 +202,29 @@ namespace linalg
             struct additional_working
             {
                 linalg::tensor<int, 1, backend_type> m_iwork;
+                std::vector<T> m_backup;
                 void resize(size_type m, size_type n)
                 {
                     size_type mn = m < n ? m : n;
                     CALL_AND_RETHROW(m_iwork.resize(8 * mn));
                 }
-                void clear() { CALL_AND_RETHROW(m_iwork.clear()); }
+                void clear() { CALL_AND_RETHROW(m_iwork.clear()); m_backup.clear(); m_backup.shrink_to_fit(); }
             };
+            using fallback_helper = singular_value_decomposition_helper<T, blas_backend, false>;
 
             static inline void call(bool compute_vectors, const int_type M, const int_type N, T *A, const int_type LDA, T *S, T *U, const int_type LDU, T *VT, const int_type LDVT, T *WORK, const int_type LWORK, additional_working &working)
             {
                 // we need to compute A^T = VT^T S U^T as lapack expects a column major matrix but we are passing in a row major matrix.
                 char JOBZ = (compute_vectors ? 'A' : 'N');
-                CALL_AND_RETHROW(backend_algebra<backend_type>::gesdd(JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, WORK, LWORK, working.m_iwork.buffer()));
+                gesdd_with_fallback(A, LDA, M, working.m_backup,
+                    [&]() { CALL_AND_RETHROW(backend_algebra<blas_backend>::gesdd(JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, WORK, LWORK, working.m_iwork.read_write())); },
+                    [&]() {
+                        typename fallback_helper::additional_working qw;
+                        qw.resize(M, N);
+                        int_type lw = fallback_helper::query_worksize(compute_vectors, M, N, A, LDA, S, U, LDU, VT, LDVT, qw);
+                        std::vector<T> w(static_cast<std::size_t>(lw > 1 ? lw : 1));
+                        fallback_helper::call(compute_vectors, M, N, A, LDA, S, U, LDU, VT, LDVT, w.data(), lw, qw);
+                    });
             }
 
             static inline int_type query_worksize(bool compute_vectors, const int_type M, const int_type N, T *A, const int_type LDA, T *S, T *U, const int_type LDU, T *VT, const int_type LDVT, additional_working &working)
@@ -200,11 +232,24 @@ namespace linalg
                 T worksize;
                 int_type lwork = -1;
                 char JOBZ = (compute_vectors ? 'A' : 'N');
-                CALL_AND_RETHROW(backend_algebra<backend_type>::gesdd(JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, &worksize, lwork, working.m_iwork.buffer()));
+                CALL_AND_RETHROW(backend_algebra<blas_backend>::gesdd(JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, &worksize, lwork, working.m_iwork.read_write()));
                 CALL_AND_RETHROW(return internal::worksize_as_integer(worksize));
             }
 
             static inline void call_inplace(const int_type M, const int_type N, T *A, const int_type LDA, T *S, T *R, const int_type LDR, T *WORK, const int_type LWORK, additional_working &working)
+            {
+                gesdd_with_fallback(A, LDA, M, working.m_backup,
+                    [&]() { call_inplace_dc(M, N, A, LDA, S, R, LDR, WORK, LWORK, working); },
+                    [&]() {
+                        typename fallback_helper::additional_working qw;
+                        qw.resize(M, N);
+                        int_type lw = fallback_helper::query_worksize_inplace(M, N, A, LDA, S, R, LDR, qw);
+                        std::vector<T> w(static_cast<std::size_t>(lw > 1 ? lw : 1));
+                        fallback_helper::call_inplace(M, N, A, LDA, S, R, LDR, w.data(), lw, qw);
+                    });
+            }
+
+            static inline void call_inplace_dc(const int_type M, const int_type N, T *A, const int_type LDA, T *S, T *R, const int_type LDR, T *WORK, const int_type LWORK, additional_working &working)
             {
                 int_type MM = N;
                 int_type NN = M;
@@ -212,12 +257,12 @@ namespace linalg
                 // if MM < NN then the second possible result argument (U^T) is not referenced so R must store (VT^T) and A will store U^T on exit
                 if (MM < NN)
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesdd('O', MM, NN, A, LDA, S, R, LDR, &nref, 1, WORK, LWORK, working.m_iwork.buffer()));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesdd('O', MM, NN, A, LDA, S, R, LDR, &nref, 1, WORK, LWORK, working.m_iwork.read_write()));
                 }
                 // otherwise the first result argument (VT^T) is not referenced
                 else
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesdd('O', MM, NN, A, LDA, S, &nref, 1, R, LDR, WORK, LWORK, working.m_iwork.buffer()));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesdd('O', MM, NN, A, LDA, S, &nref, 1, R, LDR, WORK, LWORK, working.m_iwork.read_write()));
                 }
             }
 
@@ -230,12 +275,12 @@ namespace linalg
                 // if MM < NN then the second possible result argument (U^T) is not referenced so R must store (VT^T) and A will store U^T on exit
                 if (MM < NN)
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesdd('O', MM, NN, A, LDA, S, R, LDR, &nref, 1, &worksize, lwork, working.m_iwork.buffer()));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesdd('O', MM, NN, A, LDA, S, R, LDR, &nref, 1, &worksize, lwork, working.m_iwork.read_write()));
                 }
                 // otherwise the first result argument (VT^T) is not referenced
                 else
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesdd('O', MM, NN, A, LDA, S, &nref, 1, R, LDR, &worksize, lwork, working.m_iwork.buffer()));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesdd('O', MM, NN, A, LDA, S, &nref, 1, R, LDR, &worksize, lwork, working.m_iwork.read_write()));
                 }
 
                 CALL_AND_RETHROW(return internal::worksize_as_integer(worksize));
@@ -275,13 +320,26 @@ namespace linalg
                 {
                     CALL_AND_RETHROW(m_rwork.clear());
                     CALL_AND_RETHROW(m_iwork.clear());
+                    m_backup.clear();
+                    m_backup.shrink_to_fit();
                 }
+                std::vector<std::complex<T>> m_backup;
             };
+            using fallback_helper = singular_value_decomposition_helper<std::complex<T>, blas_backend, false>;
+
             static inline void call(bool compute_vectors, const int_type M, const int_type N, std::complex<T> *A, const int_type LDA, T *S, std::complex<T> *U, const int_type LDU, std::complex<T> *VT, const int_type LDVT, std::complex<T> *WORK, const int_type LWORK, additional_working &working)
             {
                 // we need to compute A^T = VT^T S U^T as lapack expects a column major matrix but we are passing in a row major matrix.
                 char JOBZ = (compute_vectors ? 'A' : 'N');
-                CALL_AND_RETHROW(backend_algebra<backend_type>::gesdd(JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, WORK, LWORK, working.m_rwork.buffer(), working.m_iwork.buffer()));
+                gesdd_with_fallback(A, LDA, M, working.m_backup,
+                    [&]() { CALL_AND_RETHROW(backend_algebra<blas_backend>::gesdd(JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, WORK, LWORK, working.m_rwork.read_write(), working.m_iwork.read_write())); },
+                    [&]() {
+                        typename fallback_helper::additional_working qw;
+                        qw.resize(M, N);
+                        int_type lw = fallback_helper::query_worksize(compute_vectors, M, N, A, LDA, S, U, LDU, VT, LDVT, qw);
+                        std::vector<std::complex<T>> w(static_cast<std::size_t>(lw > 1 ? lw : 1));
+                        fallback_helper::call(compute_vectors, M, N, A, LDA, S, U, LDU, VT, LDVT, w.data(), lw, qw);
+                    });
             }
 
             static inline int_type query_worksize(bool compute_vectors, const int_type M, const int_type N, std::complex<T> *A, const int_type LDA, T *S, std::complex<T> *U, const int_type LDU, std::complex<T> *VT, const int_type LDVT, additional_working &working)
@@ -289,11 +347,24 @@ namespace linalg
                 std::complex<T> worksize;
                 int_type lwork = -1;
                 char JOBZ = (compute_vectors ? 'A' : 'N');
-                CALL_AND_RETHROW(backend_algebra<backend_type>::gesdd(JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, &worksize, lwork, working.m_rwork.buffer(), working.m_iwork.buffer()));
+                CALL_AND_RETHROW(backend_algebra<blas_backend>::gesdd(JOBZ, N, M, A, LDA, S, VT, LDVT, U, LDU, &worksize, lwork, working.m_rwork.read_write(), working.m_iwork.read_write()));
                 CALL_AND_RETHROW(return internal::worksize_as_integer(worksize));
             }
 
             static inline void call_inplace(const int_type M, const int_type N, std::complex<T> *A, const int_type LDA, T *S, std::complex<T> *R, const int_type LDR, std::complex<T> *WORK, const int_type LWORK, additional_working &working)
+            {
+                gesdd_with_fallback(A, LDA, M, working.m_backup,
+                    [&]() { call_inplace_dc(M, N, A, LDA, S, R, LDR, WORK, LWORK, working); },
+                    [&]() {
+                        typename fallback_helper::additional_working qw;
+                        qw.resize(M, N);
+                        int_type lw = fallback_helper::query_worksize_inplace(M, N, A, LDA, S, R, LDR, qw);
+                        std::vector<std::complex<T>> w(static_cast<std::size_t>(lw > 1 ? lw : 1));
+                        fallback_helper::call_inplace(M, N, A, LDA, S, R, LDR, w.data(), lw, qw);
+                    });
+            }
+
+            static inline void call_inplace_dc(const int_type M, const int_type N, std::complex<T> *A, const int_type LDA, T *S, std::complex<T> *R, const int_type LDR, std::complex<T> *WORK, const int_type LWORK, additional_working &working)
             {
                 int_type MM = N;
                 int_type NN = M;
@@ -301,12 +372,12 @@ namespace linalg
                 // if MM < NN then the second possible result argument (U^T) is not referenced so R must store (VT^T) and A will store U^T on exit
                 if (MM < NN)
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesdd('O', MM, NN, A, LDA, S, R, LDR, &nref, 1, WORK, LWORK, working.m_rwork.buffer(), working.m_iwork.buffer()));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesdd('O', MM, NN, A, LDA, S, R, LDR, &nref, 1, WORK, LWORK, working.m_rwork.read_write(), working.m_iwork.read_write()));
                 }
                 // otherwise the first result argument (VT^T) is not referenced
                 else
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesdd('O', MM, NN, A, LDA, S, &nref, 1, R, LDR, WORK, LWORK, working.m_rwork.buffer(), working.m_iwork.buffer()));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesdd('O', MM, NN, A, LDA, S, &nref, 1, R, LDR, WORK, LWORK, working.m_rwork.read_write(), working.m_iwork.read_write()));
                 }
             }
 
@@ -319,12 +390,12 @@ namespace linalg
                 // if MM < NN then the second possible result argument (U^T) is not referenced so R must store (VT^T) and A will store U^T on exit
                 if (MM < NN)
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesdd('O', MM, NN, A, LDA, S, R, LDR, &nref, 1, &worksize, lwork, working.m_rwork.buffer(), working.m_iwork.buffer()));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesdd('O', MM, NN, A, LDA, S, R, LDR, &nref, 1, &worksize, lwork, working.m_rwork.read_write(), working.m_iwork.read_write()));
                 }
                 // otherwise the first result argument (VT^T) is not referenced
                 else
                 {
-                    CALL_AND_RETHROW(backend_algebra<backend_type>::gesdd('O', MM, NN, A, LDA, S, &nref, 1, R, LDR, &worksize, lwork, working.m_rwork.buffer(), working.m_iwork.buffer()));
+                    CALL_AND_RETHROW(backend_algebra<blas_backend>::gesdd('O', MM, NN, A, LDA, S, &nref, 1, R, LDR, &worksize, lwork, working.m_rwork.read_write(), working.m_iwork.read_write()));
                 }
                 CALL_AND_RETHROW(return internal::worksize_as_integer(worksize));
             }
@@ -336,6 +407,7 @@ namespace linalg
         public:
             using int_type = typename traits<blas_backend>::int_type;
             using value_type = typename std::remove_cv<typename traits<matrix_type>::value_type>::type;
+            using real_type = typename get_real_type<value_type>::type;
             using backend_type = typename traits<matrix_type>::backend_type;
             using size_type = typename traits<backend_type>::size_type;
             using mem_trans = memory::transfer<backend_type, backend_type>;
@@ -345,6 +417,12 @@ namespace linalg
             typename helper::additional_working m_additional;
             tensor<value_type, 1, backend_type> m_work;
             tensor<value_type, 2, backend_type> m_mat;
+            // a tall matrix's transpose and the small factor of its decomposition, see compute_minimal
+            tensor<value_type, 2, backend_type> m_tall_t;
+            tensor<value_type, 2, backend_type> m_tall_u;
+            // used only by the svd_mode::qr_only route (mode-aware operator() below);
+            // left default-constructed (no cost) until that route is first taken.
+            dense_matrix_qr<matrix_type> m_qr;
 
         public:
             dense_matrix_singular_value_decomposition() {}
@@ -387,6 +465,8 @@ namespace linalg
                 try
                 {
                     CALL_AND_HANDLE(m_mat.clear(), "Failed to clear the mat matrix.");
+                    CALL_AND_HANDLE(m_tall_t.clear(), "Failed to clear the transposed matrix.");
+                    CALL_AND_HANDLE(m_tall_u.clear(), "Failed to clear the transposed factor.");
                     CALL_AND_HANDLE(m_work.clear(), "Failed to clear the work array.");
                     CALL_AND_HANDLE(m_additional.clear(), "Failed to clear the additional working array.");
                 }
@@ -517,6 +597,17 @@ namespace linalg
             }
 
             template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
+            valid_decomp_func<matrix_type, mat_type, bool, validate_real_vals_vecs_rl_type, vals_type, uvecs_type, vvecs_type> operator()(const mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh, bool compute_full, svd_mode mode)
+            {
+                if ((mode == svd_mode::qr_only || mode == svd_mode::qr_no_values) && !compute_full)
+                {
+                    CALL_AND_RETHROW(return compute_qr_only(mat, S, U, Vh, mode == svd_mode::qr_only));
+                }
+                CALL_AND_RETHROW(this->operator()(mat, S, U, Vh, compute_full));
+                return true;
+            }
+
+            template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
             valid_mutable_decomp_func<matrix_type, mat_type, void, validate_real_vals_vecs_rl_type, vals_type, uvecs_type, vvecs_type> operator()(mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh, bool compute_full = true, bool keep_inputs = false)
             {
                 try
@@ -568,7 +659,7 @@ namespace linalg
             {
                 value_type U, V;
                 CALL_AND_HANDLE(m_mat = mat, "Failed to compute squery optimal workspace for singular value decomposition.  Failed to copy input matrix into working buffer.");
-                CALL_AND_HANDLE(return helper::query_worksize(false, mat.shape(0), mat.shape(1), m_mat.buffer(), m_mat.shape(1), S.buffer(), &U, 1, &V, 1, m_additional), "Failed to query optimal workspace for the singular value decomposition.");
+                CALL_AND_HANDLE(return helper::query_worksize(false, mat.shape(0), mat.shape(1), m_mat.read_write(), m_mat.shape(1), S.write(), &U, 1, &V, 1, m_additional), "Failed to query optimal workspace for the singular value decomposition.");
             }
 
             template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
@@ -577,7 +668,7 @@ namespace linalg
                 if (compute_full)
                 {
                     CALL_AND_HANDLE(m_mat = mat, "Failed to compute squery optimal workspace for singular value decomposition.  Failed to copy input matrix into working buffer.");
-                    CALL_AND_HANDLE(return helper::query_worksize(true, mat.shape(0), mat.shape(1), m_mat.buffer(), mat.shape(1), S.buffer(), U.buffer(), U.shape(1), Vh.buffer(), Vh.shape(1), m_additional), "Failed to query optimal workspace for the singular value decomposition.");
+                    CALL_AND_HANDLE(return helper::query_worksize(true, mat.shape(0), mat.shape(1), m_mat.read_write(), mat.shape(1), S.write(), U.read_write(), U.shape(1), Vh.read_write(), Vh.shape(1), m_additional), "Failed to query optimal workspace for the singular value decomposition.");
                 }
                 else
                 {
@@ -598,7 +689,7 @@ namespace linalg
             valid_decomp_func<matrix_type, mat_type, size_type, validate_real_vals_vecs_type, vals_type, rvecs_type> query_work_space(const mat_type &mat, vals_type &S, rvecs_type &r)
             {
                 CALL_AND_HANDLE(m_mat = mat, "Failed to compute squery optimal workspace for singular value decomposition.  Failed to copy input matrix into working buffer.");
-                CALL_AND_HANDLE(return helper::query_worksize_inplace(mat.shape(0), mat.shape(1), m_mat.buffer(), mat.shape(1), S.buffer(), r.buffer(), r.shape(1), m_additional), "Failed to query the optimal workspace for the singular value decomposition.");
+                CALL_AND_HANDLE(return helper::query_worksize_inplace(mat.shape(0), mat.shape(1), m_mat.read_write(), mat.shape(1), S.write(), r.read_write(), r.shape(1), m_additional), "Failed to query the optimal workspace for the singular value decomposition.");
             }
 
         protected:
@@ -606,7 +697,7 @@ namespace linalg
             valid_decomp_func<matrix_type, mat_type, size_type, validate_vals_type, vals_type> query_work_space_(mat_type &mat, vals_type &S)
             {
                 value_type U, V;
-                CALL_AND_HANDLE(return helper::query_worksize(false, mat.shape(0), mat.shape(1), mat.buffer(), mat.shape(1), S.buffer(), &U, 1, &V, 1, m_additional), "Failed to query optimal workspace for the singular value decomposition.");
+                CALL_AND_HANDLE(return helper::query_worksize(false, mat.shape(0), mat.shape(1), mat.read_write(), mat.shape(1), S.write(), &U, 1, &V, 1, m_additional), "Failed to query optimal workspace for the singular value decomposition.");
             }
 
             template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
@@ -614,7 +705,7 @@ namespace linalg
             {
                 if (compute_full)
                 {
-                    CALL_AND_HANDLE(return helper::query_worksize(true, mat.shape(0), mat.shape(1), mat.buffer(), mat.shape(1), S.buffer(), U.buffer(), U.shape(1), Vh.buffer(), Vh.shape(1), m_additional), "Failed to query optimal workspace for the singular value decomposition.");
+                    CALL_AND_HANDLE(return helper::query_worksize(true, mat.shape(0), mat.shape(1), mat.read_write(), mat.shape(1), S.write(), U.read_write(), U.shape(1), Vh.read_write(), Vh.shape(1), m_additional), "Failed to query optimal workspace for the singular value decomposition.");
                 }
                 else
                 {
@@ -634,7 +725,7 @@ namespace linalg
             template <typename mat_type, typename vals_type, typename rvecs_type>
             valid_decomp_func<matrix_type, mat_type, size_type, validate_real_vals_vecs_type, vals_type, rvecs_type> query_work_space_(mat_type &mat, vals_type &S, rvecs_type &r)
             {
-                CALL_AND_HANDLE(return helper::query_worksize_inplace(mat.shape(0), mat.shape(1), mat.buffer(), mat.shape(1), S.buffer(), r.buffer(), r.shape(1), m_additional), "Failed to query the optimal workspace for the singular value decomposition.");
+                CALL_AND_HANDLE(return helper::query_worksize_inplace(mat.shape(0), mat.shape(1), mat.read_write(), mat.shape(1), S.write(), r.read_write(), r.shape(1), m_additional), "Failed to query the optimal workspace for the singular value decomposition.");
             }
 
         protected:
@@ -680,22 +771,24 @@ namespace linalg
             template <typename mat_type, typename vals_type>
             void compute(mat_type &mat, vals_type &S)
             {
+                internal::flush_negligible_components(mat.read_write(), mat.size());
                 size_type worksize;
                 CALL_AND_HANDLE(worksize = query_work_space_(mat, S), "Failed to compute singular values matrix.  Failed to determine optimal work space.");
                 CALL_AND_HANDLE(resize_work_space(worksize), "Failed to compute singular values of matrix. Failed to resize the optimal workspace array.");
 
                 value_type U;
                 value_type V;
-                CALL_AND_HANDLE(helper::call(false, mat.shape(0), mat.shape(1), mat.buffer(), mat.shape(1), S.buffer(), &U, 1, &V, 1, m_work.buffer(), m_work.size(), m_additional), "Failed to compute singular values of matrix.  Failed when evaluating the svd.");
+                CALL_AND_HANDLE(helper::call(false, mat.shape(0), mat.shape(1), mat.read_write(), mat.shape(1), S.write(), &U, 1, &V, 1, m_work.write(), m_work.size(), m_additional), "Failed to compute singular values of matrix.  Failed when evaluating the svd.");
             }
 
             template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
             void compute(mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh)
             {
+                internal::flush_negligible_components(mat.read_write(), mat.size());
                 size_type worksize;
                 CALL_AND_HANDLE(worksize = query_work_space_(mat, S, U, Vh), "Failed to compute singular values matrix.  Failed to determine optimal work space.");
                 CALL_AND_HANDLE(resize_work_space(worksize), "Failed to compute singular value decomposition of matrix. Failed to resize the optimal workspace array.");
-                CALL_AND_HANDLE(helper::call(true, mat.shape(0), mat.shape(1), mat.buffer(), mat.shape(1), S.buffer(), U.buffer(), U.shape(1), Vh.buffer(), Vh.shape(1), m_work.buffer(), m_work.size(), m_additional), "Failed to compute singular value decomposition of matrix.  Failed when evaluating the svd.");
+                CALL_AND_HANDLE(helper::call(true, mat.shape(0), mat.shape(1), mat.read_write(), mat.shape(1), S.write(), U.read_write(), U.shape(1), Vh.read_write(), Vh.shape(1), m_work.write(), m_work.size(), m_additional), "Failed to compute singular value decomposition of matrix.  Failed when evaluating the svd.");
             }
 
             template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
@@ -704,7 +797,19 @@ namespace linalg
                 // now we determine which of the two inplace transforms we can perform and copy the matrix values into the require U or Vh array
                 size_type MM = mat.shape(1);
                 size_type NN = mat.shape(0);
-                if (MM < NN)
+                if (MM < NN && decompose_transpose(NN, MM))
+                {
+                    // Divide and conquer is markedly slower on the wide matrix LAPACK reads this one
+                    // as than on the tall matrix of the same size, so decompose the transpose
+                    // instead through the wide branch below: mat = Vh'^T S U'^T.
+                    CALL_AND_HANDLE(m_tall_t.resize(MM, NN), "Failed to compute singular value decomposition of matrix.  Failed to resize the transpose buffer.");
+                    CALL_AND_HANDLE(m_tall_t = trans(mat), "Failed to compute singular value decomposition of matrix.  Failed to transpose the input matrix.");
+                    CALL_AND_HANDLE(m_tall_u.resize(MM, MM), "Failed to compute singular value decomposition of matrix.  Failed to resize the transposed factor.");
+                    CALL_AND_RETHROW(compute_inplace(m_tall_t, S, m_tall_u));
+                    CALL_AND_HANDLE(U = trans(m_tall_t), "Failed to compute singular value decomposition of matrix.  Failed to store the left singular vectors.");
+                    CALL_AND_HANDLE(Vh = trans(m_tall_u), "Failed to compute singular value decomposition of matrix.  Failed to store the right singular vectors.");
+                }
+                else if (MM < NN)
                 {
                     CALL_AND_HANDLE(U = mat, "Failed to compute singular value decomposition of matrix.  Failed to copy input matrix into working buffer.");
                     CALL_AND_RETHROW(compute_inplace(U, S, Vh));
@@ -716,13 +821,37 @@ namespace linalg
                 }
             }
 
+            // whether a tall row-major matrix is decomposed by first transposing
+            static constexpr bool decompose_transpose(size_type rows, size_type cols){return cols >= 16 && 2 * rows >= 3 * cols;}
+
             template <typename mat_type, typename vals_type, typename rvecs_type>
             void compute_inplace(mat_type &U, vals_type &S, rvecs_type &Vh)
             {
+                internal::flush_negligible_components(U.read_write(), U.size());
                 size_type worksize;
                 CALL_AND_HANDLE(worksize = query_work_space_(U, S, Vh), "Failed to compute singular values matrix.  Failed to determine optimal work space.");
                 CALL_AND_HANDLE(resize_work_space(worksize), "Failed to compute singular value decomposition of matrix. Failed to resize the optimal workspace array.");
-                CALL_AND_HANDLE(helper::call_inplace(U.shape(0), U.shape(1), U.buffer(), U.shape(1), S.buffer(), Vh.buffer(), Vh.shape(1), m_work.buffer(), m_work.size(), m_additional), "Failed to compute singular value decomposition of matrix.   Failed to evaluate svd.");
+                CALL_AND_HANDLE(helper::call_inplace(U.shape(0), U.shape(1), U.read_write(), U.shape(1), S.write(), Vh.read_write(), Vh.shape(1), m_work.write(), m_work.size(), m_additional), "Failed to compute singular value decomposition of matrix.   Failed to evaluate svd.");
+            }
+
+            // Economy QR in place of an economy SVD
+            template <typename mat_type, typename vals_type, typename uvecs_type, typename vvecs_type>
+            bool compute_qr_only(const mat_type &mat, vals_type &S, uvecs_type &U, vvecs_type &Vh, bool placeholder)
+            {
+                CALL_AND_HANDLE(svd_result_validation::minimal_singular_values(mat, S), "Failed to size the singular values array for the QR-only decomposition.");
+                CALL_AND_HANDLE(svd_result_validation::minimal_left_singular_vectors(mat, U), "Failed to size the left singular vectors array for the QR-only decomposition.");
+                CALL_AND_HANDLE(svd_result_validation::minimal_right_singular_vectors(mat, Vh), "Failed to size the right singular vectors array for the QR-only decomposition.");
+
+                CALL_AND_HANDLE(m_qr(mat, U, Vh), "Failed to evaluate the QR-only decomposition.");
+                const size_type n = (mat.shape(0) < mat.shape(1)) ? mat.shape(0) : mat.shape(1);
+                if (n > 0 && placeholder)
+                {
+                    auto Vhvec = Vh.reinterpret_shape(Vh.shape(0) * Vh.shape(1));
+                    real_type frob2 = std::real(linalg::dot_product(linalg::conj(Vhvec), Vhvec));
+                    std::fill_n(S.write(), n, std::sqrt(frob2 / static_cast<real_type>(n)));
+                }
+                else if (n > 0){std::fill_n(S.write(), n, real_type(0));}
+                return false;
             }
         };
     } // namespace internal

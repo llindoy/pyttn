@@ -1,5 +1,5 @@
 #include <catch2/catch_template_test_macros.hpp>
-#include <ttns_lib/operators/matrix_operators.hpp>
+#include <ttns_lib/operators/site_operators/matrix_operators.hpp>
 
 #include <memory>
 #include <random>

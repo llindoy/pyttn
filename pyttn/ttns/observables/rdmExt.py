@@ -15,35 +15,13 @@ from typing import Optional, Union
 
 import numpy as np
 
-from pyttn.ttnpp import rdm_complex, ttn_complex, ms_ttn_complex
+from pyttn._bound_classes import bound_classes, register
+from pyttn.ttns.algorithms._state_kind import state_kind
 
-try:
-    from pyttn.ttnpp import rdm_real, ttn_real, ms_ttn_real
-
-    _use_real_matel = True
-
-except ImportError:
-    _use_real_matel = False
-
-try:
-    from pyttn.ttnpp.cuda import rdm_complex as rdm_complex_cuda
-    from pyttn.ttnpp.cuda import ttn_complex as ttn_complex_cuda
-    from pyttn.ttnpp.cuda import ms_ttn_complex as ms_ttn_complex_cuda
-
-    _cuda_import = True
-
-    # and if we have imported real ttns we import the cuda versions
-    if _use_real_matel:
-        from pyttn.ttnpp.cuda import rdm_real as rdm_real_cuda
-        from pyttn.ttnpp.cuda import ttn_real as ttn_real_cuda
-        from pyttn.ttnpp.cuda import ms_ttn_real as ms_ttn_real_cuda
-except ImportError:
-    _cuda_import = False
+_RDMS = bound_classes("rdm")
 
 class RDM(metaclass=ABCMeta):
-    """A class defining the general interface for the pybind11 wrappers generated for the RDM object.  These wrapper classes are
-    :class:`rdm_complex` and :class:`rdm_real` (with the real variant only present if the pybind11 wrapper has been built with support
-    for real valued TTNs."""
+    """The interface of the bound reduced density matrix classes :class:`rdm_complex` and :class:`rdm_real`, the latter only in builds with real valued TTNs."""
 
     def __new__(
         cls,
@@ -51,9 +29,7 @@ class RDM(metaclass=ABCMeta):
         dtype: Optional[Union[float, complex, np.float64, np.complex128]] = np.complex128,
         **kwargs,
     ) -> "RDM":
-        """A factory method for constructing an object used for evaluating rdm objects from a TTN. If this function is passed a TTN object it uses
-        this to construct a RDM suitable for evaluating rdm objects of this class.  Otherwise this will construct an empty RDM
-        object with the required dtype.
+        """Construct an RDM with buffers sized for the given TTN, or an empty one of the given dtype when there is none.
 
         :param A: A variable length list of arguments. Valid options are
 
@@ -70,65 +46,22 @@ class RDM(metaclass=ABCMeta):
         :rtype: RDM
         """
 
-        if _use_real_matel:
-            if args:
-                if isinstance(args[0], ttn_complex) or isinstance(args[0], ms_ttn_complex):
-                    return rdm_complex(*args, **kwargs)
-                elif _cuda_import and (isinstance(args[0], ttn_complex_cuda) or isinstance(args[0], ms_ttn_complex_cuda)):
-                    return rdm_complex_cuda(*args, **kwargs)
-                elif isinstance(args[0], ttn_real) or isinstance(args[0], ms_ttn_real):
-                    return rdm_real(*args, **kwargs)
-                elif _cuda_import and (isinstance(args[0], ttn_real_cuda) or isinstance(args[0], ms_ttn_real_cuda)):
-                    return rdm_real_cuda(*args, **kwargs)
-                else:
-                    raise RuntimeError("Invalid dtype for RDM")
-            else:
-                if 'backend' in kwargs:
-                    backend = kwargs['backend']
-                    if backend == 'blas':
-                        if dtype == np.complex128 or dtype is complex:
-                            return rdm_complex(**kwargs)
-                        elif dtype == np.float64 or dtype is float:
-                            return rdm_real(**kwargs)
-                        else:
-                            raise RuntimeError("Invalid dtype for RDM")
-                    elif _cuda_import and backend == 'cuda':
-                        if dtype == np.complex128 or dtype is complex:
-                            return rdm_complex_cuda(**kwargs)
-                        elif dtype == np.float64 or dtype is float:
-                            return rdm_real_cuda(**kwargs)
-                        else:
-                            raise RuntimeError("Invalid dtype for RDM")    
-                    else:
-                        raise RuntimeError("Invalid backend for RDM")
-                else:
-                    raise Exception("No backend defined when creating RDM object")
-        else:
-            if args:
-                if isinstance(args[0], ttn_complex) or isinstance(args[0], ms_ttn_complex):
-                    return rdm_complex(*args, **kwargs)
-                elif _cuda_import and (isinstance(args[0], ttn_complex_cuda) or isinstance(args[0], ms_ttn_complex_cuda)):
-                    return rdm_complex_cuda(*args, **kwargs)
-                else:
-                    raise RuntimeError("Invalid dtype for RDM")
-            else:
-                if 'backend' in kwargs:
-                    backend = kwargs['backend']
-                    if backend == 'blas':
-                        if dtype == np.complex128 or dtype is complex:
-                            return rdm_complex(**kwargs)
-                        else:
-                            raise RuntimeError("Invalid dtype for RDM")
-                    elif _cuda_import and backend == 'cuda':
-                        if dtype == np.complex128 or dtype is complex:
-                            return rdm_complex_cuda(**kwargs)
-                        else:
-                            raise RuntimeError("Invalid dtype for RDM")
-                    else:
-                        raise RuntimeError("Invalid backend for RDM")
-                else:
-                    raise Exception("No backend defined when creating RDM object")
-                    
+        if args:
+            rdm_type = _RDMS.get((args[0].backend(), args[0].complex_dtype())) if state_kind(args[0]) else None
+            if rdm_type is None:
+                raise RuntimeError("Invalid dtype for RDM")
+            return rdm_type(*args, **kwargs)
+        if 'backend' not in kwargs:
+            raise Exception("No backend defined when creating RDM object")
+        backend = kwargs['backend']
+        if (backend, True) not in _RDMS:
+            raise RuntimeError("Invalid backend for RDM")
+        is_complex = bool(dtype == np.complex128 or dtype is complex)
+        rdm_type = _RDMS.get((backend, is_complex)) if is_complex or dtype == np.float64 or dtype is float else None
+        if rdm_type is None:
+            raise RuntimeError("Invalid dtype for RDM")
+        return rdm_type(**kwargs)
+
     @abstractmethod
     def assign(self, o):
         """Assign the value of this rdm object from another rdm object
@@ -168,14 +101,6 @@ class RDM(metaclass=ABCMeta):
         """
         pass
 
-RDM.register(rdm_complex)
-if _use_real_matel:
-    RDM.register(rdm_real)
-
-
-if _cuda_import:
-    RDM.register(rdm_complex_cuda)
-    if _use_real_matel:
-        RDM.register(rdm_real_cuda)
+register(RDM, _RDMS)
 
 rdm = RDM

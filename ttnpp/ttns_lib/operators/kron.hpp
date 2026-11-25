@@ -21,7 +21,7 @@
 namespace ttns
 {
 
-    class kron
+    class kron_prod
     {
     protected:
         static inline void advance_state(const std::vector<size_t>& dims, std::vector<size_t>& mind)
@@ -30,14 +30,8 @@ namespace ttns
             for(size_t i = 0; i < Nm; ++i)
             {
                 ++mind[Nm-(i+1)];
-                if(mind[Nm-(i+1)] >= dims[Nm-(i+1)])
-                {
-                    mind[Nm-(i+1)] = 0;
-                }
-                else
-                {
-                    return;
-                }
+                if(mind[Nm-(i+1)] >= dims[Nm-(i+1)]){mind[Nm-(i+1)] = 0;}
+                else{return;}
             }
         }
 
@@ -68,10 +62,7 @@ namespace ttns
                 for (size_t n = 0; n < ndim; ++n)
                 {
                     T coeff(_coeff);
-                    for(size_t k=0; k < x.size(); ++k)
-                    {
-                        coeff *= x[k](mind[k], nind[k]);
-                    }
+                    for(size_t k=0; k < x.size(); ++k){coeff *= x[k](mind[k], nind[k]);}
                     r(m, n)=coeff;
                     advance_state(ndims, nind);
                 }

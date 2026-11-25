@@ -14,85 +14,129 @@ from typing import Optional, Union
 
 import numpy as np
 
-from pyttn import SOP, OPBase, sOP, sSOP
+from pyttn.ttns import SOP, OPBase, fOP, sSOP
 
+from .ado_scaling import ado_scaling_factors
 from .utils import generate_binds
 
+# Both generators use the superfermion convention, with pair trace vector (1, 0, 0, -i).
 
-def add_bosonic_heom_bath_generator(
+
+def _validate_fermionic_coupling(Sp: OPBase, Sm: OPBase, name: str):
+    if not (isinstance(Sp, list) and len(Sp) == 2):
+        raise RuntimeError(
+            f"Invalid Sp operator for {name}: fermionic Liouville-space "
+            "generators require Sp = [left-acting, right-acting]."
+        )
+    if not (isinstance(Sm, list) and len(Sm) == 2):
+        raise RuntimeError(
+            f"Invalid Sm operator for {name}: fermionic Liouville-space "
+            "generators require Sm = [left-acting, right-acting] (the "
+            "Hermitian conjugate coupling cannot be inferred from Sp)."
+        )
+
+
+def _normalise_sigma(sigma, ncomposite: int) -> list:
+    if isinstance(sigma, str):
+        sigma = [sigma] * ncomposite
+    if len(sigma) != ncomposite:
+        raise RuntimeError(
+            "Invalid sigma argument: expected a single channel label or one "
+            "label per composite mode."
+        )
+    for s in sigma:
+        if s not in ("+", "-"):
+            raise RuntimeError(f"Invalid channel label '{s}'; expected '+' or '-'.")
+    return list(sigma)
+
+
+def add_fermionic_heom_bath_generator(
     H: Union[sSOP, SOP],
     Sp: OPBase,
+    Sm: OPBase,
     dks: np.ndarray,
     zks: np.ndarray,
-    Sm: Optional[OPBase] = None,
+    sigma: Union[str, list] = "+",
     binds: Optional[list[int]] = None,
     bskip: Optional[int] = 2,
+    ado_scaling: str = "balance",
+    ado_scaling_power: float = 0.5,
+    ado_scaling_threshold: float = 1.0,
+    ado_scaling_maximum: float = 1e8,
 ) -> Union[sSOP, SOP]:
-    """A function for adding the HEOM dynamics system+bath terms to the SOP object generator.  This function
-    optionally allows for separate system raising and lowering operators, however, in the instance that the
-    lowering operator is not defined it uses the raising operator for both.
-
-    Additionally this function allows for user specified indices for the bath modes, or by default uses
-    contiguous set of bath modes starting at index bskip.
+    """Add the fermionic HEOM system+bath terms for one bath channel to the generator.
 
     :param H: The input sum-of-product operator that the generator is to be added to
     :type H: Union[sSOP, SOP]
-    :param Sp: The system part of the system bath coupling term corresponding to the system raising operator
+    :param Sp: The left- and right-acting system raising operators, as a 2-list
     :type Sp: OPBase
-    :param dks: The coefficients in the bath correlation function expansion
+    :param Sm: The left- and right-acting system lowering operators, as a 2-list
+    :type Sm: OPBase
+    :param dks: The composite-paired square roots of the expansion coefficients
     :type dks: np.ndarray
-    :param zks:  The exponents in the bath correlation function expansion
+    :param zks: The composite-paired exponents in the expansion
     :type zks: np.ndarray
-    :param Sm: The system part of the system bath coupling term corresponding to the system lowering operator, defaults to None
-    :type Sm: OPBase, optional
+    :param sigma: The bath channel ("+" filled or "-" empty), either one label for every composite or one label per composite, defaults to "+"
+    :type sigma: str or list, optional
     :param binds: The indices of the HEOM bath modes, defaults to None
     :type binds: list, optional
-    :param bskip: The number of sites to skip when define a contiguous set of bath mode indices, defaults to 2
+    :param bskip: The number of sites to skip when defining a contiguous set of bath mode indices, defaults to 2
     :type bskip: int, optional
-    :return: The HEOM system bath generator
+    :param ado_scaling: Strategy for rescaling the ADO basis; see :mod:`pyttn.oqs.heom.ado_scaling`.  Defaults to "balance".
+    :type ado_scaling: str, optional
+    :param ado_scaling_power: Exponent applied to the scaling ratio, defaults to 0.5
+    :type ado_scaling_power: float, optional
+    :param ado_scaling_threshold: Only rescale modes with ratio above this, defaults to 1.0
+    :type ado_scaling_threshold: float, optional
+    :param ado_scaling_maximum: Cap on the scaling factors, defaults to 1e8
+    :type ado_scaling_maximum: float, optional
+    :return: The generator including the HEOM system bath terms
     :rtype: Union[sSOP, SOP]
     """
+    _validate_fermionic_coupling(Sp, Sm, "add_fermionic_heom_bath_generator")
+    sigma = _normalise_sigma(sigma, len(dks))
+
+    lams = ado_scaling_factors(dks, zks, strategy=ado_scaling,
+                               power=ado_scaling_power,
+                               threshold=ado_scaling_threshold,
+                               maximum=ado_scaling_maximum)
     Nb = 0
     for dk in dks:
         Nb = Nb + len(dk)
-        if not (len(dk) == 1 or len(dk) == 2):
-            raise Exception("Cannot add HEOM  bath unless each unexpected mode size")
+        if len(dk) != 2:
+            raise RuntimeError(
+                "Cannot add fermionic HEOM bath terms unless every composite "
+                "mode carries the conjugate-pole pair of hierarchy modes."
+            )
     binds = generate_binds(binds, bskip, Nb)
 
-    # set up the system bath operator
+    # left/right system operator slots by channel character
+    SL = {"+": Sp, "-": Sm}
+
     c = 0
-    for dk, zk in zip(dks, zks):
-        # if we are dealing with a single terms.  This corresponds to the case that we have a single real value frequency
-        if len(dk) == 1:
-            # add on the bath terms
-            H += -1.0j * zk[0] * sOP("n", binds[c])
+    for dk, zk, lam, s in zip(dks, zks, lams, sigma):
+        sb = "-" if s == "+" else "+"
+        i1 = binds[c]
+        i2 = binds[c + 1]
 
-            # add on the bath annihilation terms
+        # auxiliary mode decay terms
+        H += -1.0j * complex(zk[0]) * fOP("n", i1)
+        H += -1.0j * complex(zk[1]) * fOP("n", i2)
 
-            # add on the bath creation terms
+        # mode i1: left insertions of the channel's own poles.
+        # tier-raising (eta d^sigma rho), split as sqrt(eta)/lam raising and
+        # sqrt(eta)*lam lowering for conditioning (a per-mode gauge)
+        H += complex(dk[0] / lam[0]) * SL[s][0] * fOP("cdag", i1)
+        # tier-lowering (d^{sigma bar} rho +/- rho d^{sigma bar})
+        H += complex(-dk[0] * lam[0]) * SL[sb][0] * fOP("c", i1)
+        H += 1.0j * complex(dk[0] * lam[0]) * SL[sb][1] * fOP("c", i1)
 
-            c = c + 1
-        # otherwise we need to add on modes corresponding to forward and backward paths
-        elif len(dk) == 2:
-            # add on the bath terms
-            H += -1.0j * zk[0] * sOP("n", binds[c])
-            H += -1.0j * zk[1] * sOP("n", binds[c + 1])
+        # mode i2: right insertions on the conjugate poles
+        H += 1.0j * complex(dk[1] / lam[1]) * SL[sb][1] * fOP("cdag", i2)
+        H += complex(-dk[1] * lam[1]) * SL[s][0] * fOP("c", i2)
+        H += 1.0j * complex(dk[1] * lam[1]) * SL[s][1] * fOP("c", i2)
 
-            # add on the bath annihilation terms
-            H += complex(dk[0]) * (Sp[0] - Sp[1]) * sOP("a", binds[c])
-            H += complex(dk[1]) * (Sp[0] - Sp[1]) * sOP("a", binds[c + 1])
-
-            # add on the bath creation terms
-            # if the Sm operator is correctly defined use it
-            if isinstance(Sm, list) and len(Sm) == 2:
-                H += dk[0] * Sm[0] * sOP("adag", binds[c])
-                H += -dk[1] * Sm[1] * sOP("adag", binds[c + 1])
-
-            # otherwise just use the Sp operators
-            else:
-                H += dk[0] * Sp[0] * sOP("adag", binds[c])
-                H += -dk[1] * Sp[1] * sOP("adag", binds[c + 1])
-            c = c + 2
+        c = c + 2
 
     return H
 
@@ -103,63 +147,94 @@ def add_fermionic_pseudomode_bath_generator(
     Sm: OPBase,
     dks: np.ndarray,
     zks: np.ndarray,
+    sigma: Union[str, list] = "+",
     binds: Optional[list[int]] = None,
     bskip: Optional[int] = 2,
 ) -> Union[sSOP, SOP]:
-    """A function for adding the pseudomode dynamics system+bath terms to the SOP object generator.  This function
-    optionally allows for separate system raising and lowering operators, however, in the instance that the
-    lowering operator is not defined it uses the raising operator for both.
+    """Add the fermionic pseudomode system+bath terms for one bath channel to the generator.
 
-    Additionally this function allows for user specified indices for the bath modes, or by default uses
-    contiguous set of bath modes starting at index bskip.
+
 
     :param H: The input sum-of-product operator that the generator is to be added to
     :type H: Union[sSOP, SOP]
-    :param Sp: The system part of the system bath coupling term corresponding to the system raising operator
+    :param Sp: The left- and right-acting system raising operators, as a 2-list
     :type Sp: OPBase
-    :param Sm: The system part of the system bath coupling term corresponding to the system lowering operator
-    :type Sm: OPBase    
-    :param dks: The coefficients in the bath correlation function expansion
+    :param Sm: The left- and right-acting system lowering operators, as a 2-list
+    :type Sm: OPBase
+    :param dks: The composite-paired square roots of the expansion coefficients
     :type dks: np.ndarray
-    :param zks:  The exponents in the bath correlation function expansion
+    :param zks: The composite-paired exponents in the expansion
     :type zks: np.ndarray
-    :param binds: The indices of the HEOM bath modes, defaults to None
-    :type binds: list , optional
-    :param bskip: The number of sites to skip when define a contiguous set of bath mode indices, defaults to 2
+    :param sigma: The bath channel ("+" filled or "-" empty), either one label for every composite or one label per composite, defaults to "+"
+    :type sigma: str or list, optional
+    :param binds: The indices of the pseudomode bath modes, defaults to None
+    :type binds: list, optional
+    :param bskip: The number of sites to skip when defining a contiguous set of bath mode indices, defaults to 2
     :type bskip: int, optional
-    :return: The pseudomode system bath generator
+    :return: The generator including the pseudomode system bath terms
     :rtype: Union[sSOP, SOP]
     """
+    _validate_fermionic_coupling(Sp, Sm, "add_fermionic_pseudomode_bath_generator")
+    sigma = _normalise_sigma(sigma, len(dks))
 
     Nb = 0
     for dk in dks:
         Nb = Nb + len(dk)
-        if not (len(dk) == 2):
-            raise Exception(
-                "Cannot add pseudomode bath unless each mode corresponds to forward and backward paths"
+        if len(dk) != 2:
+            raise RuntimeError(
+                "Cannot add fermionic pseudomode bath terms unless every "
+                "composite mode carries a pseudomode and its tilde partner."
             )
-
     binds = generate_binds(binds, bskip, Nb)
 
+    SL = {"+": Sp, "-": Sm}
+
     c = 0
-    for dk, zk in zip(dks, zks):
+    for dk, zk, s in zip(dks, zks, sigma):
+        sb = "-" if s == "+" else "+"
         gk = np.real(zk[0])
-        Ek = np.imag(zk[0])
-        Mk = -np.imag(dk[0])
+        # pseudomode energy: +Im(z) for the empty channel, -Im(z) for filled
+        Ek = np.imag(zk[0]) if s == "-" else -np.imag(zk[0])
+        Vk = np.real(dk[0])
+        # cross-dissipator weight: -Im(sqrt(d)) empty, +Im(sqrt(d)) filled
+        Mk = -np.imag(dk[0]) if s == "-" else np.imag(dk[0])
 
         i1 = binds[c]
         i2 = binds[c + 1]
 
-        # add on the bath only terms
-        H += complex(Ek) * (sOP("n", i1) - sOP("n", i2))  # the energy terms
-        H += (2.0j* complex(gk)* (sOP("a", i1) * sOP("a", i2) - 0.5 * (sOP("n", i1) + sOP("n", i2))))  # the dissipators
+        # jump-operator characters: the local dissipator jump is c for the
+        # empty channel and cdag for the filled channel
+        X = "c" if s == "-" else "cdag"
+        Xb = "cdag" if s == "-" else "c"
 
-        # now add on the system bath coupling terms
-        H += 2.0j * complex(Mk) * (Sp[1] * sOP("a", i1))
-        H += 2.0j * complex(np.conj(Mk)) * (Sp[0] * sOP("a", i2))
+        # All terms below are the i * (generator) H-form contributions of the
+        # vectorised master equation, term-family by term-family.
 
-        H += complex(dk[0]) * Sm[0] * sOP("adag", i1) - complex(dk[1]) * Sm[1] * sOP("adag", i2)
-        H += complex(dk[0]) * Sp[0] * sOP("a", i1) - complex(dk[1]) * Sp[1] * sOP("a", i2)
+        # Hamiltonian, left acting (-i H rho -> H-form + H)
+        H += complex(Ek) * fOP("n", i1)
+        H += complex(Vk) * fOP("cdag", i1) * Sm[0]
+        H += complex(Vk) * Sp[0] * fOP("c", i1)
+        # Hamiltonian, right acting (+i rho H -> H-form - H~)
+        H += complex(-Ek) * fOP("n", i2)
+        H += complex(-Vk) * Sm[1] * fOP("c", i2)
+        H += complex(-Vk) * fOP("cdag", i2) * Sp[1]
+
+        # local dissipator sandwich 2 g (J rho Jdag): DK phase -i, H-form x i
+        H += complex(2.0 * gk) * fOP(X, i1) * fOP(X, i2)
+        # local dissipator anticommutator -g {Jdag J, rho}
+        if s == "-":
+            H += -1.0j * complex(gk) * (fOP("n", i1) + fOP("n", i2))
+        else:
+            H += -1.0j * complex(gk) * (fOP("v", i1) + fOP("v", i2))
+
+        # cross dissipator sandwiches
+        H += complex(2.0 * Mk) * SL[s][0] * fOP(X, i2)
+        H += complex(2.0 * Mk) * fOP(X, i1) * SL[sb][1]
+        # cross dissipator anticommutators (-Mk {.,.} terms, H-form x i)
+        H += -1.0j * complex(Mk) * fOP(Xb, i1) * SL[s][0]
+        H += -1.0j * complex(Mk) * SL[s][1] * fOP(X, i2)
+        H += -1.0j * complex(Mk) * SL[sb][0] * fOP(X, i1)
+        H += -1.0j * complex(Mk) * fOP(Xb, i2) * SL[sb][1]
 
         c = c + 2
 
@@ -172,26 +247,30 @@ def add_fermionic_bath_generator(
     Sm: OPBase,
     dks: np.ndarray,
     zks: np.ndarray,
+    sigma: Union[str, list] = "+",
     binds: Optional[list[int]] = None,
     bskip: Optional[int] = 2,
     method: str = "heom",
+    ado_scaling: str = "balance",
+    ado_scaling_power: float = 0.5,
+    ado_scaling_threshold: float = 1.0,
+    ado_scaling_maximum: float = 1e8,
 ) -> Union[sSOP, SOP]:
-    """A function for adding either HEOM or pseudomode dynamics system+bath terms to the SOP object generator.  Specifalised
-
-    Additionally this function allows for user specified indices for the bath modes, or by default uses
-    contiguous set of bath modes starting at index bskip.
+    """A function for adding either fermionic HEOM or pseudomode system+bath terms to the generator.
 
     :param H: The input sum-of-product operator that the generator is to be added to
     :type H: SOP
-    :param Sp: The system part of the system bath coupling term corresponding to the system raising operator
+    :param Sp: The left- and right-acting system raising operators, as a 2-list
     :type Sp: OPBase
-    :param Sm: The system part of the system bath coupling term corresponding to the system lowering operator
-    :type Sm: OPBase   
-    :param dks: The coefficients in the bath correlation function expansion
+    :param Sm: The left- and right-acting system lowering operators, as a 2-list
+    :type Sm: OPBase
+    :param dks: The composite-paired square roots of the expansion coefficients
     :type dks: np.ndarray
-    :param zks:  The exponents in the bath correlation function expansion
+    :param zks: The composite-paired exponents in the expansion
     :type zks: np.ndarray
-    :param binds: The indices of the HEOM bath modes, defaults to None
+    :param sigma: The bath channel ("+" filled or "-" empty), either one label for every composite or one label per composite, defaults to "+"
+    :type sigma: str or list, optional
+    :param binds: The indices of the bath modes, defaults to None
     :type binds: list , optional
     :param bskip: The number of sites to skip when define a contiguous set of bath mode indices, defaults to 2
     :type bskip: int, optional
@@ -201,102 +280,16 @@ def add_fermionic_bath_generator(
     :rtype: Union[sSOP, SOP]
     """
     if not isinstance(Sp, list):
-        raise RuntimeError("Invalid Sp operator for heom.add_bosonic_bath_generator")
+        raise RuntimeError("Invalid Sp operator for heom.add_fermionic_bath_generator")
     if method == "heom":
-        pass
-        #return add_fermionic_heom_bath_generator(H, Sp, Sm, dks, zks, binds=binds, bskip=bskip)
+        return add_fermionic_heom_bath_generator(
+            H, Sp, Sm, dks, zks, sigma=sigma, binds=binds, bskip=bskip,
+            ado_scaling=ado_scaling, ado_scaling_power=ado_scaling_power,
+            ado_scaling_threshold=ado_scaling_threshold,
+            ado_scaling_maximum=ado_scaling_maximum)
     elif method == "pseudomode":
         return add_fermionic_pseudomode_bath_generator(
-            H, Sp, Sm, dks, zks, binds=binds, bskip=bskip
+            H, Sp, Sm, dks, zks, sigma=sigma, binds=binds, bskip=bskip
         )
     else:
-        raise RuntimeError("Pseudomode based bath method not recognised.")
-
-
-"""
-from .chain_map import chain_map
-from pyttn import fOP, coeff
-
-#setup the star Hamiltonian for the spin boson model
-def add_fermionic_star_bath_hamiltonian(H, Sp, Sm, g, w, binds = None):
-    Nb = g.shape[0]
-    if not isinstance(binds, np.ndarray):
-        if binds is None:
-            binds = [i+1 for i in range(Nb)]
-
-    for i in range(Nb):
-        H += g[i] * Sp * fOP("c", binds[i])
-        H += g[i] * fOP("cdag", binds[i]) * Sm
-        H += w[i] * fOP("n", binds[i])
-
-    return H
-
-#setup the chain hamiltonian for the spin boson model - this is the tedopa method
-def add_fermionic_chain_bath_hamiltonian(H, Sp, Sm, t, e, binds = None):
-    Nb = e.shape[0]
-    if not isinstance(binds, np.ndarray):
-        if binds is None:
-            binds = [i+1 for i in range(Nb)]
-
-    for i in range(Nb):
-        if i == 0:
-            H += t[i]*Sp * fOP("c", binds[i])
-            H += t[i] * fOP("cdag", binds[i])*Sm
-        else:
-            H += t[i]*fOP("cdag", binds[i-1])*fOP("c", binds[i])  
-            H += t[i]*fOP("cdag", binds[i])*fOP("c", binds[i-1])
-        H += e[i] * fOP("n", binds[i])
-
-    return H
-
-#setup the chain hamiltonian for the spin boson model - that is this implements the method described in Nuomin, Beratan, Zhang, Phys. Rev. A 105, 032406
-def add_fermionic_ipchain_bath_hamiltonian(H, Sp, Sm, Nb, t0, w, P, binds = None):
-    if not isinstance(binds, np.ndarray):
-        if binds is None:
-            binds = [i+1 for i in range(Nb)]
-
-    class func_class:
-        def __init__(self, i, t0, e0, U0, conj = False):
-            self.i = copy.deepcopy(i)
-            self.conj=conj
-            self.t0 = copy.deepcopy(t0)
-            self.e = copy.deepcopy(e0)
-            self.U = copy.deepcopy(U0)
-
-        def __call__(self, ti):
-            val = self.t0*np.conj(self.U[:, 0])@(np.exp(-1.0j*ti*self.e)*self.U[:, self.i])
-
-            if(self.conj):
-                val = np.conj(val)
-
-            return val
-
-    for i in range(Nb):
-        H += coeff(func_class(i, t0, w, P, conj=False))*Sp*fOP("c", binds[i]) 
-        H += coeff(func_class(i, t0, w, P, conj=True ))*fOP("cdag", binds[i])*Sm
-
-    return H
-
-def add_fermionic_bath_hamiltonian(H, Sp, Sm, g, w, binds = None, geom='star', return_frequencies=False):
-    if geom == 'star':
-        if not return_frequencies:
-            return add_fermionic_star_bath_hamiltonian(H, Sp, Sm, g, w, binds=binds)
-        else:
-            return add_fermionic_star_bath_hamiltonian(H, Sp, Sm, g, w, binds=binds), w
-    elif geom == 'chain':
-        t, e = chain_map(g, w)
-        if not return_frequencies:
-            return add_fermionic_chain_bath_hamiltonian(H, Sp, Sm, t, e, binds=binds)
-        else:
-            return add_fermionic_star_bath_hamiltonian(H, Sp, Sm, g, w, binds=binds), e
-    elif geom == 'ipchain':
-        w2 = copy.deepcopy(w)
-        t, e, U = chain_map(g, w, return_unitary = True)
-        if not return_frequencies:
-            return add_fermionic_ipchain_bath_hamiltonian(H, Sp, Sm, e.shape[0], t[0], w2, U, binds=binds)
-        else:
-            return add_fermionic_star_bath_hamiltonian(H, Sp, Sm, g, w, binds=binds), e
-    else:
-        raise RuntimeError("Cannot add bath Hamiltonian geometry not recognised.")
-
-"""
+        raise RuntimeError("Fermionic bath method not recognised.")

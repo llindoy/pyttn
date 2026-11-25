@@ -18,6 +18,9 @@
 #include "../../linalg_forward_decl.hpp"
 #include "../../linalg_type_traits.hpp"
 #include "tensor_details.hpp"
+#include "../../backends/buffer_view.hpp"
+#include "../../backends/buffer_transfer.hpp"
+#include "../../backends/dispatch.hpp"
 
 namespace linalg
 {
@@ -44,46 +47,46 @@ namespace linalg
         using shape_type = std::array<size_type, rank>;
         using self_type = tensor_view_base<ViewRef>;
 
-        // the classes used for memory allocation and transfer
-        using memfill = memory::filler<device_value_type, backend_type>;
+        // the classes used for memory storage and transfer
+        using storage_type = ::linalg::buffer_view<device_value_type, backend_type>;
+        using const_storage_type = ::linalg::buffer_view<const std::remove_const_t<device_value_type>, backend_type>;
+        using memfill = memory::filler<std::remove_const_t<device_value_type>, backend_type>;
         template <typename srcbck>
         using memtransfer = memory::transfer<srcbck, backend_type>;
 
         using detail_type = tensor_details<ViewRef>;
 
     protected:
-        device_pointer m_buffer;    ///< The 1-dimensional array used to store the tensor
+        storage_type m_storage; ///< The view of the storage holding the tensor
         shape_type m_shape;  ///< A static array of size D that stores the shape of the tensor
         shape_type m_stride; ///< A D-dimensional static array storing
         size_type m_totsize;
 
     public:
-
-        template <typename... Dims>
-        tensor_view_base(size_type mcapacity, device_pointer _buffer, Dims &&...args) : m_buffer(_buffer), m_shape{0}, m_stride{0}
+        //Views are constructed from a view of the storage followed by the shape.  By default the shape must cover the
+        //whole storage view.  Passing check_size = false allows the shape to cover only the start of the storage.
+        template <typename... Dims, typename = std::enable_if_t<sizeof...(Dims) == rank>>
+        tensor_view_base(storage_type storage, Dims &&...args) : m_storage(storage), m_shape{0}, m_stride{0}
         {
-            static_assert(sizeof...(Dims) == rank, "Failed to compile tensor_view_base class.  The number of input dimensions is not equal to the rank of the tensor.");
-            ;
             CALL_AND_HANDLE(init_shape<0>(std::forward<Dims>(args)...), "Failed to construct tensor object.  Array buffer initialisation failed.");
-            ASSERT(m_totsize == mcapacity, "Failed to construct tensor_view_base_object.  The input size is not compatible with the input tensor object.");
+            ASSERT(m_totsize == m_storage.size(), "Failed to construct tensor_view_base_object.  The input size is not compatible with the input tensor object.");
         }
 
-        tensor_view_base(size_type mcapacity, device_pointer _buffer, const shape_type &shape) : m_buffer(_buffer), m_shape(shape), m_stride{0}, m_totsize{1}
+        tensor_view_base(storage_type storage, const shape_type &shape) : m_storage(storage), m_shape(shape), m_stride{0}, m_totsize{1}
         {
             for (size_t i = 0; i < rank; ++i)
             {
                 m_totsize *= m_shape[i];
             }
             init_stride();
-            ASSERT(m_totsize == mcapacity, "Failed to construct tensor_view_base_object.  The input size is not compatible with the input tensor object.");
+            ASSERT(m_totsize == m_storage.size(), "Failed to construct tensor_view_base_object.  The input size is not compatible with the input tensor object.");
         }
 
-        template <typename... Dims>
-        tensor_view_base(size_type mcapacity, bool check_size, device_pointer _buffer, Dims &&...args) : m_buffer(_buffer), m_shape{0}, m_stride{0}
+        template <typename... Dims, typename = std::enable_if_t<sizeof...(Dims) == rank>>
+        tensor_view_base(storage_type storage, bool check_size, Dims &&...args) : m_storage(storage), m_shape{0}, m_stride{0}
         {
-            static_assert(sizeof...(Dims) == rank, "Failed to compile tensor_view_base class.  The number of input dimensions is not equal to the rank of the tensor.");
-            ;
             CALL_AND_HANDLE(init_shape<0>(std::forward<Dims>(args)...), "Failed to construct tensor object.  Array buffer initialisation failed.");
+            const size_type mcapacity = m_storage.size();
             if (check_size)
             {
                 ASSERT(m_totsize == mcapacity, "Failed to construct tensor_view_base_object.  The input size is not compatible with the input tensor object.");
@@ -92,15 +95,17 @@ namespace linalg
             {
                 ASSERT(m_totsize <= mcapacity, "Failed to construct tensor_view_base_object.  The input size is not compatible with the input tensor object.");
             }
+            m_storage = storage_type(m_storage, 0, m_totsize);
         }
 
-        tensor_view_base(size_type mcapacity, bool check_size, device_pointer _buffer, const shape_type &shape) : m_buffer(_buffer), m_shape(shape), m_stride{0}, m_totsize{1}
+        tensor_view_base(storage_type storage, bool check_size, const shape_type &shape) : m_storage(storage), m_shape(shape), m_stride{0}, m_totsize{1}
         {
             for (size_t i = 0; i < rank; ++i)
             {
                 m_totsize *= m_shape[i];
             }
             init_stride();
+            const size_type mcapacity = m_storage.size();
             if (check_size)
             {
                 ASSERT(m_totsize == mcapacity, "Failed to construct tensor_view_base_object.  The input size is not compatible with the input tensor object.");
@@ -109,6 +114,7 @@ namespace linalg
             {
                 ASSERT(m_totsize <= mcapacity, "Failed to construct tensor_view_base_object.  The input size is not compatible with the input tensor object.");
             }
+            m_storage = storage_type(m_storage, 0, m_totsize);
         }
 
         tensor_view_base(const tensor_view_base &o) = default;
@@ -117,7 +123,7 @@ namespace linalg
         template <typename U>
         inline typename std::enable_if<std::is_convertible<U, value_type>::value, self_type &>::type operator=(const U &_val)
         {
-            ASSERT(m_buffer != nullptr, "Unable to fill tensor object.  The buffer has not been allocated");
+            ASSERT(m_storage.is_bound(), "Unable to fill tensor object.  The buffer has not been allocated");
             CALL_AND_HANDLE(fill_impl(_val), "Failed to value assign each element of the array.  Failed to fill the buffer.");
             return *this;
         }
@@ -140,8 +146,7 @@ namespace linalg
         inline typename std::enable_if<is_buffer_copyable_dense<Container, self_type>::value, self_type &>::type set_buffer(const Container &src)
         {
             ASSERT(size() == src.size(), "Failed to copy buffer from input container.  The two objects do not have the same size.");
-            using srcbck = typename Container::backend_type;
-            CALL_AND_HANDLE(memtransfer<srcbck>::copy(src.buffer(), src.size(), m_buffer), "Copy assignment operator failed.  Error when copying the buffer.");
+            CALL_AND_HANDLE(copy_storage(m_storage, src.storage(), src.size()), "Copy assignment operator failed.  Error when copying the buffer.");
             return *this;
         }
 
@@ -181,8 +186,7 @@ namespace linalg
             {
                 ASSERT(shape(i) == src.shape(i), "Failed to copy assign tensor_view object.  The two tensor objects do not have the same shape.");
             }
-            using srcbck = typename traits<Container>::backend_type;
-            CALL_AND_HANDLE(memtransfer<srcbck>::copy(reinterpret_cast<const_device_pointer>(src.buffer()), size(), m_buffer), "Failed to copy assign tensor_view_base object.  Error when copying the buffer.");
+            CALL_AND_HANDLE(copy_storage(m_storage, src.storage(), size()), "Failed to copy assign tensor_view_base object.  Error when copying the buffer.");
             return *this;
         }
 
@@ -195,7 +199,7 @@ namespace linalg
             {
                 ASSERT(shape(i) == src.shape(i), "Failed to copy assign tensor_view object.  The two tensor objects do not have the same shape.");
             }
-            CALL_AND_HANDLE(backend_algebra<backend_type>::copy_real_to_complex(src.buffer(), size(), m_buffer), "Copy operator failed.  Error when copying the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.copy_real_to_complex(src.read(), size(), m_storage.write()); }), "Copy operator failed.  Error when copying the buffer.");
             return *this;
         }
 
@@ -238,7 +242,7 @@ namespace linalg
             {
                 ASSERT(shape(i) == src.shape(i), "Failed to addition assign tensor_view object.  The two slice object do not have the same shape.");
             }
-            CALL_AND_HANDLE(backend_algebra<backend_type>::addition_assign(reinterpret_cast<const_device_pointer>(src.buffer()), src.size(), m_buffer), "Addition assignment operator failed.  Error when additioning the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.addition_assign(reinterpret_cast<const_device_pointer>(src.read()), src.size(), m_storage.read_write()); }), "Addition assignment operator failed.  Error when additioning the buffer.");
             return *this;
         }
 
@@ -252,7 +256,7 @@ namespace linalg
             {
                 ASSERT(shape(i) == src.shape(i), "Failed to addition assign tensor_view object.  The two slice object do not have the same shape.");
             }
-            CALL_AND_HANDLE(backend_algebra<backend_type>::addition_assign_real_to_complex(src.buffer(), src.size(), m_buffer), "Addition assignment operator failed.  Error when copying the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.addition_assign_real_to_complex(src.read(), src.size(), m_storage.read_write()); }), "Addition assignment operator failed.  Error when copying the buffer.");
             return *this;
         }
 
@@ -296,7 +300,7 @@ namespace linalg
             {
                 ASSERT(shape(i) == src.shape(i), "Failed to subtraction assign tensor_view object.  The two slice object do not have the same shape.");
             }
-            CALL_AND_HANDLE(backend_algebra<backend_type>::subtraction_assign(reinterpret_cast<const_device_pointer>(src.buffer()), src.size(), m_buffer), "Subtraction assignment operator failed.  Error when subtractioning the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.subtraction_assign(reinterpret_cast<const_device_pointer>(src.read()), src.size(), m_storage.read_write()); }), "Subtraction assignment operator failed.  Error when subtractioning the buffer.");
             return *this;
         }
 
@@ -310,7 +314,7 @@ namespace linalg
             {
                 ASSERT(shape(i) == src.shape(i), "Failed to subtraction assign tensor_view object.  The two slice object do not have the same shape.");
             }
-            CALL_AND_HANDLE(backend_algebra<backend_type>::subtraction_assign_real_to_complex(src.buffer(), src.size(), m_buffer), "Subtraction assignment operator failed.  Error when subtractioning the buffer.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.subtraction_assign_real_to_complex(src.read(), src.size(), m_storage.read_write()); }), "Subtraction assignment operator failed.  Error when subtractioning the buffer.");
             return *this;
         }
 
@@ -345,6 +349,7 @@ namespace linalg
 
     public:
         // methods for accessing the size of the tensor object.
+        static constexpr size_type tensor_rank() { return rank; }
         inline const size_type &capacity() const { return m_totsize; }
         inline const size_type &size() const { return m_totsize; }
         inline const size_type &nelems() const { return m_totsize; }
@@ -379,28 +384,28 @@ namespace linalg
         inline typename std::enable_if<std::is_integral<Itype>::value, reinterpreted_tensor<typename std::add_const<value_type>::type, sizeof...(Args) + 1, backend_type>>::type reinterpret_shape(const Itype &i, Args &&...args) const
         {
             using reinterpreted_type = reinterpreted_tensor<typename std::add_const<value_type>::type, sizeof...(Args) + 1, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(size(), true, m_buffer, i, std::forward<Args>(args)...), "Failed to reinterpret the shape of the tensor_view object.");
+            CALL_AND_HANDLE(return reinterpreted_type(m_storage, true, i, std::forward<Args>(args)...), "Failed to reinterpret the shape of the tensor_view object.");
         }
 
         template <typename Itype, typename... Args>
         inline typename std::enable_if<std::is_integral<Itype>::value, reinterpreted_tensor<value_type, sizeof...(Args) + 1, backend_type>>::type reinterpret_shape(const Itype &i, Args &&...args)
         {
             using reinterpreted_type = reinterpreted_tensor<value_type, sizeof...(Args) + 1, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(size(), true, m_buffer, i, std::forward<Args>(args)...), "Failed to reinterpret the shape of the tensor_view object.");
+            CALL_AND_HANDLE(return reinterpreted_type(m_storage, true, i, std::forward<Args>(args)...), "Failed to reinterpret the shape of the tensor_view object.");
         }
 
         template <size_t vD>
         inline reinterpreted_tensor<typename std::add_const<value_type>::type, vD, backend_type> reinterpret_shape(const std::array<size_type, vD> &_size) const
         {
             using reinterpreted_type = reinterpreted_tensor<typename std::add_const<value_type>::type, vD, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(size(), true, m_buffer, _size), "Failed to reinterpret the shape of the tensor_view object.");
+            CALL_AND_HANDLE(return reinterpreted_type(m_storage, true, _size), "Failed to reinterpret the shape of the tensor_view object.");
         }
 
         template <size_t vD>
         inline reinterpreted_tensor<value_type, vD, backend_type> reinterpret_shape(const std::array<size_type, vD> &_size)
         {
             using reinterpreted_type = reinterpreted_tensor<value_type, vD, backend_type>;
-            CALL_AND_HANDLE(return reinterpreted_type(size(), true, m_buffer, _size), "Failed to reinterpret the shape of the tensor_view object.");
+            CALL_AND_HANDLE(return reinterpreted_type(m_storage, true, _size), "Failed to reinterpret the shape of the tensor_view object.");
         }
 
     public:
@@ -425,27 +430,43 @@ namespace linalg
     private:
         template <bool _mutable = traits<self_type>::is_mutable, typename U = value_type>
         typename std::enable_if<_mutable && std::is_convertible<U, value_type>::value, void>::type
-        fill_impl(const U &v) { CALL_AND_HANDLE(memfill::fill(m_buffer, size(), device_value_type(v)), "Failed to set buffer to value.  Error when calling the memfill object fill function."); }
+        fill_impl(const U &v) { CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.fill_n(m_storage.write(), size(), std::remove_const_t<device_value_type>(v)); }), "Failed to set buffer to value.  Error when calling the memfill object fill function."); }
 
     public:
         // Inplace scalar multiplication/division functions
         template <typename Vt>
         inline value_update_type<Vt, self_type> operator*=(const Vt &v)
         {
-            CALL_AND_HANDLE(backend_algebra<backend_type>::scal(size(), device_value_type(v), m_buffer, 1), "Failed to perform operator*= on tensor view object.  scal call failed.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.scal(size(), device_value_type(v), m_storage.read_write(), 1); }), "Failed to perform operator*= on tensor view object.  scal call failed.");
             return *this;
         }
         template <typename Vt>
         inline value_update_type<Vt, self_type> operator/=(const Vt &v)
         {
-            CALL_AND_HANDLE(backend_algebra<backend_type>::scal(size(), device_value_type(1.0 / v), m_buffer, 1), "Failed to perform operator/= on reinterpreted object.  scal call failed.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.scal(size(), device_value_type(1.0 / v), m_storage.read_write(), 1); }), "Failed to perform operator/= on reinterpreted object.  scal call failed.");
             return *this;
         }
 
-        inline device_pointer buffer() { return m_buffer; }
-        inline const_device_pointer buffer() const { return m_buffer; }
-        inline device_pointer data() { return m_buffer; }
-        inline const_device_pointer data() const { return m_buffer; }
+        //views of the storage holding the elements of the tensor
+        inline storage_type storage() { return m_storage; }
+        inline const_storage_type storage() const { return const_storage_type(m_storage); }
+
+        //pointers to the elements on the side selected by the active computeScope
+        inline const_device_pointer read() const { return m_storage.read(); }
+        template <bool M = traits<self_type>::is_mutable, typename = std::enable_if_t<M>>
+        inline device_pointer write() { return m_storage.write(); }
+        template <bool M = traits<self_type>::is_mutable, typename = std::enable_if_t<M>>
+        inline device_pointer read_write() { return m_storage.read_write(); }
+
+        inline bool valid_on(compute_side side) const { return m_storage.valid_on(side); }
+
+    protected:
+        //host side element access used by the element accessors of the derived classes
+        inline const_device_pointer host_elements() const { return m_storage.read(compute_side::host); }
+        template <bool M = traits<self_type>::is_mutable>
+        inline std::enable_if_t<M, device_pointer> host_elements() { return m_storage.read_write(compute_side::host); }
+        template <bool M = traits<self_type>::is_mutable>
+        inline std::enable_if_t<!M, const_device_pointer> host_elements() { return m_storage.read(compute_side::host); }
 
     private:
         /** These two functions can and should probably be changed to ensure no additional runtime overhead*/
@@ -697,7 +718,7 @@ namespace linalg
     {
         using result_type = hermitian_matrix<typename std::add_const<typename traits<array_type>::value_type>::type, typename traits<array_type>::backend_type>;
         ASSERT(array.size(0) == array.size(1), "Failed to construct hermitian view of dense tensor.  The tensor must be a square matrix.");
-        CALL_AND_HANDLE(return result_type(array.size(), array.buffer(), array.size(0), array.size(1)), "Failed to return hermitian view of dense tensor.");
+        CALL_AND_HANDLE(return result_type(array.storage(), array.size(0), array.size(1)), "Failed to return hermitian view of dense tensor.");
     }
 
     template <typename array_type>
@@ -706,7 +727,7 @@ namespace linalg
     {
         using result_type = hermitian_matrix<typename std::add_const<typename traits<array_type>::value_type>::type, typename traits<array_type>::backend_type>;
         ASSERT(array.size(0) == array.size(1), "Failed to construct hermitian view of dense tensor.  The tensor must be a square matrix.");
-        CALL_AND_HANDLE(return result_type(array.size(), array.buffer(), array.size(0), array.size(1)), "Failed to return hermitian view of dense tensor.");
+        CALL_AND_HANDLE(return result_type(array.storage(), array.size(0), array.size(1)), "Failed to return hermitian view of dense tensor.");
     }
 
     template <typename array_type>
@@ -715,7 +736,7 @@ namespace linalg
     {
         using result_type = hermitian_matrix<typename traits<array_type>::value_type, typename traits<array_type>::backend_type>;
         ASSERT(array.size(0) == array.size(1), "Failed to construct hermitian view of dense tensor.  The tensor must be a square matrix.");
-        CALL_AND_HANDLE(return result_type(array.size(), array.buffer(), array.size(0), array.size(1)), "Failed to return hermitian view of dense tensor.");
+        CALL_AND_HANDLE(return result_type(array.storage(), array.size(0), array.size(1)), "Failed to return hermitian view of dense tensor.");
     }
 
     // upper hessenberg matrix view
@@ -725,7 +746,7 @@ namespace linalg
     {
         using result_type = upper_hessenberg_matrix<typename std::add_const<typename traits<array_type>::value_type>::type, typename traits<array_type>::backend_type>;
         ASSERT(array.size(0) == array.size(1), "Failed to construct upper hessenberg view of dense tensor.  The tensor must be a square matrix.");
-        CALL_AND_HANDLE(return result_type(morder, array.size(), array.buffer(), array.size(0), array.size(1)), "Failed to return upper_hessenberg view of dense tensor.");
+        CALL_AND_HANDLE(return result_type(morder, array.storage(), array.size(0), array.size(1)), "Failed to return upper_hessenberg view of dense tensor.");
     }
 
     template <typename array_type>
@@ -734,7 +755,7 @@ namespace linalg
     {
         using result_type = upper_hessenberg_matrix<typename std::add_const<typename traits<array_type>::value_type>::type, typename traits<array_type>::backend_type>;
         ASSERT(array.size(0) == array.size(1), "Failed to construct upper hessenberg view of dense tensor.  The tensor must be a square matrix.");
-        CALL_AND_HANDLE(return result_type(morder, array.size(), array.buffer(), array.size(0), array.size(1)), "Failed to return upper_hessenberg view of dense tensor.");
+        CALL_AND_HANDLE(return result_type(morder, array.storage(), array.size(0), array.size(1)), "Failed to return upper_hessenberg view of dense tensor.");
     }
 
     template <typename array_type>
@@ -743,7 +764,7 @@ namespace linalg
     {
         using result_type = upper_hessenberg_matrix<typename traits<array_type>::value_type, typename traits<array_type>::backend_type>;
         ASSERT(array.size(0) == array.size(1), "Failed to construct upper hessenberg view of dense tensor.  The tensor must be a square matrix.");
-        CALL_AND_HANDLE(return result_type(morder, array.size(), array.buffer(), array.size(0), array.size(1)), "Failed to return upper_hessenberg view of dense tensor.");
+        CALL_AND_HANDLE(return result_type(morder, array.storage(), array.size(0), array.size(1)), "Failed to return upper_hessenberg view of dense tensor.");
     }
 
     // reinterpreted tensor shape view
@@ -752,7 +773,7 @@ namespace linalg
     reinterpret_shape(const array_type &array, Args &&...args)
     {
         using result_type = reinterpreted_tensor<typename std::add_const<typename traits<array_type>::value_type>::type, sizeof...(Args), typename traits<array_type>::backend_type>;
-        CALL_AND_HANDLE(return result_type(array.size(), true, array.buffer(), std::forward<Args>(args)...), "Failed to return reinterpreted tensor view of dense tensor.");
+        CALL_AND_HANDLE(return result_type(array.storage(), true, std::forward<Args>(args)...), "Failed to return reinterpreted tensor view of dense tensor.");
     }
 
     template <typename array_type, typename... Args>
@@ -760,7 +781,7 @@ namespace linalg
     reinterpret_shape(array_type &array, Args &&...args)
     {
         using result_type = reinterpreted_tensor<typename std::add_const<typename traits<array_type>::value_type>::type, sizeof...(Args), typename traits<array_type>::backend_type>;
-        CALL_AND_HANDLE(return result_type(array.size(), true, array.buffer(), std::forward<Args>(args)...), "Failed to return reinterpreted tensor view of dense tensor.");
+        CALL_AND_HANDLE(return result_type(array.storage(), true, std::forward<Args>(args)...), "Failed to return reinterpreted tensor view of dense tensor.");
     }
 
     template <typename array_type, typename... Args>
@@ -768,7 +789,7 @@ namespace linalg
     reinterpret_shape(array_type &array, Args &&...args)
     {
         using result_type = reinterpreted_tensor<typename traits<array_type>::value_type, sizeof...(Args), typename traits<array_type>::backend_type>;
-        CALL_AND_HANDLE(return result_type(array.size(), true, array.buffer(), std::forward<Args>(args)...), "Failed to return reinterpreted tensor view of dense tensor.");
+        CALL_AND_HANDLE(return result_type(array.storage(), true, std::forward<Args>(args)...), "Failed to return reinterpreted tensor view of dense tensor.");
     }
 
     // reinterpreted tensor capacity view
@@ -777,7 +798,7 @@ namespace linalg
     reinterpret_capacity(const array_type &array, Args &&...args)
     {
         using result_type = reinterpreted_tensor<typename std::add_const<typename traits<array_type>::value_type>::type, sizeof...(Args), typename traits<array_type>::backend_type>;
-        CALL_AND_HANDLE(return result_type(array.capacity(), false, array.buffer(), std::forward<Args>(args)...), "Failed to return reinterpreted tensor view of dense tensor.");
+        CALL_AND_HANDLE(return result_type(array.capacity_storage(), false, std::forward<Args>(args)...), "Failed to return reinterpreted tensor view of dense tensor.");
     }
 
     template <typename array_type, typename... Args>
@@ -785,7 +806,7 @@ namespace linalg
     reinterpret_capacity(array_type &array, Args &&...args)
     {
         using result_type = reinterpreted_tensor<typename std::add_const<typename traits<array_type>::value_type>::type, sizeof...(Args), typename traits<array_type>::backend_type>;
-        CALL_AND_HANDLE(return result_type(array.capacity(), false, array.buffer(), std::forward<Args>(args)...), "Failed to return reinterpreted tensor view of dense tensor.");
+        CALL_AND_HANDLE(return result_type(array.capacity_storage(), false, std::forward<Args>(args)...), "Failed to return reinterpreted tensor view of dense tensor.");
     }
 
     template <typename array_type, typename... Args>
@@ -793,7 +814,7 @@ namespace linalg
     reinterpret_capacity(array_type &array, Args &&...args)
     {
         using result_type = reinterpreted_tensor<typename traits<array_type>::value_type, sizeof...(Args), typename traits<array_type>::backend_type>;
-        CALL_AND_HANDLE(return result_type(array.capacity(), false, array.buffer(), std::forward<Args>(args)...), "Failed to return reinterpreted tensor view of dense tensor.");
+        CALL_AND_HANDLE(return result_type(array.capacity_storage(), false, std::forward<Args>(args)...), "Failed to return reinterpreted tensor view of dense tensor.");
     }
 
 

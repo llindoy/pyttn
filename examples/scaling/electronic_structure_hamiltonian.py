@@ -73,7 +73,7 @@ def electronic_structure_hamiltonian_test(t, U, chi, dt, nstep = 1, degree = 2, 
     #start_mem = mp.memory_usage(max_usage=True, interval=.00001)
     h = pyttn.sop_operator(H, A, sysinf, compress=compress)
 
-    sweep = pyttn.tdvp(A, h, krylov_dim = 12, num_threads=nthreads)
+    sweep = pyttn.tdvp(A, h, krylov_dim = 12, nthreads=nthreads)
 
     sweep.dt = dt
     sweep.coefficient = -1.0j

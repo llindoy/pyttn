@@ -58,6 +58,7 @@ namespace linalg
         return trans_type<array_type, !conjugate>(a.matrix(), conj(a.coeff()));
     }
 
+#ifdef PYTTN_BUILD_EXTRA_LINALG
     // conjugate of tensor permutation operator
     template <typename array_type, bool conjugate>
     perm3_type<array_type, !conjugate> conj(const perm3_type<array_type, conjugate> &a)
@@ -65,6 +66,7 @@ namespace linalg
         using linalg::conj;
         return perm3_type<array_type, !conjugate>(a.tensor(), a.permutation_index(), conj(a.coeff()));
     }
+#endif
 
     // conjugate of matrix matrix product
     template <typename T1, typename T2>

@@ -1,5 +1,3 @@
-//#define TIMING 0
-//#define USE_OLD
 #define TTNS_REGISTER_COMPLEX_DOUBLE_OPERATOR
 
 #ifdef CEREAL_LIBRARY_FOUND
@@ -103,7 +101,6 @@ int main(int argc, char* argv[])
                     sop += e[i]*sOP("z", nind(i+1, N+1, s));
                 }
             }
-            //cdagsop.jordan_wigner();
 
             std::vector<size_t> dims(2*(N+1));
             for(size_t i = 0; i < dims.size(); ++i)
@@ -111,20 +108,10 @@ int main(int argc, char* argv[])
                 dims[i] = 2;
             }
             ntree<size_t> topology = ntree_builder<size_t>::htucker_tree(dims, nbranch, nchi);
-            //ntree<size_t> topology;
-            //topology.insert(1);
-            //topology().insert(2); topology()[0].insert(2);
-            //topology().insert(2);
-            //ntree_builder<size_t>::htucker_subtree(topology()[1], sbm.mode_dims(), nbranch, nchi);
             ntree_builder<size_t>::sanitise_tree(topology, false);
 
 
             ntree<size_t> topologyb = ntree_builder<size_t>::htucker_tree(dims, nbranch, nchi*2);
-            //ntree<size_t> topologyb;
-            //topologyb.insert(1);
-            //topologyb().insert(2); topologyb()[0].insert(2);
-            //topologyb().insert(2);
-            //ntree_builder<size_t>::htucker_subtree(topologyb()[1], sbm.mode_dims(), nbranch, nchi*2);
             ntree_builder<size_t>::sanitise_tree(topologyb, false);
             std::cout << topology << std::endl;
             std::vector<size_t> zeros(2*(N+1));   std::fill(zeros.begin(), zeros.end(), 1);
@@ -147,7 +134,6 @@ int main(int argc, char* argv[])
 
             {
                 using sweeping_type = sweeping_algorithm<complex_type, backend_type, ttn, energy_debug_engine, sop_environment>;
-                //typename sweeping_type::env_type env;
                 sweeping_type sweep(A, sop_op);
                 CALL_AND_HANDLE(sweep.prepare_environment(A, sop_op), "Failed to prepare the hamiltonian buffer for evolution.");
 
@@ -175,7 +161,6 @@ int main(int argc, char* argv[])
 
             {
                 using sweeping_type = sweeping_algorithm<complex_type, backend_type, ttn, energy_debug_engine, sop_environment>;
-                //typename sweeping_type::env_type env;
                 sweeping_type sweep(A, sop_op);
                 CALL_AND_HANDLE(sweep.prepare_environment(A, sop_op), "Failed to prepare the hamiltonian buffer for evolution.");
 

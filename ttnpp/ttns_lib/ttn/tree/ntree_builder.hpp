@@ -18,6 +18,7 @@
 #include <common/exception_handling.hpp>
 
 #include "ntree.hpp"
+#include <limits>
 #include <vector>
 
 namespace ttns
@@ -32,66 +33,6 @@ namespace ttns
         using size_type = typename tree_type::size_type;
         using leaf_index = std::vector<std::vector<size_type>>;
 
-    protected:
-        static size_type get_nlevels_for_tree(size_type /*nchild*/, size_type /*nbranch*/)
-        {
-            return 1;
-        }
-
-    public:
-        /*
-        class linear
-        {
-        public:
-            linear() : m_nlevels(1), m_ntop(1); m_nbottom(1){}
-            linear(size_type top, size_type bottom, size_type nl) : m_nlevels(nl), m_ntop(top), m_nbottom(bottom) {}
-            linear(size_type top, size_type bottom, size_type nchild, size_type nbranch) : m_ntop(top), m_nbottom(bottom)
-            {
-                set_nlevels_for_tree(nchild, nbranch);
-            }
-
-            void set_nlevels_for_tree(size_type nchild, size_type nbranch)
-            {
-                m_nlevels = get_nlevels_for_tree(nchild, nbranch);
-            }
-
-            size_type operator()(size_t l) const
-            {
-
-            }
-
-        protected:
-            size_type m_nlevels;
-            size_type m_ntop;
-            size_type m_nbottom;
-        };
-
-        class logarithmic
-        {
-        public:
-            logarithmic() : m_nlevels(1), m_ntop(1); m_nbottom(1){}
-            logarithmic(size_type top, size_type bottom, size_type nl) : m_nlevels(nl), m_ntop(top), m_nbottom(bottom) {}
-            logarithmic(size_type top, size_type bottom, size_type nchild, size_type nbranch) : m_ntop(top), m_nbottom(bottom)
-            {
-                set_nlevels_for_tree(nchild, nbranch);
-            }
-
-            void set_nlevels_for_tree(size_type nchild, size_type nbranch)
-            {
-                m_nlevels = get_nlevels_for_tree(nchild, nbranch);
-            }
-
-            size_type operator()(size_t l) const
-            {
-
-            }
-
-        protected:
-            size_type m_nlevels;
-            size_type m_ntop;
-            size_type m_nbottom;
-        };*/
-
     public:
         /*
          *  Functions for constructing balanced N-ary trees with values specified either by a function of the level or as a constant value.
@@ -103,25 +44,16 @@ namespace ttns
         {
             ASSERT(degree > 1, "Failed to construct a balanced tree that does not branch.");
             ASSERT(Nleaves > 0, "Cannot construct a tree with zero leaves.");
-            if (linds.size() != Nleaves)
-            {
-                linds.resize(Nleaves);
-            }
+            if (linds.size() != Nleaves){linds.resize(Nleaves);}
 
             // reserve the storage for each of the index arrays.  The maximum length of any of the index arrays is ceil(log_degree(Nleaves))
             double ceil_log = std::ceil(std::log(Nleaves) / std::log(degree));
             size_type depth = static_cast<size_type>(ceil_log);
-            for (size_type i = 0; i < Nleaves; ++i)
-            {
-                linds.reserve(depth + 1);
-            }
+            for (size_type i = 0; i < Nleaves; ++i){linds.reserve(depth + 1);}
 
             tree_type tree;
             tree.insert(T(1));
-            if (Nleaves != 1)
-            {
-                balanced_subtree(tree(), Nleaves, degree, std::forward<Func>(fl), linds, false);
-            }
+            if (Nleaves != 1){balanced_subtree(tree(), Nleaves, degree, std::forward<Func>(fl), linds, false);}
             return tree;
         }
 
@@ -136,16 +68,10 @@ namespace ttns
 
             if (allocate)
             {
-                if (linds.size() != Nleaves)
-                {
-                    linds.resize(Nleaves);
-                }
+                if (linds.size() != Nleaves){linds.resize(Nleaves);}
                 double ceil_log = std::ceil(std::log(Nleaves) / std::log(degree));
                 size_type depth = static_cast<size_type>(ceil_log);
-                for (size_type i = 0; i < Nleaves; ++i)
-                {
-                    linds.reserve(depth);
-                }
+                for (size_type i = 0; i < Nleaves; ++i){linds.reserve(depth);}
             }
 
             if (Nleaves < degree)
@@ -164,10 +90,7 @@ namespace ttns
                 for (size_t i = 0; i < degree; ++i)
                 {
                     size_t Nchild = Nleaves / degree + (i < r ? 1 : 0);
-                    for (size_type j = 0; j < Nchild; ++j)
-                    {
-                        linds[count + j].push_back(root.size());
-                    }
+                    for (size_type j = 0; j < Nchild; ++j){linds[count + j].push_back(root.size());}
                     root.insert(evaluate_value(fl, 1));
                     balanced_subtree_internal(degree, root.back(), Nchild, std::forward<Func>(fl), linds, 2, count);
                     count += Nchild;
@@ -181,10 +104,7 @@ namespace ttns
         {
             if (nadd < degree)
             {
-                if (nadd == 1)
-                {
-                    return;
-                }
+                if (nadd == 1){return;}
                 else
                 {
                     for (size_t i = 0; i < nadd; ++i)
@@ -201,10 +121,7 @@ namespace ttns
                 for (size_t i = 0; i < degree; ++i)
                 {
                     size_t Nchild = nadd / degree + (i < r ? 1 : 0);
-                    for (size_type j = 0; j < Nchild; ++j)
-                    {
-                        linds[count + j].push_back(node.size());
-                    }
+                    for (size_type j = 0; j < Nchild; ++j){linds[count + j].push_back(node.size());}
                     node.insert(evaluate_value(fl, level));
                     balanced_subtree_internal(degree, node.back(), Nchild, std::forward<Func>(fl), linds, level + 1, count);
                     count += Nchild;
@@ -215,21 +132,10 @@ namespace ttns
 
     protected:
         template <typename F>
-        static inline typename std::enable_if<std::is_convertible<F, T>::value, T>::type evaluate_value(F t, size_type /* l */)
-        {
-            return t;
-        }
-
+        static inline typename std::enable_if<std::is_convertible<F, T>::value, T>::type evaluate_value(F t, size_type /* l */){return t;}
         template <typename F>
-        static inline typename std::enable_if<!std::is_convertible<F, T>::value, T>::type evaluate_value(F t, size_type l)
-        {
-            return t(l);
-        }
-
-        static inline T evaluate_value(const std::vector<T> &t, size_type l)
-        {
-            return t[l];
-        }
+        static inline typename std::enable_if<!std::is_convertible<F, T>::value, T>::type evaluate_value(F t, size_type l){return t(l);}
+        static inline T evaluate_value(const std::vector<T> &t, size_type l){return t[l];}
 
     public:
         /*
@@ -246,15 +152,9 @@ namespace ttns
             for (size_type i = 0; i < Nnodes; ++i)
             {
                 linds[i].resize(i);
-                for (size_type j = 0; j < linds[i].size(); ++j)
-                {
-                    linds[i][j] = 0;
-                }
+                for (size_type j = 0; j < linds[i].size(); ++j){linds[i][j] = 0;}
             }
-            if (Nnodes != 1)
-            {
-                degenerate_subtree(tree(), Nnodes - 1, std::forward<Func>(fl), linds, false);
-            }
+            if (Nnodes != 1){degenerate_subtree(tree(), Nnodes - 1, std::forward<Func>(fl), linds, false);}
             return tree;
         }
 
@@ -269,10 +169,7 @@ namespace ttns
                 {
                     linds[i].resize(i + 1);
                     linds[i][0] = node.size();
-                    for (size_type j = 1; j < linds[i].size(); ++j)
-                    {
-                        linds[i][j] = 0;
-                    }
+                    for (size_type j = 1; j < linds[i].size(); ++j){linds[i][j] = 0;}
                 }
             }
 
@@ -288,10 +185,7 @@ namespace ttns
                 node.insert(evaluate_value(fl, level));
                 degenerate_subtree_internal(node.back(), Nnodes, std::forward<Func>(fl), level + 1);
             }
-            else
-            {
-                node.insert(evaluate_value(fl, level));
-            }
+            else{node.insert(evaluate_value(fl, level));}
         }
 
     protected:
@@ -312,10 +206,7 @@ namespace ttns
                     child_node->m_parent = curr_node->m_parent;
 
                     // set the child node data to the minimum of the two nodes data
-                    if (curr_node->m_data < child_node->m_data)
-                    {
-                        child_node->m_data = curr_node->m_data;
-                    }
+                    if (curr_node->m_data < child_node->m_data){child_node->m_data = curr_node->m_data;}
 
                     // decrement the subtree size associated with the ancestor nodes of the current node
                     node_type *q = curr_node;
@@ -325,10 +216,7 @@ namespace ttns
                         q->m_size -= 1;
                     }
 
-                    if (!is_root)
-                    {
-                        curr_node->m_parent->m_children[index] = child_node;
-                    }
+                    if (!is_root){curr_node->m_parent->m_children[index] = child_node;}
 
                     curr_node->m_children[0] = nullptr;
                     curr_node->m_parent = nullptr;
@@ -337,10 +225,7 @@ namespace ttns
                     tree.destroy_node(curr_node);
                     curr_node = nullptr;
 
-                    if (is_root)
-                    {
-                        tree.m_root = child_node;
-                    }
+                    if (is_root){tree.m_root = child_node;}
 
                     collapse_trivial(tree, *child_node, index);
 
@@ -348,10 +233,7 @@ namespace ttns
                 }
                 else
                 {
-                    for (size_t i = 0; i < node.size(); ++i)
-                    {
-                        collapse_trivial(tree, node[i], i);
-                    }
+                    for (size_t i = 0; i < node.size(); ++i){collapse_trivial(tree, node[i], i);}
                 }
             }
         }
@@ -360,10 +242,7 @@ namespace ttns
         // iterate through the tree and anytime an internal bond matrix is found collapse this into the neighbouring nodes
         static void collapse_bond_matrices(tree_type &tree)
         {
-            if (tree.size() < 2)
-            {
-                return;
-            }
+            if (tree.size() < 2){return;}
 
             // now iterate through the tree and see if there are any modes that have a single child and that are not the parents of leaf nodes.
             // In this case we collapse the tree
@@ -414,10 +293,7 @@ namespace ttns
                     }
 
                     // set the current nodes
-                    for (size_t i = 0; i < tree.root().size(); ++i)
-                    {
-                        root->m_children[i] = nullptr;
-                    }
+                    for (size_t i = 0; i < tree.root().size(); ++i){root->m_children[i] = nullptr;}
 
                     root->m_children.clear();
                     tree.destroy_node(root);
@@ -429,33 +305,43 @@ namespace ttns
             }
         }
 
+        // ensure that the factor is smaller than the target but also avoid overflow issues
+        static bool accumulate_product_below(T &acc, T factor, T target)
+        {
+            if (acc >= target){return false;}
+            if (factor != 0 && acc > std::numeric_limits<T>::max() / factor)
+            {
+                acc = target; // overflow would occur - the true product only exceeds target further
+                return false;
+            }
+            acc *= factor;
+            return acc < target;
+        }
+
         // iterate through the tree and ensure that the bond dimension is not larger than the number of states required to represent the state
         // Currently this only performs the operation up the tree.
         // TODO: Add an iteration down the tree to ensure that the number of single hole functions is bounded by the number of states that can
         // be represented
         static void sanitise_bond_dimensions(tree_type &tree)
         {
-            if (tree.size() < 2)
-            {
-                return;
-            }
+            if (tree.size() < 2){return;}
             // we need to correctly implement the post_order_iterator here
             for (typename tree_type::post_iterator tree_iter = tree.post_begin(); tree_iter != tree.post_end(); ++tree_iter)
             {
                 if (!(tree_iter->is_leaf()))
                 {
                     T size2 = 1;
-                    // iterate over all of the children of the node and calculate the product of their values.  If the
-                    // product of their values is less than the value stored at the current node we set the value at the
-                    // current node to their product.
+                    T target = tree_iter->value();
+                    bool below_target = true;
                     for (auto &topology_child : *tree_iter)
                     {
-                        size2 *= topology_child.value();
+                        if (!accumulate_product_below(size2, topology_child.value(), target))
+                        {
+                            below_target = false;
+                            break;
+                        }
                     }
-                    if (size2 < tree_iter->value())
-                    {
-                        tree_iter->value() = size2;
-                    }
+                    if (below_target){tree_iter->value() = size2;}
                 }
             }
 
@@ -465,19 +351,32 @@ namespace ttns
             {
                 if (!(tree_iter->is_root()) && !(tree_iter->is_leaf()) )
                 {
-                    T size2 = tree_iter->parent().value();
-
-                    // iterate over all of the siblings of the node and calculate the product of their values.  If the
-                    // product of their values is less than the value stored at the current node we set the value at the
-                    // current node to their product.                  
-                    for (auto & topology_sibling: tree_iter->parent())
+                    T self_value = tree_iter->value();
+                    //check if bounds satisfied
+                    if (self_value != 0 && self_value > std::numeric_limits<T>::max() / self_value)
                     {
-                        size2 *= topology_sibling.value();
+                        // if there is an overflow we don't need to do anything
+                        continue;
                     }
-                    size2 /= tree_iter->value();
-                    if (size2 < tree_iter->value())
+                    T target = self_value * self_value;
+
+                    T size2 = 1;
+                    bool below_target = accumulate_product_below(size2, tree_iter->parent().value(), target);
+                    if (below_target)
                     {
-                        tree_iter->value() = size2;
+                        for (auto & topology_sibling: tree_iter->parent())
+                        {
+                            if (!accumulate_product_below(size2, topology_sibling.value(), target))
+                            {
+                                below_target = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (below_target)
+                    {
+                        size2 /= self_value;
+                        if (size2 < self_value){tree_iter->value() = size2;}
                     }
                 }
             }
@@ -496,14 +395,8 @@ namespace ttns
                 size_type nleaves = 0;
                 for (auto &child : node)
                 {
-                    if (!child.is_leaf())
-                    {
-                        ++nchildren;
-                    }
-                    else
-                    {
-                        ++nleaves;
-                    }
+                    if (!child.is_leaf()){++nchildren;}
+                    else{++nleaves;}
                 }
 
                 // if the children of this node are all leaf nodes.
@@ -513,10 +406,7 @@ namespace ttns
                     // the exterior node has too many children and we will pad each of them with a new mode
                     if (nleaves > 1)
                     {
-                        for (auto &child : node)
-                        {
-                            child.insert(child());
-                        }
+                        for (auto &child : node){child.insert(child());}
                     }
                 }
                 // if the node has a child that is not the leaf node
@@ -526,14 +416,8 @@ namespace ttns
                     for (auto &child : node)
                     {
                         // and if the child is a leaf node.  We insert a new child into the node
-                        if (child.is_leaf())
-                        {
-                            child.insert(child());
-                        }
-                        else
-                        {
-                            insert_local_nodes(child);
-                        }
+                        if (child.is_leaf()){child.insert(child());}
+                        else{insert_local_nodes(child);}
                     }
                 }
             }
@@ -542,25 +426,16 @@ namespace ttns
     public:
         static void insert_basis_nodes(tree_type &tree)
         {
-            if (tree.size() < 2)
-            {
-                return;
-            }
+            if (tree.size() < 2){return;}
             insert_local_nodes(tree.root());
         }
 
         static void sanitise_tree(tree_type &tree, bool remove_bond_matrices = true)
         {
-            if (tree.size() < 2)
-            {
-                return;
-            }
+            if (tree.size() < 2){return;}
 
             insert_basis_nodes(tree);
-            if (remove_bond_matrices)
-            {
-                collapse_bond_matrices(tree);
-            }
+            if (remove_bond_matrices){collapse_bond_matrices(tree);}
             sanitise_bond_dimensions(tree);
         }
 
@@ -575,14 +450,8 @@ namespace ttns
 
             for (size_type i = 0; i < linds.size(); ++i)
             {
-                if (include_local_basis_transform)
-                {
-                    ret.at(linds[i]).insert(Hb[i]);
-                }
-                else
-                {
-                    ret.at(linds[i])() = Hb[i];
-                }
+                if (include_local_basis_transform){ret.at(linds[i]).insert(Hb[i]);}
+                else{ret.at(linds[i])() = Hb[i];}
             }
             return ret;
         }
@@ -595,14 +464,8 @@ namespace ttns
             CALL_AND_HANDLE(balanced_subtree(root, Nleaves, degree, std::forward<Func>(fl), linds), "Failed to build balanced sub tree.");
             for (size_type i = 0; i < linds.size(); ++i)
             {
-                if (include_local_basis_transform)
-                {
-                    root.at(linds[i]).insert(Hb[i]);
-                }
-                else
-                {
-                    root.at(linds[i])() = Hb[i];
-                }
+                if (include_local_basis_transform){root.at(linds[i]).insert(Hb[i]);}
+                else{root.at(linds[i])() = Hb[i];}
             }
         }
 
@@ -664,18 +527,6 @@ namespace ttns
                 root.at(linds[i])() = lHd;
                 root.at(linds[i]).insert(Hb[i]);
             }
-        }
-
-        template <typename... Args>
-        static void mlmctdh_tree(Args &&...args)
-        {
-            CALL_AND_RETHROW(htucker_tree(std::forward<Args>(args)...));
-        }
-
-        template <typename... Args>
-        static void mlmctdh_subtree(Args &&...args)
-        {
-            CALL_AND_RETHROW(htucker_subtree(std::forward<Args>(args)...));
         }
 
         template <typename Func>

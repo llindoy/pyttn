@@ -18,11 +18,22 @@
 #include "../../linalg_forward_decl.hpp"
 #include "../../linalg_traits.hpp"
 #include "../../backends/backend.hpp"
+#include "../../backends/buffer_view.hpp"
+#include "../../backends/dispatch.hpp"
 
 namespace linalg
 {
     namespace expression_templates
     {
+        // whether two objects view the same elements of the same buffer, in which case an evaluation is in place
+        template <typename A, typename B>
+        inline bool same_storage(const A &a, const B &b)
+        {
+            const auto sa = a.storage();
+            const auto sb = b.storage();
+            return static_cast<const void *>(sa.parent()) == static_cast<const void *>(sb.parent()) && sa.offset() == sb.offset();
+        }
+
         template <typename derived, bool has_buffers = true>
         class expression_base;
 

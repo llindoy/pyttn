@@ -11,96 +11,21 @@
 # limitations under the License
 
 from abc import ABCMeta, abstractmethod
-from typing import Union
-
-from pyttn.ttnpp import (
-    ms_ttn_complex,
-    multiset_SOP_complex,
-    multiset_sop_operator_complex,
-    system_modes,
-)
-from pyttn.ttns.sop.SOPExt import multiset_SOP
+from typing import Optional, Union
+import numpy as np
+from pyttn.ttnpp import system_modes
+from pyttn._bound_classes import bound_classes, register, select_operator
+from pyttn.ttns.sop.SOPExt import SOP, multiset_SOP
 from pyttn.ttns.ttns.msttnExt import multiset_ttn
 
-try:
-    from pyttn.ttnpp import ms_ttn_real, multiset_sop_operator_real, multiset_SOP_real
-
-    _real_ttn_import = True
-
-except ImportError:
-    _real_ttn_import = False
-
-
-# and attempt to import the cuda backend
-try:
-    from pyttn.ttnpp.cuda import ms_ttn_complex as ms_ttn_complex_cuda
-    from pyttn.ttnpp.cuda import (
-        multiset_sop_operator_complex as multiset_sop_operator_complex_cuda,
-    )
-
-    _cuda_import = True
-
-    # and if we have imported real ttns we import the cuda versions
-    if _real_ttn_import:
-        from pyttn.ttnpp.cuda import ms_ttn_real as ms_ttn_real_cuda
-        from pyttn.ttnpp.cuda import (
-            multiset_sop_operator_real as multiset_sop_operator_real_cuda,
-        )
-
-
-except ImportError:
-    _cuda_import = False
-
-
-def _multiset_sop_operator_blas(h, A, sysinf, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True,):
-    if not _real_ttn_import:
-        if isinstance(A, ms_ttn_complex) and isinstance(h, multiset_SOP_complex):
-            return multiset_sop_operator_complex(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        else:
-            raise RuntimeError(
-                "Invalid argument for the creation of a MultisetSOPOperator."
-            )
-    else:
-        if (
-            isinstance(A, ms_ttn_real)
-            and isinstance(h, multiset_SOP_real)
-            and multiset_SOP_real is not None
-        ):
-            return multiset_sop_operator_real(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        elif isinstance(A, ms_ttn_complex) and isinstance(h, multiset_SOP_complex):
-            return multiset_sop_operator_complex(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        else:
-            raise RuntimeError(
-                "Invalid argument for the creation of a MultisetSOPOperator."
-            )
-
-
-def _multiset_sop_operator_cuda(h, A, sysinf, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True,):
-    if not _real_ttn_import:
-        if isinstance(A, ms_ttn_complex_cuda) and isinstance(h, multiset_SOP_complex):
-            return multiset_sop_operator_complex_cuda(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        else:
-            raise RuntimeError(
-                "Invalid argument for the creation of a MultisetSOPOperator."
-            )
-    else:
-        if (
-            isinstance(A, ms_ttn_real_cuda)
-            and isinstance(h, multiset_SOP_real)
-            and multiset_SOP_real is not None
-        ):
-            return multiset_sop_operator_real_cuda(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        elif isinstance(A, ms_ttn_complex_cuda) and isinstance(h, multiset_SOP_complex):
-            return multiset_sop_operator_complex_cuda(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        else:
-            raise RuntimeError(
-                "Invalid argument for the creation of a MultisetSOPOperator."
-            )
+_MULTISET_SOP_OPERATOR = bound_classes("multiset_sop_operator")
+_MULTISET_SOP = bound_classes("multiset_SOP")
+_STATES = bound_classes("ms_ttn")
 
 
 class MultisetSOPOperator(metaclass=ABCMeta):
     def __new__(cls, 
-        h: multiset_SOP, A: multiset_ttn, sysinf: system_modes, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True,
+        h: multiset_SOP, A: multiset_ttn, sysinf: system_modes, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True, nthreads: int = 1, common_diagonal=None, hermitian: bool = False,
     ) -> "MultisetSOPOperator":
         """Function for constructing the multiset hierarchical sum of product operator of a string operator
 
@@ -121,6 +46,10 @@ class MultisetSOPOperator(metaclass=ABCMeta):
         :type identity_opt: bool, optional
         :param use_sparse: Whether or not to use sparse matrix representations of operators, defaults to True
         :type use_sparse: bool, optional
+        :param common_diagonal: A single-set SOP added to every diagonal block, compiled once and structurally shared across blocks.  Equivalent to tagging terms with set_identity() on h, defaults to None
+        :type common_diagonal: SOP, optional
+        :param hermitian: Whether the operator is Hermitian, which lets the Krylov solvers diagonalise real tridiagonal matrices, defaults to False
+        :type hermitian: bool, optional
         :returns: The multiset sop operator
         :rtype: MultisetSOPOperator
         """
@@ -130,16 +59,18 @@ class MultisetSOPOperator(metaclass=ABCMeta):
                     "Attempted to construct MultisetSOPOperator with opdict but opdict backend is not compatible with ms_ttn backend."
                 )
 
-        if A.backend() == "blas":
-            return _multiset_sop_operator_blas(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        elif _cuda_import and A.backend() == "cuda":
-            return _multiset_sop_operator_cuda(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse,)
-        else:
-            raise RuntimeError("Invalid backend type for MultisetSOPOperator")
+        cls = select_operator(_MULTISET_SOP_OPERATOR, _STATES, _MULTISET_SOP, A, h, "MultisetSOPOperator")
+        return cls(h, A, sysinf, *args, compress=compress, identity_opt=identity_opt, use_sparse=use_sparse, nthreads=nthreads, common_diagonal=common_diagonal, hermitian=hermitian)
+
+    @property
+    @abstractmethod
+    def hermitian(self) -> bool:
+        """Whether the operator is declared Hermitian, which lets the Krylov solvers diagonalise real tridiagonal matrices"""
+        pass
         
     @abstractmethod
     def initialise( 
-        self, op: multiset_SOP, sysinf: system_modes, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True,
+        self, op: multiset_SOP, A: multiset_ttn, sysinf: system_modes, *args, compress: bool = True, identity_opt: bool = True, use_sparse: bool = True, nthreads: int = 1, common_diagonal: Optional[SOP] = None,
     ) -> None:
         """Initialise the MultisetSOPOperator object given a sOP and system_modes information
 
@@ -160,6 +91,10 @@ class MultisetSOPOperator(metaclass=ABCMeta):
         :type identity_opt: bool, optional
         :param use_sparse: Whether or not to use sparse matrix representations of operators, defaults to True
         :type use_sparse: bool, optional
+        :param nthreads: The number of threads used to build the operator, defaults to 1
+        :type nthreads: int, optional
+        :param common_diagonal: An operator shared by every diagonal block, only accepted without an opdict, defaults to None
+        :type common_diagonal: SOP, optional
         :return: The MultisetSOPOperator representation of the input SOP
         :rtype: sop_operator
         """
@@ -241,6 +176,20 @@ class MultisetSOPOperator(metaclass=ABCMeta):
         """
         pass
 
+    @property
+    @abstractmethod
+    def dtype(self) -> np.dtype:
+        """
+        Returns the NumPy dtype of the underlying operator representation.
+
+        This corresponds to the scalar type used internally, e.g.
+        ``np.float64`` or ``np.complex128``.
+
+        :return: The dtype of the operator
+        :rtype: numpy.dtype
+        """
+        pass
+
     @abstractmethod
     def backend(self) -> str:
         """Returns the backend type of the MultisetSOPOperator
@@ -250,14 +199,7 @@ class MultisetSOPOperator(metaclass=ABCMeta):
         """
         pass
 
-MultisetSOPOperator.register(multiset_sop_operator_complex)
-if _real_ttn_import:
-    MultisetSOPOperator.register(multiset_sop_operator_real)
-
-if _cuda_import:
-    MultisetSOPOperator.register(multiset_sop_operator_complex_cuda)
-    if _real_ttn_import:
-        MultisetSOPOperator.register(multiset_sop_operator_real_cuda)
+register(MultisetSOPOperator, _MULTISET_SOP_OPERATOR)
 
 ms_sop_operator = MultisetSOPOperator
 multiset_sop_operator = MultisetSOPOperator

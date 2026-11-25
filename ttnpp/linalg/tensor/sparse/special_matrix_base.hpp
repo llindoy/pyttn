@@ -18,6 +18,10 @@
 #include <vector>
 #include "../../utils/serialisation.hpp"
 #include "../../linalg_forward_decl.hpp"
+#include "../../backends/blas/buffer.hpp"
+#include "../../backends/buffer_view.hpp"
+#include "../../backends/buffer_transfer.hpp"
+#include "../../backends/dispatch.hpp"
 
 namespace linalg
 {
@@ -60,44 +64,43 @@ namespace linalg
         using device_value_type = typename device_type<value_type, backend_type>::type;
         using device_pointer = typename std::add_pointer<device_value_type>::type;
         using const_device_pointer = typename std::add_pointer<typename std::add_const<device_value_type>::type>::type;
-        // the classes used for memory allocation and transfer
-        using allocator = memory::allocator<device_value_type, backend_type>;
+        // the classes used for memory storage and transfer
+        using buffer_type = ::linalg::buffer<device_value_type, backend_type>;
+        using storage_type = ::linalg::buffer_view<device_value_type, backend_type>;
+        using const_storage_type = ::linalg::buffer_view<const device_value_type, backend_type>;
         using memfill = memory::filler<device_value_type, backend_type>;
         template <typename srcbck>
         using memtransfer = memory::transfer<srcbck, backend_type>;
 
     protected:
-        device_pointer m_vals;       ///< The 1-dimensional array used to store the values present in the matrix
+        //The values present in the matrix.  The buffer size is the number of non-zero elements.  It is mutable so that the
+        //coherence mode can be set on const matrices, which never changes the contents.
+        mutable buffer_type m_vals;
         size_type m_nnz;      ///< The total number of non-zero elements in the special matrix
-        size_type m_capacity; ///< The maximum number of elements that can be in the special matrix
         shape_type m_shape;   ///< A static array of size 2 that stores the shape of the special_matrix
 
     public:
         // Default constructor
-        special_matrix_base() : m_vals{nullptr}, m_nnz(0), m_capacity{0}, m_shape{{0, 0}} {}
-        special_matrix_base(size_type _nrows) : m_vals{nullptr}, m_nnz(0), m_capacity(0), m_shape{{_nrows, _nrows}}
+        special_matrix_base() : m_vals(), m_nnz(0), m_shape{{0, 0}} {}
+        special_matrix_base(size_type _nrows) : m_vals(), m_nnz(0), m_shape{{_nrows, _nrows}}
         {
             CALL_AND_HANDLE(m_nnz = impl::nnz_from_shape(m_shape), "Failed to construct special matrix object.  Unable to determine the number of non-zero elements from the specified shape.");
-            m_capacity = m_nnz;
-            CALL_AND_HANDLE(m_vals = allocator::allocate(m_capacity), "Failed to construct special matrix object.  Value buffer allocation failed.");
+            CALL_AND_HANDLE(m_vals.resize_discard(m_nnz), "Failed to construct special matrix object.  Value buffer allocation failed.");
         }
 
-        special_matrix_base(size_type _nrows, size_type _ncols) : m_vals{nullptr}, m_nnz(0), m_capacity(0), m_shape{{_nrows, _ncols}}
+        special_matrix_base(size_type _nrows, size_type _ncols) : m_vals(), m_nnz(0), m_shape{{_nrows, _ncols}}
         {
             CALL_AND_HANDLE(m_nnz = impl::nnz_from_shape(m_shape), "Failed to construct special matrix object.  Unable to determine the number of non-zero elements from the specified shape.");
-            m_capacity = m_nnz;
-            CALL_AND_HANDLE(m_vals = allocator::allocate(m_capacity), "Failed to construct special matrix object.  Value buffer allocation failed.");
+            CALL_AND_HANDLE(m_vals.resize_discard(m_nnz), "Failed to construct special matrix object.  Value buffer allocation failed.");
         }
 
         template <typename Container, typename = other_copy_constructable_type<Container, self_type>>
         special_matrix_base(const Container &src) : special_matrix_base() { CALL_AND_HANDLE(copy_assign_impl(src), "Failed to copy construct special matrix object."); }
         special_matrix_base(const self_type &src) : special_matrix_base() { CALL_AND_HANDLE(copy_assign_impl(src), "Failed to copy construct special matrix object."); }
 
-        special_matrix_base(self_type &&src) noexcept : m_vals{src.m_vals}, m_nnz(std::move(src.m_nnz)), m_capacity{std::move(src.m_capacity)}, m_shape(std::move(src.m_shape))
+        special_matrix_base(self_type &&src) noexcept : m_vals(std::move(src.m_vals)), m_nnz(std::move(src.m_nnz)), m_shape(std::move(src.m_shape))
         {
-            src.m_vals = nullptr;
             src.m_nnz = 0;
-            src.m_capacity = 0;
             for (size_type i = 0; i < rank; ++i)
             {
                 src.m_shape[i] = 0;
@@ -145,19 +148,7 @@ namespace linalg
             CALL_AND_HANDLE(init(vals, _nrows, _ncols), "Failed to construct special matrix base object.  Error when initialising from vectors.");
         }
 
-        ~special_matrix_base()
-        {
-            try
-            {
-                if (m_vals != nullptr)
-                {
-                    allocator::deallocate(m_vals);
-                }
-            }
-            catch (...)
-            {
-            }
-        }
+        ~special_matrix_base() = default;
 
         self_type &operator=(const self_type &src)
         {
@@ -178,16 +169,9 @@ namespace linalg
         {
             if (&src != this)
             {
-                if (m_vals != nullptr)
-                {
-                    deallocate();
-                }
-                m_vals = src.m_vals;
-                src.m_vals = nullptr;
+                m_vals = std::move(src.m_vals);
                 m_nnz = std::move(src.m_nnz);
                 src.m_nnz = 0;
-                m_capacity = std::move(src.m_capacity);
-                src.m_capacity = 0;
                 m_shape = std::move(src.m_shape);
                 src.m_shape = {0, 0};
             }
@@ -198,13 +182,8 @@ namespace linalg
 
         inline void deallocate()
         {
-            if (m_vals != nullptr)
-            {
-                CALL_AND_HANDLE(allocator::deallocate(m_vals), "Deallocate failed.  Error when deallocating vals buffer.");
-            }
-            m_vals = nullptr;
+            m_vals.deallocate();
             m_nnz = 0;
-            m_capacity = 0;
             for (size_type i = 0; i < rank; ++i)
             {
                 m_shape[i] = 0;
@@ -213,10 +192,8 @@ namespace linalg
 
         inline void allocate(size_type _capacity)
         {
-            ASSERT(m_vals == nullptr, "Unable to allocate special_matrix object.  It has already been allocated.");
-
-            CALL_AND_HANDLE(m_vals = allocator::allocate(_capacity), "Failed to allocate csr matrix object.  Value buffer allocation failed.");
-            m_capacity = _capacity;
+            ASSERT(!m_vals.is_allocated(), "Unable to allocate special_matrix object.  It has already been allocated.");
+            CALL_AND_HANDLE(m_vals.reserve(_capacity), "Failed to allocate special matrix object.  Value buffer allocation failed.");
         }
 
         inline void reallocate(size_type _capacity)
@@ -235,15 +212,8 @@ namespace linalg
             size_type nnz;
             CALL_AND_HANDLE(nnz = impl::nnz_from_shape(m_shape), "Failed to resize the special matrix object.  Failed to determine the number of non-zero elements from the shape.");
             m_nnz = nnz;
-            if (nnz > m_capacity)
-            {
-                if (m_vals != nullptr)
-                {
-                    CALL_AND_HANDLE(allocator::deallocate(m_vals), "Failed to resize the special matrix object.  Failed to deallocate the previous buffer object.");
-                }
-                CALL_AND_HANDLE(m_vals = allocator::allocate(m_nnz), "Failed to resize the special matrix object.  Failed to allocate the new buffer when an increase in size is required.");
-                m_capacity = m_nnz;
-            }
+            if (nnz <= m_vals.capacity()){m_vals.resize(nnz);}
+            else{CALL_AND_HANDLE(m_vals.resize_discard(nnz), "Failed to resize the special matrix object.  Failed to allocate the new buffer when an increase in size is required.");}
         }
         inline void resize(size_type _nrows) { CALL_AND_RETHROW(resize(_nrows, _nrows)); }
         inline void resize(const shape_type &_shape) { CALL_AND_RETHROW(resize(_shape[0], _shape[1])); }
@@ -251,26 +221,17 @@ namespace linalg
         void set_vals(const std::vector<value_type> &vals)
         {
             ASSERT(vals.size() == m_nnz, "Failed to set special matrix vals from vector.  The two buffers are not the same size.");
-            CALL_AND_HANDLE(memtransfer<blas_backend>::copy(&vals[0], m_nnz, m_vals), "Failed to set special matrix vals from vector.  Failed when copying the current vals buffer into the new vals buffer.");
+            CALL_AND_HANDLE(copy_from_host_pointer(storage(), vals.data(), m_nnz), "Failed to set special matrix vals from vector.  Failed when copying the current vals buffer into the new vals buffer.");
         }
 
         // shrink all of the buffers so that their total capacity is the same as there used size.  This should keep all of the values in the array
         inline void shrink_to_fit()
         {
-            if (m_nnz < m_capacity)
-            {
-                pointer temp;
-                CALL_AND_HANDLE(temp = allocator::allocate(m_nnz), "Failed to resize the special matrix object.  Failed to allocate the new buffer when an increase in size is required.");
-                CALL_AND_HANDLE(memtransfer<backend_type>::copy(m_vals, m_nnz, temp), "Failed to shrink the special matrix object.  Failed when copying the current vals buffer into the new buffer.");
-                CALL_AND_HANDLE(allocator::deallocate(m_vals), "Failed to shrink the special matrix object.  Failed to deallocate the previous buffer object.");
-                m_vals = temp;
-                temp = nullptr;
-                m_capacity = m_nnz;
-            }
+            CALL_AND_HANDLE(m_vals.shrink_to_fit(), "Failed to shrink the special matrix object.");
         }
 
         // methods for accessing the size of the special_matrix object.
-        inline const size_type &capacity() const { return m_capacity; }
+        inline size_type capacity() const { return m_vals.capacity(); }
 
         inline const size_type &nnz() const { return m_nnz; }
         inline const size_type &nelems() const { return m_nnz; }
@@ -305,7 +266,7 @@ namespace linalg
         template <typename archive>
         void save(archive &ar) const
         {
-            auto bwriter = buffer_writer_type{m_vals, m_nnz, m_capacity};
+            auto bwriter = buffer_writer_type{storage(), m_vals.capacity()};
             CALL_AND_HANDLE(ar(cereal::make_nvp("buffer", bwriter)), "Failed to serialise special sparse matrix object.  Error when serialising the data buffer.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("nnz", m_nnz)), "Failed to serialise special sparse matrix object.  Failed to serialise the number of nonzero elements.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("shape", m_shape)), "Failed to serialise special sparse matrix object.  Failed to serialise the matrix shape.");
@@ -314,8 +275,7 @@ namespace linalg
         template <typename archive>
         void load(archive &ar)
         {
-            size_type nnz;
-            auto breader = buffer_reader_type{&m_vals, &nnz, &m_capacity};
+            auto breader = buffer_reader_type{&m_vals};
             CALL_AND_HANDLE(ar(cereal::make_nvp("buffer", breader)), "Failed to serialise special sparse matrix object.  Error when serialising the data buffer.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("nnz", m_nnz)), "Failed to serialise special sparse matrix object.  Failed to serialise the number of nonzero elements.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("shape", m_shape)), "Failed to serialise special sparse matrix object.  Failed to serialise the matrix shape.");
@@ -327,26 +287,44 @@ namespace linalg
         template <typename Vt>
         inline value_update_type<Vt, impl> operator*=(const Vt &v)
         {
-            CALL_AND_HANDLE(backend_algebra<backend_type>::scal(m_nnz, value_type(v), m_vals, 1), "Failed to perform operator*= on csr matrix object.  scal call failed.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.scal(m_nnz, value_type(v), m_vals.read_write(), 1); }), "Failed to perform operator*= on csr matrix object.  scal call failed.");
             return *this;
         }
         template <typename Vt>
         inline value_update_type<Vt, impl> operator/=(const Vt &v)
         {
-            CALL_AND_HANDLE(backend_algebra<backend_type>::scal(m_nnz, value_type(1.0 / v), m_vals, 1), "Failed to perform operator/= on csr matrix object.  scal call failed.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.scal(m_nnz, value_type(1.0 / v), m_vals.read_write(), 1); }), "Failed to perform operator/= on csr matrix object.  scal call failed.");
             return *this;
         }
 
     public:
-        inline device_pointer buffer() { return m_vals; }
-        inline const_device_pointer buffer() const { return m_vals; }
-        inline device_pointer data() { return m_vals; }
-        inline const_device_pointer data() const { return m_vals; }
+        //views of the storage holding the values of the matrix
+        inline storage_type storage() { return storage_type(m_vals, 0, m_nnz); }
+        inline const_storage_type storage() const { return const_storage_type(m_vals, 0, m_nnz); }
 
+        //pointers to the values on the side selected by the active computeScope
+        inline const_device_pointer read() const { return m_vals.read(); }
+        inline device_pointer write() { return m_vals.write(); }
+        inline device_pointer read_write() { return m_vals.read_write(); }
+
+        inline bool valid_on(compute_side side) const { return m_vals.valid_on(side); }
+
+        //make the values valid on side ahead of concurrent reads there
+        inline void prepare_read(compute_side side) const { CALL_AND_RETHROW(m_vals.prepare_read(side)); }
+
+        //scratch matrices are only ever valid on the side they were last written on
+        inline void set_scratch() const { m_vals.set_scratch(); }
+
+    protected:
+        //host side element access used by the element accessors of the derived classes
+        inline device_pointer host_elements() { return m_vals.read_write(compute_side::host); }
+        inline const_device_pointer host_elements() const { return m_vals.read(compute_side::host); }
+
+    public:
         void set_buffer(const value_type *vals, size_type size)
         {
             ASSERT(size == m_nnz, "Failed to set special matrix vals from vector.  The two buffers are not the same size.");
-            CALL_AND_HANDLE(memtransfer<blas_backend>::copy(reinterpret_cast<const device_value_type*>(vals), m_nnz, m_vals), "Failed to set special matrix vals from vector.  Failed when copying the current vals buffer into the new vals buffer.");
+            CALL_AND_HANDLE(copy_from_host_pointer(storage(), vals, m_nnz), "Failed to set special matrix vals from vector.  Failed when copying the current vals buffer into the new vals buffer.");
         }
 
     public:
@@ -358,7 +336,7 @@ namespace linalg
             ASSERT(vals.size() == _size, "Failed to initialise the special matrix object.  The input value array is not compatible with the input number of rows or columns (its size must be equal to the smaller of the two).");
 
             CALL_AND_HANDLE(resize(_nrows, _ncols), "Failed to initialise the special matrix object.  Error when resizing.");
-            CALL_AND_HANDLE(memtransfer<blas_backend>::copy(reinterpret_cast<const device_value_type*>(&vals[0]), vals.size(), m_vals), "Failed to initialise the special matrix object.  Failed when copying the input vals buffer into the new vals buffer.");
+            CALL_AND_HANDLE(copy_from_host_pointer(storage(), vals.data(), vals.size()), "Failed to initialise the special matrix object.  Failed when copying the input vals buffer into the new vals buffer.");
         }
 
         template <typename srcbck>
@@ -370,7 +348,7 @@ namespace linalg
             ASSERT(vals.size() == _size, "Failed to initialise the special matrix object.  The input value array is not compatible with the input number of rows or columns (its size must be equal to the smaller of the two).");
 
             CALL_AND_HANDLE(resize(_nrows, _ncols), "Failed to initialise the special matrix object.  Error when resizing.");
-            CALL_AND_HANDLE(memtransfer<srcbck>::copy(reinterpret_cast<const device_value_type*>(vals.buffer()), vals.size(), m_vals), "Failed to initialise the special matrix object.  Failed when copying the input vals buffer into the new vals buffer.");
+            CALL_AND_HANDLE(copy_storage(storage(), vals.storage(), vals.size()), "Failed to initialise the special matrix object.  Failed when copying the input vals buffer into the new vals buffer.");
         }
 
     private:
@@ -380,8 +358,7 @@ namespace linalg
             // first resize this buffer so that it can store the results of src
             CALL_AND_HANDLE(resize(src.shape()), "Failed to copy assign special_matrix_base object.  Failed to resize buffers so that they could fit the src matrix.");
             static_assert(traits<impl>::is_mutable, "Failed to initialise copy assignment operator for special matrix object.  The specified special matrix is not mutable.");
-            using srcbck = typename traits<Container>::backend_type;
-            CALL_AND_HANDLE(memtransfer<srcbck>::copy(reinterpret_cast<const device_value_type*>(src.buffer()), src.nnz(), m_vals), "Failed to shrink the special_matrix object.  Failed when copying the src value buffer into m_vals.");
+            CALL_AND_HANDLE(copy_storage(storage(), src.storage(), src.nnz()), "Failed to shrink the special_matrix object.  Failed when copying the src value buffer into m_vals.");
             return *this;
         }
         template <typename Container>
@@ -391,7 +368,7 @@ namespace linalg
             static_assert(traits<impl>::is_mutable, "Failed to initialise copy assignment operator for special matrix object.  The specified special matrix is not mutable.");
             // first resize this buffer so that it can store the results of src
             CALL_AND_HANDLE(resize(src.shape()), "Failed to copy assign special_matrix_base object.  Failed to resize buffers so that they could fit the src matrix.");
-            CALL_AND_HANDLE(backend_algebra<backend_type>::copy_real_to_complex(src.buffer(), src.nnz(), m_vals), "Failed to shrink the special_matrix object.  Failed when copying the src value buffer into m_vals.");
+            CALL_AND_HANDLE(dispatch<backend_type>([&](auto ops){ ops.copy_real_to_complex(src.read(), src.nnz(), m_vals.write()); }), "Failed to shrink the special_matrix object.  Failed when copying the src value buffer into m_vals.");
             return *this;
         }
 

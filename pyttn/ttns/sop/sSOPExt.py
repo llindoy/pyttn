@@ -11,7 +11,10 @@
 # limitations under the License
 
 from abc import ABCMeta, abstractmethod
-from typing import Union
+from typing import Union, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    pass
 
 import numpy as np
 
@@ -22,9 +25,12 @@ from pyttn.ttnpp import (
     sNBO_real,
     sSOP_complex,
     sSOP_real,
+    multiset_sSOP_complex,
+    multiset_sSOP_real,
 )
 from pyttn.ttnpp import sOP as _sOP
 from pyttn.ttnpp import sPOP as _sPOP
+
 
 
 class OPBase(metaclass=ABCMeta):
@@ -41,10 +47,7 @@ class OPBase(metaclass=ABCMeta):
 
 
 class sOP(OPBase):
-    """The single site operator used for the string operator handling functionality of pyTTN.  This class allows for definition of
-    a string label for an operator and the mode that the operator acts upon. In addition to allowing for arbitrary string labels
-    with the combination of user defined operator dictionaries.  This code supports several automatic dictionaries depending on
-    the type of mode considered.  These are
+    """The single site string operator of pyTTN, a string label and the mode it acts on, with these built-in labels for each kind of mode as well as user defined operator dictionaries.
 
     Fermion Modes
 
@@ -122,6 +125,14 @@ class sOP(OPBase):
         pass
 
     @property
+    def fermionic(self) -> bool:
+        """Returns whether or not this represents a fermionic operator
+
+        :return: Whether or not this representas a fermionic operator
+        :rtype: bool
+        """
+
+    @property
     def mode(self) -> int:
         """Returns the mode the sOP object acts on
 
@@ -138,28 +149,48 @@ class sOP(OPBase):
         """
 
     
-    def __add__(self, op: OPBase) -> "sSOP":
-        """Add a symbolic operator type to the current sOP to obtain a sSOP
+    def __add__(self, op: Union[OPBase, float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Add a symbolic operator type, scalar, or coeff to the current sOP to obtain a sSOP
 
-        :param op: The operator to be added to the current operator
-        :type op: OPBase
+        :param op: The operator, scalar, or coeff to be added to the current operator
+        :type op: OPBase | float | complex | np.float64 | np.complex128 | coeff
         :return: The sum-of-product operator storing the result
         :rtype: sSOP
         """
         pass
 
-    
-    def __sub__(self, op: OPBase) -> "sSOP":
-        """Subtract a symbolic operator type to the current sOP to obtain a sSOP
+    def __radd__(self, op: Union[float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Add the current sOP to a scalar or coeff (right-hand add) to obtain a sSOP
 
-        :param op: The operator to be added to the current operator
-        :type op: OPBase
+        :param op: The scalar or coeff to add the current operator to
+        :type op: float | complex | np.float64 | np.complex128 | coeff
         :return: The sum-of-product operator storing the result
         :rtype: sSOP
         """
         pass
 
-    
+
+    def __sub__(self, op: Union[OPBase, float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Subtract a symbolic operator type, scalar, or coeff from the current sOP to obtain a sSOP
+
+        :param op: The operator, scalar, or coeff to be subtracted from the current operator
+        :type op: OPBase | float | complex | np.float64 | np.complex128 | coeff
+        :return: The sum-of-product operator storing the result
+        :rtype: sSOP
+        """
+        pass
+
+    def __rsub__(self, op: Union[float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Subtract the current sOP from a scalar or coeff (right-hand subtract) to obtain a sSOP
+
+        :param op: The scalar or coeff to subtract the current operator from
+        :type op: float | complex | np.float64 | np.complex128 | coeff
+        :return: The sum-of-product operator storing the result
+        :rtype: sSOP
+        """
+        pass
+
+
     def __div__(self, v: Union[float, complex, np.float64, np.complex128]) -> "sNBO":
         """Functions for dividing a sOP by a scalar .
 
@@ -219,7 +250,6 @@ class sOP(OPBase):
 
 
 sOP.register(_sOP)
-sOPBase = sOP
 
 
 class sPOP(OPBase):
@@ -233,7 +263,7 @@ class sPOP(OPBase):
             -  Default construct the sPOP
             - op (:class:`sOP`) - Construct sPOP from single site operator
             - ops (list[:class:`sOP`]) - Construct sPOP from a list of single site operators
-            - pop (:class:`sPOP`) - Construct sPPO from product operator
+            - pop (:class:`sPOP`) - Construct sPOP from product operator
         :return: The sPOP object
         :rtype: sPOP
         """
@@ -305,28 +335,48 @@ class sPOP(OPBase):
         """
 
     
-    def __add__(self, op: OPBase) -> "sSOP":
-        """Add a symbolic operator type to the current sPOP to obtain a sSOP
+    def __add__(self, op: Union[OPBase, float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Add a symbolic operator type, scalar, or coeff to the current sPOP to obtain a sSOP
 
-        :param op: The operator to be added to the current operator
-        :type op: OPBase
+        :param op: The operator, scalar, or coeff to be added to the current operator
+        :type op: OPBase | float | complex | np.float64 | np.complex128 | coeff
         :return: The sum-of-product operator storing the result
         :rtype: sSOP
         """
         pass
 
-    
-    def __sub__(self, op: OPBase) -> "sSOP":
-        """Subtract a symbolic operator type to the current sPOP to obtain a sSOP
+    def __radd__(self, op: Union[float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Add the current sPOP to a scalar or coeff (right-hand add) to obtain a sSOP
 
-        :param op: The operator to be added to the current operator
-        :type op: OPBase
+        :param op: The scalar or coeff to add the current operator to
+        :type op: float | complex | np.float64 | np.complex128 | coeff
         :return: The sum-of-product operator storing the result
         :rtype: sSOP
         """
         pass
 
-    
+
+    def __sub__(self, op: Union[OPBase, float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Subtract a symbolic operator type, scalar, or coeff from the current sPOP to obtain a sSOP
+
+        :param op: The operator, scalar, or coeff to be subtracted from the current operator
+        :type op: OPBase | float | complex | np.float64 | np.complex128 | coeff
+        :return: The sum-of-product operator storing the result
+        :rtype: sSOP
+        """
+        pass
+
+    def __rsub__(self, op: Union[float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Subtract the current sPOP from a scalar or coeff (right-hand subtract) to obtain a sSOP
+
+        :param op: The scalar or coeff to subtract the current operator from
+        :type op: float | complex | np.float64 | np.complex128 | coeff
+        :return: The sum-of-product operator storing the result
+        :rtype: sSOP
+        """
+        pass
+
+
     def __div__(self, v: Union[float, complex, np.float64, np.complex128]) -> "sNBO":
         """Functions for dividing a sPOP by a scalar .
 
@@ -390,7 +440,6 @@ class sPOP(OPBase):
 
 
 sPOP.register(_sPOP)
-sPOPBase = sPOP
 
 
 class coeff(metaclass=ABCMeta):
@@ -446,9 +495,11 @@ class coeff(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def is_zero(self) -> bool:
+    def is_zero(self, tol: float = 1e-14) -> bool:
         """Whether or not the coefficient stores the zero value
 
+        :param tol: The tolerance below which the coefficient counts as zero. (Default: 1e-14)
+        :type tol: float, optional
         :returns: Whether of not the coefficient stores the zero value
         :rtype: bool
         """
@@ -575,7 +626,7 @@ class coeff(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def __idiv__(self, v: Union[float, complex, np.float64, np.complex128]) -> "coeff":
+    def __itruediv__(self, v: Union[float, complex, np.float64, np.complex128]) -> "coeff":
         """Functions for inplace division of a coeff by a scalar
 
         :param v: The object to divide the coeff by
@@ -733,28 +784,48 @@ class sNBO(OPBase):
         :rtype: sPOP
         """
     
-    def __add__(self, op: OPBase) -> "sSOP":
-        """Add a symbolic operator type to the current sNBO to obtain a sSOP
+    def __add__(self, op: Union[OPBase, float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Add a symbolic operator type, scalar, or coeff to the current sNBO to obtain a sSOP
 
-        :param op: The operator to be added to the current operator
-        :type op: OPBase
+        :param op: The operator, scalar, or coeff to be added to the current operator
+        :type op: OPBase | float | complex | np.float64 | np.complex128 | coeff
         :return: The sum-of-product operator storing the result
         :rtype: sSOP
         """
         pass
 
-    
-    def __sub__(self, op: OPBase) -> "sSOP":
-        """Subtract a symbolic operator type to the current sNBO to obtain a sSOP
+    def __radd__(self, op: Union[float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Add the current sNBO to a scalar or coeff (right-hand add) to obtain a sSOP
 
-        :param op: The operator to be added to the current operator
-        :type op: OPBase
+        :param op: The scalar or coeff to add the current operator to
+        :type op: float | complex | np.float64 | np.complex128 | coeff
         :return: The sum-of-product operator storing the result
         :rtype: sSOP
         """
         pass
 
-    
+
+    def __sub__(self, op: Union[OPBase, float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Subtract a symbolic operator type, scalar, or coeff from the current sNBO to obtain a sSOP
+
+        :param op: The operator, scalar, or coeff to be subtracted from the current operator
+        :type op: OPBase | float | complex | np.float64 | np.complex128 | coeff
+        :return: The sum-of-product operator storing the result
+        :rtype: sSOP
+        """
+        pass
+
+    def __rsub__(self, op: Union[float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Subtract the current sNBO from a scalar or coeff (right-hand subtract) to obtain a sSOP
+
+        :param op: The scalar or coeff to subtract the current operator from
+        :type op: float | complex | np.float64 | np.complex128 | coeff
+        :return: The sum-of-product operator storing the result
+        :rtype: sSOP
+        """
+        pass
+
+
     def __div__(self, v: Union[float, complex, np.float64, np.complex128]) -> "sNBO":
         """Functions for dividing a sNBO by a scalar .
 
@@ -968,17 +1039,27 @@ class sSOP(OPBase):
         pass
 
     
-    def __add__(self, op: OPBase) -> "sSOP":
-        """Add a symbolic operator type to the current sSOP to obtain a sSOP
+    def __add__(self, op: Union[OPBase, float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Add a symbolic operator type, scalar, or coeff to the current sSOP to obtain a sSOP
 
-        :param op: The operator to be added to the current operator
-        :type op: OPBase
+        :param op: The operator, scalar, or coeff to be added to the current operator
+        :type op: OPBase | float | complex | np.float64 | np.complex128 | coeff
         :return: The sum-of-product operator storing the result
         :rtype: sSOP
         """
         pass
 
-    
+    def __radd__(self, op: Union[float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Add the current sSOP to a scalar or coeff (right-hand add) to obtain a sSOP
+
+        :param op: The scalar or coeff to add the current operator to
+        :type op: float | complex | np.float64 | np.complex128 | coeff
+        :return: The sum-of-product operator storing the result
+        :rtype: sSOP
+        """
+        pass
+
+
     def __iadd__(self, op: OPBase) -> "sSOP":
         """Add inplace a symbolic operator type to the current sSOP to obtain a sSOP
 
@@ -990,17 +1071,27 @@ class sSOP(OPBase):
         pass
 
     
-    def __sub__(self, op: OPBase) -> "sSOP":
-        """Subtract a symbolic operator type to the current sSOP to obtain a sSOP
+    def __sub__(self, op: Union[OPBase, float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Subtract a symbolic operator type, scalar, or coeff from the current sSOP to obtain a sSOP
 
-        :param op: The operator to be subtracted to the current operator
-        :type op: OPBase
+        :param op: The operator, scalar, or coeff to be subtracted from the current operator
+        :type op: OPBase | float | complex | np.float64 | np.complex128 | coeff
         :return: The sum-of-product operator storing the result
         :rtype: sSOP
         """
         pass
 
-    
+    def __rsub__(self, op: Union[float, complex, np.float64, np.complex128, "coeff"]) -> "sSOP":
+        """Subtract the current sSOP from a scalar or coeff (right-hand subtract) to obtain a sSOP
+
+        :param op: The scalar or coeff to subtract the current operator from
+        :type op: float | complex | np.float64 | np.complex128 | coeff
+        :return: The sum-of-product operator storing the result
+        :rtype: sSOP
+        """
+        pass
+
+
     def __isub__(self, op: OPBase) -> "sSOP":
         """Subtract inplace a symbolic operator type to the current sSOP to obtain a sSOP
 
@@ -1023,7 +1114,7 @@ class sSOP(OPBase):
         pass
 
     
-    def __idiv__(self, v: Union[float, complex, np.float64, np.complex128]) -> "sSOP":
+    def __itruediv__(self, v: Union[float, complex, np.float64, np.complex128]) -> "sSOP":
         """Functions in place division a sSOP by a scalar .
 
         :param v: The scalar to divide the sSOP by
@@ -1078,3 +1169,106 @@ class sSOP(OPBase):
 
 sSOP.register(sSOP_complex)
 sSOP.register(sSOP_real)
+
+
+class multiset_sSOP(metaclass=ABCMeta):
+    """Symbolic (uncompiled) analogue of :class:`multiset_SOP`: a sparse nset x nset matrix
+    of :class:`sSOP` blocks sharing a common remaining-modes universe.
+    """
+
+    def __new__(cls, *args, dtype: Union[float, complex, np.float64, np.complex128] = np.complex128) -> "multiset_sSOP":
+        """Factory function for constructing a multiset sum-of-product symbolic operator.
+
+        :param `*args`: Variable length argument list. Valid options are:
+
+            - nset (int), nmodes (int) - number of set values, number of (remaining) modes
+            - nset (int), nmodes (int), label (str) - as above, with a label for the operator
+        :param dtype: The dtype to use for internal storage (Default: np.complex128)
+        :type dtype: {np.float64, np.complex128}, optional
+
+        :returns: The multiset_sSOP object
+        :rtype: multiset_sSOP
+        """
+        if dtype == np.complex128 or dtype is complex:
+            return multiset_sSOP_complex(*args)
+        elif dtype == np.float64 or dtype is float:
+            return multiset_sSOP_real(*args)
+        else:
+            raise RuntimeError("Invalid dtype for multiset_sSOP")
+
+    @abstractmethod
+    def clear(self):
+        """Clear all internal storage used by the multiset_sSOP object"""
+
+    @abstractmethod
+    def resize(self, nset: int, n: int):
+        """Resize the multiset_sSOP so that it acts on n (remaining) modes.
+
+        :param nset: The number of set variables defining the multiset_sSOP
+        :type nset: int
+        :param n: The number of (remaining) modes
+        :type n: int
+        """
+
+    @abstractmethod
+    def nset(self) -> int:
+        """Returns the number of set variables the multiset_sSOP acts on
+
+        :return: The number of set variables
+        :rtype: int
+        """
+
+    @abstractmethod
+    def nmodes(self) -> int:
+        """Returns the number of (remaining) modes that the multiset_sSOP acts on
+
+        :return: The number of modes
+        :rtype: int
+        """
+
+    @abstractmethod
+    def nterms(self) -> int:
+        """Returns the number of populated set-index blocks in the multiset_sSOP
+
+        :return: The number of populated blocks
+        :rtype: int
+        """
+
+    @abstractmethod
+    def __iter__(self):
+        """Return an iterator over the ((i, j), sSOP) populated blocks"""
+
+    @abstractmethod
+    def __getitem__(self, a: tuple[int, int]) -> sSOP:
+        """Return the sSOP associated with a specific set index, lazily inserting an empty
+        (identity) block if it is not yet populated.
+
+        :param a: The set index to access
+        :type a: tuple[int, int]
+        :return: The sSOP associated with this set index
+        :rtype: sSOP
+        """
+
+    @abstractmethod
+    def __setitem__(self, a: tuple[int, int], v: sSOP):
+        """Set the sSOP associated with a specific set index in the multiset_sSOP object
+
+        :param a: The set index to edit
+        :type a: tuple[int, int]
+        :param v: The new value for this set index
+        :type v: sSOP
+        """
+
+    @property
+    @abstractmethod
+    def label(self) -> str:
+        """A string labelling the operator"""
+
+    @abstractmethod
+    def __str__(self) -> str:
+        """Return the string representation of the multiset_sSOP object"""
+
+
+multiset_sSOP.register(multiset_sSOP_complex)
+multiset_sSOP.register(multiset_sSOP_real)
+

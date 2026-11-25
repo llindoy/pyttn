@@ -29,8 +29,27 @@
 
 void initialise_blas_backend(py::module &m);
 
+// Bound on the top level module rather than the linalg submodule: the BLAS
+// thread count is genuinely global process state, so it gets a global entry
+// point rather than being threaded through per-object constructors.
+void initialise_blas_thread_control(py::module &m);
+
+// The cost model that decides, per decomposition, whether the cuda backend runs a small dense
+// singular value decomposition on the host with LAPACK; process-wide, like the above.
+void initialise_host_svd_controls(py::module &m);
+
+// The compute_side enum, the compute_scope context manager selecting the side tensor operations run on, and
+// active_compute_side.  Bound on the top level module in every build; backends without a device ignore the scope.
+void initialise_compute_scope(py::module &m);
+
+// The dict form of those constants lives in host_svd_cost_dict.hpp, which every module
+// that reads or writes them includes.
+
 #ifdef PYTTN_BUILD_CUDA
 void initialise_cuda_backend(py::module &m);
+void initialise_plan_cache_cuda(py::module &m);
+// the size limits of the small-problem grouped gemm kernel
+void initialise_grouped_gemm_cuda(py::module &m);
 #endif
 
 #endif // PYTHON_BINDING_LINALG_CUDA_BACKEND_HPP

@@ -15,6 +15,7 @@
 #ifndef PYTTN_TTNS_LIB_TTN_ORTHOGONALITY_ROOT_TO_LEAF_DECOMPOSITION_HPP_
 #define PYTTN_TTNS_LIB_TTN_ORTHOGONALITY_ROOT_TO_LEAF_DECOMPOSITION_HPP_
 
+#include <limits>
 #include <common/exception_handling.hpp>
 #include <linalg/linalg.hpp>
 #include "decomposition_engine.hpp"
@@ -41,34 +42,26 @@ namespace ttns
                 size_type max_dim = a.hrank(use_capacity);
                 for (size_type mode = 0; mode < a.nmodes(); ++mode)
                 {
-                    if (a.dim(mode, use_capacity) > max_dim)
-                    {
-                        max_dim = a.dim(mode, use_capacity);
-                    }
+                    if (a.dim(mode, use_capacity) > max_dim){max_dim = a.dim(mode, use_capacity);}
                 }
                 ret[0] /= max_dim;
                 ret[1] *= max_dim;
                 return ret;
             }
 
-            static inline std::array<size_type, 2> maximum_matrix_dimension_node(const std::vector<hdata> &a, bool use_capacity = false)
+            static inline std::array<size_type, 2> maximum_matrix_dimension_node(const multiset_node_data<T, backend> &a, bool use_capacity = false)
             {
                 std::array<size_type, 2> retmax{{0, 0}};
                 for (size_type i = 0; i < a.size(); ++i)
                 {
                     std::array<size_type, 2> ret = maximum_matrix_dimension_node(a[i], use_capacity);
-                    if (ret[0] > retmax[0])
-                    {
-                        retmax[0] = ret[0];
-                    }
-                    if (ret[1] > retmax[1])
-                    {
-                        retmax[1] = ret[1];
-                    }
+                    if (ret[0] > retmax[0]){retmax[0] = ret[0];}
+                    if (ret[1] > retmax[1]){retmax[1] = ret[1];}
                 }
                 return retmax;
             }
 
+            // The maximum svd work space required for any of the decompositions of this node
             template <typename engine>
             static inline size_type maximum_work_size_node(engine &eng, const hdata &A, mat &U, mat &R, bool is_root, bool use_capacity = false)
             {
@@ -80,58 +73,44 @@ namespace ttns
                 {
                     for (size_type mode = 0; mode < A.nmodes(); ++mode)
                     {
-                        if (A.dim(mode) > max_dim)
-                        {
-                            max_dim = A.dim(mode, use_capacity);
-                        }
+                        if (A.dim(mode) > max_dim){max_dim = A.dim(mode, use_capacity);}
                     }
                 }
 
                 CALL_AND_HANDLE(U.resize(A.dimen(use_capacity), A.hrank(use_capacity)), "Failed when resizing the U matrix so that it has the correct shape.");
                 CALL_AND_HANDLE(R.resize(A.hrank(use_capacity), A.hrank(use_capacity)), "Failed when resizing the R matrix so that it has the correct shape.");
 
-                if(!is_root || true)
-                {
-                    // first check the default ordering decomposition, but only if this node is not the root node
-                    CALL_AND_HANDLE(max_work_size = eng.query_work_size(A.as_rank_2(use_capacity), U, R), "Failed to query work size of the decomposition engine.");
-                }
+                if(!is_root || true){CALL_AND_HANDLE(max_work_size = eng.query_work_size(U, U, R), "Failed to query work size of the decomposition engine.");}
 
                 // now we test all of the possible reordering sizes
                 if (A.nmodes() != 1)
                 {
                     for (size_type mode = 0; mode < A.nmodes(); ++mode)
                     {
-                        int d1 = A.hrank(use_capacity) * A.dimen(use_capacity) / A.dim(mode, use_capacity);
-                        int d2 = A.dim(mode, use_capacity);
-                        auto Ar = A.as_rank_2(use_capacity).reinterpret_shape(d1, d2);
-                        auto Ur = U.reinterpret_shape(d1, d2);
+                        size_type d2 = A.dim(mode, use_capacity);
+                        size_type d1 = (A.hrank(use_capacity) * A.dimen(use_capacity) + d2 - 1) / d2;
+                        CALL_AND_HANDLE(U.resize(d1, d2), "Failed when resizing the U matrix so that it has the correct shape.");
 
                         CALL_AND_HANDLE(R.resize(d2, d2), "Failed when resizing the R matrix so that it has the correct shape.");
 
                         size_type work_size;
-                        CALL_AND_HANDLE(work_size = eng.query_work_size(Ar, Ur, R), "Failed to query work size of the decomposition engine.");
+                        CALL_AND_HANDLE(work_size = eng.query_work_size(U, U, R), "Failed to query work size of the decomposition engine.");
 
-                        if (work_size > max_work_size)
-                        {
-                            max_work_size = work_size;
-                        }
+                        if (work_size > max_work_size){max_work_size = work_size;}
                     }
                 }
-                // and return the maximum worksize
+
                 return max_work_size;
             }
 
             template <typename engine>
-            static inline size_type maximum_work_size_node(engine &eng, const std::vector<hdata> &A, std::vector<mat> &U, std::vector<mat> &R, bool is_root, bool use_capacity = false)
+            static inline size_type maximum_work_size_node(engine &eng, const multiset_node_data<T, backend> &A, std::vector<mat> &U, std::vector<mat> &R, bool is_root, bool use_capacity = false)
             {
                 size_type maxdim = 0;
                 for (size_type i = 0; i < A.size(); ++i)
                 {
                     size_type mi = maximum_work_size_node(eng, A[i], U[i], R[i], is_root, use_capacity);
-                    if (mi > maxdim)
-                    {
-                        maxdim = mi;
-                    }
+                    if (mi > maxdim){maxdim = mi;}
                 }
                 return maxdim;
             }
@@ -142,16 +121,14 @@ namespace ttns
                 size_type max_dim = a.hrank(use_capacity);
                 if (a.nmodes() > 1)
                 {
-                    for (size_type mode = 0; mode < a.nmodes(); ++mode)
-                    {
-                        max_dim = max_dim < a.dim(mode, use_capacity) ? a.dim(mode, use_capacity) : max_dim;
-                    }
+                    for (size_type mode = 0; mode < a.nmodes(); ++mode){max_dim = max_dim < a.dim(mode, use_capacity) ? a.dim(mode, use_capacity) : max_dim;}
                 }
                 r.resize(max_dim, max_dim);
             }
 
+            // Decompose the mode-th matricisation of A.
             template <typename engine>
-            static inline size_type evaluate(engine &eng, const hdata &A, mat &U, mat &R, dmat &S, mat &tm, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation, bool save_svd = false)
+            static inline size_type evaluate(engine &eng, const hdata &A, mat &U, mat &R, dmat &S, mat &tm, size_type mode, real_type tol = real_type(0), size_type nchi = 0, bool rel_truncate = false, truncation_mode trunc_mode = truncation_mode::singular_values_truncation, bool save_svd = false, bool economy = false, decomposition_mode dmode = decomposition_mode::qr_first, spectrum needs = spectrum::values)
             {
 #ifdef TRACE_LOG
                 logging::trace("evaluating root to leaf decomposition.");
@@ -160,18 +137,17 @@ namespace ttns
 
                 size_type d1 = (A.hrank() * A.dimen()) / A.dim(mode);
                 size_type d2 = A.dim(mode);
+                (void)economy;
+                size_type dr = (d1 < d2 ? d1 : d2);
 
                 CALL_AND_HANDLE(U.resize(A.size(0), A.size(1)), "Failed when resizing the U matrix so that it has the correct shape.");
-                CALL_AND_HANDLE(tm.resize(d1, d2), "Failed when resizing the U matrix so that it has the correct shape.");
-                CALL_AND_HANDLE(R.resize(d2, d2), "Failed when resizing the R matrix so that it has the correct shape.");
+                CALL_AND_HANDLE(tm.resize(d1, dr), "Failed when resizing the U matrix so that it has the correct shape.");
+                CALL_AND_HANDLE(R.resize(dr, d2), "Failed when resizing the R matrix so that it has the correct shape.");
 
                 // indices useful for reordering the A tensor
                 size_type id1 = 1;
                 size_type id2 = A.hrank() * A.dimen();
-                for (size_type i = 0; i <= mode; ++i)
-                {
-                    id1 *= A.dim(i);
-                }
+                for (size_type i = 0; i <= mode; ++i){id1 *= A.dim(i);}
                 id2 /= id1;
 
                 size_type bond_dimension = 0;
@@ -191,7 +167,7 @@ namespace ttns
                 CALL_AND_HANDLE(
                     {
                         auto umat = U.reinterpret_shape(d1, d2);
-                        bond_dimension = eng(umat, tm, R, S, tol, nchi, rel_truncate, trunc_mode, save_svd);
+                        bond_dimension = eng(umat, tm, R, S, tol, nchi, rel_truncate, trunc_mode, save_svd, economy, dmode, needs);
                     },
                     "Failed when evaluating the decomposition of the resultant matricisation.");
 
@@ -213,13 +189,25 @@ namespace ttns
                 return bond_dimension;
             }
 
-            static inline void apply_to_node(hdata &a, const mat &u)
+            static inline void apply_to_node(hdata &a, const mat &u, size_type mode = std::numeric_limits<size_type>::max())
             {
 #ifdef TRACE_LOG
                 logging::trace("applying result of root to leaf decomposition to current node.");
 #endif
-                ASSERT(a.as_matrix().shape() == u.shape(), "The U matrix and hierarchical tucker tensor node matrix are not the same size.");
-                CALL_AND_HANDLE(a.as_matrix() = u, "Failed to set the value of the hierarchial tucker tensor node matrix.");
+                if (a.as_matrix().shape() == u.shape())
+                {
+                    CALL_AND_HANDLE(a.as_matrix() = u, "Failed to set the value of the hierarchial tucker tensor node matrix.");
+                    return;
+                }
+                const size_type rows = a.shape(0);
+                ASSERT(u.shape(0) == rows || mode < a.nmodes(), "The U matrix narrows a mode of the node, but the mode was not given.");
+                ASSERT(u.shape(0) != rows || u.shape(1) <= a.shape(1), "The U matrix is wider than the node's rank.");
+                CALL_AND_HANDLE(a.set_matrix(u), "Failed to set the value of the hierarchial tucker tensor node matrix.");
+                if (u.shape(0) != rows)
+                {
+                    a.set_dim(mode, (a.dim(mode) * u.shape(0)) / rows);
+                    ASSERT(a.check_sizes(), "Invalid sizes for the node after narrowing a mode.");
+                }
             }
 
             // applies the result of the root to leaf decomposition of a nodes parent to the node.
@@ -228,14 +216,16 @@ namespace ttns
 #ifdef TRACE_LOG
                 logging::trace("contracting bond matrix from root to leaf decomposition to child of current tensor.");
 #endif
-                mat &A = a.as_matrix();
+                auto &A = a.as_matrix();
 
-                ASSERT(A.size() <= tm.capacity(), "The temporary working matrix is not large enough to store the result.");
-                ASSERT(pr.shape(0) == pr.shape(1) && pr.shape(0) == A.shape(1), "The parent's R matrix is not the correct size.");
-                CALL_AND_HANDLE(tm.resize(A.shape()), "Failed to resize the temporary working matrix so that it has the correct shape.");
+                ASSERT(!a.allocate_full() || A.size() <= tm.capacity(), "The temporary working matrix is not large enough to store the result.");
+
+                ASSERT(pr.shape(0) == A.shape(1) && pr.shape(1) <= pr.shape(0), "The parent's R matrix is not the correct size.");
+                CALL_AND_HANDLE(tm.resize(A.shape(0), pr.shape(1)), "Failed to resize the temporary working matrix so that it has the correct shape.");
 
                 CALL_AND_HANDLE(tm = A * pr, "Failed to evaluate contraction with parents R matrix.");
-                CALL_AND_HANDLE(A = tm, "Failed to set the value of the hierarchical tucker tensor node matrix.");
+                if (pr.shape(0) == pr.shape(1)){CALL_AND_HANDLE(A = tm, "Failed to set the value of the hierarchical tucker tensor node matrix.");}
+                else{CALL_AND_HANDLE(a.set_matrix(tm), "Failed to set the value of the hierarchical tucker tensor node matrix.");}
             }
 
             static inline void apply_with_truncation(hdata &a, hdata &c, size_type bond_index, const mat &pr, mat &tm)
@@ -243,16 +233,16 @@ namespace ttns
 #ifdef TRACE_LOG
                 logging::trace("contracting bond matrix from root to leaf decomposition to child of current tensor with truncation.");
 #endif
-                CALL_AND_HANDLE(a.as_matrix() = tm, "Failed to set the value of the hierarchial tucker tensor node matrix.");
+                CALL_AND_HANDLE(a.set_matrix(tm), "Failed to set the value of the hierarchial tucker tensor node matrix.");
 
                 a.set_dim(bond_index, pr.shape(1));
                 ASSERT(a.check_sizes(), "Invalid sizes for a array.")
-                mat &A = c.as_matrix();
+                auto &A = c.as_matrix();
 
                 CALL_AND_HANDLE(tm.resize(A.shape(0), pr.shape(1)), "Failed to resize the temporary working matrix so that it has the correct shape.");
 
                 CALL_AND_HANDLE(tm = A * pr, "Failed to evaluate contraction with parents R matrix.");
-                CALL_AND_HANDLE(A = tm, "Failed to set the value of the hierarchical tucker tensor node matrix.");
+                CALL_AND_HANDLE(c.set_matrix(tm), "Failed to set the value of the hierarchical tucker tensor node matrix.");
             }
         }; // class root_to_leaf_decomposition
     } // namespace orthogonality

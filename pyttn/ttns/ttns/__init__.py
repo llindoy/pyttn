@@ -12,16 +12,29 @@
 
 
 from .ntreeExt import ntree, ntreeNode, ntreeBuilder
+from .topology_tree import TopoTree
 from .msttnExt import is_ms_ttn, msttn, ms_ttn, multiset_ttn, msttnNode, ms_ttn_node, multiset_ttn_node
 from .ttnExt import available_backends, is_ttn, ttn, ttnNode, ttnNodeData, ttn_node_data, ttn_node
 from .msttnSliceExt import is_ms_ttn_slice, ms_ttn_slice, multiset_ttn_slice, msttnSlice
+from .view import TTNView, TTNDOView
+from .ttnSampler import TTNSampler, ttn_values
+from .ttnExpressionExt import (
+    eval_mode,
+    ms_sop_ttn_contraction_term,
+    ms_ttn_scal_op,
+    msttnExpression,
+    sop_ttn_contraction,
+    ttn_hadamard_op,
+    ttn_scal_op,
+    ttnExpression,
+)
 
 __all__: list[str] = [
         "ttn",
         "ttnNode",
         "ttnNodeData",
         "ttn_node_data",
-        "ttn_node", 
+        "ttn_node",
         "ms_ttn",
         "msttn",
         "multiset_ttn",
@@ -32,12 +45,23 @@ __all__: list[str] = [
         "ms_ttn_node",
         "multiset_ttn_node",
         "ntree",
+        "TopoTree",
         "ntreeBuilder",
         "ntreeNode",
         "is_ttn",
-        "is_ms_ttn", 
-        "is_ms_ttn_slice", 
-        "available_backends"
+        "is_ms_ttn",
+        "is_ms_ttn_slice",
+        "available_backends",
+        "TTNView",
+    "TTNSampler",
+    "ttn_values",
+        "TTNDOView",
+        "eval_mode",
+        "ttnExpression",
+        "ttn_scal_op",
+        "sop_ttn_contraction",
+        "ttn_hadamard_op",
+        "msttnExpression",
+        "ms_ttn_scal_op",
+        "ms_sop_ttn_contraction_term",
         ]
-
-

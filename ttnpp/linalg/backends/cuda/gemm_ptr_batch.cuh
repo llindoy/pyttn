@@ -1,0 +1,973 @@
+/**
+ * This files is part of the pyTTN package.
+ * (C) Copyright 2026 NPL Management Limited
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License
+ */
+
+#ifndef PYTTN_LINALG_BACKENDS_GEMM_PTR_BATCH_CUH_
+#define PYTTN_LINALG_BACKENDS_GEMM_PTR_BATCH_CUH_
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <type_traits>
+#include <vector>
+
+#include "../gemm_ptr_batch.hpp"
+
+#include "cuda_backend.hpp"
+#include "cuda_backend.cuh"
+#include "cuda_algebra.cuh"
+#include "cuda_dispatch.cuh"
+
+//cuda specialisation of gemm_ptr_batch, whose pointer arrays are copied to the device
+
+namespace linalg
+{
+
+    namespace cublas_ptr
+    {
+        //wrappers for cublas batched gemm 
+        static inline void gemm_batched(cublasHandle_t handle, cublasOperation_t TRANSA, cublasOperation_t TRANSB, int M, int N, int K,
+                                        const float *ALPHA, const float *const *A, int LDA, const float *const *B, int LDB,
+                                        const float *BETA, float *const *C, int LDC, int batchCount)
+        {
+            CALL_AND_RETHROW(cublas_safe_call(cublasSgemmBatched(handle, TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC, batchCount)));
+        }
+
+        static inline void gemm_batched(cublasHandle_t handle, cublasOperation_t TRANSA, cublasOperation_t TRANSB, int M, int N, int K,
+                                        const double *ALPHA, const double *const *A, int LDA, const double *const *B, int LDB,
+                                        const double *BETA, double *const *C, int LDC, int batchCount)
+        {
+            CALL_AND_RETHROW(cublas_safe_call(cublasDgemmBatched(handle, TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC, batchCount)));
+        }
+
+        static inline void gemm_batched(cublasHandle_t handle, cublasOperation_t TRANSA, cublasOperation_t TRANSB, int M, int N, int K,
+                                        const cuda::std::complex<float> *ALPHA, const cuda::std::complex<float> *const *A, int LDA,
+                                        const cuda::std::complex<float> *const *B, int LDB, const cuda::std::complex<float> *BETA,
+                                        cuda::std::complex<float> *const *C, int LDC, int batchCount)
+        {
+            CALL_AND_RETHROW(cublas_safe_call(cublasCgemmBatched(handle, TRANSA, TRANSB, M, N, K, (const cuComplex *)ALPHA,
+                                                                 (const cuComplex *const *)A, LDA, (const cuComplex *const *)B, LDB,
+                                                                 (const cuComplex *)BETA, (cuComplex *const *)C, LDC, batchCount)));
+        }
+
+        static inline void gemm_batched(cublasHandle_t handle, cublasOperation_t TRANSA, cublasOperation_t TRANSB, int M, int N, int K,
+                                        const cuda::std::complex<double> *ALPHA, const cuda::std::complex<double> *const *A, int LDA,
+                                        const cuda::std::complex<double> *const *B, int LDB, const cuda::std::complex<double> *BETA,
+                                        cuda::std::complex<double> *const *C, int LDC, int batchCount)
+        {
+            CALL_AND_RETHROW(cublas_safe_call(cublasZgemmBatched(handle, TRANSA, TRANSB, M, N, K, (const cuDoubleComplex *)ALPHA,
+                                                                 (const cuDoubleComplex *const *)A, LDA, (const cuDoubleComplex *const *)B, LDB,
+                                                                 (const cuDoubleComplex *)BETA, (cuDoubleComplex *const *)C, LDC, batchCount)));
+        }
+
+    } // namespace cublas_ptr
+
+    // the device's complex double, which the small-problem kernels are built for
+    template <>
+    struct grouped_kernel_type<cuda::std::complex<double>> : std::true_type {};
+
+    namespace ptr_batch_detail
+    {
+        //storage (for each thread) of ptrs needed for gemm_ptr_batch call.
+        class ptr_batch_scratch
+        {
+        public:
+            // enough slots that the host rarely waits for one to be free
+            static constexpr std::size_t nslots = 64;
+
+            ptr_batch_scratch() = default;
+            ptr_batch_scratch(const ptr_batch_scratch &) = delete;
+            ptr_batch_scratch &operator=(const ptr_batch_scratch &) = delete;
+
+            ~ptr_batch_scratch()
+            {
+                // as for the staging ring: may run at exit after the environment is gone
+                if (cuda_backend::is_live())
+                {
+                    for (std::size_t i = 0; i < nslots; ++i)
+                    {
+                        if (m_host[i] != nullptr){cudaFreeHost(static_cast<void *>(m_host[i]));}
+                        if (m_event[i] != nullptr){cudaEventDestroy(m_event[i]);}
+                    }
+                    if (m_device != nullptr){cudaFree(m_device);}
+                }
+                m_device = nullptr;
+                m_capacity = 0;
+            }
+
+            //Rotate to the next slot and make sure it can store enough pointers
+            const void **acquire(std::size_t n)
+            {
+                m_slot = (m_slot + 1) % nslots;
+                if (n > m_capacity)
+                {
+                    // an even capacity keeps every slot 16 byte aligned
+                    const std::size_t target = (std::max(n, 2 * m_capacity) + 1) & ~std::size_t(1);
+                    for (std::size_t i = 0; i < nslots; ++i)
+                    {
+                        if (m_event[i] != nullptr){CALL_AND_HANDLE(cuda_safe_call(cudaEventSynchronize(m_event[i])), "Failed to sync a gemm_ptr_batch slot before growing it.");}
+                        if (m_host[i] != nullptr)
+                        {
+                            CALL_AND_HANDLE(cuda_safe_call(cudaFreeHost(static_cast<void *>(m_host[i]))), "Failed to free a gemm_ptr_batch pinned staging buffer.");
+                            m_host[i] = nullptr;
+                        }
+                        void *hraw = nullptr;
+                        CALL_AND_HANDLE(cuda_safe_call(cudaMallocHost(&hraw, target * sizeof(void *))), "Failed to allocate a gemm_ptr_batch pinned staging buffer.");
+                        m_host[i] = static_cast<void **>(hraw);
+                    }
+                    if (m_device != nullptr)
+                    {
+                        CALL_AND_HANDLE(cuda_safe_call(cudaFree(m_device)), "Failed to free the gemm_ptr_batch device staging buffer.");
+                        m_device = nullptr;
+                    }
+                    void *raw = nullptr;
+                    CALL_AND_HANDLE(cuda_safe_call(cudaMalloc(&raw, nslots * target * sizeof(void *))), "Failed to allocate the gemm_ptr_batch device staging buffer.");
+                    m_device = static_cast<void **>(raw);
+                    m_capacity = target;
+                }
+                else if (m_event[m_slot] != nullptr)
+                {
+                    //wait for the last copy on this slot
+                    CALL_AND_HANDLE(cuda_safe_call(cudaEventSynchronize(m_event[m_slot])), "Failed to sync a gemm_ptr_batch staging slot before filling it.");
+                }
+                return const_cast<const void **>(m_host[m_slot]);
+            }
+
+            // The device array associated with the slot
+            void **device() const { return m_device + m_slot * m_capacity; }
+
+            // The slot the last acquire() returned
+            std::size_t slot() const { return m_slot; }
+
+            /// Record that the copy for the current slot has been issued.
+            void released(){released(m_slot);}
+
+            /// Record that the work reading slot s has been issued: its next reuse waits for it.
+            void released(std::size_t s)
+            {
+                if (m_event[s] == nullptr){CALL_AND_HANDLE(cuda_safe_call(cudaEventCreateWithFlags(&m_event[s], cudaEventDisableTiming)), "Failed to create a gemm_ptr_batch staging event.");}
+                CALL_AND_HANDLE(cuda_safe_call(cudaEventRecord(m_event[s], hCuda())), "Failed to record a gemm_ptr_batch staging event.");
+            }
+
+        private:
+            void **m_device = nullptr;
+            std::size_t m_capacity = 0;
+            std::size_t m_slot = 0;
+            void **m_host[nslots] = {};
+            cudaEvent_t m_event[nslots] = {};
+        };
+
+        // one staging scratch per thread for the whole library
+        inline ptr_batch_scratch &scratch()
+        {
+            static thread_local ptr_batch_scratch s;
+            return s;
+        }
+
+        // the output block b of a grouped gemm launch belongs to
+        __device__ inline int grouped_output(const grouped_gemm_detail::output_record *__restrict__ outs, int nout, int b)
+        {
+            int lo = 0, hi = nout - 1;
+            while (lo < hi)
+            {
+                const int mid = (lo + hi + 1) >> 1;
+                if (outs[mid].tbegin <= b){lo = mid;}
+                else{hi = mid - 1;}
+            }
+            return lo;
+        }
+
+        // The small-problem tile kernels of a grouped gemm: one block per tile and chunk of k, summed deterministically without atomics.
+
+        // The output, tile corner and range of k terms of block b of a tile launch.
+        template <int TS>
+        __device__ inline grouped_gemm_detail::output_record grouped_tile(const grouped_gemm_detail::output_record *__restrict__ outs, int nout, int b, int chunk,
+                                                                          int &i0, int &j0, int &c, int &lo, int &hi)
+        {
+            const grouped_gemm_detail::output_record o = outs[grouped_output(outs, nout, b)];
+            const int tiles_m = (o.m + TS - 1) / TS, tiles = tiles_m * ((o.n + TS - 1) / TS), local = b - o.tbegin;
+            i0 = (local % tiles % tiles_m) * TS;
+            j0 = (local % tiles / tiles_m) * TS;
+            c = local / tiles;
+            lo = o.chunks > 1 ? c * chunk : 0;
+            hi = o.chunks > 1 ? lo + chunk : std::numeric_limits<int>::max();
+            return o;
+        }
+
+        // Walks the KS-wide slices of k of an output's chunk across its products.
+        template <int KS>
+        struct grouped_slices
+        {
+            grouped_gemm_detail::product_record q{};
+            int p = 0, pend = 0, l0 = 0, end = 0, base = 0, hi = 0; // base: the terms of the products before p
+
+            __device__ void start(const grouped_gemm_detail::product_record *__restrict__ prods, const grouped_gemm_detail::output_record &o, int lo, int chunk_hi)
+            {
+                p = o.pbegin; pend = o.pend; base = 0; hi = chunk_hi;
+                // the products wholly before the chunk, and any empty ones
+                while (p < pend && base + prods[p].k <= lo){base += prods[p].k; ++p;}
+                l0 = lo - base;
+                enter(prods);
+            }
+            __device__ void advance(const grouped_gemm_detail::product_record *__restrict__ prods)
+            {
+                l0 += KS;
+                if (l0 < end){return;}
+                base += q.k;
+                l0 = 0;
+                for (++p; p < pend && prods[p].k == 0; ++p){}
+                enter(prods);
+            }
+            // the k of this slice
+            __device__ int kk() const {return end - l0 < KS ? end - l0 : KS;}
+
+        private:
+            __device__ void enter(const grouped_gemm_detail::product_record *__restrict__ prods)
+            {
+                if (p < pend && base < hi){q = prods[p]; end = hi - base < q.k ? hi - base : q.k;}
+                else{p = pend;}
+            }
+        };
+
+        // Reduce the KG partial sums of a tile in a fixed order and write them to C, or to the chunk's partial sums.
+        template <typename T, int TS, int KG, int E>
+        __device__ inline void grouped_tile_finish(void *const *__restrict__ table, const grouped_gemm_detail::output_record &o, const T *__restrict__ coefs, int i0, int j0,
+                                                   int c, T *__restrict__ scratch, T *red, int g, T (&v)[E], const int (&er)[E], const int (&ec)[E])
+        {
+            for (int h = 1; h < KG; ++h)
+            {
+                if (g == h)
+                {
+#pragma unroll
+                    for (int e = 0; e < E; ++e){red[er[e] + ec[e] * TS] = v[e];}
+                }
+                __syncthreads();
+                if (g == 0)
+                {
+#pragma unroll
+                    for (int e = 0; e < E; ++e){v[e] += red[er[e] + ec[e] * TS];}
+                }
+                __syncthreads();
+            }
+            if (g != 0){return;}
+            if (o.chunks > 1)
+            {
+                T *P = scratch + o.scratch + static_cast<std::size_t>(c) * o.m * o.n;
+#pragma unroll
+                for (int e = 0; e < E; ++e)
+                {
+                    const int i = i0 + er[e], j = j0 + ec[e];
+                    if (i < o.m && j < o.n){P[i + static_cast<std::size_t>(j) * o.m] = v[e];}
+                }
+                return;
+            }
+            T *C = static_cast<T *>(table[o.c]);
+            const T alpha = coefs[2 * o.coef], beta = coefs[2 * o.coef + 1];
+#pragma unroll
+            for (int e = 0; e < E; ++e)
+            {
+                const int i = i0 + er[e], j = j0 + ec[e];
+                if (i < o.m && j < o.n)
+                {
+                    T *Cij = C + i + static_cast<std::size_t>(j) * o.ldc;
+                    // C is not read when beta is zero, as in blas
+                    *Cij = beta == T(0) ? alpha * v[e] : alpha * v[e] + beta * (*Cij);
+                }
+            }
+        }
+
+        // the real and imaginary parts of a double or complex double, as the tensor core kernel reads them
+        template <typename T> struct dmma_parts;
+        template <> struct dmma_parts<double>
+        {
+            static constexpr int n = 1;
+            static __device__ double part(const double &v, int){return v;}
+            static __device__ double make(double re, double){return re;}
+        };
+        template <> struct dmma_parts<cuda::std::complex<double>>
+        {
+            static constexpr int n = 2;
+            static __device__ double part(const cuda::std::complex<double> &v, int i){return i == 0 ? v.real() : v.imag();}
+            static __device__ cuda::std::complex<double> make(double re, double im){return cuda::std::complex<double>(re, im);}
+        };
+
+        // d += a b for one 8 x 8 x 4 fp64 tensor core product of a warp
+        __device__ inline void dmma_884(double (&d)[2], double a, double b)
+        {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+            asm volatile("mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 {%0, %1}, {%2}, {%3}, {%0, %1};\n" : "+d"(d[0]), "+d"(d[1]) : "d"(a), "d"(b));
+#else
+            __trap();
+#endif
+        }
+
+        // an asynchronous copy of one T (8 or 16 bytes) from global to shared memory, or zeros where !valid (src is then not read)
+        template <typename T>
+        __device__ inline void cp_async(T *dst, const T *src, bool valid)
+        {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+            const unsigned int s = static_cast<unsigned int>(__cvta_generic_to_shared(dst));
+            asm volatile("cp.async.ca.shared.global [%0], [%1], %2, %3;\n" :: "r"(s), "l"(src), "n"(static_cast<int>(sizeof(T))), "r"(valid ? static_cast<int>(sizeof(T)) : 0));
+#else
+            __trap();
+#endif
+        }
+        __device__ inline void cp_async_commit()
+        {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+            asm volatile("cp.async.commit_group;\n" ::);
+#endif
+        }
+        // wait until at most N of this thread's committed groups of copies are still in flight
+        template <int N>
+        __device__ inline void cp_async_wait()
+        {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+            asm volatile("cp.async.wait_group %0;\n" :: "n"(N));
+#endif
+        }
+
+        // The small-problem kernel for double and complex double on fp64 tensor cores, with slices of k pipelined through shared memory.
+        template <typename T, int TS>
+        __global__ void __launch_bounds__(256) grouped_dmma_kernel(void *const *__restrict__ table, const grouped_gemm_detail::output_record *__restrict__ outs,
+                                                                   const T *__restrict__ coefs, const grouped_gemm_detail::product_record *__restrict__ prods, int nout,
+                                                                   int chunk, T *__restrict__ scratch)
+        {
+            using parts = dmma_parts<T>;
+            constexpr int NP = parts::n, NT = 256, NS = 4, KS = NT / TS, LD = TS + (sizeof(T) == 16 ? 2 : 4);
+            constexpr int FM = TS == 64 ? 4 : TS / 16, FN = TS == 16 ? 1 : 2;
+            constexpr int WR = TS / (8 * FM), WG = WR * (TS / (8 * FN)), KG = NT / 32 / WG;
+            static_assert(WG * KG * 32 == NT && KS % (4 * KG) == 0 && (KG == 1 || TS * TS <= NS * 2 * KS * LD), "Bad grouped gemm tensor core tile shape.");
+            // stage s holds sA then sB; raw storage, as cuda::std::complex has a constructor
+            __shared__ __align__(16) unsigned char smem[NS * 2 * KS * LD * sizeof(T)];
+            T *const sbuf = reinterpret_cast<T *>(smem);
+
+            int i0, j0, ch, lo, hi;
+            const grouped_gemm_detail::output_record o = grouped_tile<TS>(outs, nout, static_cast<int>(blockIdx.x), chunk, i0, j0, ch, lo, hi);
+            const int tid = static_cast<int>(threadIdx.x), warp = tid / 32, lane = tid % 32;
+            const int g = warp / WG, wm0 = (warp % WG) % WR * 8 * FM, wn0 = (warp % WG) / WR * 8 * FN;
+            const int fr = lane / 4, fk = lane % 4; // the fragment row (or column) and k of the lane
+
+            // the slices of the chunk in order (grouped_slices): the next to copy (c) and the next to multiply (m)
+            grouped_slices<KS> c, m;
+
+            // Each thread copies one element of each operand a slice, coalesced whatever the transform.
+            struct operand { const T *base, *at; std::size_t step; int l, put; bool in; };
+            operand oa{}, ob{};
+            auto setup = [&](const grouped_slices<KS> &s)
+            {
+                if (s.p >= s.pend){return;}
+                const bool na = (s.q.ops & 3) == grouped_gemm_detail::gop_n, nb = ((s.q.ops >> 2) & 3) == grouped_gemm_detail::gop_n;
+                const int r = i0 + (na ? tid % TS : tid / KS), c = j0 + (nb ? tid / KS : tid % TS);
+                oa.l = na ? tid / TS : tid % KS;
+                ob.l = nb ? tid % KS : tid / TS;
+                oa.in = r < o.m;
+                ob.in = c < o.n;
+                oa.base = static_cast<const T *>(table[s.q.a]);
+                ob.base = static_cast<const T *>(table[s.q.b]);
+                const int la = s.l0 + oa.l, lb = s.l0 + ob.l;
+                oa.at = oa.base + (na ? r + static_cast<std::size_t>(la) * s.q.lda : la + static_cast<std::size_t>(r) * s.q.lda);
+                ob.at = ob.base + (nb ? lb + static_cast<std::size_t>(c) * s.q.ldb : c + static_cast<std::size_t>(lb) * s.q.ldb);
+                oa.step = na ? static_cast<std::size_t>(KS) * s.q.lda : KS;
+                ob.step = nb ? KS : static_cast<std::size_t>(KS) * s.q.ldb;
+                oa.put = oa.l * LD + (r - i0);
+                ob.put = ob.l * LD + (c - j0);
+            };
+            // copy the slice of the copy cursor to stage st (zeros outside the output or past its end) and move the cursor on
+            auto copy = [&](int st)
+            {
+                T *sA = sbuf + st * 2 * KS * LD, *sB = sA + KS * LD;
+                const bool ia = oa.in && c.l0 + oa.l < c.end, ib = ob.in && c.l0 + ob.l < c.end;
+                cp_async(sA + oa.put, ia ? oa.at : oa.base, ia);
+                cp_async(sB + ob.put, ib ? ob.at : ob.base, ib);
+                const int p = c.p;
+                c.advance(prods);
+                if (c.p != p){setup(c);}
+                else{oa.at += oa.step; ob.at += ob.step;}
+            };
+
+            double acc[NP][FM][FN][2];
+#pragma unroll
+            for (int i = 0; i < NP; ++i)
+            {
+#pragma unroll
+                for (int x = 0; x < FM; ++x)
+                {
+#pragma unroll
+                    for (int y = 0; y < FN; ++y){acc[i][x][y][0] = 0; acc[i][x][y][1] = 0;}
+                }
+            }
+
+            // multiply the slice of cursor s in stage st into the warp's part of the tile
+            auto mult = [&](const grouped_slices<KS> &s, int st)
+            {
+                const T *sA = sbuf + st * 2 * KS * LD, *sB = sA + KS * LD;
+                // the sign of the imaginary parts: conjugated for op h
+                const double ca = (s.q.ops & 3) == grouped_gemm_detail::gop_h ? -1.0 : 1.0, cb = ((s.q.ops >> 2) & 3) == grouped_gemm_detail::gop_h ? -1.0 : 1.0;
+                // the tensor core products of k = l, ..., l + 3 of the slice
+                auto step = [&](int l)
+                {
+                    double a[NP][FM], b[NP][FN];
+#pragma unroll
+                    for (int x = 0; x < FM; ++x)
+                    {
+                        const T v = sA[(l + fk) * LD + wm0 + 8 * x + fr];
+                        a[0][x] = parts::part(v, 0);
+                        a[NP - 1][x] = NP == 2 ? ca * parts::part(v, NP - 1) : a[0][x];
+                    }
+#pragma unroll
+                    for (int y = 0; y < FN; ++y)
+                    {
+                        const T v = sB[(l + fk) * LD + wn0 + 8 * y + fr];
+                        b[0][y] = parts::part(v, 0);
+                        b[NP - 1][y] = NP == 2 ? cb * parts::part(v, NP - 1) : b[0][y];
+                    }
+#pragma unroll
+                    for (int x = 0; x < FM; ++x)
+                    {
+#pragma unroll
+                        for (int y = 0; y < FN; ++y)
+                        {
+                            dmma_884(acc[0][x][y], a[0][x], b[0][y]);
+                            if (NP == 2)
+                            {
+                                // (ar + i ai)(br + i bi) = ar br - ai bi + i (ar bi + ai br)
+                                dmma_884(acc[0][x][y], -a[NP - 1][x], b[NP - 1][y]);
+                                dmma_884(acc[NP - 1][x][y], a[0][x], b[NP - 1][y]);
+                                dmma_884(acc[NP - 1][x][y], a[NP - 1][x], b[0][y]);
+                            }
+                        }
+                    }
+                };
+                // a whole slice unrolled without branches, a last short one only over its k (zero past it up to a multiple of 4)
+                const int kk = s.kk();
+                if (kk >= KS)
+                {
+#pragma unroll
+                    for (int t = 0; t < KS / (4 * KG); ++t){step(4 * (g + KG * t));}
+                }
+                else{for (int l = 4 * g; l < kk; l += 4 * KG){step(l);}}
+            };
+
+            // keep NS - 1 slices in flight
+            c.start(prods, o, lo, hi);
+            setup(c);
+            m = c;
+#pragma unroll
+            for (int st = 0; st < NS - 1; ++st){if (c.p < c.pend){copy(st);} cp_async_commit();}
+            for (int st = 0; m.p < m.pend; st = (st + 1) % NS)
+            {
+                cp_async_wait<NS - 2>();
+                __syncthreads();
+                if (c.p < c.pend){copy((st + NS - 1) % NS);}
+                cp_async_commit();
+                mult(m, st);
+                m.advance(prods);
+            }
+            cp_async_wait<0>();
+            __syncthreads();
+
+            constexpr int E = FM * FN * 2;
+            T v[E];
+            int er[E], ec[E];
+#pragma unroll
+            for (int x = 0; x < FM; ++x)
+            {
+#pragma unroll
+                for (int y = 0; y < FN; ++y)
+                {
+#pragma unroll
+                    for (int z = 0; z < 2; ++z)
+                    {
+                        const int e = (x * FN + y) * 2 + z;
+                        v[e] = parts::make(acc[0][x][y][z], acc[NP - 1][x][y][z]);
+                        er[e] = wm0 + 8 * x + fr;
+                        ec[e] = wn0 + 8 * y + 2 * fk + z;
+                    }
+                }
+            }
+            grouped_tile_finish<T, TS, KG>(table, o, coefs, i0, j0, ch, scratch, sbuf, g, v, er, ec);
+        }
+
+
+        // Sum the S slots of each row of part into its first, in a fixed order.
+        template <typename T>
+        __device__ inline void grouped_slot_sum(T *part, int S)
+        {
+            const int t = static_cast<int>(threadIdx.x);
+            for (int w = S / 2; w > 0; w /= 2)
+            {
+                if (t % S < w){part[t] += part[t + w];}
+                __syncthreads();
+            }
+        }
+
+        // The kernel of a vector group of a grouped gemm (single-column outputs): one block per R rows and chunk of k, summed deterministically.
+        template <typename T>
+        __global__ void __launch_bounds__(256) grouped_gemv_kernel(void *const *__restrict__ table, const grouped_gemm_detail::output_record *__restrict__ outs,
+                                                                   const T *__restrict__ coefs, const grouped_gemm_detail::product_record *__restrict__ prods, int nout,
+                                                                   int per_thread, T *__restrict__ scratch)
+        {
+            constexpr int NT = 256;
+            // the slots of the threads by row (part[i S + s]) and by k (part[NT + i S + s]); raw storage as in the tile kernels
+            __shared__ __align__(16) unsigned char smem[2 * NT * sizeof(T)];
+            T *part = reinterpret_cast<T *>(smem);
+
+            const int b = static_cast<int>(blockIdx.x), t = static_cast<int>(threadIdx.x);
+            const grouped_gemm_detail::output_record o = outs[grouped_output(outs, nout, b)];
+            const int R = o.m == 1 ? 1 : (o.m <= 8 ? 8 : 32), S = NT / R; // as grouped_gemm_detail::vector_rows
+            const int nrb = (o.m + R - 1) / R, local = b - o.tbegin, i0 = (local % nrb) * R, c = local / nrb;
+            const int lo = c * per_thread * S, hi = lo + per_thread * S;
+
+            T byrow = T(0), byk = T(0);
+            for (int p = o.pbegin, base = 0; p < o.pend && base < hi; ++p)
+            {
+                const grouped_gemm_detail::product_record q = prods[p];
+                // the terms [lb, le) of this product in the chunk
+                const int lb = lo > base ? lo - base : 0, le = hi - base < q.k ? hi - base : q.k;
+                base += q.k;
+                if (lb >= le){continue;}
+                const int opA = q.ops & 3, opB = (q.ops >> 2) & 3;
+                const bool bk = opA != grouped_gemm_detail::gop_n;
+                const int i = i0 + (bk ? t / S : t % R), s = bk ? t % S : t / R;
+                if (i >= o.m){continue;}
+                const T *A = static_cast<const T *>(table[q.a]);
+                const T *B = static_cast<const T *>(table[q.b]);
+                T acc = T(0);
+#pragma unroll 4
+                for (int l = lb + s; l < le; l += S)
+                {
+                    // op(A)[i, l] is A[i + l lda] or A[l + i lda]; op(B)[l, 0] is B[l] or B[l ldb]
+                    T a = bk ? A[l + static_cast<std::size_t>(i) * q.lda] : A[i + static_cast<std::size_t>(l) * q.lda];
+                    if (opA == grouped_gemm_detail::gop_h){a = cuda_conj<T>::eval(a);}
+                    T v = opB == grouped_gemm_detail::gop_n ? B[l] : B[static_cast<std::size_t>(l) * q.ldb];
+                    if (opB == grouped_gemm_detail::gop_h){v = cuda_conj<T>::eval(v);}
+                    cuda_fma<T>::eval(acc, a, v);
+                }
+                if (bk){byk += acc;}
+                else{byrow += acc;}
+            }
+            part[(t % R) * S + t / R] = byrow;
+            part[NT + t] = byk;
+            __syncthreads();
+            // thread t is now slot t % S of row t / S
+            part[t] += part[NT + t];
+            __syncthreads();
+            grouped_slot_sum(part, S);
+
+            const int i = i0 + t / S;
+            if (t % S != 0 || i >= o.m){return;}
+            if (o.chunks > 1){scratch[o.scratch + static_cast<std::size_t>(c) * o.m + i] = part[t]; return;}
+            T *C = static_cast<T *>(table[o.c]) + i;
+            const T alpha = coefs[2 * o.coef], beta = coefs[2 * o.coef + 1];
+            // C is not read when beta is zero, as in blas
+            *C = beta == T(0) ? alpha * part[t] : alpha * part[t] + beta * (*C);
+        }
+
+        // Add the partial sums of outputs split into several chunks in a fixed order and write C.
+        template <typename T>
+        __global__ void __launch_bounds__(256) grouped_chunk_reduce(void *const *__restrict__ table, const grouped_gemm_detail::output_record *__restrict__ outs,
+                                                                    const T *__restrict__ coefs, int nout, int ts, const T *__restrict__ scratch)
+        {
+            constexpr int NT = 256;
+            __shared__ __align__(16) unsigned char smem[NT * sizeof(T)];
+            T *part = reinterpret_cast<T *>(smem);
+            const int b = static_cast<int>(blockIdx.x), t = static_cast<int>(threadIdx.x);
+            const grouped_gemm_detail::output_record o = outs[grouped_output(outs, nout, b)];
+            const int local = b - o.tbegin, M = o.m * o.n;
+            const T alpha = coefs[2 * o.coef], beta = coefs[2 * o.coef + 1];
+            const T *P = scratch + o.scratch;
+            auto write = [&](int i, int j, const T &v)
+            {
+                T *C = static_cast<T *>(table[o.c]) + i + static_cast<std::size_t>(j) * o.ldc;
+                *C = beta == T(0) ? alpha * v : alpha * v + beta * (*C);
+            };
+            if (o.chunks <= 1){return;}
+            if (ts == 0)
+            {
+                const int R = o.m == 1 ? 1 : (o.m <= 8 ? 8 : 32), S = NT / R; // as grouped_gemm_detail::vector_rows
+                if (local >= (o.m + R - 1) / R){return;}
+                const int i = local * R + t / S;
+                T v = T(0);
+                if (i < o.m)
+                {
+                    for (int c = t % S; c < o.chunks; c += S){v += P[static_cast<std::size_t>(c) * M + i];}
+                }
+                part[t] = v;
+                __syncthreads();
+                grouped_slot_sum(part, S);
+                if (t % S == 0 && i < o.m){write(i, 0, part[t]);}
+                return;
+            }
+            const int tiles_m = (o.m + ts - 1) / ts;
+            if (local >= tiles_m * ((o.n + ts - 1) / ts)){return;}
+            const int i0 = (local % tiles_m) * ts, j0 = (local / tiles_m) * ts;
+            for (int e = t; e < ts * ts; e += NT)
+            {
+                const int i = i0 + e % ts, j = j0 + e / ts;
+                if (i >= o.m || j >= o.n){continue;}
+                T v = T(0);
+                for (int c = 0; c < o.chunks; ++c){v += P[static_cast<std::size_t>(c) * M + i + static_cast<std::size_t>(j) * o.m];}
+                write(i, j, v);
+            }
+        }
+
+        // launch a vector group, then its chunk reduction if needed
+        template <typename T>
+        inline void launch_grouped_gemv(std::size_t blocks, std::size_t per_thread, bool chunked, void *const *table, const grouped_gemm_detail::output_record *outs,
+                                        const T *coefs, const grouped_gemm_detail::product_record *prods, int nout, T *scratch, cudaStream_t stream)
+        {
+            grouped_gemv_kernel<T><<<static_cast<unsigned int>(blocks), 256, 0, stream>>>(table, outs, coefs, prods, nout, static_cast<int>(per_thread), scratch);
+            if (chunked)
+            {
+                if (scratch == nullptr){RAISE_EXCEPTION("A grouped gemm vector group of several chunks was run without scratch.");}
+                grouped_chunk_reduce<T><<<static_cast<unsigned int>(blocks), 256, 0, stream>>>(table, outs, coefs, nout, 0, scratch);
+            }
+        }
+
+        // launch the tile kernel (on tensor cores for double and complex double), then its chunk reduction if needed
+        template <typename T>
+        inline void launch_grouped_gemm(std::size_t ts, std::size_t blocks, std::size_t chunk, bool chunked, void *const *table, const grouped_gemm_detail::output_record *outs,
+                                        const T *coefs, const grouped_gemm_detail::product_record *prods, int nout, T *scratch, cudaStream_t stream)
+        {
+            const unsigned int nb = static_cast<unsigned int>(blocks);
+            const int ch = static_cast<int>(chunk);
+            if (chunked && scratch == nullptr){RAISE_EXCEPTION("A grouped gemm group of several chunks was run without scratch.");}
+            if (ts != 16 && ts != 32 && ts != 64){RAISE_EXCEPTION("A grouped gemm group has a tile side the small-problem kernel is not built for.");}
+            if constexpr (grouped_kernel_type<T>::value)
+            {
+                if (ts == 16){grouped_dmma_kernel<T, 16><<<nb, 256, 0, stream>>>(table, outs, coefs, prods, nout, ch, scratch);}
+                else if (ts == 32){grouped_dmma_kernel<T, 32><<<nb, 256, 0, stream>>>(table, outs, coefs, prods, nout, ch, scratch);}
+                else{grouped_dmma_kernel<T, 64><<<nb, 256, 0, stream>>>(table, outs, coefs, prods, nout, ch, scratch);}
+            }
+            else{RAISE_EXCEPTION("A grouped gemm group of a type the small-problem kernel is not built for was routed to it.");}
+            if (chunked){grouped_chunk_reduce<T><<<nb, 256, 0, stream>>>(table, outs, coefs, nout, static_cast<int>(ts), scratch);}
+        }
+
+        // the diagonals of a group, one thread an element
+        template <typename T>
+        __global__ void __launch_bounds__(256) grouped_diagonal_kernel(void *const *__restrict__ table, const grouped_gemm_detail::diagonal_record *__restrict__ recs,
+                                                                       const T *__restrict__ coefs, int nrec, std::int64_t nelem)
+        {
+            for (std::int64_t e = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; e < nelem; e += static_cast<std::int64_t>(gridDim.x) * blockDim.x)
+            {
+                int lo = 0, hi = nrec - 1;
+                while (lo < hi){const int mid = (lo + hi + 1) / 2; if (recs[mid].begin <= e){lo = mid;} else{hi = mid - 1;}}
+                const grouped_gemm_detail::diagonal_record x = recs[lo];
+                const std::int64_t l = e - x.begin;
+                const std::int64_t j = (l / x.npost) % x.d;
+                const T v = coefs[2 * x.coef] * static_cast<const T *>(table[x.diag])[j] * static_cast<const T *>(table[x.in])[l];
+                static_cast<T *>(table[x.out])[x.rotate ? (l % x.npost) * x.d + j : l] = v;
+            }
+        }
+
+        // the scatters of a group, one thread an element
+        template <typename T>
+        __global__ void __launch_bounds__(256) grouped_scatter_kernel(void *const *__restrict__ table, const grouped_gemm_detail::scatter_record *__restrict__ recs,
+                                                                      const grouped_gemm_detail::source_record *__restrict__ srcs, const T *__restrict__ coefs, int nrec, std::int64_t nelem)
+        {
+            for (std::int64_t e = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; e < nelem; e += static_cast<std::int64_t>(gridDim.x) * blockDim.x)
+            {
+                int lo = 0, hi = nrec - 1;
+                while (lo < hi){const int mid = (lo + hi + 1) / 2; if (recs[mid].begin <= e){lo = mid;} else{hi = mid - 1;}}
+                const grouped_gemm_detail::scatter_record x = recs[lo];
+                const std::int64_t l = e - x.begin, i = l % x.m, j = l / x.m;
+                T *o = static_cast<T *>(table[x.out]) + i + j * x.ldc;
+                T v = x.accumulate ? *o : T(0);
+                for (int q = x.sbegin; q < x.send; ++q){v += coefs[2 * srcs[q].coef] * static_cast<const T *>(table[srcs[q].in])[l];}
+                *o = v;
+            }
+        }
+
+    } // namespace ptr_batch_detail
+
+    template <>
+    class ptr_batch_algebra<cuda_backend>
+    {
+    public:
+        using transform_type = typename cuda_backend::transform_type;
+        using int_type = typename traits<cuda_backend>::int_type;
+
+        template <typename T>
+        static inline void
+        gemm_ptr_batch(transform_type opA, transform_type opB, int_type m, int_type n, int_type k, T alpha, const T *const *A,
+                       int_type lda, const T *const *B, int_type ldb, T beta, T *const *C, int_type ldc, std::size_t count,
+                       const gemm_ptr_batch_extents &extents = gemm_ptr_batch_extents{})
+        {
+            ASSERT(opA != cuda_backend::op_c && opB != cuda_backend::op_c, "gemm_ptr_batch does not implement the conjugate-without-transpose pseudo transform.");
+            if (count == 0){return;}
+            ASSERT(cuda_backend::environment().is_initialised(), "cuda backend gemm_ptr_batch call failed.  The cuda environment has not yet been initialised.");
+
+            //on the host each element is a host gemm
+            if (computeScope::on_host())
+            {
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    CALL_AND_HANDLE(cuda_host_ops::gemm(opA, opB, m, n, k, alpha, A[i], lda, B[i], ldb, beta, C[i], ldc), "Host gemm_ptr_batch element failed.");
+                }
+                return;
+            }
+
+            //for small batches we just do the individual gemms
+            if (count < ptr_batch_min_count)
+            {
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    CALL_AND_HANDLE(backend_algebra<cuda_backend>::gemm(opA, opB, m, n, k, alpha, A[i], lda, B[i], ldb, beta, C[i], ldc),
+                                    "Failed to compute a small pointer batch as a loop of gemms.");
+                }
+                return;
+            }
+
+            ASSERT(count <= static_cast<std::size_t>(std::numeric_limits<int>::max()), "gemm_ptr_batch: the batch count exceeds what cublas accepts.");
+
+            auto &sc = ptr_batch_detail::scratch();
+            const void **host = sc.acquire(3 * count);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                host[i] = static_cast<const void *>(A[i]);
+                host[count + i] = static_cast<const void *>(B[i]);
+                host[2 * count + i] = static_cast<const void *>(C[i]);
+            }
+            void **device = sc.device();
+            CALL_AND_HANDLE(cuda_safe_call(cudaMemcpyAsync(device, host, 3 * count * sizeof(void *), cudaMemcpyHostToDevice, hCuda())), "Failed to stage the gemm_ptr_batch pointer arrays onto the device.");
+            sc.released();
+
+            const T *const *dA = reinterpret_cast<const T *const *>(device);
+            const T *const *dB = reinterpret_cast<const T *const *>(device + count);
+            T *const *dC = reinterpret_cast<T *const *>(device + 2 * count);
+
+            CALL_AND_HANDLE(cublas_ptr::gemm_batched(hCublas(), map_op(opA), map_op(opB), m, n, k, &alpha, dA, lda, dB, ldb, &beta, dC, ldc, static_cast<int>(count)), "Failed to compute a cublas pointer array batched gemm.");
+            // record again behind the gemm so that reusing the slot waits for it
+            sc.released();
+        }
+    };
+
+    // On the device the table lives in a pinned staging slot and is copied over in one transfer; on the host side it is used in place.
+    template <>
+    class ptr_batch_table<cuda_backend>
+    {
+    public:
+        using transform_type = typename cuda_backend::transform_type;
+        using int_type = typename traits<cuda_backend>::int_type;
+
+        // the device copy of a plan's table is the table's own, so a copy starts without one
+        ptr_batch_table() = default;
+        ptr_batch_table(const ptr_batch_table &) {}
+        ptr_batch_table &operator=(const ptr_batch_table &) { return *this; }
+        ~ptr_batch_table()
+        {
+            if (cuda_backend::is_live())
+            {
+                if (m_resident != nullptr){cudaFree(m_resident);}
+                if (m_resident_event != nullptr){cudaEventDestroy(m_resident_event);}
+            }
+        }
+
+        void **host(std::size_t n)
+        {
+            m_on_host = computeScope::on_host();
+            if (m_on_host)
+            {
+                if (m_ptrs.size() < n){m_ptrs.resize(n);}
+                m_host = m_ptrs.data();
+            }
+            else
+            {
+                m_scratch = &ptr_batch_detail::scratch();
+                m_host = n == 0 ? nullptr : const_cast<void **>(m_scratch->acquire(n));
+            }
+            m_ring = (m_on_host || n == 0) ? nullptr : m_scratch;
+            m_slot = m_ring != nullptr ? m_ring->slot() : 0;
+            m_device = m_host;
+            m_size = n;
+            return m_host;
+        }
+
+        // stages the slot host() acquired, from the same scratch
+        void stage(std::size_t n)
+        {
+            ASSERT(n <= m_size, "A gemm pointer table was staged with more pointers than host() made room for.");
+            if (m_on_host || n == 0){return;}
+            ASSERT(m_scratch != nullptr && m_host != nullptr, "A gemm pointer table was staged without a host() call.");
+            m_device = m_scratch->device();
+            ASSERT(m_device != nullptr, "A gemm pointer table has no device staging buffer.");
+            CALL_AND_HANDLE(cuda_safe_call(cudaMemcpyAsync(m_device, m_host, n * sizeof(void *), cudaMemcpyHostToDevice, hCuda())), "Failed to stage a gemm pointer table onto the device.");
+            m_scratch->released();
+            m_scratch = nullptr;
+        }
+
+        template <typename T>
+        void gemm(transform_type opA, transform_type opB, int_type m, int_type n, int_type k, T alpha, int_type lda, int_type ldb, T beta, int_type ldc, std::size_t offset, std::size_t count)
+        {
+            ASSERT(opA != cuda_backend::op_c && opB != cuda_backend::op_c, "A gemm pointer table does not implement the conjugate-without-transpose pseudo transform.");
+            if (count == 0 || m == 0 || n == 0){return;}
+            ASSERT(k > 0, "A gemm pointer table call has an empty contraction.");
+            ASSERT(offset + 3 * count <= m_size, "A gemm pointer table call reads past the table.");
+            const T *const *A = reinterpret_cast<const T *const *>(m_host + offset);
+            const T *const *B = reinterpret_cast<const T *const *>(m_host + offset + count);
+            T *const *C = reinterpret_cast<T *const *>(m_host + offset + 2 * count);
+            if (m_on_host)
+            {
+                for (std::size_t i = 0; i < count; ++i){CALL_AND_HANDLE(cuda_host_ops::gemm(opA, opB, m, n, k, alpha, A[i], lda, B[i], ldb, beta, C[i], ldc), "Host gemm pointer table element failed.");}
+                return;
+            }
+            if (count < ptr_batch_min_count)
+            {
+                for (std::size_t i = 0; i < count; ++i){CALL_AND_HANDLE(backend_algebra<cuda_backend>::gemm(opA, opB, m, n, k, alpha, A[i], lda, B[i], ldb, beta, C[i], ldc), "Failed to compute a small gemm pointer table call.");}
+                return;
+            }
+            ASSERT(count <= static_cast<std::size_t>(std::numeric_limits<int>::max()), "A gemm pointer table call exceeds the batch count cublas accepts.");
+            void **d = m_device + offset;
+            CALL_AND_HANDLE(cublas_ptr::gemm_batched(hCublas(), map_op(opA), map_op(opB), m, n, k, &alpha, reinterpret_cast<const T *const *>(d), lda,
+                                                     reinterpret_cast<const T *const *>(d + count), ldb, &beta, reinterpret_cast<T *const *>(d + 2 * count), ldc, static_cast<int>(count)),
+                            "Failed to compute a gemm pointer table call.");
+        }
+
+        // Stage the first n pointers, which plan was finalised for, with the plan's kernel records copied in behind them, in one copy.
+        template <typename T>
+        void stage(std::size_t n, const grouped_gemm_plan<T, cuda_backend> &plan)
+        {
+            if (!plan.built() || n != plan.nptr()){RAISE_EXCEPTION("A grouped gemm plan was staged with a pointer table it was not finalised for.");}
+            if (m_on_host || plan.record_bytes() == 0){CALL_AND_RETHROW(stage(n)); return;}
+            const std::size_t words = plan.table_words();
+            if (words > m_size || m_host == nullptr){RAISE_EXCEPTION("A grouped gemm pointer table has no room for the plan's kernel records.");}
+            std::memcpy(static_cast<void *>(m_host + plan.record_offset()), static_cast<const void *>(plan.records()), plan.record_bytes());
+            // A table unchanged from the last call stays on the device and is not copied again.
+            const bool same = m_last.size() == words && std::memcmp(m_last.data(), m_host, words * sizeof(void *)) == 0;
+            if (!same)
+            {
+                m_last.assign(m_host, m_host + words);
+                m_resident_holds_last = false;
+                CALL_AND_RETHROW(stage(words));
+                return;
+            }
+            if (!m_resident_holds_last)
+            {
+                if (words > m_resident_capacity)
+                {
+                    if (m_resident != nullptr){CALL_AND_HANDLE(cuda_safe_call(cudaFree(m_resident)), "Failed to free a grouped gemm device table.");}
+                    void *raw = nullptr;
+                    CALL_AND_HANDLE(cuda_safe_call(cudaMalloc(&raw, words * sizeof(void *))), "Failed to allocate a grouped gemm device table.");
+                    m_resident = static_cast<void **>(raw);
+                    m_resident_capacity = words;
+                }
+                // the launches that read the buffer's old table (from any stream) go first
+                else if (m_resident_event != nullptr){CALL_AND_HANDLE(cuda_safe_call(cudaStreamWaitEvent(hCuda(), m_resident_event, 0)), "Failed to order a grouped gemm device table update.");}
+                CALL_AND_HANDLE(cuda_safe_call(cudaMemcpyAsync(m_resident, m_host, words * sizeof(void *), cudaMemcpyHostToDevice, hCuda())), "Failed to stage a grouped gemm table onto the device.");
+                m_scratch->released();
+                m_resident_holds_last = true;
+            }
+            else{m_ring = nullptr;}
+            m_scratch = nullptr;
+            m_device = m_resident;
+        }
+
+        // Run group g of plan: host gemms on the host, or cuBLAS plus the small-problem kernels on the device.
+        template <typename T>
+        void grouped(const grouped_gemm_plan<T, cuda_backend> &plan, std::size_t g)
+        {
+            const auto &gr = plan.group(g);
+            if (m_on_host)
+            {
+                for (std::size_t o = plan.group_output_begin(g); o < gr.output_end; ++o)
+                {
+                    CALL_AND_RETHROW(plan.loop_output(o, m_host, [](auto &&...a){cuda_host_ops::gemm(a...);}));
+                }
+                for (std::size_t i = plan.group_diagonal_begin(g); i < gr.diagonal_end; ++i){plan.loop_diagonal(i, m_host);}
+                for (std::size_t i = plan.group_scatter_begin(g); i < gr.scatter_end; ++i){plan.loop_scatter(i, m_host);}
+                return;
+            }
+
+            for (std::size_t l = gr.large_begin; l < gr.large_end; ++l)
+            {
+                CALL_AND_RETHROW(plan.loop_output(plan.large(l).index, m_host, [](auto &&...a){backend_algebra<cuda_backend>::gemm(a...);}));
+            }
+
+            if (gr.tiles == 0 && gr.elements == 0 && gr.scatter_elements == 0){return;}
+            if (m_device == nullptr || m_device == m_host){RAISE_EXCEPTION("A grouped gemm group was run before its pointer table was staged.");}
+            using output_record = grouped_gemm_detail::output_record;
+            using product_record = grouped_gemm_detail::product_record;
+            const unsigned char *rec = reinterpret_cast<const unsigned char *>(m_device + plan.record_offset());
+            if (gr.elements != 0)
+            {
+                const auto *diags = reinterpret_cast<const grouped_gemm_detail::diagonal_record *>(rec + plan.diagonal_offset()) + plan.group_diagonal_begin(g);
+                const int nrec = static_cast<int>(gr.diagonal_end - plan.group_diagonal_begin(g));
+                const std::int64_t nelem = static_cast<std::int64_t>(gr.elements);
+                const unsigned int blocks = static_cast<unsigned int>(std::min<std::int64_t>((nelem + 255) / 256, 65535));
+                ptr_batch_detail::grouped_diagonal_kernel<T><<<blocks, 256, 0, hCuda()>>>(m_device, diags, reinterpret_cast<const T *>(rec + plan.coef_offset()), nrec, nelem);
+                CALL_AND_HANDLE(cuda_safe_call(cudaPeekAtLastError()), "Failed to launch the grouped diagonal kernel.");
+            }
+            if (gr.scatter_elements != 0)
+            {
+                const auto *scats = reinterpret_cast<const grouped_gemm_detail::scatter_record *>(rec + plan.scatter_offset()) + plan.group_scatter_begin(g);
+                const auto *srcs = reinterpret_cast<const grouped_gemm_detail::source_record *>(rec + plan.source_offset());
+                const int nrec = static_cast<int>(gr.scatter_end - plan.group_scatter_begin(g));
+                const std::int64_t nelem = static_cast<std::int64_t>(gr.scatter_elements);
+                const unsigned int blocks = static_cast<unsigned int>(std::min<std::int64_t>((nelem + 255) / 256, 65535));
+                ptr_batch_detail::grouped_scatter_kernel<T><<<blocks, 256, 0, hCuda()>>>(m_device, scats, srcs, reinterpret_cast<const T *>(rec + plan.coef_offset()), nrec, nelem);
+                CALL_AND_HANDLE(cuda_safe_call(cudaPeekAtLastError()), "Failed to launch the grouped scatter kernel.");
+            }
+            if (gr.tiles == 0){return;}
+            const output_record *outs = reinterpret_cast<const output_record *>(rec) + gr.small_begin;
+            const T *coefs = reinterpret_cast<const T *>(rec + plan.coef_offset());
+            const product_record *prods = reinterpret_cast<const product_record *>(rec + plan.product_offset());
+            const int nout = static_cast<int>(gr.small_end - gr.small_begin);
+            if (gr.vector)
+            {
+                T *scratch = static_cast<T *>(m_host[plan.scratch_slot()]);
+                CALL_AND_RETHROW(ptr_batch_detail::launch_grouped_gemv<T>(gr.tiles, gr.chunk, gr.scratch != 0, m_device, outs, coefs, prods, nout, scratch, hCuda()));
+            }
+            else
+            {
+                T *scratch = static_cast<T *>(m_host[plan.scratch_slot()]);
+                CALL_AND_RETHROW(ptr_batch_detail::launch_grouped_gemm<T>(gr.tile, gr.tiles, gr.chunk, gr.scratch != 0, m_device, outs, coefs, prods, nout, scratch, hCuda()));
+            }
+            CALL_AND_HANDLE(cuda_safe_call(cudaPeekAtLastError()), "Failed to launch the grouped gemm kernel.");
+        }
+
+        // Record the staged slot's event behind the work issued from it so that its reuse waits for that work.
+        void finish()
+        {
+            if (m_device != nullptr && m_device == m_resident)
+            {
+                if (m_resident_event == nullptr){CALL_AND_HANDLE(cuda_safe_call(cudaEventCreateWithFlags(&m_resident_event, cudaEventDisableTiming)), "Failed to create a grouped gemm table event.");}
+                CALL_AND_HANDLE(cuda_safe_call(cudaEventRecord(m_resident_event, hCuda())), "Failed to record a grouped gemm table event.");
+            }
+            if (m_ring == nullptr){return;}
+            CALL_AND_RETHROW(m_ring->released(m_slot));
+            m_ring = nullptr;
+        }
+
+    private:
+        std::vector<void *> m_ptrs;
+        ptr_batch_detail::ptr_batch_scratch *m_scratch = nullptr;
+        ptr_batch_detail::ptr_batch_scratch *m_ring = nullptr; // the ring and slot host() acquired, for finish()
+        std::size_t m_slot = 0;
+        void **m_host = nullptr;
+        void **m_device = nullptr;
+        std::size_t m_size = 0;
+        bool m_on_host = false;
+        // the last table staged with a plan, and whether the table's own device buffer holds it
+        std::vector<void *> m_last;
+        bool m_resident_holds_last = false;
+        void **m_resident = nullptr;
+        std::size_t m_resident_capacity = 0;
+        cudaEvent_t m_resident_event = nullptr; // recorded behind the last launches that read the buffer
+    };
+
+} // namespace linalg
+
+#endif // PYTTN_LINALG_BACKENDS_GEMM_PTR_BATCH_CUH_

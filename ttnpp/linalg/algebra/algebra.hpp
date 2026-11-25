@@ -21,7 +21,6 @@
 
 #include "expressions/permutations/transpose_expression.hpp"
 #include "expressions/permutations/tensor_transpose.hpp"
-// #include "expressions/permutations/tensor_permutation.hpp"
 
 #include "expressions/contractions/dense_matrix_vector_multiplication.hpp"
 #include "expressions/contractions/csr_matrix_vector_multiplication.hpp"
@@ -32,7 +31,9 @@
 #include "expressions/contractions/diagonal_matrix_dense_matrix_multiplication.hpp"
 
 #include "expressions/contractions/contraction_1_mt.hpp"
+#ifdef PYTTN_BUILD_EXTRA_LINALG
 #include "expressions/contractions/contraction_332.hpp"
+#endif
 
 #include "overloads/expression_type_aliases.hpp"
 #include "overloads/tensor_addition.hpp"

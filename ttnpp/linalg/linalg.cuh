@@ -17,6 +17,7 @@
 
 #include "backends/cuda/cuda_backend.hpp"
 #include "backends/cuda/cuda_algebra.cuh"
+#include "backends/cuda/gemm_ptr_batch.cuh"
 #include "linalg_forward_decl.hpp"
 
 #include "dense.cuh"

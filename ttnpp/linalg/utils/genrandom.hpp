@@ -15,7 +15,10 @@
 #ifndef PYTTN_LINALG_UTILS_GENRANDOM_HPP_
 #define PYTTN_LINALG_UTILS_GENRANDOM_HPP_
 
+#include <cstddef>
 #include <random>
+#include <type_traits>
+#include <vector>
 #include "../linalg_forward_decl.hpp"
 #include "../linalg_type_traits.hpp"
 
@@ -42,6 +45,11 @@ namespace linalg
 
         template <typename I>
         void set_seed(I seed);
+
+        random_engine derive(unsigned long long index) const;
+
+        // out[i] = derive(first + i) for i < count, without the per-call cost of deriving each separately
+        void derive_range(unsigned long long first, std::size_t count, random_engine *out) const;
 
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, backend>::value, void>::type>
         void fill_normal(ArrType &array);
@@ -90,7 +98,8 @@ namespace linalg
     public:
         // constructors for random number generation
         random_engine() {}
-        template <typename sseq>
+        // The enable_if keeps a non-const random_engine lvalue on the copy constructor.
+        template <typename sseq, typename = typename std::enable_if<!std::is_same<typename std::decay<sseq>::type, random_engine>::value>::type>
         random_engine(sseq &seed) { m_rng.seed(seed); }
         random_engine(const random_engine &o) = default;
         random_engine(random_engine &&o) = default;
@@ -99,6 +108,42 @@ namespace linalg
 
         template <typename sseq>
         void set_seed(sseq &seed) { m_rng.seed(seed); }
+
+        random_engine derive(unsigned long long index) const
+        {
+            std::mt19937 probe = m_rng;
+            probe.discard(static_cast<unsigned long long>(index % 1024u) + 1u);
+            std::seed_seq sq{static_cast<std::uint32_t>(probe()),
+                             static_cast<std::uint32_t>(probe()),
+                             static_cast<std::uint32_t>(index & 0xFFFFFFFFull),
+                             static_cast<std::uint32_t>(index >> 32)};
+            random_engine child;
+            child.m_rng.seed(sq);
+            return child;
+        }
+
+        void derive_range(unsigned long long first, std::size_t count, random_engine *out) const
+        {
+            if (count == 0){return;}
+            std::size_t need = 0;
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const std::size_t pos = static_cast<std::size_t>((first + i) % 1024u) + 1u;
+                if (pos + 2 > need){need = pos + 2;}
+            }
+            std::vector<std::uint32_t> seq(need);
+            std::mt19937 probe = m_rng;
+            for (std::size_t k = 0; k < need; ++k){seq[k] = static_cast<std::uint32_t>(probe());}
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const unsigned long long index = first + i;
+                const std::size_t pos = static_cast<std::size_t>(index % 1024u) + 1u;
+                std::seed_seq sq{seq[pos], seq[pos + 1],
+                                 static_cast<std::uint32_t>(index & 0xFFFFFFFFull),
+                                 static_cast<std::uint32_t>(index >> 32)};
+                out[i].m_rng.seed(sq);
+            }
+        }
 
         template <typename T>
         T generate_normal()
@@ -110,41 +155,33 @@ namespace linalg
         }
 
         template <typename T>
-        void fill_normal(std::vector<T> &arr)
+        void fill_normal(T *ptr, std::size_t n)
         {
             using real_type = typename get_real_type<T>::type;
             std::normal_distribution<real_type> dist(0, 1);
 
-            for (size_t i = 0; i < arr.size(); ++i)
+            for (std::size_t i = 0; i < n; ++i)
             {
-                arr[i] = random_normal<T>::generate(m_rng, dist);
+                ptr[i] = random_normal<T>::generate(m_rng, dist);
             }
+        }
+
+        template <typename T>
+        void fill_normal(std::vector<T> &arr)
+        {
+            fill_normal(arr.data(), arr.size());
         }
 
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, blas_backend>::value, void>::type>
         void fill_normal(ArrType &arr)
         {
-            using T = typename traits<ArrType>::value_type;
-            using real_type = typename get_real_type<T>::type;
-            std::normal_distribution<real_type> dist(0, 1);
-
-            for (size_t i = 0; i < arr.size(); ++i)
-            {
-                arr(i) = random_normal<T>::generate(m_rng, dist);
-            }
+            fill_normal(arr.write(), arr.size());
         }
 
         template <typename ArrType, typename = typename std::enable_if<is_dense_tensor<ArrType>::value && has_backend<ArrType, blas_backend>::value, void>::type>
         void fill_normal(ArrType &&arr)
         {
-            using T = typename traits<ArrType>::value_type;
-            using real_type = typename get_real_type<T>::type;
-            std::normal_distribution<real_type> dist(0, 1);
-
-            for (size_t i = 0; i < arr.size(); ++i)
-            {
-                arr(i) = random_normal<T>::generate(m_rng, dist);
-            }
+            fill_normal(arr.write(), arr.size());
         }
 
         const std::mt19937 &rng() const { return m_rng; }
@@ -153,6 +190,10 @@ namespace linalg
     protected:
         std::mt19937 m_rng;
     };
+
+    // Copy the state of a random engine onto an engine of the same backend.  (Overloaded for a pair of different backends in genrandom.cuh.)
+    template <typename backend>
+    inline void copy_random_engine(random_engine<backend> &dst, const random_engine<backend> &src) { dst = src; }
 } // namespace linalg
 
 #endif // PYTTN_LINALG_UTILS_GENRANDOM_HPP_

@@ -20,6 +20,10 @@
 #include "../linalg_type_traits.hpp"
 #include "../linalg_traits.hpp"
 
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <limits>
 #include <type_traits>
 
 namespace linalg
@@ -79,6 +83,23 @@ namespace linalg
         {
             ASSERT(a.real() > 0.0, "Failed to convert worksize to integer type.  The worksize is negative");
             return static_cast<typename traits<blas_backend>::size_type>(a.real() + 0.5);
+        }
+
+        // Zero the components of a host matrix too small for the LAPACK kernels.
+        template <typename T>
+        static inline typename std::enable_if<!is_complex<T>::value, void>::type flush_negligible_components(T *A, std::size_t n)
+        {
+            const T eps = std::numeric_limits<T>::epsilon();
+            T amax = T(0);
+            for (std::size_t i = 0; i < n; ++i){const T a = std::abs(A[i]); if (a > amax){amax = a;}}
+            T threshold = std::sqrt(std::numeric_limits<T>::min()) / eps;
+            if (std::isfinite(amax) && amax * eps * eps * eps * eps > threshold){threshold = amax * eps * eps * eps * eps;}
+            for (std::size_t i = 0; i < n; ++i){if (A[i] != T(0) && std::abs(A[i]) < threshold){A[i] = T(0);}}
+        }
+        template <typename T>
+        static inline void flush_negligible_components(std::complex<T> *A, std::size_t n)
+        {
+            flush_negligible_components(reinterpret_cast<T *>(A), 2 * n);
         }
 
         template <typename T>

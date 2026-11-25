@@ -12,6 +12,12 @@
 !/CODE_OF_CONDUCT.md
 !/CONTRIBUTING.md
 !/setup.py
+
+
+# add-on packages vendored as git submodules under addons/ (see setup.py ADDONS)
+!/.gitmodules
+addons
+addons/*
 !tox.ini
 !MANIFEST.in
 
@@ -24,11 +30,8 @@
 !patches
 !patches/*
 
-!build_artifacts/
-!build_artifacts/pyttn
-!build_artifacts/pyttn/*
 
-#add cuda source files and example build
+# add cuda source files and example build
 !cuda
 !cuda/*
 !cuda/linalg
@@ -48,6 +51,8 @@
 
 !cuda_test
 !cuda_test/*
+# CUDA test executables are development-only and untracked
+cuda_test/test/
 
 
 #now we add the docs folder and its required folders
@@ -57,11 +62,14 @@
 !docs/source
 !docs/source/*
 !docs/source/**
+docs/source/__pycache__/
 
 #now we include the examples folder
 !examples
 !examples/*.py
 !examples/*/
+!examples/AMTTN/
+!examples/AMTTN/*.py
 !examples/anderson_impurity_model/
 !examples/anderson_impurity_model/*.py
 !examples/vibronic/
@@ -85,6 +93,32 @@
 !examples/scaling/spin_boson_model/
 !examples/scaling/spin_boson_model/*.py
 
+#now we include the labelled interface examples folder
+!examples/labelled_interface/
+!examples/labelled_interface/*.py
+!examples/labelled_interface/anderson_impurity_model/
+!examples/labelled_interface/anderson_impurity_model/*.py
+!examples/labelled_interface/vibronic/
+!examples/labelled_interface/vibronic/*.py
+!examples/labelled_interface/vibronic/*.pkl
+!examples/labelled_interface/spin_models/
+!examples/labelled_interface/spin_models/dissipative_xy/
+!examples/labelled_interface/spin_models/dissipative_xy/cayley_tree/
+!examples/labelled_interface/spin_models/dissipative_xy/cayley_tree/*.py
+!examples/labelled_interface/spin_models/dissipative_xy/chain/
+!examples/labelled_interface/spin_models/dissipative_xy/chain/*.py
+!examples/labelled_interface/pyrazine/
+!examples/labelled_interface/pyrazine/*.py
+!examples/labelled_interface/oqs/
+!examples/labelled_interface/oqs/spin_boson/
+!examples/labelled_interface/oqs/spin_boson/*.py
+!examples/labelled_interface/oqs/spin_boson/METTS/
+!examples/labelled_interface/oqs/spin_boson/METTS/*.py
+!examples/labelled_interface/scaling/
+!examples/labelled_interface/scaling/*.py
+!examples/labelled_interface/scaling/spin_boson_model/
+!examples/labelled_interface/scaling/spin_boson_model/*.py
+
 #now we include the actual library include files
 !ttnpp
 !ttnpp/*
@@ -103,14 +137,6 @@
 !pyttn/linalg/*.py
 !pyttn/models
 !pyttn/models/*.py
-!pyttn/oqs
-!pyttn/oqs/*.py
-!pyttn/oqs/*/
-!pyttn/oqs/bath_fitting/*.py
-!pyttn/oqs/heom/*.py
-!pyttn/oqs/unitary/*.py
-!pyttn/oqs/baths/*.py
-!pyttn/oqs/spectral_density/*.py
 
 !pyttn/ttns
 !pyttn/ttns/*.py
@@ -125,10 +151,26 @@
 !pyttn/utils
 !pyttn/utils/*.py
 
+!pyttn/simulation
+!pyttn/simulation/*.py
+
+!pyttn/oqs
+!pyttn/oqs/*.py
+!pyttn/oqs/*/
+!pyttn/oqs/bath_fitting/*.py
+!pyttn/oqs/baths/*.py
+!pyttn/oqs/heom/*.py
+!pyttn/oqs/method_builder/*.py
+!pyttn/oqs/spectral_density/*.py
+!pyttn/oqs/tempo/*.py
+!pyttn/oqs/unitary/*.py
+
 #now we include the c++ src files
 !src
 !src/*.cpp
 !src/CMakeLists.txt
+# native test executables are development-only and untracked
+src/test/
 
 #now we include the tests file
 !tests
@@ -137,14 +179,20 @@
 !tests/CMakeLists.txt
 !tests/linalg/CMakeLists.txt
 !tests/pyttn/*/
-!tests/pyttn/linalg/*.py
+!tests/pyttn/*.py
 !tests/pyttn/algorithms/*.py
+!tests/pyttn/linalg/*.py
 !tests/pyttn/observables/*.py
 !tests/pyttn/operators/*.py
 !tests/pyttn/state/*.py
+!tests/pyttn/sop/*.py
 !tests/pyttn/linalg/*.py
-!tests/pyttn/oqs/*.py
 !tests/pyttn/topology/*.py
+!tests/pyttn/simulation/*.py
+!tests/pyttn/oqs/*.py
+!tests/pyttn/ttns/*.py
+# development-only python tests (golden, allocation, flat dispatch) are untracked
+tests/pyttn/local/
 !tests/ttns/*
 !tests/ttns/**
 !tests/utils/*
@@ -163,3 +211,9 @@
 !tutorials/multiset_ansatz/*.ipynb
 !tutorials/open_quantum_systems/
 !tutorials/open_quantum_systems/*.ipynb
+
+#now we add the github actions workflows.  Without these the .github directory is
+#swallowed by the deny-everything rule at the top of this file.
+!.github
+!.github/workflows
+!.github/workflows/*

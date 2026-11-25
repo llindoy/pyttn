@@ -9,7 +9,6 @@ else()
         set(CMAKE_CXX_FLAGS "-O3 -Wall -g -Wextra -Wshadow -pedantic -Wold-style-cast ${CMAKE_CXX_FLAGS}")
         option(WITH_WERROR "Compile with '-Werror' C++ compiler flag" ON)
         if(WITH_WERROR)
-            #set(CMAKE_CXX_FLAGS "-Werror ${CMAKE_CXX_FLAGS}")
         endif(WITH_WERROR)
 
         #additional compilation flags for GNU compilers
@@ -41,11 +40,11 @@ else()
             
 
             #if we are using clang then find threads
-            set(CMAKE_THREAD_LIBS_INIT "-lpthread")
+            set(CMAKE_thread_LIBS_INIT "-lpthread")
             set(CMAKE_HAVE_THREADS_LIBRARY 1)
             set(CMAKE_USE_WIN32_THREADS_INIT 0)
-            set(CMAKE_USE_PTHREADS_INIT 1)
-            set(THREADS_PREFER_PTHREAD_FLAG ON)
+            set(CMAKE_USE_PthreadS_INIT 1)
+            set(threadS_PREFER_Pthread_FLAG ON)
 
             set(CMAKE_CXX_FLAGS "-stdlib=libc++ ${CMAKE_CXX_FLAGS}")
             set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -stdlib=libc++ ")
@@ -83,13 +82,15 @@ if(NOT EXISTS ${CATCH2_ROOT_DIR})
         SOURCE_DIR ${CATCH2_ROOT_DIR}
         GIT_TAG devel
     )
+    # FetchContent_MakeAvailable fetches and adds Catch2 in one step.
     FetchContent_MakeAvailable(Catch2)
+else()
+    add_subdirectory(${CATCH2_ROOT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/catch2_build)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CATCH2_ROOT_DIR}/CMake")
 
 set(CATCH2_INCLUDE_DIRECTORIES "${CATCH2_ROOT_DIR}/src" CACHE INTERNAL "")
-add_subdirectory(${CATCH2_ROOT_DIR})
 
 include(CTest)
 include(Catch)
@@ -105,7 +106,9 @@ add_subdirectory(utils)
 get_property(dirs DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY INCLUDE_DIRECTORIES)
 
 target_link_libraries(tests PRIVATE Catch2::Catch2WithMain)
-target_include_directories(tests PRIVATE ${TTNS_INCLUDE_DIRECTORIES})
-target_link_libraries(tests PRIVATE ${LINALG_LIBS} ${LIBS}) 
+# Add the ttnpp library root to the include path of the tests target.
+target_include_directories(tests PRIVATE ${CMAKE_SOURCE_DIR}/ttnpp ${CEREAL_INCLUDE_DIRS} $<$<BOOL:${USE_SPDLOG}>:${SPDLOG_INCLUDE_DIRS}>)
+target_include_directories(tests SYSTEM PRIVATE ${TTNS_INCLUDE_DIRECTORIES} ${cereal_INCLUDE_DIR} ${spdlog_INCLUDE_DIR})
+target_link_libraries(tests PRIVATE ${LINALG_LIBS} ${LIBS})
 
 catch_discover_tests(tests)

@@ -299,6 +299,115 @@ namespace linalg
             CALL_AND_RETHROW(cusolver_safe_call(cusolverDnZgesvdj_bufferSize(handle, jobz, econ, m, n, (cuDoubleComplex *)A, lda, S, (cuDoubleComplex *)U, ldu, (cuDoubleComplex *)VT, ldvt, &lwork, params)));
         }
 
+        static inline void geqrf_error_handling(int INFO, const char *what)
+        {
+            if (INFO != 0)
+            {
+                std::ostringstream oss;
+                oss << what << " call failed.  The argument at the " << -INFO << " position is invalid.";
+                RAISE_EXCEPTION_MESSSTR("Failed to compute the QR decomposition of a matrix.  ", oss.str());
+            }
+        }
+        static void geqrf(cusolverDnHandle_t handle, int m, int n, float *A, int lda, float *tau, float *work, int lwork, int *devinfo)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnSgeqrf(handle, m, n, A, lda, tau, work, lwork, devinfo)));
+        }
+        static void geqrf(cusolverDnHandle_t handle, int m, int n, double *A, int lda, double *tau, double *work, int lwork, int *devinfo)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnDgeqrf(handle, m, n, A, lda, tau, work, lwork, devinfo)));
+        }
+        static void geqrf(cusolverDnHandle_t handle, int m, int n, cuda::std::complex<float> *A, int lda, cuda::std::complex<float> *tau, cuda::std::complex<float> *work, int lwork, int *devinfo)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnCgeqrf(handle, m, n, (cuComplex *)A, lda, (cuComplex *)tau, (cuComplex *)work, lwork, devinfo)));
+        }
+        static void geqrf(cusolverDnHandle_t handle, int m, int n, cuda::std::complex<double> *A, int lda, cuda::std::complex<double> *tau, cuda::std::complex<double> *work, int lwork, int *devinfo)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnZgeqrf(handle, m, n, (cuDoubleComplex *)A, lda, (cuDoubleComplex *)tau, (cuDoubleComplex *)work, lwork, devinfo)));
+        }
+        static void geqrf_buffersize(cusolverDnHandle_t handle, int m, int n, float *A, int lda, int *lwork)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnSgeqrf_bufferSize(handle, m, n, A, lda, lwork)));
+        }
+        static void geqrf_buffersize(cusolverDnHandle_t handle, int m, int n, double *A, int lda, int *lwork)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnDgeqrf_bufferSize(handle, m, n, A, lda, lwork)));
+        }
+        static void geqrf_buffersize(cusolverDnHandle_t handle, int m, int n, cuda::std::complex<float> *A, int lda, int *lwork)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnCgeqrf_bufferSize(handle, m, n, (cuComplex *)A, lda, lwork)));
+        }
+        static void geqrf_buffersize(cusolverDnHandle_t handle, int m, int n, cuda::std::complex<double> *A, int lda, int *lwork)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnZgeqrf_bufferSize(handle, m, n, (cuDoubleComplex *)A, lda, lwork)));
+        }
+
+        // explicit thin Q from the geqrf reflectors, in place
+        static void orgqr(cusolverDnHandle_t handle, int m, int n, int k, float *A, int lda, const float *tau, float *work, int lwork, int *devinfo)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnSorgqr(handle, m, n, k, A, lda, tau, work, lwork, devinfo)));
+        }
+        static void orgqr(cusolverDnHandle_t handle, int m, int n, int k, double *A, int lda, const double *tau, double *work, int lwork, int *devinfo)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnDorgqr(handle, m, n, k, A, lda, tau, work, lwork, devinfo)));
+        }
+        static void orgqr(cusolverDnHandle_t handle, int m, int n, int k, cuda::std::complex<float> *A, int lda, const cuda::std::complex<float> *tau, cuda::std::complex<float> *work, int lwork, int *devinfo)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnCungqr(handle, m, n, k, (cuComplex *)A, lda, (const cuComplex *)tau, (cuComplex *)work, lwork, devinfo)));
+        }
+        static void orgqr(cusolverDnHandle_t handle, int m, int n, int k, cuda::std::complex<double> *A, int lda, const cuda::std::complex<double> *tau, cuda::std::complex<double> *work, int lwork, int *devinfo)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnZungqr(handle, m, n, k, (cuDoubleComplex *)A, lda, (const cuDoubleComplex *)tau, (cuDoubleComplex *)work, lwork, devinfo)));
+        }
+        static void orgqr_buffersize(cusolverDnHandle_t handle, int m, int n, int k, const float *A, int lda, const float *tau, int *lwork)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnSorgqr_bufferSize(handle, m, n, k, A, lda, tau, lwork)));
+        }
+        static void orgqr_buffersize(cusolverDnHandle_t handle, int m, int n, int k, const double *A, int lda, const double *tau, int *lwork)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnDorgqr_bufferSize(handle, m, n, k, A, lda, tau, lwork)));
+        }
+        static void orgqr_buffersize(cusolverDnHandle_t handle, int m, int n, int k, const cuda::std::complex<float> *A, int lda, const cuda::std::complex<float> *tau, int *lwork)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnCungqr_bufferSize(handle, m, n, k, (const cuComplex *)A, lda, (const cuComplex *)tau, lwork)));
+        }
+        static void orgqr_buffersize(cusolverDnHandle_t handle, int m, int n, int k, const cuda::std::complex<double> *A, int lda, const cuda::std::complex<double> *tau, int *lwork)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnZungqr_bufferSize(handle, m, n, k, (const cuDoubleComplex *)A, lda, (const cuDoubleComplex *)tau, lwork)));
+        }
+
+        // C <- op(Q) C (side left) or C op(Q) (side right) with Q held implicitly as reflectors
+        static void ormqr(cusolverDnHandle_t handle, cublasSideMode_t side, cublasOperation_t trans, int m, int n, int k, const float *A, int lda, const float *tau, float *C, int ldc, float *work, int lwork, int *devinfo)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnSormqr(handle, side, trans, m, n, k, A, lda, tau, C, ldc, work, lwork, devinfo)));
+        }
+        static void ormqr(cusolverDnHandle_t handle, cublasSideMode_t side, cublasOperation_t trans, int m, int n, int k, const double *A, int lda, const double *tau, double *C, int ldc, double *work, int lwork, int *devinfo)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnDormqr(handle, side, trans, m, n, k, A, lda, tau, C, ldc, work, lwork, devinfo)));
+        }
+        static void ormqr(cusolverDnHandle_t handle, cublasSideMode_t side, cublasOperation_t trans, int m, int n, int k, const cuda::std::complex<float> *A, int lda, const cuda::std::complex<float> *tau, cuda::std::complex<float> *C, int ldc, cuda::std::complex<float> *work, int lwork, int *devinfo)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnCunmqr(handle, side, trans, m, n, k, (const cuComplex *)A, lda, (const cuComplex *)tau, (cuComplex *)C, ldc, (cuComplex *)work, lwork, devinfo)));
+        }
+        static void ormqr(cusolverDnHandle_t handle, cublasSideMode_t side, cublasOperation_t trans, int m, int n, int k, const cuda::std::complex<double> *A, int lda, const cuda::std::complex<double> *tau, cuda::std::complex<double> *C, int ldc, cuda::std::complex<double> *work, int lwork, int *devinfo)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnZunmqr(handle, side, trans, m, n, k, (const cuDoubleComplex *)A, lda, (const cuDoubleComplex *)tau, (cuDoubleComplex *)C, ldc, (cuDoubleComplex *)work, lwork, devinfo)));
+        }
+        static void ormqr_buffersize(cusolverDnHandle_t handle, cublasSideMode_t side, cublasOperation_t trans, int m, int n, int k, const float *A, int lda, const float *tau, const float *C, int ldc, int *lwork)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnSormqr_bufferSize(handle, side, trans, m, n, k, A, lda, tau, C, ldc, lwork)));
+        }
+        static void ormqr_buffersize(cusolverDnHandle_t handle, cublasSideMode_t side, cublasOperation_t trans, int m, int n, int k, const double *A, int lda, const double *tau, const double *C, int ldc, int *lwork)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnDormqr_bufferSize(handle, side, trans, m, n, k, A, lda, tau, C, ldc, lwork)));
+        }
+        static void ormqr_buffersize(cusolverDnHandle_t handle, cublasSideMode_t side, cublasOperation_t trans, int m, int n, int k, const cuda::std::complex<float> *A, int lda, const cuda::std::complex<float> *tau, const cuda::std::complex<float> *C, int ldc, int *lwork)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnCunmqr_bufferSize(handle, side, trans, m, n, k, (const cuComplex *)A, lda, (const cuComplex *)tau, (const cuComplex *)C, ldc, lwork)));
+        }
+        static void ormqr_buffersize(cusolverDnHandle_t handle, cublasSideMode_t side, cublasOperation_t trans, int m, int n, int k, const cuda::std::complex<double> *A, int lda, const cuda::std::complex<double> *tau, const cuda::std::complex<double> *C, int ldc, int *lwork)
+        {
+            CALL_AND_RETHROW(cusolver_safe_call(cusolverDnZunmqr_bufferSize(handle, side, trans, m, n, k, (const cuDoubleComplex *)A, lda, (const cuDoubleComplex *)tau, (const cuDoubleComplex *)C, ldc, lwork)));
+        }
     } // namespace cusolver
 } // namespace linalg
 

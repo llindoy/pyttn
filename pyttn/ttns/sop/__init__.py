@@ -11,7 +11,15 @@
 # limitations under the License
 
 from pyttn.ttnpp import (
+    basis_info,
     boson_mode,
+    dvr_basis,
+    dvr_mode,
+    exponential_dvr,
+    hermite_dvr,
+    legendre_dvr,
+    sine_dvr,
+    set_identity,
     combine_systems,
     convert_to_dense,
     fermion_mode,
@@ -28,8 +36,10 @@ from pyttn.ttnpp import (
     tls_mode,
 )
 
+
 from .liouvilleSpaceExt import liouville_space_superoperator
 from .opdictExt import OperatorDictionary, operator_dictionary
+from .labelled_operator_dictionary import LabelledOperatorDictionary
 from .SOPExt import SOP, ms_SOP, multiset_SOP
 from .sSOPExt import (
     OPBase,
@@ -38,23 +48,42 @@ from .sSOPExt import (
     sOP,
     sPOP,
     sSOP,
+    multiset_sSOP,
 )
-#from .stateExt import isKet, isSepState, ket, sepState, stateStr
+
+from .operator_builder import OperatorBuilder, operator_context, wrap, op, fop, operator, sum, prod
+from .labelled_sSOP import lSOP
+from .labelled_SOP import lCSOP
+from .labelled_multiset_sSOP import ms_lSOP
+from .labelled_multiset_SOP import ms_lCSOP
+from .multiset_conversion import convert_to_multiset
+from .system_information import SystemInfo, site_label, site_labels, group_consecutive_labels
+from .symbolicTransposeExt import symbolic_transpose
+from .super_operator import SuperOp
+from .jordan_wigner import resolve_jordan_wigner_ordering
 
 __all__: list[str] = [
     "SOP",
     "multiset_SOP",
     "ms_SOP",
+    "multiset_sSOP",
     "coeff",
     "sNBO",
     "sSOP",
-    "sSOP",
+    "set_identity",
     "OPBase",
-    #"stateStr",
-    #"sepState",
-    #"ket",
-    #"isSepState",
-    #"isKet",
+    "OperatorBuilder",
+    "lSOP",
+    "lCSOP",
+    "ms_lSOP",
+    "ms_lCSOP",
+    "convert_to_multiset",
+    "operator_context",
+    "wrap", 
+    "op", 
+    "fop", 
+    "operator",
+    "SystemInfo",
     "OperatorDictionary",
     "operator_dictionary",
     "liouville_space_superoperator",
@@ -67,6 +96,13 @@ __all__: list[str] = [
     "primitive_mode_data",
     "fermion_mode",
     "boson_mode",
+    "basis_info",
+    "dvr_basis",
+    "dvr_mode",
+    "hermite_dvr",
+    "sine_dvr",
+    "legendre_dvr",
+    "exponential_dvr",
     "qubit_mode",
     "tls_mode",
     "nlevel_mode",
@@ -74,5 +110,15 @@ __all__: list[str] = [
     "generic_mode",
     "system_modes",
     "combine_systems",
-    "convert_to_dense"
+    "convert_to_dense",
+    "symbolic_transpose",
+    "site_label",
+    "site_labels",
+    "group_consecutive_labels",
+    "sum",
+    "prod",
+    "SuperOp",
+    "LabelledOperatorDictionary",
+    "resolve_jordan_wigner_ordering",
+
 ]

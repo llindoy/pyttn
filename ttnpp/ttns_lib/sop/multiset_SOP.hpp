@@ -16,6 +16,7 @@
 #define PYTTN_TTNS_LIB_SOP_MULTISET_SOP_HPP_
 
 #include "SOP.hpp"
+#include "multiset_sSOP.hpp"
 
 #include <map>
 #include <tuple>
@@ -30,6 +31,7 @@ namespace ttns
     template <typename T>
     std::ostream &operator<<(std::ostream &os, const multiset_SOP<T> &op);
 
+
     // the string sum of product operator class used for storing the representation of the Hamiltonian of interest.
     template <typename T>
     class multiset_SOP
@@ -43,6 +45,8 @@ namespace ttns
 
     protected:
         container_type m_terms;
+        SOP<T> m_set_identity;
+        bool m_has_set_identity = false;
         size_t m_nset;
         size_t m_nmodes;
         std::string m_label;
@@ -65,6 +69,8 @@ namespace ttns
                 it.second.clear();
             }
             m_terms.clear();
+            m_set_identity.clear();
+            m_has_set_identity = false;
             m_nset = nset;
             m_nmodes = nmodes;
         }
@@ -75,6 +81,8 @@ namespace ttns
                 it.second.clear();
             }
             m_terms.clear();
+            m_set_identity.clear();
+            m_has_set_identity = false;
             m_label.clear();
         }
 
@@ -86,6 +94,64 @@ namespace ttns
 
         const std::string &label() const { return m_label; }
         std::string &label() { return m_label; }
+
+        SOP<T> &set_identity_component()
+        {
+            if (!m_has_set_identity)
+            {
+                m_set_identity = SOP<T>(m_nmodes);
+                m_has_set_identity = true;
+            }
+            return m_set_identity;
+        }
+
+        const SOP<T> &set_identity_component() const
+        {
+            ASSERT(m_has_set_identity, "Failed to access set-identity component.  No such component has been bound.");
+            return m_set_identity;
+        }
+
+        bool has_set_identity() const { return m_has_set_identity; }
+
+        template <typename U>
+        multiset_SOP &operator+=(const multiset_SOP<U> &o)
+        {
+            if (o.nterms() > 0)
+            {
+                ASSERT(o.nset() == m_nset, "Failed to add multiset SOP objects.  nset mismatch.");
+                for (const auto &kv : o)
+                {
+                    CALL_AND_HANDLE((*this)(kv.first.first, kv.first.second) += kv.second,
+                                    "Failed to merge multiset SOP block.");
+                }
+            }
+            if (o.has_set_identity())
+            {
+                CALL_AND_HANDLE(set_identity_component() += o.set_identity_component(),
+                                "Failed to merge multiset SOP set-identity components.");
+            }
+            return *this;
+        }
+
+        template <typename U>
+        multiset_SOP &operator+=(const multiset_sSOP<U> &o)
+        {
+            if (o.nterms() > 0)
+            {
+                ASSERT(o.nset() == m_nset, "Failed to add multiset sSOP to multiset SOP.  nset mismatch.");
+                for (const auto &kv : o)
+                {
+                    CALL_AND_HANDLE((*this)(kv.first.first, kv.first.second) += kv.second,
+                                    "Failed to merge multiset sSOP block into multiset SOP.");
+                }
+            }
+            if (o.has_set_identity())
+            {
+                CALL_AND_HANDLE(set_identity_component() += o.set_identity_component(),
+                                "Failed to merge set-identity component into multiset SOP.");
+            }
+            return *this;
+        }
 
         SOP<T> &operator()(size_t i, size_t j)
         {
@@ -175,6 +241,8 @@ namespace ttns
         void serialize(archive &ar) 
         {
             CALL_AND_HANDLE(ar(cereal::make_nvp("terms", m_terms)), "Failed to serialise multiset SOP.  Failed to serialise terms.");
+            CALL_AND_HANDLE(ar(cereal::make_nvp("set_identity", m_set_identity)), "Failed to serialise multiset SOP.  Failed to serialise the set-identity component.");
+            CALL_AND_HANDLE(ar(cereal::make_nvp("has_set_identity", m_has_set_identity)), "Failed to serialise multiset SOP.  Failed to serialise the set-identity flag.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("nset", m_nset)), "Failed to serialise multiset SOP.  Failed to serialise nset.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("nmodes", m_nmodes)), "Failed to serialise multiset SOP.  Failed to serialise modes.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("label", m_label)), "Failed to serialise multiset SOP.  Failed to serialise label.");

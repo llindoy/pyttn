@@ -13,10 +13,13 @@
 from .correlationMeasures import CorrelationMeasures
 from .matrixElementExt import matrix_element, MatrixElement
 from .rdmExt import rdm
+from .ttndoTraceExt import ttndo_trace, TTNDOTrace
 
 __all__ = [
     "matrix_element",
     "MatrixElement",
     "rdm", 
-    "CorrelationMeasures"
+    "CorrelationMeasures",
+    "ttndo_trace",
+    "TTNDOTrace",
 ]

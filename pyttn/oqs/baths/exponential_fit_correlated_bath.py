@@ -14,7 +14,7 @@ from typing import Optional, Union
 
 import numpy as np
 
-from pyttn import (
+from pyttn.ttns import (
     boson_mode,
     system_modes,
 )
@@ -193,7 +193,6 @@ class ExpFitCorrelatedBosonicBath(ExpFitCorrelatedOQSBath):
         self.truncate_modes()
 
     def truncate_modes(self, truncation: Optional[TruncationBase] = None) -> None:
-        print(self._dk, self._zk)
         """Determines the local Hilbert space dimension (stored in mode_dims) of each of the bosonic bath modes
         using the truncation rule defined in the truncation object.
 
@@ -245,75 +244,3 @@ class ExpFitCorrelatedBosonicBath(ExpFitCorrelatedOQSBath):
             + "\n composite "
             + str(self._composite_modes)
         )
-
-    #def add_system_bath_generator(
-    #    self,
-    #    H: sSOP | SOP,
-    #    Sp: OPBase,
-    #    Sm: Optional[OPBase] = None,
-    #    method: str = "heom",
-    #    binds: Optional[list[int]] = None,
-    #    bskip: Optional[int] = 2,
-    #) -> sSOP | SOP:
-    #    """Attach the bath and system bath coupling Generators associated with this bath object to an existing SOP Generator
-
-    #    :param H: The total Generator
-    #    :type H: sSOP | SOP
-    #    :param Sp: A list containing the left and right acting operators that couples to the bath annihilation operator terms
-    #    :type Sp: OPBase
-    #    :param Sm: A list containing the left and right operator that couples to the bath creation operator terms.  If set to None then, we consider coupling of the form Sp(a^\\dagger + a) (Default: None)
-    #    :type Sm: OPBase, optional
-    #    :param method: The method used to represent the bath.
-    #    :type method: {"heom", "pseudomode"}
-    #    :param binds: A list containing the indices of the bath modes. If this is set to None, the bath modes will be placed in a contiguous block starting at index bskip (Default: None)
-    #    :type binds: list[int], optional
-    #    :param bskip: The index to start the contiguous block of bath indices.  This object is ignored if the binds parameter is specified. (Default: 1)
-    #    :type bskip: int, optional
-
-    #    :return: The total Generator now including the system bath terms
-    #    :rtype: sSOP | SOP
-    #    """
-
-    #    dks, zks = super()._get_composite_params()
-
-    #    H = add_bosonic_bath_generator(
-    #        H, Sp, dks, zks, Sm=Sm, binds=binds, bskip=bskip, method=method
-    #    )
-    #    return H
-
-    #def system_bath_generator(
-    #    self,
-    #    Sp: OPBase,
-    #    Sm: Optional[OPBase] = None,
-    #    method: str = "heom",
-    #    binds: Optional[list[int]] = None,
-    #    bskip: Optional[int] = 2,
-    #    dtype: Union[np.float64, np.complex128, float, complex] = np.complex128,
-    #) -> sSOP:
-    #    """Construct a sSOP containing the system bath Generator of the object.
-
-    #    :param Sp: A list containing the left and right acting operators that couples to the bath annihilation operator terms
-    #    :type Sp: OPBase
-    #    :param Sm: A list containing the left and right operator that couples to the bath creation operator terms.  If set to None then, we consider coupling of the form Sp(a^\\dagger + a) (Default: None)
-    #    :type Sm: OPBase, optional
-    #    :param method: The method used to represent the bath.
-    #    :type method: {"heom", "pseudomode"}
-    #    :param binds: A list containing the indices of the bath modes. If this is set to None, the bath modes will be placed in a contiguous block starting at index bskip (Default: None)
-    #    :type binds: list, optional
-    #    :param bskip: The index to start the contiguous block of bath indices.  This object is ignored if the binds parameter is specified. (Default: 1)
-    #    :type bskip: int, optional
-
-    #    :return: The total Generator now including the system bath terms
-    #    :rtype: sSOP
-    #    """
-
-    #    dks, zks = super()._get_composite_params()
-
-    #    H = sSOP(dtype=dtype)
-
-    #    H = add_bosonic_bath_generator(
-    #        H, Sp, dks, zks, Sm=Sm, binds=binds, bskip=bskip, method=method
-    #    )
-    #    return H
-
-

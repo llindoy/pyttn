@@ -11,11 +11,23 @@
 # limitations under the License
 
 from .bond_setter import NodeSumSetter, NodeIncrementSetter
-from .topology_properties import set_topology_properties, set_bond_dimensions, set_dims
+from .topology_properties import set_topology_properties, set_bond_dimensions, set_dims, build_bond_dimension_trees
 from .spanning_tree import generate_spanning_tree
 from .hierarchical_clustering import generate_hierarchical_clustering_tree
 from .networkx_converter import convert_nx_to_subtree, convert_nx_to_tree
-
+from .interaction_hypergraph import InteractionHypergraph, build_interaction_hypergraph
+from .interaction_graph import InteractionGraph, build_interaction_graph, hypergraph_to_graph
+from .cluster_modes import cluster_modes_graph
+from .tree_cut_metrics import compute_tree_cut_metrics, propose_bond_dimensions, bond_dimension_inputs
+from .topology_proposal import (
+    connected_components,
+    bridge_disconnected_components,
+    build_topology_tree,
+    join_disconnected_components,
+    propose_topology_from_graph,
+)
+from .bond_dimensions import collapse_bond_dimensions, set_system_node_values, propose_and_apply_bond_dimensions, apply_fixed_bond_dimension
+from .generator_topology import propose_topology_for_generator
 __all__ = [
     "NodeSumSetter",
     "NodeIncrementSetter",
@@ -25,5 +37,25 @@ __all__ = [
     "generate_spanning_tree",
     "generate_hierarchical_clustering_tree",
     "convert_nx_to_subtree",
-    "convert_nx_to_tree"
+    "convert_nx_to_tree",
+    "InteractionGraph",
+    "build_interaction_graph",
+    "InteractionHypergraph",
+    "build_interaction_hypergraph",
+    "hypergraph_to_graph",
+    "cluster_modes_graph",
+    "compute_tree_cut_metrics",
+    "propose_bond_dimensions",
+    "build_bond_dimension_trees",
+    "bond_dimension_inputs",
+    "connected_components",
+    "bridge_disconnected_components",
+    "build_topology_tree",
+    "join_disconnected_components",
+    "propose_topology_from_graph",
+    "collapse_bond_dimensions",
+    "set_system_node_values",
+    "propose_and_apply_bond_dimensions",
+    "apply_fixed_bond_dimension",
+    "propose_topology_for_generator",
 ]

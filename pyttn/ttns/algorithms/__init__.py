@@ -10,16 +10,30 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
-from .dmrgExt import dmrg, DMRG, OneSiteDMRG, SubspaceExpansionDMRG
+from .alsExt import als, ALS
+from .dmrgExt import dmrg, DMRG, eigenvalue_target, OneSiteDMRG, SubspaceExpansionDMRG, shift_invert_dmrg, ShiftInvertDMRG, SubspaceExpansionShiftInvertDMRG
+from .tciExt import ms_tci, ms_ttn_matrix, MSTCI, pivot_strategy, tci, TCI
 from .tdvpExt import OneSiteTDVP, SubspaceExpansionTDVP, tdvp, TDVP
 
 __all__: list[str] = [
     "OneSiteDMRG",
     "SubspaceExpansionDMRG",
+    "ShiftInvertDMRG",
+    "SubspaceExpansionShiftInvertDMRG",
+    "shift_invert_dmrg",
     "dmrg",
     "DMRG",
+    "eigenvalue_target",
     "OneSiteTDVP",
     "SubspaceExpansionTDVP",
     "tdvp",
     "TDVP",
+    "tci",
+    "TCI",
+    "ms_tci",
+    "MSTCI",
+    "ms_ttn_matrix",
+    "pivot_strategy",
+    "als",
+    "ALS",
 ]

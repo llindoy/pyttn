@@ -16,6 +16,8 @@
 #define PYTTN_TTNS_LIB_CORE_SOP_ENV_NODE_HPP_
 
 #include <common/exception_handling.hpp>
+#include <array>
+
 #include <linalg/linalg.hpp>
 
 #include "observable_node.hpp"
@@ -42,13 +44,13 @@ namespace ttns
         sop_env_node_data &operator=(sop_env_node_data &&o) = default;
 
         template <typename hnode>
-        void initialise(const sttn_node_data<T> &h, const hnode &a)
+        void initialise(const sttn_node_data<T, backend_type> &h, const hnode &a)
         {
-            if (h.nterms() > m_spf.size())
-            {
-                CALL_AND_HANDLE(resize(h.nterms()), "Failed to resize matrix element container.");
-            }
-            CALL_AND_HANDLE(reallocate_matrices(a.maxhrank(true) * a.maxhrank(true)), "Failed to reallocate mel tensors.");
+            if (h.nterms() > m_spf.size()){CALL_AND_HANDLE(resize(h.nterms()), "Failed to resize matrix element container.");}
+            const size_type reserve = a().hrank_reserve() * a().hrank_reserve();
+            const size_type max_capacity = a.maxhrank(true) * a.maxhrank(true);
+            CALL_AND_HANDLE(set_reserve_max(max_capacity), "Failed to set the reserve max capacity of the mel tensors.");
+            CALL_AND_HANDLE(reallocate_matrices(reserve), "Failed to reallocate mel tensors.");
             CALL_AND_HANDLE(resize_matrices(a.maxhrank(), a.maxhrank()), "Failed to reallocate mel tensors.");
         }
 
@@ -74,9 +76,10 @@ namespace ttns
             }
         }
 
-        void resize_matrices(size_type n, size_type m)
+        // preserve_spf: the single particle matrices keep their values, zero padded (they stay those of a zero padded tensor)
+        void resize_matrices(size_type n, size_type m, bool preserve_spf = false)
         {
-            CALL_AND_RETHROW(m_spf.resize_matrices(n, m));
+            CALL_AND_RETHROW(m_spf.resize_matrices(n, m, preserve_spf));
             CALL_AND_RETHROW(m_mf.resize_matrices(n, m));
         }
 
@@ -86,11 +89,24 @@ namespace ttns
             CALL_AND_RETHROW(m_mf.reallocate_matrices(capacity));
         }
 
+        // The largest matrix either spf or mf will need to hold
+        void set_reserve_max(size_type c)
+        {
+            CALL_AND_RETHROW(m_spf.set_reserve_max(c));
+            CALL_AND_RETHROW(m_mf.set_reserve_max(c));
+        }
+
         void initialise_root()
         {
             if (has_identity())
             {
-                m_mf.id().fill_ones();
+                auto &id = m_mf.id();
+                linalg::matrix<T, linalg::blas_backend> ch(id.size(0), id.size(1));
+                for (size_type i = 0; i < id.size(0); ++i)
+                {
+                    for (size_type j = 0; j < id.size(1); ++j){ch(i, j) = (i == j ? T(1.0) : T(0.0));}
+                }
+                id = ch;
             }
         }
 
@@ -116,6 +132,12 @@ namespace ttns
         }
 
         size_type size() const { return m_spf.size(); }
+
+        template <typename cinftype>
+        static std::array<size_type, 2> dense_range(const cinftype &h) { return {{size_type(0), size_type(h.dense_width())}}; }
+
+        template <typename cinftype>
+        static std::array<size_type, 2> sparse_range(const cinftype &h) { return {{size_type(h.dense_width()), size_type(h.nterms())}}; }
 
         const linalg::matrix<T, B> &spf(size_type i) const { return m_spf[i]; }
         linalg::matrix<T, B> &spf(size_type i) { return m_spf[i]; }

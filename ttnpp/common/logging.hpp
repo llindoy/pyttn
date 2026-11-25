@@ -1,13 +1,8 @@
 #ifndef TTNPP_LOGGING_HPP_
 #define TTNPP_LOGGING_HPP_
 
-#ifdef SPDLOG_LIBRARY_FOUND
-#include <spdlog/spdlog.h>
-#endif
-
 #include <string_view>
 #include <array>
-#include <iostream>
 
 
 template <std::string_view const&... Strs>
@@ -34,36 +29,21 @@ struct join
 template <std::string_view const&... Strs>
 static constexpr auto join_v = join<Strs...>::value;
 
+// Plain functions so that the logging backend (spdlog/fmt) is compiled once.  Definitions live in logging.inl, which is
+// included here unless PYTTN_EXTERN_LOGGING is set, in which case one translation unit includes it instead.
 struct logging
 {
-
-#ifdef SPDLOG_LIBRARY_FOUND
-
-template <typename T> static inline void critical(const T& msg){spdlog::critical(msg);}
-template <typename T> static inline void error(const T& msg){spdlog::error(msg);}
-template <typename T> static inline void warn(const T& msg){spdlog::warn(msg);}
-template <typename T> static inline void info(const T& msg){spdlog::info(msg);}
-template <typename T> static inline void debug(const T& msg){spdlog::debug(msg);}
-template <typename T> static inline void trace(const T& msg){spdlog::trace(msg);}
-
-#else 
-template <typename T> static inline void critical(const T& msg){std::cerr << "critical:" << msg << std::endl;}
-template <typename T> static inline void error(const T& msg){std::cerr << "error:" << msg << std::endl;}
-template <typename T> static inline void warn(const T& msg){std::cerr << "warn:" << msg << std::endl;}
-template <typename T> static inline void info(const T& msg){std::cout << "info:" << msg << std::endl;}
-#ifdef DEBUG
-template <typename T> static inline void debug(const T& msg)
-{
-    std::cout << "debug:" << msg << std::endl;
-}
-#else
-template <typename T> static inline void debug(const T& /*msg*/){}
-#endif
-
-template <typename T> static inline void trace(const T& /*msg*/){}
-
-#endif
+    static void critical(std::string_view msg);
+    static void error(std::string_view msg);
+    static void warn(std::string_view msg);
+    static void info(std::string_view msg);
+    static void debug(std::string_view msg);
+    static void trace(std::string_view msg);
 };   //struct logging
 
+#ifndef PYTTN_EXTERN_LOGGING
+#define PYTTN_LOGGING_INLINE inline
+#include "logging.inl"
+#endif
 
 #endif //TTNPP_LOGGING_HPP_

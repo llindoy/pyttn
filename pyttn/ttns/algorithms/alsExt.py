@@ -1,0 +1,175 @@
+# This files is part of the pyTTN package.
+# (C) Copyright 2026 NPL Management Limited
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#     http://www.apache.org/licenses/LICENSE-2.0
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License
+
+from abc import ABCMeta, abstractmethod
+from typing import Optional
+
+from pyttn._bound_classes import bound_classes, of_dtype, register
+from pyttn.ttns.ttns.ttnExt import ttn
+from pyttn.ttns.ttns.ttnExpressionExt import ttnExpression
+
+__all__ = ["ALS"]
+
+
+_ALS = bound_classes("als")
+
+
+def _als(A, target, **kwargs):
+    if (A.backend(), True) not in _ALS:
+        raise RuntimeError("Invalid backend arguments.")
+    return of_dtype(_ALS, A.backend(), A.complex_dtype())(A, target, **kwargs)
+
+
+class ALS(metaclass=ABCMeta):
+    """The ALS (alternating least squares) algorithm, fitting a :class:`~pyttn.ttn` of fixed bond dimension to a :class:`~pyttn.ttnExpression` with the one-site sweep of :class:`~pyttn.dmrg`/:class:`~pyttn.tdvp`.
+
+    :Example:
+
+    >>> A = pyttn.ttn(topology, dtype=complex)
+    >>> A.random()
+    >>> target = pyttn.ttnExpression(dtype=complex)
+    >>> target += pyttn.ttnpp.sop_ttn_contraction_complex(op, B)
+    >>> sweep = pyttn.ALS(A, target)
+    >>> sweep.prepare_environment(A, target)
+    >>> for i in range(nsweeps):
+    ...     sweep(A, target)
+    """
+
+    def __new__(
+        cls,
+        A: ttn,
+        target: ttnExpression,
+        damping: float = 1.0,
+        nthreads: int = 1,
+        set_var_num_threads: Optional[int] = None,
+        allocate_full: Optional[bool] = None,
+        num_threads: Optional[int] = None,
+        **kwargs,
+    ) -> "ALS":
+        """A factory method for constructing an ALS object bound to A's backend/dtype.
+
+        :param A: The trial Tree Tensor Network to be fitted.
+        :type A: ttn
+        :param target: The target ttnExpression object being fitted against.
+        :type target: ttnExpression
+        :param damping: Damping factor for the local tensor update - 1.0 (default) performs a plain assignment; values below 1 blend the new local tensor with the previous one.
+        :type damping: float, optional
+        :param nthreads: The number of openmp threads the solver splits the expression's terms over. (Default: 1)
+        :type nthreads: int, optional
+        :param set_var_num_threads: Deprecated alias of nthreads. (Default: None)
+        :type set_var_num_threads: int, optional
+        :param allocate_full: Which capacity the environment scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)
+        :type allocate_full: bool, optional
+        :param num_threads: Deprecated alias of nthreads. (Default: None)
+        :type num_threads: int, optional
+        :param kwargs: Any other settable property of the engine, set after construction, so that one dictionary of keywords can hold every setting.
+        :returns: The ALS evaluation object
+        :rtype: ALS
+        """
+        return _als(
+            A,
+            target,
+            damping=damping,
+            nthreads=nthreads,
+            num_threads=num_threads,
+            set_var_num_threads=set_var_num_threads,
+            allocate_full=allocate_full,
+            **kwargs,
+        )
+
+    @abstractmethod
+    def initialise(
+        self,
+        A: ttn,
+        target: ttnExpression,
+        damping: float = 1.0,
+        nthreads: int = 1,
+        allocate_full: Optional[bool] = None,
+    ):
+        """Reinitialise this ALS object for a new trial Tree Tensor Network and target ttnExpression.
+
+        :param A: The trial Tree Tensor Network to be fitted.
+        :type A: ttn
+        :param target: The target ttnExpression object being fitted against.
+        :type target: ttnExpression
+        :param damping: Damping factor for the local tensor update. (Default: 1.0)
+        :type damping: float, optional
+        :param nthreads: The number of openmp threads the solver splits the expression's terms over. (Default: 1)
+        :type nthreads: int, optional
+        :param allocate_full: Which capacity the environment scratch buffers this object owns are sized from. True reserves the logical maximum bond dimension up front and never grows; False sizes from A's current physical bond dimension and grows geometrically at expansion events; None (the default) follows A's own allocate_full. For a fully allocated A all three are bit-identical. (Default: None)
+        :type allocate_full: bool, optional
+        """
+
+    @abstractmethod
+    def clear(self):
+        """Clear all internal buffers of the ALS object."""
+
+    @abstractmethod
+    def step(self, A: ttn, target: ttnExpression, update_env: bool = False):
+        """Performs a single full sweep (forward and backward) of the ALS algorithm, updating
+        A in place to better approximate target at its current (fixed) bond dimension.
+
+        :param A: The Tree Tensor Network to update in place.
+        :type A: ttn
+        :param target: The target ttnExpression being fitted against.
+        :type target: ttnExpression
+        :param update_env: Whether to force an update of all environment tensors at the start of the sweep.  (Default: False)
+        :type update_env: bool, optional
+        """
+
+    @abstractmethod
+    def __call__(self, A: ttn, target: ttnExpression, update_env: bool = False):
+        """As :meth:`step`."""
+
+    @abstractmethod
+    def prepare_environment(self, A: ttn, target: ttnExpression, attempt_expansion: bool = False):
+        """Update all environment tensors required to perform an ALS sweep, without updating A itself.
+
+        :param A: The Tree Tensor Network the environment is built against.
+        :type A: ttn
+        :param target: The target ttnExpression being fitted against.
+        :type target: ttnExpression
+        :param attempt_expansion: Ignored by ALS (no subspace expansion is performed) - present for interface consistency with DMRG/TDVP.  (Default: False)
+        :type attempt_expansion: bool, optional
+        """
+
+    @property
+    @abstractmethod
+    def damping(self) -> float:
+        """Damping factor for the local tensor update - 1.0 performs a plain assignment;
+        values below 1 blend the new local tensor with the previous one.
+
+        :type: float
+        """
+
+    @property
+    @abstractmethod
+    def freeze_saturated_nodes(self) -> bool:
+        """Whether nodes whose bond dimension fully saturates the true Hilbert-space
+        dimension of the subtree they root are treated as fixed, gauge-only basis transforms
+        and skipped during sweeps (exact, not an approximation). (Default: True)
+
+        :type: bool
+        """
+
+    @abstractmethod
+    def backend(self) -> str:
+        """Returns the backend type of the ALS object.
+
+        :return: The backend type of the object
+        :rtype: str
+        """
+
+
+register(ALS, _ALS)
+
+als = ALS

@@ -1,5 +1,3 @@
-//#define TIMING 0
-//#define USE_OLD
 #define TTNS_REGISTER_COMPLEX_DOUBLE_OPERATOR
 
 #ifdef CEREAL_LIBRARY_FOUND
@@ -149,15 +147,6 @@ int main(int argc, char* argv[])
               
             START_TIMER;
             STOP_TIMER("jordan_wigner");
-            //std::cout << sop << std::endl;
-            //START_TIMER;
-            //compressedSOP<real_type> csop(sop);
-            //STOP_TIMER("sop compression");
-            //std::cout << csop << std::endl;
-
-            //auto sopnew = csop.sop();
-            //std::cout << sopnew << std::endl;
-            //std::cout << sop << std::endl;
 
             std::vector<size_t> dims(Nmodes+1);  std::fill(dims.begin(), dims.end(), 2);
             ntree<size_t> topology;     topology.insert(1);

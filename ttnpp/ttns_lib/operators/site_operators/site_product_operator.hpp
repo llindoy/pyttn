@@ -58,10 +58,7 @@ namespace ttns
             site_product_operator() : base_type() {}
 
             site_product_operator(const std::vector<size_type> &mdims, const std::vector<mode_container_type> &ops)
-            try : base_type()
-            {
-                CALL_AND_RETHROW(initialise(mdims, ops));
-            }
+            try : base_type(){CALL_AND_RETHROW(initialise(mdims, ops));}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -69,10 +66,7 @@ namespace ttns
             }
 
             site_product_operator(const std::vector<size_type> &mdims, const container_type &ops)
-            try : base_type()
-            {
-                CALL_AND_RETHROW(initialise(mdims, ops));
-            }
+            try : base_type(){CALL_AND_RETHROW(initialise(mdims, ops));}
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
@@ -86,10 +80,7 @@ namespace ttns
                 // now go through and validate sizes
                 for (size_type i = 0; i < mdims.size(); ++i)
                 {
-                    for (const auto &op : ops[i])
-                    {
-                        ASSERT(op->size() == mdims[i], "Failed to initialise site product operator.  Mode operator has incorrect dimension.");
-                    }
+                    for (const auto &op : ops[i]){ASSERT(op->size() == mdims[i], "Failed to initialise site product operator.  Mode operator has incorrect dimension.");}
                 }
 
                 m_dims = mdims;
@@ -112,24 +103,17 @@ namespace ttns
                 for (const auto &op : ops)
                 {
                     ASSERT(op.first < mdims.size(), "Failed to initialise site product operator. Mode is out of bounds.");
-                    for (const auto &_op : op.second)
-                    {
-                        ASSERT(_op->size() == mdims[op.first], "Failed to initialise site product operator.  Mode operator has incorrect dimension.");
-                    }
+                    for (const auto &_op : op.second){ASSERT(_op->size() == mdims[op.first], "Failed to initialise site product operator.  Mode operator has incorrect dimension.");}
                 }
 
                 m_dims = mdims;
 
                 m_operators = ops;
                 // now sort the operator array based on the mode index
-                std::sort(m_operators.begin(), m_operators.end(), [](const std::pair<size_type, mode_container_type> &a, const std::pair<size_type, mode_container_type> &b)
-                          { return a.first < b.first; });
+                std::sort(m_operators.begin(), m_operators.end(), [](const std::pair<size_type, mode_container_type> &a, const std::pair<size_type, mode_container_type> &b){ return a.first < b.first; });
 
                 size_type size = 1;
-                for (size_type i = 0; i < m_dims.size(); ++i)
-                {
-                    size *= m_dims[i];
-                }
+                for (size_type i = 0; i < m_dims.size(); ++i){size *= m_dims[i];}
                 base_type::m_size = size;
             }
 
@@ -138,6 +122,8 @@ namespace ttns
 
             site_product_operator &operator=(const site_product_operator &o) = default;
             site_product_operator &operator=(site_product_operator &&o) = default;
+
+            void prepare_read(linalg::compute_side side) const final{for (const auto &mode : m_operators){for (const auto &op : mode.second){if (op){CALL_AND_RETHROW(op->prepare_read(side));}}}}
 
             bool is_resizable() const final { return false; }
             void resize(size_type /*n*/) { ASSERT(false, "This shouldn't be called."); }
@@ -158,10 +144,7 @@ namespace ttns
                     operators[i].second.reserve(m_operators[i].second.size());
 
                     // now iterate through all operators acting on this mode and bind
-                    for (size_type j = 0; j < m_operators[i].second.size(); ++j)
-                    {
-                        operators[i].second.push_back(m_operators[i].second[j]->transpose());
-                    }
+                    for (size_type j = 0; j < m_operators[i].second.size(); ++j){operators[i].second.push_back(m_operators[i].second[j]->transpose());}
                 }
                 return std::make_shared<site_product_operator>(m_dims, operators);
             }
@@ -171,8 +154,7 @@ namespace ttns
                 // if there are no operators bound then we just return an identity matrix of the correct size
                 if (m_operators.size() == 0)
                 {
-                    return linalg::matrix<T>(this->size(), this->size(), [](size_t i, size_t j)
-                                             { return i == j ? T(1.0) : T(0.0); });
+                    return linalg::matrix<T>(this->size(), this->size(), [](size_t i, size_t j){ return i == j ? T(1.0) : T(0.0); });
                 }
                 else
                 {
@@ -188,17 +170,15 @@ namespace ttns
                             size_type mode = m_operators[counter].first;
                             if (mode == i)
                             {
-                                if (m_operators[counter].second.size() == 1)
-                                {
-                                    matrices[i] = m_operators[counter].second[0]->todense();
-                                }
+                                if (m_operators[counter].second.size() == 1){matrices[i] = m_operators[counter].second[0]->todense();}
                                 // here we need to multiply all the operators acting on the mode in the correct order
                                 else
                                 {
                                     size_type Nm = m_operators[counter].second.size();
                                     matrices[i] = m_operators[counter].second[Nm-1]->todense();
                                     linalg::matrix<T> temp1, temp2;
-                                    for(size_type j = 0; j < Nm; ++j)
+
+                                    for(size_type j = 1; j < Nm; ++j)
                                     {
                                         temp1 = m_operators[counter].second[Nm-(j+1)]->todense();
                                         temp2 = temp1*matrices[i];
@@ -207,19 +187,12 @@ namespace ttns
                                 }
                                 ++counter;
                             }
-                            else
-                            {
-                                fill_identity = true;
-                            }
+                            else{fill_identity = true;}
                         }
-                        else
-                        {
-                            fill_identity = true;
-                        }
+                        else{fill_identity = true;}
                         if(fill_identity)
                         {
-                            matrices[i] = linalg::matrix<T>(m_dims[i], m_dims[i], [](size_t x, size_t y)
-                                                            { return x == y ? T(1.0) : T(0.0); });
+                            matrices[i] = linalg::matrix<T>(m_dims[i], m_dims[i], [](size_t x, size_t y){ return x == y ? T(1.0) : T(0.0); });
                         }
                     }
 
@@ -228,69 +201,83 @@ namespace ttns
                     linalg::matrix<T> ret(this->size(), this->size());
 
                     T coeff(1.0);
-                    CALL_AND_HANDLE(kron::eval(coeff, matrices, ret), "Failed to evaluate kron prod");
+                    CALL_AND_HANDLE(kron_prod::eval(coeff, matrices, ret), "Failed to evaluate kron prod");
                     return ret;
                 }
             }
 
-            void apply(const resview &A, resview &HA) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
-            void apply(const resview &A, resview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
-            void apply(const matview &A, resview &HA) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
-            void apply(const matview &A, resview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
+            void apply(const resview &A, resview &HA) final { CALL_AND_RETHROW(apply_rank_2(A, HA, own_scratch())); }
+            void apply(const resview &A, resview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_2(A, HA, own_scratch())); }
+            void apply(const matview &A, resview &HA) final { CALL_AND_RETHROW(apply_rank_2(A, HA, own_scratch())); }
+            void apply(const matview &A, resview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_2(A, HA, own_scratch())); }
 
-            void apply(const_matrix_ref A, matrix_ref HA) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
-            void apply(const_matrix_ref A, matrix_ref HA, real_type /*t*/, real_type /*dt*/) final { CALL_AND_RETHROW(apply_rank_2(A, HA)); }
-            void apply(const_vector_ref A, vector_ref HA) final { CALL_AND_RETHROW(apply_rank_1(A, HA)); }
-            void apply(const_vector_ref A, vector_ref HA, real_type /*t*/, real_type /*dt*/) final { CALL_AND_RETHROW(apply_rank_1(A, HA)); }
+            void apply(const_matrix_ref A, matrix_ref HA) final { CALL_AND_RETHROW(apply_rank_2(A, HA, own_scratch())); }
+            void apply(const_matrix_ref A, matrix_ref HA, real_type /*t*/, real_type /*dt*/) final { CALL_AND_RETHROW(apply_rank_2(A, HA, own_scratch())); }
+            void apply(const_vector_ref A, vector_ref HA) final { CALL_AND_RETHROW(apply_rank_1(A, HA, own_scratch())); }
+            void apply(const_vector_ref A, vector_ref HA, real_type /*t*/, real_type /*dt*/) final { CALL_AND_RETHROW(apply_rank_1(A, HA, own_scratch())); }
 
             // functions for applying the operator to rank 3 tensor views
-            void apply(const restensview &A, restensview &HA) final { CALL_AND_RETHROW(apply_rank_3(A, HA)); }
-            void apply(const restensview &A, restensview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_3(A, HA)); }
-            void apply(const tensview &A, restensview &HA) final { CALL_AND_RETHROW(apply_rank_3(A, HA)); }
-            void apply(const tensview &A, restensview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_3(A, HA)); }
+            void apply(const restensview &A, restensview &HA) final { CALL_AND_RETHROW(apply_rank_3(A, HA, own_scratch())); }
+            void apply(const restensview &A, restensview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_3(A, HA, own_scratch())); }
+            void apply(const tensview &A, restensview &HA) final { CALL_AND_RETHROW(apply_rank_3(A, HA, own_scratch())); }
+            void apply(const tensview &A, restensview &HA, real_type /* t */, real_type /* dt */) final { CALL_AND_RETHROW(apply_rank_3(A, HA, own_scratch())); }
+
+            // with a caller-owned scratch vector, safe to call concurrently on one operator
+            void apply(const_matrix_ref A, matrix_ref HA, vector_ref scratch) final { CALL_AND_RETHROW(apply_rank_2(A, HA, scratch)); }
+            void apply(const_vector_ref A, vector_ref HA, vector_ref scratch) final { CALL_AND_RETHROW(apply_rank_1(A, HA, scratch)); }
+            void apply(const resview &A, resview &HA, vector_ref scratch) final { CALL_AND_RETHROW(apply_rank_2(A, HA, scratch)); }
+            void apply(const matview &A, resview &HA, vector_ref scratch) final { CALL_AND_RETHROW(apply_rank_2(A, HA, scratch)); }
+            void apply(const restensview &A, restensview &HA, vector_ref scratch) final { CALL_AND_RETHROW(apply_rank_3(A, HA, scratch)); }
+            void apply(const tensview &A, restensview &HA, vector_ref scratch) final { CALL_AND_RETHROW(apply_rank_3(A, HA, scratch)); }
 
         protected:
-            template <typename T1, typename T2>
-            void apply_rank_1(const T1 &A, T2 &HA)
-            {
-                CALL_AND_HANDLE(m_temp.resize(A.size()), "Failed to resize temporary array object.");
-                ASSERT(m_operators.size() > 0, "Invliad operator object.");
+            vector_type &own_scratch(){return m_temp;}
 
-                bool HA_set = apply_internal(A, HA);
-                if (!HA_set)
-                {
-                    CALL_AND_HANDLE(HA = m_temp, "Failed to copy temp array.");
-                }
+            template <typename TA, typename TH>
+            static auto validate_output(const TA &A, TH &HA, int) -> decltype(HA.resize(A.shape(0), A.shape(1)), void())
+            {
+                if (HA.shape(0) != A.shape(0) || HA.shape(1) != A.shape(1)){CALL_AND_RETHROW(HA.resize(A.shape(0), A.shape(1)));}
+            }
+
+            template <typename TA, typename TH>
+            static void validate_output(const TA &A, TH &HA, long)
+            {
+                ASSERT(HA.size() == A.size(),"site_product_operator apply: output view size does not match the input tensor.");
             }
 
             template <typename T1, typename T2>
-            void apply_rank_2(const T1 &A, T2 &HA)
+            void apply_rank_1(const T1 &A, T2 &HA, vector_type &scratch)
             {
-                CALL_AND_HANDLE(m_temp.resize(A.size()), "Failed to resize temporary array object.");
+                CALL_AND_HANDLE(scratch.resize(A.size()), "Failed to resize temporary array object.");
                 ASSERT(m_operators.size() > 0, "Invliad operator object.");
 
-                bool HA_set = apply_internal(A, HA);
-                if (!HA_set)
-                {
-                    CALL_AND_HANDLE(HA = m_temp.reinterpret_shape(HA.shape(0), HA.shape(1)), "Failed to copy temp array.");
-                }
+                bool HA_set = apply_internal(A, HA, scratch);
+                if (!HA_set){CALL_AND_HANDLE(HA = scratch, "Failed to copy temp array.");}
             }
 
             template <typename T1, typename T2>
-            void apply_rank_3(const T1 &A, T2 &HA)
+            void apply_rank_2(const T1 &A, T2 &HA, vector_type &scratch)
             {
-                CALL_AND_HANDLE(m_temp.resize(A.size()), "Failed to resize temporary array object.");
+                CALL_AND_HANDLE(scratch.resize(A.size()), "Failed to resize temporary array object.");
                 ASSERT(m_operators.size() > 0, "Invliad operator object.");
+                CALL_AND_HANDLE(validate_output(A, HA, 0), "Failed to conform output buffer to the input shape.");
 
-                bool HA_set = apply_internal(A, HA, A.shape(0));
-                if (!HA_set)
-                {
-                    CALL_AND_HANDLE(HA = m_temp.reinterpret_shape(HA.shape(0), HA.shape(1), HA.shape(2)), "Failed to copy temp array.");
-                }
+                bool HA_set = apply_internal(A, HA, scratch);
+                if (!HA_set){CALL_AND_HANDLE(HA = scratch.reinterpret_shape(HA.shape(0), HA.shape(1)), "Failed to copy temp array.");}
             }
 
             template <typename T1, typename T2>
-            bool apply_internal(const T1 &A, T2 &HA, size_type d1 = 1)
+            void apply_rank_3(const T1 &A, T2 &HA, vector_type &scratch)
+            {
+                CALL_AND_HANDLE(scratch.resize(A.size()), "Failed to resize temporary array object.");
+                ASSERT(m_operators.size() > 0, "Invliad operator object.");
+
+                bool HA_set = apply_internal(A, HA, scratch, A.shape(0));
+                if (!HA_set){CALL_AND_HANDLE(HA = scratch.reinterpret_shape(HA.shape(0), HA.shape(1), HA.shape(2)), "Failed to copy temp array.");}
+            }
+
+            template <typename T1, typename T2>
+            bool apply_internal(const T1 &A, T2 &HA, vector_type &scratch, size_type d1 = 1)
             {
                 std::array<size_type, 3> mdims = {{d1, 1, A.size() / d1}};
 
@@ -314,7 +301,7 @@ namespace ttns
                             // and if it does we apply all of the operators as required
                             auto At = A.reinterpret_shape(mdims[0], mdims[1], mdims[2]);
                             auto HAt = HA.reinterpret_shape(mdims[0], mdims[1], mdims[2]);
-                            auto Tt = m_temp.reinterpret_shape(mdims[0], mdims[1], mdims[2]);
+                            auto Tt = scratch.reinterpret_shape(mdims[0], mdims[1], mdims[2]);
 
                             // now iterate over all of the modes acting on this term and apply them in reverse order
                             for (size_t j = 0; j < m_operators[counter].second.size(); ++j)
@@ -362,10 +349,7 @@ namespace ttns
                 for (size_type i = 0; i < m_operators.size(); ++i)
                 {
                     oss << "mode: " << m_operators[i].first << std::endl;
-                    for (const auto &op : m_operators[i].second)
-                    {
-                        oss << op->to_string() << std::endl;
-                    }
+                    for (const auto &op : m_operators[i].second){oss << op->to_string() << std::endl;}
                 }
                 return oss.str();
             }

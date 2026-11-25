@@ -18,6 +18,8 @@
 #include "two_site_energy_variations.hpp"
 #include "../environment/sum_of_product_operator_env.hpp"
 #include "../../ttn/orthogonality/decomposition_engine.hpp"
+#include "../../core/capacity_basis.hpp"
+#include <limits>
 
 namespace ttns
 {
@@ -47,16 +49,14 @@ namespace ttns
         using bond_matrix_type = typename ttn<T, backend>::bond_matrix_type;
 
     protected:
-        two_site_variations<T, backend> m_twosite;
-
         vec_type m_rvec;
         mat_type m_trvec;
         mat_type m_trvec2;
 
-        // add in a second set of indices
         linalg::vector<size_type> m_inds;
         linalg::vector<T> m_coeffs;
         triad_type m_2s_1;
+        triad_type m_kets;   // the product of the lower node with its bond matrix
         std::vector<linalg::tensor<T, 3, backend>> m_2s_2;
 
         size_type m_max_two_site_energy_terms = 0;
@@ -71,7 +71,7 @@ namespace ttns
         size_type m_maxcapacity;
         size_type m_max_dim = 0;
 
-        orthogonality::truncation_mode m_trunc_mode = orthogonality::truncation_mode::second_order_truncation;
+        orthogonality::truncation_mode m_trunc_mode = orthogonality::truncation_mode::weight_truncation;
 
         linalg::singular_value_decomposition<mat_type, false> m_svd;
         mat_type m_twosite_energy;
@@ -84,9 +84,28 @@ namespace ttns
         bool m_only_apply_when_no_unoccupied = false;
         bool m_eval_but_dont_apply = false;
 
+        size_type m_nthreads = 1;
+
+        // See subspace_expansion::m_sizing_full.
+        bool m_sizing_full = true;
+
+    private:
+        void reserve_buffers(size_type maxcapacity)
+        {
+            for (size_type i = 0; i < m_2s_1.size(); ++i)
+            {
+                CALL_AND_HANDLE(m_2s_1[i].reallocate(maxcapacity), "Failed to reallocate two site spf buffer.");
+                CALL_AND_HANDLE(m_2s_2[i].reallocate(maxcapacity), "Failed to reallocate two site mf buffer.");
+            }
+            CALL_AND_HANDLE(m_rvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
+            CALL_AND_HANDLE(m_trvec.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
+            CALL_AND_HANDLE(m_trvec2.reallocate(maxcapacity), "Failed to reallocate the rvec object.");
+            m_maxcapacity = maxcapacity;
+        }
+
     public:
-        subspace_expansion_full_two_site() : m_twosite() {}
-        subspace_expansion_full_two_site(const ttn<T, backend> &A, const env_type &ham) : m_twosite()
+        subspace_expansion_full_two_site() {}
+        subspace_expansion_full_two_site(const ttn<T, backend> &A, const env_type &ham)
         {
             CALL_AND_HANDLE(initialise(A, ham), "Failed to construct subspace_expansion_full_two_site.");
         }
@@ -95,6 +114,8 @@ namespace ttns
 
         subspace_expansion_full_two_site &operator=(const subspace_expansion_full_two_site &o) = default;
         subspace_expansion_full_two_site &operator=(subspace_expansion_full_two_site &&o) = default;
+
+        void set_sizing_full(bool full) { m_sizing_full = full; }
 
         void initialise(const ttn<T, backend> &A, const env_type &sop)
         {
@@ -111,7 +132,7 @@ namespace ttns
                 size_type mtwosite_size = 0;
                 for (const auto &a : A)
                 {
-                    size_type capacity = a().capacity();
+                    size_type capacity = capacity_basis::node_capacity(a, m_sizing_full);
                     if (capacity > maxcapacity)
                     {
                         maxcapacity = capacity;
@@ -126,11 +147,11 @@ namespace ttns
                     {
                         for (size_type mode = 0; mode < nmodes; ++mode)
                         {
-                            auto aptens_c = a.parent()().as_rank_3(mode, true);
-                            auto aptens_s = a.parent()().as_rank_3(mode);
+                            const auto aptens_c = a.parent()().rank_3_shape(mode, true);
+                            const auto aptens_s = a.parent()().rank_3_shape(mode);
 
-                            size_type c2s = a().max_dimen() * aptens_c.shape(0) * aptens_c.shape(1);
-                            size_type s2s = a().max_dimen() * aptens_s.shape(0) * aptens_s.shape(1);
+                            size_type c2s = a().max_dimen() * aptens_c[0] * aptens_c[1];
+                            size_type s2s = a().max_dimen() * aptens_s[0] * aptens_s[1];
                             if (c2s > mtwosite_capacity)
                             {
                                 mtwosite_capacity = c2s;
@@ -162,21 +183,12 @@ namespace ttns
                 CALL_AND_HANDLE(m_2s_1.resize(m_max_two_site_energy_terms), "Failed to resize two site spf buffer.");
                 CALL_AND_HANDLE(m_2s_2.resize(m_max_two_site_energy_terms), "Failed to resize two site mf buffer.");
 
-                for (size_type i = 0; i < m_max_two_site_energy_terms; ++i)
-                {
-                    CALL_AND_HANDLE(m_2s_1[i].reallocate(maxcapacity), "Failed to reallocate two site spf buffer.");
-                    CALL_AND_HANDLE(m_2s_2[i].reallocate(maxcapacity), "Failed to reallocate two site mf buffer.");
-                }
-
-                m_maxcapacity = maxcapacity;
                 m_twosite_capacity = mtwosite_capacity;
                 m_twosite_size = mtwosite_size;
                 m_inds.resize(maxnmodes);
                 m_coeffs.resize(maxnmodes);
 
-                m_rvec.reallocate(maxcapacity);
-                m_trvec.reallocate(maxcapacity);
-                m_trvec2.reallocate(maxcapacity);
+                CALL_AND_HANDLE(reserve_buffers(maxcapacity), "Failed to reserve the twosite subspace expansion engine's scratch buffers.");
 
                 m_onesite_expansions = 0;
                 m_twosite_expansions = 0;
@@ -186,6 +198,15 @@ namespace ttns
                 logging::error(ex.what());
                 RAISE_EXCEPTION("Failed to initialise the projector_spliting_engine object.");
             }
+        }
+
+        void grow_to_fit(const capacity_info &s)
+        {
+            if (s.maxcapacity <= m_maxcapacity)
+            {
+                return;
+            }
+            CALL_AND_HANDLE(reserve_buffers(s.maxcapacity), "Failed to grow the twosite subspace expansion engine's buffers to fit the state.");
         }
 
         void clear()
@@ -254,7 +275,7 @@ namespace ttns
 
                 // get the maximum number of elements that we can add to the tensor
                 size_type max_add = A2().max_dim(mode) - A2().dim(mode);
-                size_type max_add3 = m_max_dim - A1().hrank();
+                size_type max_add3 = (m_max_dim == 0) ? std::numeric_limits<size_type>::max() : (m_max_dim - A1().hrank());  // m_max_dim == 0 means unbounded; the guard above already ensures no underflow otherwise
                 max_add = max_add < max_add3 ? max_add : max_add3;
                 bool subspace_expanded = false;
 
@@ -262,7 +283,6 @@ namespace ttns
 
                 auto A2tens = A2().as_rank_3(mode);
                 size_type max_dimension = A2tens.shape(0) * A2tens.shape(2);
-                // size_type curr_dim = A2().dim(mode);
 
                 // if the matricisation of the tensor we are currently trying to expand is square then we don't even attempt to expand
                 if (A2tens.shape(1) >= max_dimension)
@@ -311,9 +331,9 @@ namespace ttns
                     twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                     // compute the one site objects that are used to compute the two site projected energy
-                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, m_inds, r, true),
+                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, m_kets, m_inds, r, buf, nullptr, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
-                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, true),
+                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, m_inds, buf, nullptr, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
 
                     CALL_AND_HANDLE(m_twosite_energy.resize(A1().shape(0), A2tens.shape(0) * A2tens.shape(2)), "Failed to resize two site energy object.");
@@ -363,11 +383,14 @@ namespace ttns
 #ifdef ALLOW_EVAL_BUT_DONT_APPLY
                     if (nadd != 0 && !m_eval_but_dont_apply)
 #else
-                    if (nadd != 0)
+                        if (nadd != 0)
 #endif
-                    {
-                        // expand the A1 tensor zero padding
-                        CALL_AND_HANDLE(A1().expand_bond(A1.nmodes(), nadd, buf.temp[0]), "Failed to expand A1 tensor.");
+                        {
+                            nadd = A2().prepare_bond_padding(mode, m_V, nadd);
+                            if (nadd != 0)
+                            {
+                            // expand the A1 tensor zero padding
+                            CALL_AND_HANDLE(A1().expand_bond(A1.nmodes(), nadd, buf.temp[0]), "Failed to expand A1 tensor.");
 
                         // expand the r-matrix
                         CALL_AND_HANDLE(buf.temp[0].resize(r.shape(0), r.shape(1)), "Failed to resize temporary array.");
@@ -376,13 +399,14 @@ namespace ttns
                         CALL_AND_HANDLE(r.set_subblock(buf.temp[0]), "Failed to expand R matrix");
 
                         // expand the A2 tensor padding with the right singular vectors
-                        CALL_AND_HANDLE(A2().expand_bond(mode, nadd, buf.temp[0], m_V), "Failed to expand A1 tensor.");
+                            CALL_AND_HANDLE(A2().append_bond_padding(mode, nadd, buf.temp[0], m_V), "Failed to expand A1 tensor.");
 
                         // resize the Hamiltonian object stored at the child node to the correct size.  Here we don't care about the values
                         // stored in these matrices as they will be updated before they are used for anything.
                         CALL_AND_HANDLE(h().resize_matrices(r.shape(0), r.shape(1)), "Failed to resize Hamiltonian matrices.");
 
-                        subspace_expanded = true;
+                            subspace_expanded = true;
+                            }
                     }
                     ++m_twosite_expansions;
                 }
@@ -452,14 +476,13 @@ namespace ttns
 
                 // get the maximum number of elements that we can add to the tensor
                 size_type max_add = A1().max_hrank() - A1().hrank();
-                size_type max_add3 = m_max_dim - A1().hrank();
+                size_type max_add3 = (m_max_dim == 0) ? std::numeric_limits<size_type>::max() : (m_max_dim - A1().hrank());  // m_max_dim == 0 means unbounded; the guard above already ensures no underflow otherwise
                 max_add = max_add < max_add3 ? max_add : max_add3;
                 bool subspace_expanded = false;
 
                 // determine if we should attempt subspace expansion.
 
                 size_type max_dimension = A1().shape(0);
-                // size_type curr_dim = A1().hrank();
 
                 auto A2tens = A2().as_rank_3(mode);
                 // if the matricisation of the tensor we are currently trying to expand is square then we don't even attempt to expand
@@ -510,9 +533,9 @@ namespace ttns
                     twosite::set_indices(hinf(), m_inds, m_coeffs);
 
                     // compute the one site objects that are used to compute the two site projected energy
-                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, buf.HA, buf.temp, buf.temp2, m_inds, true),
+                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_upper(A2, hinf, h, m_2s_2, m_inds, buf, nullptr, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the upper site.");
-                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, buf.HA, buf.temp, m_inds, r, true),
+                    CALL_AND_HANDLE(twosite::construct_two_site_energy_terms_lower(A1, hinf, h, op, m_2s_1, m_kets, m_inds, r, buf, nullptr, twosite_workers(buf), true),
                                     "Failed to construct the component of the two site energy acting on the lower site.");
 
                     CALL_AND_HANDLE(m_twosite_energy.resize(A1().shape(0), A2tens.shape(0) * A2tens.shape(2)), "Failed to resize two site energy object.");
@@ -565,9 +588,12 @@ namespace ttns
 #ifdef ALLOW_EVAL_BUT_DONT_APPLY
                     if (nadd != 0 && !m_eval_but_dont_apply)
 #else
-                    if (nadd != 0)
+                        if (nadd != 0)
 #endif
-                    {
+                        {
+                            nadd = A1().prepare_bond_padding(A1.nmodes(), m_U, nadd);
+                            if (nadd != 0)
+                            {
                         // expand the A2 tensor padding with the right singular vectors
                         CALL_AND_HANDLE(A2().expand_bond(mode, nadd, buf.temp[0]), "Failed to expand A2 tensor.");
 
@@ -578,14 +604,15 @@ namespace ttns
                         CALL_AND_HANDLE(r.set_subblock(buf.temp[0]), "Failed to expand R matrix");
 
                         // expand the A1 tensor around the index pointing to the root zero padding
-                        CALL_AND_HANDLE(A1().expand_bond(A1.nmodes(), nadd, buf.temp[0], m_U), "Failed to expand A1 tensor.");
+                            CALL_AND_HANDLE(A1().append_bond_padding(A1.nmodes(), nadd, buf.temp[0], m_U), "Failed to expand A1 tensor.");
 
                         // resize the Hamiltonian object stored at the child node to the correct size.  Here we don't care about the values
                         // stored in these matrices as they will be updated before they are used for anything.
                         CALL_AND_HANDLE(h().resize_matrices(r.shape(0), r.shape(1)), "Failed to resize Hamiltonian matrices.");
 
                         subspace_expanded = true;
-                        ++m_twosite_expansions;
+                            ++m_twosite_expansions;
+                            }
                     }
                 }
                 // otherwise we just use random one-site tensor expansion
@@ -630,6 +657,12 @@ namespace ttns
         }
 
         // accessor functions for the subspace expansion object
+        // See subspace_expansion::set_expansion_nthreads.
+        void set_expansion_nthreads(size_type nthreads)
+        {
+            m_nthreads = nthreads < 1 ? 1 : nthreads;
+        }
+
         bool &only_apply_when_no_unoccupied() { return m_only_apply_when_no_unoccupied; }
         const bool &only_apply_when_no_unoccupied() const { return m_only_apply_when_no_unoccupied; }
 
@@ -657,6 +690,13 @@ namespace ttns
         const size_type &Ntwosite() const { return m_twosite_expansions; }
 
     protected:
+        // See subspace_expansion::twosite_workers.
+        template <typename BufType>
+        size_type twosite_workers(const BufType &buf) const
+        {
+            return static_cast<size_type>(ttns::total_worker_count(buf.HA.size(), m_nthreads));
+        }
+
         void resize_two_site_energy_buffers(size_type n, const hdata &a1, const hdata &a2, size_type mode)
         {
             auto atens = a2.as_rank_3(mode);
@@ -746,21 +786,12 @@ namespace ttns
             CALL_AND_HANDLE(ar(cereal::make_nvp("apply_when_no_unoccupied", m_only_apply_when_no_unoccupied)), "Failed to serialise twosite subspace expansions engine.");
             CALL_AND_HANDLE(ar(cereal::make_nvp("eval_but_dont_apply", m_eval_but_dont_apply)), "Failed to serialise twosite subspace expansions engine.");
 
-            m_twosite = twosite();
-            m_rvec.reallocate(m_maxcapacity);
-            m_trvec.reallocate(m_maxcapacity);
-            m_trvec2.reallocate(m_maxcapacity);
-
             m_inds.resize(maxnmodes);
             m_coeffs.resize(maxnmodes);
 
             CALL_AND_HANDLE(m_2s_1.resize(m_max_two_site_energy_terms), "Failed to resize two site spf buffer.");
             CALL_AND_HANDLE(m_2s_2.resize(m_max_two_site_energy_terms), "Failed to resize two site mf buffer.");
-            for (size_type i = 0; i < m_max_two_site_energy_terms; ++i)
-            {
-                CALL_AND_HANDLE(m_2s_1[i].reallocate(m_maxcapacity), "Failed to reallocate two site spf buffer.");
-                CALL_AND_HANDLE(m_2s_2[i].reallocate(m_maxcapacity), "Failed to reallocate two site mf buffer.");
-            }
+            CALL_AND_HANDLE(reserve_buffers(m_maxcapacity), "Failed to reserve the twosite subspace expansion engine's scratch buffers.");
 
             m_twosite_energy.reallocate(m_twosite_capacity);
             m_twosite_temp.reallocate(m_twosite_capacity);

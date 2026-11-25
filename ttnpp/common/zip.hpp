@@ -15,10 +15,11 @@
 #ifndef PYTTN_COMMON_ZIP_HPP_
 #define PYTTN_COMMON_ZIP_HPP_
 
+#include <cstddef>
+#include <iterator>
 #include <tuple>
 #include <type_traits>
 #include <utility>
-#include <cstddef>
 
 namespace common
 {

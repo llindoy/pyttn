@@ -11,6 +11,9 @@
 # limitations under the License
 
 from . import opsExt as ops
+from .labelled_Op import lOp
+from .opLayerExt import op_layer, OpLayer, op_application, OpApplication
+from .trotter import TrotterSequence
 from .mssopOperatorExt import (
     ms_sop_operator,
     multiset_sop_operator,
@@ -20,10 +23,28 @@ from .productOperatorExt import ProductOperator, product_operator
 from .siteOperatorsExt import SiteOperator, site_operator
 from .sopOperatorExt import SOPOperator, sop_operator
 from .opExt import op, Op
+from .build import build_operator
+from .ttnToSopExt import (
+    combine,
+    to_dense_ttno,
+    to_sparse_ttno,
+    ms_combine,
+    to_dense_msttno,
+    to_sparse_msttno,
+    ms_ttn_to_sop,
+    ttn_to_sop,
+    ttn_to_sop_options,
+)
 
 __all__: list[str] = [
     "Op",
     "op",
+    "lOp",
+    "op_layer",
+    "OpLayer",
+    "op_application",
+    "OpApplication",
+    "TrotterSequence",
     "ops",
     "SiteOperator",
     "site_operator",
@@ -34,6 +55,16 @@ __all__: list[str] = [
     "MultisetSOPOperator",
     "multiset_sop_operator",
     "ms_sop_operator",
+    "build_operator",
+    "ttn_to_sop",
+    "ttn_to_sop_options",
+    "combine",
+    "to_dense_ttno",
+    "to_sparse_ttno",
+    "ms_combine",
+    "to_dense_msttno",
+    "to_sparse_msttno",
+    "ms_ttn_to_sop",
 ]
 
 

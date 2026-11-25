@@ -16,6 +16,9 @@
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_UPDATE_BUFFER_HPP_
 
 #include "../../ttn/ms_ttn.hpp"
+#include "../../ttn/multiset_helpers/multiset_action_selection.hpp"
+#include "../../core/capacity_basis.hpp"
+#include "../../core/matrix_element_buffer.hpp"
 
 #ifdef CEREAL_LIBRARY_FOUND
 #include <cereal/types/vector.hpp>
@@ -24,125 +27,90 @@
 namespace ttns
 {
 
-  template <typename T, typename backend>
-  class multiset_update_buffer
-  {
-    using size_type = typename linalg::traits<backend>::size_type;
-    using ttn_type = ms_ttn<T, backend>;
-
-protected:
-    linalg::vector<T, backend> m_Abuf;
-    linalg::vector<T, backend> m_resbuf;
-    std::vector<linalg::matrix<T, backend>> m_res;
-    size_type m_maxcapacity;
-    std::vector<size_t> m_set_capacity;
-
-  public:
-    template <typename buftype>
-    void setup(const std::vector<buftype> &A)
+    //scratch space for multiset updates   
+    template <typename T, typename backend>
+    class multiset_update_buffer
     {
-        if (m_res.size() != A.size())
-        {
-            m_res.resize(A.size());
-        }
-        size_t size = 0;
-        for (size_t i = 0; i < m_res.size(); ++i)
-        {
-            m_res[i].resize(A[i].size(0), A[i].size(1));
-            size += A[i].size();
-        }
-        m_Abuf.resize(size);
-        CALL_AND_HANDLE(ttn_type::flatten(A, m_Abuf), "Failed to flatten buffer.");
-        m_resbuf.resize(size);
-    }
+        using size_type = typename linalg::traits<backend>::size_type;
 
-    void unpack_results()
-    {
-      CALL_AND_HANDLE(ttn_type::unpack(m_resbuf, m_res),
-                      "Failed to unpack buffer.");
-    }
+    protected:
+        linalg::vector<T, backend> m_Abuf;
+        size_type m_maxcapacity = 0;
+        std::vector<size_t> m_set_capacity;
 
-    void initialise(const ms_ttn<T, backend> &A)
-    {
-        clear();
-
-        size_type maxcapacity = 0;
-        m_set_capacity = std::vector<size_t>(A.nset(), 0);
-        for (const auto &a : A)
+        template <typename sets_type, typename F>
+        static void for_each_updated(sets_type &sets, const multiset_action_selection *selection, bool packed, F &&f)
         {
-            size_type capacity = a.buffer_maxcapacity();
-            if (capacity > maxcapacity)
+            const auto updated = [&](size_t i) { return selection == nullptr || selection->output_active(i); };
+            size_t offset = 0;
+            for (size_t i = 0; i < sets.size();)
             {
-                maxcapacity = capacity;
+                if (!updated(i)){++i; continue;}
+                auto block = sets[i].storage();
+                using view_type = decltype(block);
+                size_t size = 0;
+                do{size += sets[i++].size();} while (packed && i < sets.size() && updated(i));
+                if (size != 0){f(size == block.size() ? block : view_type(*block.parent(), block.offset(), size), size, offset);}
+                offset += size;
             }
-            for (size_t i = 0; i < A.nset(); ++i)
+        }
+
+    public:
+        // The sets the selection updates  as one vector
+        template <typename sets_type>
+        linalg::vector<T, backend> &gather(const sets_type &sets, const multiset_action_selection *selection, bool packed = false, size_t extra = 0)
+        {
+            ASSERT(selection == nullptr || (selection->bound() && selection->output_active().size() == sets.size()), "Selection and multiset update have different set counts.");
+            size_t size = extra;
+            for_each_updated(sets, selection, packed, [&](auto, size_t n, size_t) { size += n; });
+            CALL_AND_HANDLE(m_Abuf.resize(size), "Failed to resize the multiset update buffer.");
+            m_Abuf.set_scratch();
+            for_each_updated(sets, selection, packed, [&](auto block, size_t n, size_t offset) { CALL_AND_HANDLE(linalg::copy_storage(linalg::subview(m_Abuf.storage(), offset, n), block, n), "Failed to gather the updated sets."); });
+            return m_Abuf;
+        }
+
+        template <typename sets_type>
+        void scatter(sets_type &sets, const multiset_action_selection *selection, bool packed = false)
+        {
+            for_each_updated(sets, selection, packed, [&](auto block, size_t n, size_t offset) { CALL_AND_HANDLE(linalg::copy_storage(block, linalg::subview(m_Abuf.storage(), offset, n), n), "Failed to scatter the updated sets."); });
+        }
+
+        void initialise(const ms_ttn<T, backend> &A, bool allocate_full = true)
+        {
+            clear();
+            m_set_capacity = std::vector<size_t>(A.nset(), 0);
+            for (const auto &a : A)
             {
-                size_type scap = a()[i].capacity();
-                if (scap > m_set_capacity[i])
+                m_maxcapacity = std::max<size_type>(m_maxcapacity, capacity_basis::buffer_capacity(a, allocate_full));
+                for (size_t i = 0; i < A.nset(); ++i)
                 {
-                    m_set_capacity[i] = scap;
+                    m_set_capacity[i] = std::max<size_t>(m_set_capacity[i], allocate_full ? a()[i].logical_capacity() : a()[i].capacity());
                 }
             }
         }
 
-        m_maxcapacity = maxcapacity;
-        CALL_AND_HANDLE(m_Abuf.reallocate(maxcapacity),
-                        "Failed to reserve storage for internal types.");
-        CALL_AND_HANDLE(m_resbuf.reallocate(maxcapacity),
-                        "Failed to reserve storage for internal types.");
-        m_res.resize(A.nset());
-        for (size_t i = 0; i < A.nset(); ++i)
+        void grow_to_fit(const capacity_info &s)
         {
-            m_res[i].reallocate(m_set_capacity[i]);
+            m_maxcapacity = std::max<size_type>(m_maxcapacity, s.buffer_maxcapacity);
+            for (auto &c : m_set_capacity){c = std::max<size_t>(c, s.maxcapacity);}
         }
-    }
 
-    void clear()
-    {
-        m_Abuf.clear();
-        m_resbuf.clear();
-        for (size_t i = 0; i < m_res.size(); ++i)
+        void clear()
         {
-            m_res[i].clear();
+            m_Abuf.clear();
+            m_maxcapacity = 0;
         }
-        m_res.clear();
-    }
 
-    linalg::vector<T, backend> &A() { return m_Abuf; }
-    const linalg::vector<T, backend> &A() const { return m_Abuf; }
-    linalg::vector<T, backend> &resbuf() { return m_resbuf; }
-    const linalg::vector<T, backend> &resbuf() const { return m_resbuf; }
-    std::vector<linalg::matrix<T, backend>> &res() { return m_res; }
-    const std::vector<linalg::matrix<T, backend>> &re() const { return m_res; }
-
-
-#ifdef CEREAL_LIBRARY_FOUND
-    template <typename archive>
-    void save(archive& ar) const
-    {
-        CALL_AND_HANDLE(ar(cereal::make_nvp("maxcapacity", m_maxcapacity)), "Failed to serialise multiset update buffer.  Failed to serialise max capacity.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("set_capacity", m_set_capacity)), "Failed to serialise multiset update buffer.  Failed to serialise set capacity.");
-    }
-    template <typename archive>
-    void load(archive& ar)
-    {
-        CALL_AND_HANDLE(ar(cereal::make_nvp("maxcapacity", m_maxcapacity)), "Failed to serialise multiset update buffer.  Failed to serialise max capacity.");
-        CALL_AND_HANDLE(ar(cereal::make_nvp("set_capacity", m_set_capacity)), "Failed to serialise multiset update buffer.  Failed to serialise set capacity.");
-
-
-        CALL_AND_HANDLE(m_Abuf.reallocate(m_maxcapacity),
-                        "Failed to reserve storage for internal types.");
-        CALL_AND_HANDLE(m_resbuf.reallocate(m_maxcapacity),
-                        "Failed to reserve storage for internal types.");
-        m_res.resize(m_set_capacity.size());
-        for (size_t i = 0; i < m_set_capacity.size(); ++i)
+    #ifdef CEREAL_LIBRARY_FOUND
+        template <typename archive>
+        void serialize(archive& ar)
         {
-            m_res[i].reallocate(m_set_capacity[i]);
+            CALL_AND_HANDLE(ar(cereal::make_nvp("maxcapacity", m_maxcapacity)), "Failed to serialise multiset update buffer.  Failed to serialise max capacity.");
+            CALL_AND_HANDLE(ar(cereal::make_nvp("set_capacity", m_set_capacity)), "Failed to serialise multiset update buffer.  Failed to serialise set capacity.");
         }
-    }
-#endif
+    #endif
 
-  };
+    };
 
 } // namespace ttns
 

@@ -14,6 +14,7 @@ import abc
 from typing import Callable, Optional, Union
 
 import numpy as np
+from scipy.linalg import eigh_tridiagonal
 
 from pyttn.ttnpp.utils import density_discretisation, orthopol_discretisation
 
@@ -256,6 +257,7 @@ class OrthopolDiscretisation:
         nquad: int = 100,
         alpha: float = 1,
         beta: float = 0,
+        singular_points: Optional[list] = None,
     ):
         BathDiscretisation.__init__(self, Nb, wmin, wmax)
         self.moment_scaling = moment_scaling
@@ -267,6 +269,8 @@ class OrthopolDiscretisation:
         self.nquad = nquad
         self.alpha = alpha
         self.beta = beta
+        # Locations of integrable algebraic divergences of S(w), needed for finite temperature baths.
+        self.singular_points = [] if singular_points is None else list(singular_points)
 
     def find_moment_scaling_factor(
         S: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float, np.complex128]],
@@ -281,13 +285,9 @@ class OrthopolDiscretisation:
         nquad: int = 100,
         alpha: float = 1,
         beta: float = 0,
+        singular_points: Optional[list] = None,
     ) -> float:
-        """Finds a constant to scale the frequency axis by in order to ensure well defined scaling of the modified moments as we go to very high moments.
-        here this is done by computing the modified moments up to varying orders (with early termination if the values leave some min and max bounds)
-        and fitting the resultant decay or growth to an exponential function.  Based on this fitting we extract a constant that aims to minimise the
-        decay or growth, and repeats this process with growing orders (up to the maximum order we need for the discretisation) until it reaches a
-        point that the moment decay does not leave the early termination bounds.  This may not always be optimal if the Nsteps variable is too large
-        and in this case either try reducing Nsteps.
+        """Find a scaling of the frequency axis that keeps the modified moments well scaled up to the highest order the discretisation needs, reducing Nsteps if it does not converge.
 
         :param S: The spectral density function to be decomposed.
         :type S: callable
@@ -320,7 +320,7 @@ class OrthopolDiscretisation:
         for Nbi in Nbs:
             Nbi = max(2, Nbi)
             moments = np.array(
-                orthopol_discretisation.moments(S, wmin, wmax, Nbi, moment_scaling=ms, atol=atol, rtol=rtol, minbound=minbound, maxbound=maxbound, nquad=nquad, alpha=alpha, beta=beta)
+                orthopol_discretisation.moments(S, wmin, wmax, Nbi, moment_scaling=ms, atol=atol, rtol=rtol, minbound=minbound, maxbound=maxbound, nquad=nquad, alpha=alpha, beta=beta, singular_points=[] if singular_points is None else list(singular_points))
             )
             nm = np.polyfit(np.arange(moments.shape[0]), np.log(np.abs(moments)), 1)[0]
             ms = ms * np.exp(-nm)
@@ -344,9 +344,9 @@ class OrthopolDiscretisation:
 
         # if the moment scaling parameter is not zero set its value
         if self.moment_scaling is None:
-            self.moment_scaling = OrthopolDiscretisation.find_moment_scaling_factor(S, self.wmin, self.wmax, self.Nb, atol=self.atol, rtol=self.rtol, minbound=self.minbound, maxbound=self.maxbound, Nsteps=self.moment_scaling_steps, nquad=self.nquad, alpha=self.alpha, beta=self.beta)
+            self.moment_scaling = OrthopolDiscretisation.find_moment_scaling_factor(S, self.wmin, self.wmax, self.Nb, atol=self.atol, rtol=self.rtol, minbound=self.minbound, maxbound=self.maxbound, Nsteps=self.moment_scaling_steps, nquad=self.nquad, alpha=self.alpha, beta=self.beta, singular_points=self.singular_points)
 
-        g, w = orthopol_discretisation.discretise(S, self.wmin, self.wmax, self.Nb, moment_scaling=self.moment_scaling, atol=self.atol, rtol=self.rtol, nquad=self.nquad, alpha=self.alpha, beta=self.beta)
+        g, w = orthopol_discretisation.discretise(S, self.wmin, self.wmax, self.Nb, moment_scaling=self.moment_scaling, atol=self.atol, rtol=self.rtol, nquad=self.nquad, alpha=self.alpha, beta=self.beta, singular_points=self.singular_points)
         return np.array(g), np.array(w)
 
     def fit_correlated(
@@ -361,7 +361,7 @@ class OrthopolDiscretisation:
         :type S: Callable[[Union[np.ndarray, float]], np.ndarray]
         :param scalar_func: The scalar function used to fit density, defaults to None
         :type scalar_func: Callable[ [ Union[np.ndarray, float]], Union[np.ndarray, float]]
-            :param N: The number of correlated degrees of freedom
+        :param N: The number of correlated degrees of freedom
         :type N: int 
         :return: The coupling constants and frequencies of the discrete bath modes
         :rtype: tuple[np.ndarray, np.ndarray]
@@ -391,3 +391,199 @@ class OrthopolDiscretisation:
             gp[i, :, :] = sqrtM * g[i] / np.sqrt(scalar_func(w[i]))
 
         return gp, np.array(w)
+
+def _composite_gauss_measure(S, wmin, wmax, npanels, nquad, singular_points=()):
+    """The points and weights of a composite Gauss-Legendre rule for S(w)/pi, with panels graded towards each integrable singularity of S."""
+    edges = [np.linspace(wmin, wmax, npanels + 1)]
+    width = (wmax - wmin) / npanels
+    for s in singular_points:
+        if wmin <= s <= wmax:
+            offsets = width * 0.5 ** np.arange(0, 41)
+            edges.append(np.concatenate(([s], s - offsets, s + offsets)))
+    edges = np.unique(np.concatenate(edges))
+    edges = edges[(edges >= wmin) & (edges <= wmax)]
+
+    nodes, weights = np.polynomial.legendre.leggauss(nquad)
+    half = 0.5 * np.diff(edges)[:, np.newaxis]
+    x = (0.5 * (edges[1:] + edges[:-1])[:, np.newaxis] + half * nodes).ravel()
+    w = (half * weights).ravel()
+
+    values = np.asarray(S(x), dtype=float)
+    if values.shape != x.shape:
+        values = np.array([S(xi) for xi in x], dtype=float)
+    if not np.all(np.isfinite(values)):
+        raise RuntimeError("The spectral function is not finite on the quadrature grid: pass its divergences as singular_points.")
+    return x, w * np.maximum(values, 0.0) / np.pi
+
+
+def _sorted_modes(g, w):
+    """Order discrete modes by increasing frequency magnitude, as the other discretisations do."""
+    order = np.argsort(np.abs(w), kind="stable")
+    return g[order], w[order]
+
+
+def _correlated_couplings(S, scalar_func, g, w):
+    """Turn the couplings of a discretised scalar function into those of a spectral density matrix."""
+    Sw = S(w)
+    gp = np.zeros((Sw.shape[2], Sw.shape[0], Sw.shape[1]), dtype=np.complex128)
+    for i in range(len(w)):
+        M = Sw[:, :, i]
+        if not np.allclose(M, M.conj().T):
+            raise RuntimeError("Failed to fit correlated bath.  The spectral density matrix is not hermitian.")
+        u, v = np.linalg.eigh(M)
+        gp[i, :, :] = v @ np.diag(np.sqrt(np.maximum(u, 0.0))) @ v.conj().T * g[i] / np.sqrt(scalar_func(w[i]))
+    return gp, w
+
+
+class StieltjesDiscretisation(BathDiscretisation):
+    """A Gaussian quadrature discretisation built by the discretised Stieltjes procedure: a Lanczos tridiagonalisation of the frequency on a fine quadrature of S(w).
+
+    :param Nb: The number of discrete points to find
+    :type Nb: int
+    :param wmin: The minimum allowed frequency.
+    :type wmin: float
+    :param wmax: The maximum allowed frequency.
+    :type wmax: float
+    :param npanels: The number of quadrature panels, which must resolve the structure of S(w). (Default: 4 Nb)
+    :type npanels: int, optional
+    :param nquad: The number of Gauss-Legendre points in each panel. (Default: 16)
+    :type nquad: int, optional
+    :param singular_points: Locations of integrable divergences of S(w). (Default: None)
+    :type singular_points: list or None, optional
+    """
+
+    def __init__(self, Nb: int, wmin: float, wmax: float, npanels: Optional[int] = None, nquad: int = 16, singular_points: Optional[list] = None):
+        BathDiscretisation.__init__(self, Nb, wmin, wmax)
+        self.npanels = npanels
+        self.nquad = nquad
+        self.singular_points = [] if singular_points is None else list(singular_points)
+
+    def __call__(
+        self, S: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float, np.complex128]]
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Fit the bath spectral function using the discretised Stieltjes procedure
+
+        :param S:  The spectral density function to be decomposed.
+        :type S: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float, np.complex128]8]
+        :return: The coupling constants and frequencies of the discrete bath modes
+        :rtype: tuple[np.ndarray, np.ndarray]
+        """
+        npanels = self.npanels if self.npanels is not None else 4 * self.Nb
+        x, weights = _composite_gauss_measure(S, self.wmin, self.wmax, npanels, self.nquad, self.singular_points)
+        keep = weights > 0
+        x, weights = x[keep], weights[keep]
+        if len(x) < self.Nb:
+            raise RuntimeError("The quadrature grid has fewer points than the requested number of modes: increase npanels.")
+
+        # scaling the frequency keeps the recurrence coefficients of order one
+        scale = max(abs(self.wmin), abs(self.wmax))
+        xs = x / scale
+        total = np.sum(weights)
+        Q = np.zeros((self.Nb, len(x)))
+        alpha = np.zeros(self.Nb)
+        beta = np.zeros(self.Nb - 1)
+        q = np.sqrt(weights / total)
+        for k in range(self.Nb):
+            Q[k] = q
+            v = xs * q
+            alpha[k] = q @ v
+            # orthogonalising twice stops converged Ritz values reappearing as copies
+            for _ in range(2):
+                v -= Q[: k + 1].T @ (Q[: k + 1] @ v)
+            if k < self.Nb - 1:
+                beta[k] = np.linalg.norm(v)
+                if beta[k] < 1e-12:
+                    raise RuntimeError("The Stieltjes procedure broke down: the quadrature grid does not support the requested number of modes.")
+                q = v / beta[k]
+
+        nodes, vectors = eigh_tridiagonal(alpha, beta)
+        return _sorted_modes(np.sqrt(total) * np.abs(vectors[0]), nodes * scale)
+
+    def fit_correlated(
+        self,
+        S: Callable[[Union[np.ndarray, float]], np.ndarray],
+        scalar_func: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float]],
+        N: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Function for fitting a correlated spectral density object using the discretised Stieltjes procedure
+
+        :param S:  The spectral function to be decomposed.
+        :type S: Callable[[Union[np.ndarray, float]], np.ndarray]
+        :param scalar_func: The scalar function used to fit the nodes
+        :type scalar_func: Callable[ [ Union[np.ndarray, float]], Union[np.ndarray, float]]
+        :param N: The number of correlated degrees of freedom
+        :type N: int
+        :return: The coupling constants and frequencies of the discrete bath modes
+        :rtype: tuple[np.ndarray, np.ndarray]
+        """
+        g, w = self(scalar_func)
+        return _correlated_couplings(S, scalar_func, g, w)
+
+
+class UniformDiscretisation(BathDiscretisation):
+    """A discretisation into Nb equal frequency cells, each coupling holding the integral of S(w) over its cell.
+
+    :param Nb: The number of discrete points to find
+    :type Nb: int
+    :param wmin: The minimum allowed frequency.
+    :type wmin: float
+    :param wmax: The maximum allowed frequency.
+    :type wmax: float
+    :param frequency: The frequency of each mode: the cell "centre", or the "centroid" of S(w) over the cell, which matches the first moment but breaks the exact recurrence. (Default: "centre")
+    :type frequency: {"centre", "centroid"}, optional
+    :param npanels: The number of quadrature panels per cell. (Default: 4)
+    :type npanels: int, optional
+    :param nquad: The number of Gauss-Legendre points in each panel. (Default: 8)
+    :type nquad: int, optional
+    :param singular_points: Locations of integrable divergences of S(w). (Default: None)
+    :type singular_points: list or None, optional
+    """
+
+    def __init__(self, Nb: int, wmin: float, wmax: float, frequency: str = "centre", npanels: int = 4, nquad: int = 8, singular_points: Optional[list] = None):
+        BathDiscretisation.__init__(self, Nb, wmin, wmax)
+        if frequency not in ("centre", "centroid"):
+            raise ValueError("frequency must be 'centre' or 'centroid'")
+        self.frequency = frequency
+        self.npanels = npanels
+        self.nquad = nquad
+        self.singular_points = [] if singular_points is None else list(singular_points)
+
+    def __call__(
+        self, S: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float, np.complex128]]
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Fit the bath spectral function using cell integrated couplings
+
+        :param S:  The spectral density function to be decomposed.
+        :type S: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float, np.complex128]8]
+        :return: The coupling constants and frequencies of the discrete bath modes
+        :rtype: tuple[np.ndarray, np.ndarray]
+        """
+        x, weights = _composite_gauss_measure(S, self.wmin, self.wmax, self.Nb * self.npanels, self.nquad, self.singular_points)
+        dw = (self.wmax - self.wmin) / self.Nb
+        cell = np.minimum(((x - self.wmin) / dw).astype(int), self.Nb - 1)
+        cell_weight = np.bincount(cell, weights=weights, minlength=self.Nb)
+        w = self.wmin + (np.arange(self.Nb) + 0.5) * dw
+        if self.frequency == "centroid":
+            occupied = cell_weight > 0
+            w[occupied] = np.bincount(cell, weights=weights * x, minlength=self.Nb)[occupied] / cell_weight[occupied]
+        return _sorted_modes(np.sqrt(cell_weight), w)
+
+    def fit_correlated(
+        self,
+        S: Callable[[Union[np.ndarray, float]], np.ndarray],
+        scalar_func: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float]],
+        N: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Function for fitting a correlated spectral density object using cell integrated couplings
+
+        :param S:  The spectral function to be decomposed.
+        :type S: Callable[[Union[np.ndarray, float]], np.ndarray]
+        :param scalar_func: The scalar function used to fit the cells
+        :type scalar_func: Callable[ [ Union[np.ndarray, float]], Union[np.ndarray, float]]
+        :param N: The number of correlated degrees of freedom
+        :type N: int
+        :return: The coupling constants and frequencies of the discrete bath modes
+        :rtype: tuple[np.ndarray, np.ndarray]
+        """
+        g, w = self(scalar_func)
+        return _correlated_couplings(S, scalar_func, g, w)

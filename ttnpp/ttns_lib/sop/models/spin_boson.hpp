@@ -137,7 +137,6 @@ namespace ttns
         virtual void hamiltonian(sSOP<value_type> &H, real_type tol = 1e-14) final
         {
             H.clear();
-            // H.reserve(3*N+1);
             build_sop_repr(H, tol);
         }
 
@@ -248,7 +247,6 @@ namespace ttns
         virtual void hamiltonian(sSOP<value_type> &H, real_type tol = 1e-14) final
         {
             H.clear();
-            // H.resize(N+1);
             build_sop_repr(H, tol);
         }
 
@@ -338,7 +336,6 @@ namespace ttns
         virtual void hamiltonian(sSOP<value_type> &H, real_type tol = 1e-14) final
         {
             H.clear();
-            // H.resize(N+1);
             build_sop_repr(H, tol);
         }
 

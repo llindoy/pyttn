@@ -1,0 +1,273 @@
+/**
+ * This files is part of the pyTTN package.
+ * (C) Copyright 2025 NPL Management Limited
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License
+ */
+
+#ifndef PYTTN_TTNS_LIB_TTN_TTN_NODES_MULTISET_NODE_DATA_HPP_
+#define PYTTN_TTNS_LIB_TTN_TTN_NODES_MULTISET_NODE_DATA_HPP_
+
+// included by ttn_node.hpp once ttn_node_data is complete
+
+#include "blocked_buffer.hpp"
+
+namespace ttns
+{
+    // The tensors of every set of a multiset node in one buffer.
+    template <typename T, typename backend>
+    class multiset_node_data
+    {
+    public:
+        using set_type = ttn_node_data<T, backend>;
+        using tensor_type = typename set_type::tensor_type;
+        using size_type = typename set_type::size_type;
+        using iterator = typename std::vector<set_type>::iterator;
+        using const_iterator = typename std::vector<set_type>::const_iterator;
+
+        template <typename U, typename be>
+        friend class multiset_node_data;
+
+    protected:
+        blocked_buffer<T, backend> m_storage;  // the storage of every set, one block per set
+        std::vector<set_type> m_sets;          // set i borrows block i of the storage
+        mutable block_layout m_layout; // the sets as blocks of one flat vector, as last asked for (see layout)
+        std::weak_ptr<multiset_execution_context> m_execution_context; // that of the state the node belongs to
+
+    public:
+        multiset_node_data() {}
+        multiset_node_data(const multiset_node_data &o) { CALL_AND_RETHROW(assign(o)); }
+        multiset_node_data(multiset_node_data &&o) noexcept { swap(o); }
+
+        multiset_node_data &operator=(const multiset_node_data &o)
+        {
+            if (this != &o){CALL_AND_RETHROW(assign(o));}
+            return *this;
+        }
+        multiset_node_data &operator=(multiset_node_data &&o) noexcept
+        {
+            if (this != &o){swap(o);}
+            return *this;
+        }
+
+        void swap(multiset_node_data &o) noexcept
+        {
+            m_storage.swap(o.m_storage);
+            m_sets.swap(o.m_sets);
+            m_execution_context.swap(o.m_execution_context);
+            rebind();
+            o.rebind();
+        }
+
+        // Copy the sets of any indexable container of node data.  The buffer is reserved once, at the total a copy of each set would
+        // allocate for itself.
+        template <typename Sets>
+        void assign(const Sets &o)
+        {
+            m_execution_context.reset();
+            resize(o.size());
+            CALL_AND_RETHROW(reserve_copy_of(o, 0));
+            rebind();
+            for (size_type i = 0; i < m_sets.size(); ++i){CALL_AND_HANDLE(m_sets[i] = o[i], "Failed to copy a set of a multiset node.");}
+            CALL_AND_RETHROW(compact());
+        }
+
+        // Copy another node: its buffer in one copy, and the description of each set.
+        template <typename U, typename be>
+        void assign(const multiset_node_data<U, be> &o)
+        {
+            m_execution_context.reset();
+            m_sets.resize(o.size());
+            CALL_AND_RETHROW(reserve_copy_of(o, o.m_storage.size()));
+            CALL_AND_HANDLE(m_storage.assign(o.m_storage), "Failed to copy the buffer of a multiset node.");
+            rebind();
+            for (size_type i = 0; i < m_sets.size(); ++i)
+            {
+                m_sets[i].copy_metadata(o[i]);
+                CALL_AND_HANDLE(m_sets[i].m_tensor.resize(o[i].tensor().shape()), "Failed to copy the shape of a set of a multiset node.");
+                m_sets[i].refresh_views();
+            }
+            CALL_AND_RETHROW(compact());
+        }
+
+        // The selection of the sets being updated, when the state the node belongs to is inside a step that has one.
+        void bind_execution_context(const std::shared_ptr<multiset_execution_context> &context) { m_execution_context = context; }
+        const multiset_action_selection *active_selection() const
+        {
+            auto context = m_execution_context.lock();
+            return context && context->active ? &context->selection : nullptr;
+        }
+
+        // the sets, indexed and iterated as a container of single set node data
+        size_type size() const { return m_sets.size(); }
+        bool empty() const { return m_sets.empty(); }
+        set_type &operator[](size_type i) { return m_sets[i]; }
+        const set_type &operator[](size_type i) const { return m_sets[i]; }
+        iterator begin() { return m_sets.begin(); }
+        iterator end() { return m_sets.end(); }
+        const_iterator begin() const { return m_sets.begin(); }
+        const_iterator end() const { return m_sets.end(); }
+        const std::vector<set_type> &sets() const { return m_sets; }
+
+        // the number of elements the buffer holds without reallocating
+        size_type buffer_capacity() const { return m_storage.capacity(); }
+
+        // Change the number of sets.  New sets are empty.
+        void resize(size_type n)
+        {
+            if (n == m_sets.size()){return;}
+            m_sets.resize(n);
+            m_storage.resize(n);
+            rebind();
+        }
+
+        void clear()
+        {
+            m_sets.clear();
+            m_storage.clear();
+            m_execution_context.reset();
+        }
+
+        bool allocate_full() const
+        {
+            for (const auto &s : m_sets){if (!s.allocate_full()){return false;}}
+            return true;
+        }
+
+        // whether the sets tile the front of the buffer with no gaps
+        bool packed() const { return m_storage.packed([this](size_type i){return m_sets[i].size();}); }
+
+        // Close the gaps left by sets that have shrunk inside their blocks.
+        void compact()
+        {
+            if (!packed()){CALL_AND_RETHROW(relayout(m_sets.size(), 0));}
+        }
+
+        // Every set of the node as one vector, set after set.  Gaps are closed first, so not for use inside a parallel loop.
+        linalg::reinterpreted_tensor<T, 1, backend> flat()
+        {
+            CALL_AND_RETHROW(compact());
+            return m_storage.elements();
+        }
+
+        // The storage of every set as one vector, gaps included, for elementwise operations over the whole node.
+        PYTTN_FORCE_INLINE linalg::reinterpreted_tensor<T, 1, backend> elements() { return m_storage.elements(); }
+        PYTTN_FORCE_INLINE linalg::reinterpreted_tensor<const T, 1, backend> elements() const { return m_storage.elements(); }
+        // where set i starts in elements()
+        PYTTN_FORCE_INLINE size_type offset(size_type i) const { return m_storage.offset(i); }
+
+        // How flat() is laid out: one block per set, in set order.  The node owns the description and gives it a new generation
+        // whenever a set has changed shape or moved since it was last asked for, so a generation that has not changed means every
+        // offset and view derived from the layout still holds.  Not for use inside a parallel loop, nor on a node with gaps.
+        const block_layout &layout() const
+        {
+            if (!packed()){RAISE_EXCEPTION("The layout of a multiset node was requested while its buffer has gaps.");}
+            bool current = m_layout.blocks.size() == m_sets.size();
+            for (size_type i = 0; i < m_sets.size() && current; ++i)
+            {
+                current = m_layout.blocks[i].shape[0] == m_sets[i].shape(0) && m_layout.blocks[i].shape[1] == m_sets[i].shape(1);
+            }
+            if (!current)
+            {
+                m_layout.blocks.resize(m_sets.size());
+                for (size_type i = 0; i < m_sets.size(); ++i)
+                {
+                    auto &block = m_layout.blocks[i];
+                    block.key = i;
+                    block.offset = m_storage.offset(i);
+                    block.size = m_sets[i].size();
+                    block.shape = {m_sets[i].shape(0), m_sets[i].shape(1)};
+                }
+                m_layout.total_size = m_storage.offset(m_sets.size());
+                ++m_layout.generation;
+            }
+            return m_layout;
+        }
+        const block_layout &layout()
+        {
+            CALL_AND_RETHROW(compact());
+            return static_cast<const multiset_node_data &>(*this).layout();
+        }
+
+        // Give a set of this node a block of at least need elements, keeping its contents.
+        void grow_set(set_type &s, size_type need){CALL_AND_RETHROW(relayout(static_cast<size_type>(&s - m_sets.data()), need));}
+
+#ifdef CEREAL_LIBRARY_FOUND
+    public:
+        // The wire format is that of a std::vector of node data: the number of sets, then each set.
+        template <typename archive>
+        void save(archive &ar) const
+        {
+            CALL_AND_HANDLE(ar(cereal::make_size_tag(static_cast<cereal::size_type>(m_sets.size()))), "Failed to serialise multiset node data.  Error when serialising the number of sets.");
+            for (const auto &s : m_sets){CALL_AND_HANDLE(ar(s), "Failed to serialise multiset node data.  Error when serialising a set.");}
+        }
+
+        template <typename archive>
+        void load(archive &ar)
+        {
+            // each set is read by the single set loader into storage of its own and then copied into the buffer
+            cereal::size_type n;
+            CALL_AND_HANDLE(ar(cereal::make_size_tag(n)), "Failed to deserialise multiset node data.  Error when deserialising the number of sets.");
+            std::vector<set_type> sets(static_cast<std::size_t>(n));
+            for (auto &s : sets){CALL_AND_HANDLE(ar(s), "Failed to deserialise multiset node data.  Error when deserialising a set.");}
+            CALL_AND_RETHROW(assign(sets));
+        }
+#endif
+
+    protected:
+        // Point every set at its block of the buffer.  A set's matrix view is rebuilt in place, so references to it stay valid.
+        void rebind()
+        {
+            m_storage.for_each_block([this](size_type i, auto block)
+            {
+                m_sets[i].m_tensor.borrow(block);
+                m_sets[i].m_owner = this;
+                m_sets[i].refresh_views();
+            });
+        }
+
+        // Reserve what a copy of each set of o would allocate for itself, and at least total elements.
+        template <typename Sets>
+        void reserve_copy_of(const Sets &o, size_type total)
+        {
+            size_type n = 0;
+            for (size_type i = 0; i < o.size(); ++i){n += set_type::copy_allocation_of(o[i]);}
+            CALL_AND_HANDLE(m_storage.reserve(std::max(n, total)), "Failed to reserve the buffer of a multiset node.");
+        }
+
+        // Make sure the buffer holds total elements, growing it by the capacity policy of the sets.
+        void reserve(size_type total)
+        {
+            if (total <= m_storage.capacity()){return;}
+            size_type logical = 0;
+            for (const auto &s : m_sets){logical += s.logical_capacity();}
+            const double growth = m_sets.empty() ? 1.0 : m_sets[0].growth_factor();
+            const size_type target = allocate_full() ? std::max(total, logical)
+                                                     : static_cast<size_type>(capacity_policy::grow_target(m_storage.capacity(), total, logical, growth));
+            CALL_AND_HANDLE(m_storage.reserve(target), "Failed to grow the buffer of a multiset node.");
+        }
+
+        // Repack the sets in set order with no gaps, leaving set `grow` (if it is one) a block of at least need elements.
+        void relayout(size_type grow, size_type need)
+        {
+            CALL_AND_RETHROW(m_storage.relayout([this](size_type i){return m_sets[i].size();}, grow, need, [this](size_type total){this->reserve(total);}));
+            rebind();
+        }
+    };
+
+    template <typename T, typename backend>
+    std::ostream &operator<<(std::ostream &os, const multiset_node_data<T, backend> &t)
+    {
+        for (size_t i = 0; i < t.size(); ++i){os << "set index: " << i << std::endl << t[i] << std::endl;}
+        return os;
+    }
+} // namespace ttns
+
+#endif // PYTTN_TTNS_LIB_TTN_TTN_NODES_MULTISET_NODE_DATA_HPP_//

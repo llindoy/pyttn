@@ -16,13 +16,17 @@
 #define PYTTN_LINALG_ALGEBRA_OVERLOADS_TENSOR_CONTRACTIONS_HPP_
 
 #include "expression_type_aliases.hpp"
+#include <common/force_inline.hpp>
+
+#include <array>
+#include <vector>
 
 namespace linalg
 {
 
     // contraction rank 2 - rank 3
     template <typename T1, typename T2, typename I1, typename I2>
-    mtc1_return_type<T1, T2> contract(const T1 &l, I1 il, const T2 &r, I2 ir)
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract(const T1 &l, I1 il, const T2 &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = mtc1_return_type<T1, T2>;
@@ -32,7 +36,7 @@ namespace linalg
 
     // contraction rank 3 transpose of rank 2
     template <typename T1, typename T2, bool conjugate, typename I1, typename I2>
-    mtc1_return_type<T1, T2> contract(const T1 &l, I1 il, const trans_type<T2, conjugate> &r, I2 ir)
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract(const T1 &l, I1 il, const trans_type<T2, conjugate> &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = mtc1_return_type<T1, T2>;
@@ -40,7 +44,7 @@ namespace linalg
     }
 
     template <typename T1, typename T2, bool conjugate, typename I1, typename I2>
-    mtc1_return_type<T1, T2> contract(const trans_type<T1, conjugate> &l, I1 il, const T2 &r, I2 ir)
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract(const trans_type<T1, conjugate> &l, I1 il, const T2 &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = mtc1_return_type<T1, T2>;
@@ -49,7 +53,7 @@ namespace linalg
 
     // contraction conj rank 3 - rank 2
     template <typename T1, typename T2, typename I1, typename I2>
-    mtc1_return_type<T1, T2> contract(const T1 &l, I1 il, const conj_type<T2> &r, I2 ir)
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract(const T1 &l, I1 il, const conj_type<T2> &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = mtc1_return_type<T1, T2>;
@@ -58,7 +62,7 @@ namespace linalg
     }
 
     template <typename T1, typename T2, typename I1, typename I2>
-    mtc1_return_type<T1, T2> contract(const conj_type<T1> &l, I1 il, const T2 &r, I2 ir)
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract(const conj_type<T1> &l, I1 il, const T2 &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = mtc1_return_type<T1, T2>;
@@ -68,7 +72,7 @@ namespace linalg
 
     // contraction conj rank 3 - conj rank 2
     template <typename T1, typename T2, typename I1, typename I2>
-    mtc1_return_type<T1, T2> contract(const conj_type<T1> &l, I1 il, const conj_type<T2> &r, I2 ir)
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract(const conj_type<T1> &l, I1 il, const conj_type<T2> &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = mtc1_return_type<T1, T2>;
@@ -82,7 +86,7 @@ namespace linalg
 
     // contraction rank 3 - scalar*rank 2
     template <typename T1, typename T2, typename T3, typename I1, typename I2>
-    scal_mtc1_return_type<T1, T2, T3> contract(const scal_type<T1, T2> &l, I1 il, const T3 &r, I2 ir)
+    PYTTN_FORCE_INLINE scal_mtc1_return_type<T1, T2, T3> contract(const scal_type<T1, T2> &l, I1 il, const T3 &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = scal_mtc1_return_type<T1, T2, T3>;
@@ -91,7 +95,7 @@ namespace linalg
     }
 
     template <typename T1, typename T2, typename T3, typename I1, typename I2>
-    scal_mtc1_return_type<T1, T2, T3> contract(const T2 &l, I1 il, const scal_type<T1, T3> &r, I2 ir)
+    PYTTN_FORCE_INLINE scal_mtc1_return_type<T1, T2, T3> contract(const T2 &l, I1 il, const scal_type<T1, T3> &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = scal_mtc1_return_type<T1, T2, T3>;
@@ -101,7 +105,7 @@ namespace linalg
 
     // contraction scalar*rank 3 - scalar*rank 2
     template <typename T1, typename T2, typename T3, typename T4, typename I1, typename I2>
-    scal_scal_mtc1_return_type<T1, T2, T3, T4> contract(const scal_type<T1, T2> &l, I1 il, const scal_type<T3, T4> &r, I2 ir)
+    PYTTN_FORCE_INLINE scal_scal_mtc1_return_type<T1, T2, T3, T4> contract(const scal_type<T1, T2> &l, I1 il, const scal_type<T3, T4> &r, I2 ir)
     {
         static_assert(std::is_integral<I1>::value && std::is_integral<I2>::value, "Failed to instantiate contraction indices are not integral.");
         using rettype = scal_scal_mtc1_return_type<T1, T2, T3, T4>;
@@ -109,6 +113,23 @@ namespace linalg
         CALL_AND_RETHROW(return rettype(static_cast<value_type>(l.left() * r.left()), l.right(), r.right(), il, ir));
     }
 
+    // contract_mode(M, X, mode): the n-mode product X x_mode M, forwarding to contract(M, 1, X, mode).
+
+    // contract_mode rank 3 - rank 2
+    template <typename T1, typename T2>
+    PYTTN_FORCE_INLINE mtc1_return_type<T1, T2> contract_mode(const T1 &m, const T2 &x, typename mtc1_type<T1, T2>::size_type mode = 1)
+    {
+        CALL_AND_RETHROW(return contract(m, 1, x, mode));
+    }
+
+    // contract_mode rank 3 - scalar*rank 2
+    template <typename T1, typename T2, typename T3>
+    PYTTN_FORCE_INLINE scal_mtc1_return_type<T1, T2, T3> contract_mode(const scal_type<T1, T2> &m, const T3 &x, typename mtc1_type<T2, T3>::size_type mode = 1)
+    {
+        CALL_AND_RETHROW(return contract(m, 1, x, mode));
+    }
+
+#ifdef PYTTN_BUILD_EXTRA_LINALG
     // contraction of rank 3 tensor with rank 3 tensor to form a rank 2 tensor
     template <typename T1, typename T2, typename I1, typename I2, typename I3, typename I4>
     ttc2_return_type<T1, T2> contract(const T1 &l, I1 il, I2 jl, const T2 &r, I3 ir, I4 jr)
@@ -301,79 +322,109 @@ namespace linalg
             throw;
         }
     }
+#endif
 
-    // template <typename T1, typename T2, typename I1, typename I2, typename D>
-    // tensordot_expr<T1, T2, D>
+    namespace internal
+    {
+        template <typename T1, typename T2, size_t D>
+        using tensordot_expr_type = expression_templates::tensordot_expr<
+            typename expression_templates::tensordot_format<T1, T2, std::array<int, D>, std::array<int, D>>::type>;
+
+        template <typename T1, typename T2>
+        using dyn_tensordot_expr_type = expression_templates::tensordot_expr<
+            typename expression_templates::tensordot_format<T1, T2, std::vector<int>, std::vector<int>>::type>;
+    } // namespace internal
 
     template <typename T1, typename T2, size_t D>
-    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, expression_templates::tensordot_expr<T1, T2, D>>::type
+    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const T1 &A, const T2 &B, const strict_array<int, D> &Ainds, const strict_array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
         std::array<int, D> _Ainds(Ainds);
         std::array<int, D> _Binds(Binds);
-        return expression_templates::tensordot_expr<T1, T2, D>(A, B, _Ainds, _Binds);
+        return internal::tensordot_expr_type<T1, T2, D>(A, B, _Ainds, _Binds);
     }
 
     template <typename T1, typename T2, size_t D>
-    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, expression_templates::tensordot_expr<T1, T2, D>>::type
+    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const T1 &A, const T2 &B, const std::array<int, D> &Ainds, const std::array<int, D> &Binds)
     {
-        return expression_templates::tensordot_expr<T1, T2, D>(A, B, Ainds, Binds);
+        return internal::tensordot_expr_type<T1, T2, D>(A, B, Ainds, Binds);
     }
 
     template <typename T1, typename T2, size_t D>
-    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, expression_templates::tensordot_expr<T1, T2, D>>::type
+    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const  conj_type<T1> &A, const T2 &B, const strict_array<int, D> &Ainds, const strict_array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
         std::array<int, D> _Ainds(Ainds);
         std::array<int, D> _Binds(Binds);
-        return expression_templates::tensordot_expr<T1, T2, D>(A.obj(), B, _Ainds, _Binds, true);
+        return internal::tensordot_expr_type<T1, T2, D>(A.obj(), B, _Ainds, _Binds, true);
     }
 
     template <typename T1, typename T2, size_t D>
-    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, expression_templates::tensordot_expr<T1, T2, D>>::type
+    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const  conj_type<T1> &A, const T2 &B, const std::array<int, D> &Ainds, const std::array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
-        return expression_templates::tensordot_expr<T1, T2, D>(A.obj(), B, Ainds, Binds, true);
+        return internal::tensordot_expr_type<T1, T2, D>(A.obj(), B, Ainds, Binds, true);
     }
 
     template <typename T1, typename T2, size_t D>
-    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, expression_templates::tensordot_expr<T1, T2, D>>::type
+    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const T1 &A, const conj_type<T2> &B, const strict_array<int, D> &Ainds, const strict_array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
         std::array<int, D> _Ainds(Ainds);
         std::array<int, D> _Binds(Binds);
-        return expression_templates::tensordot_expr<T1, T2, D>(A, B.obj(), _Ainds, _Binds, false, true);
+        return internal::tensordot_expr_type<T1, T2, D>(A, B.obj(), _Ainds, _Binds, false, true);
     }
 
     template <typename T1, typename T2, size_t D>
-    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, expression_templates::tensordot_expr<T1, T2, D>>::type
+    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const T1 &A, const conj_type<T2> &B, const std::array<int, D> &Ainds, const std::array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
-        return expression_templates::tensordot_expr<T1, T2, D>(A, B.obj(), Ainds, Binds, false, true);
+        return internal::tensordot_expr_type<T1, T2, D>(A, B.obj(), Ainds, Binds, false, true);
     }
 
     template <typename T1, typename T2, size_t D>
-    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, expression_templates::tensordot_expr<T1, T2, D>>::type
+    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const conj_type<T1> &A, const conj_type<T2> &B, const strict_array<int, D> &Ainds, const strict_array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
         std::array<int, D> _Ainds(Ainds);
         std::array<int, D> _Binds(Binds);
-        return expression_templates::tensordot_expr<T1, T2, D>(A.obj(), B.obj(), _Ainds, _Binds, true, true);
+        return internal::tensordot_expr_type<T1, T2, D>(A.obj(), B.obj(), _Ainds, _Binds, true, true);
     }
 
     template <typename T1, typename T2, size_t D>
-    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, expression_templates::tensordot_expr<T1, T2, D>>::type
+    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::tensordot_expr_type<T1, T2, D>>::type
     tensordot(const conj_type<T1> &A, const conj_type<T2> &B, const std::array<int, D> &Ainds, const std::array<int, D> &Binds)
     {
-        // static_assert(D1 == D2, "Invalid array sizes for tensordot.")
-        return expression_templates::tensordot_expr<T1, T2, D>(A.obj(), B.obj(), Ainds, Binds, true, true);
+        return internal::tensordot_expr_type<T1, T2, D>(A.obj(), B.obj(), Ainds, Binds, true, true);
+    }
+
+    template <typename T1, typename T2>
+    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::dyn_tensordot_expr_type<T1, T2>>::type
+    tensordot(const T1 &A, const T2 &B, const std::vector<int> &Ainds, const std::vector<int> &Binds)
+    {
+        return internal::dyn_tensordot_expr_type<T1, T2>(A, B, Ainds, Binds);
+    }
+
+    template <typename T1, typename T2>
+    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::dyn_tensordot_expr_type<T1, T2>>::type
+    tensordot(const conj_type<T1> &A, const T2 &B, const std::vector<int> &Ainds, const std::vector<int> &Binds)
+    {
+        return internal::dyn_tensordot_expr_type<T1, T2>(A.obj(), B, Ainds, Binds, true);
+    }
+
+    template <typename T1, typename T2>
+    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::dyn_tensordot_expr_type<T1, T2>>::type
+    tensordot(const T1 &A, const conj_type<T2> &B, const std::vector<int> &Ainds, const std::vector<int> &Binds)
+    {
+        return internal::dyn_tensordot_expr_type<T1, T2>(A, B.obj(), Ainds, Binds, false, true);
+    }
+
+    template <typename T1, typename T2>
+    typename std::enable_if<is_linalg_object<T1>::value && is_linalg_object<T2>::value, internal::dyn_tensordot_expr_type<T1, T2>>::type
+    tensordot(const conj_type<T1> &A, const conj_type<T2> &B, const std::vector<int> &Ainds, const std::vector<int> &Binds)
+    {
+        return internal::dyn_tensordot_expr_type<T1, T2>(A.obj(), B.obj(), Ainds, Binds, true, true);
     }
 } // namespace linalg
 

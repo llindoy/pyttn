@@ -15,68 +15,44 @@
 #ifndef PYTTN_TTNS_LIB_OBSERVABLES_MATRIX_ELEMENT_HPP_
 #define PYTTN_TTNS_LIB_OBSERVABLES_MATRIX_ELEMENT_HPP_
 
+#include <array>
 #include "../core/observable_node.hpp"
 #include "../core/matrix_element_core.hpp"
 #include "../core/matrix_element_buffer.hpp"
-#include "../core/single_particle_operator.hpp"
+#include "../core/matrix_element_buffer.hpp"
+#include "../core/sop_environment_core.hpp"
 
 #include "../operators/site_operators/site_operator.hpp"
 #include "../operators/product_operator.hpp"
 #include "../operators/sop_operator.hpp"
 #include "../ttn/ttn_nodes/node_traits/bool_node_traits.hpp"
+#include "../ttn/node_policy.hpp"
+
+#include <type_traits>
+
+#include <linalg/backends/compute_scope.hpp>
+#include <linalg/algebra/opexpr/scalar_sum.hpp>
 
 namespace ttns
 {
-
     namespace helper
     {
+        // the whole state behind a matrix element argument: the state itself, or the multiset state a slice views
         template <typename state_type>
-        struct matel_buffers;
-
-        template <typename T, typename backend>
-        struct matel_buffers<ttn<T, backend>>
-        {
-            template <typename U>
-            static void resize(const ttn<T, backend> &a, U &r)
-            {
-                CALL_AND_HANDLE(r.construct_topology(a), "Failed to construct the topology.");
-            }
-        };
-
-        template <typename T, typename backend>
-        struct matel_buffers<ms_ttn<T, backend>>
-        {
-            template <typename U>
-            static void resize(const ms_ttn<T, backend> &a, U &r)
-            {
-                CALL_AND_HANDLE(r.construct_topology(a), "Failed to construct the topology.");
-            }
-        };
+        const state_type &get_state(const state_type &a) { return a; }
 
         template <typename T, typename backend, bool CONST>
-        struct matel_buffers<multiset_ttn_slice<T, backend, CONST>>
-        {
-            template <typename U>
-            static void resize(const multiset_ttn_slice<T, backend, CONST> &a, U &r)
-            {
-                CALL_AND_HANDLE(r.construct_topology(a.obj()), "Failed to construct the topology.");
-            }
-        };
+        const ms_ttn<T, backend> &get_state(const multiset_ttn_slice<T, backend, CONST> &a) { return a.obj(); }
     }
 
+    // the sum of product operator of a state: its node policy's, and the single set operator for a slice of a multiset state
+    template <typename ttn_type, typename = void>
+    struct ttn_sop_type {};
+
     template <typename ttn_type>
-    struct ttn_sop_type;
-
-    template <typename T, typename backend>
-    struct ttn_sop_type<ttn<T, backend>>
+    struct ttn_sop_type<ttn_type, std::void_t<typename node_policy<ttn_type>::operator_type>>
     {
-        using sop_type = sop_operator<T, backend>;
-    };
-
-    template <typename T, typename backend>
-    struct ttn_sop_type<ms_ttn<T, backend>>
-    {
-        using sop_type = multiset_sop_operator<T, backend>;
+        using sop_type = typename node_policy<ttn_type>::operator_type;
     };
 
     template <typename T, typename backend, bool CONST>
@@ -85,10 +61,6 @@ namespace ttns
         using sop_type = sop_operator<T, backend>;
     };
 
-    // TODO: Need to add support for multiset ttn slices.
-    //           - to do this need to provide a way for multiset ttn slices to provide information about whether or not the nodes are leaves
-    // TODO: Extend each function taking two vectors to allow for different left and right types assuming they have
-    //       the same backend and dtype.
     template <typename T, typename backend = linalg::blas_backend>
     class matrix_element
     {
@@ -101,32 +73,47 @@ namespace ttns
         using size_type = typename linalg::traits<backend>::size_type;
 
         using me_core = matrix_element_engine<T, backend>;
-        using op_base = typename me_core::op_base;
+        using op_base = ops::primitive<T, backend>;
 
         using ancestor_index = typename ttn<T, backend>::ancestor_index;
 
+        using side_scope = linalg::side_scope<backend>;
+
     protected:
         tree<bool> m_is_identity;
-        tree<observable_node_data<T, backend>> m_matel; // swap this out to work with the multiset object instead of the single set observable node object.
+        tree<observable_node_data<T, backend>> m_matel; 
 
         matrix_element_buffer<T, backend> m_buf;
         linalg::matrix<T> m_hmat;
 
+        // The environment of the sum of product operator evaluations
+        tree<observable_node_data<T, backend>> m_sop_matel;
+        std::vector<plan_storage<T, backend, plan_kind::spf>> m_sop_stores;
+
+        // the plans used for evaluating the contractions
+        plan_storage<T, backend, plan_kind::block> m_core_store;
+
     public:
         matrix_element() 
         {
-            logging::debug("default constructed matrix element object.");
+#ifdef TRACE_LOG
+            logging::trace("default constructed matrix element object.");
+#endif
         }
         template <typename state_type>
         matrix_element(const state_type &A, size_type numbuff = 1, bool use_capacity = false) 
         { 
-            logging::debug("constructing matrix element object with buffer allocated to store temporary arrays need to compute expectation values for a single ttn.");
+#ifdef TRACE_LOG
+            logging::trace("constructing matrix element object with buffer allocated to store temporary arrays need to compute expectation values for a single ttn.");
+#endif
             CALL_AND_HANDLE(resize(A, numbuff, use_capacity), "Failed to construct matrix_element object.  Failed to allocate internal buffers.");
         }
         template <typename state_type>
         matrix_element(const state_type &A, const state_type &B, size_type numbuff = 1, bool use_capacity = false) 
         { 
-            logging::debug("constructing matrix element object with buffer allocated to store temporary arrays need to compute matrix elements values for two ttns.");
+#ifdef TRACE_LOG
+            logging::trace("constructing matrix element object with buffer allocated to store temporary arrays need to compute matrix elements values for two ttns.");
+#endif
             CALL_AND_HANDLE(resize(A, B, numbuff, use_capacity), "Failed to construct matrix_element object.  Failed to allocate internal buffers."); 
         }
 
@@ -143,13 +130,18 @@ namespace ttns
 
         void clear()
         {
-            logging::debug("cleared matrix element object.");
+#ifdef TRACE_LOG
+            logging::trace("cleared matrix element object.");
+#endif
             try
             {
                 m_matel.clear();
                 m_is_identity.clear();
                 m_buf.clear();
                 m_hmat.clear();
+                m_sop_matel.clear();
+                m_sop_stores.clear();
+                m_core_store = decltype(m_core_store)();
             }
             catch (const std::exception &ex)
             {
@@ -159,10 +151,7 @@ namespace ttns
         }
 
         template <typename state_type>
-        void resize(const state_type &A, size_type numbuff = 1, bool use_capacity = false)
-        {
-            CALL_AND_RETHROW(resize(A, A, numbuff, use_capacity));
-        }
+        void resize(const state_type &A, size_type numbuff = 1, bool use_capacity = false){CALL_AND_RETHROW(resize(A, A, numbuff, use_capacity));}
 
         template <typename state_type>
         void resize(const state_type &A, const state_type &B, size_type numbuff = 1, bool use_capacity = false)
@@ -170,7 +159,6 @@ namespace ttns
             try
             {
                 ASSERT(has_same_structure(A, B), "The input hierarchical tucker tensors do not have the same topology.");
-
                 CALL_AND_RETHROW(resize_to_fit(A, B, numbuff, use_capacity));
             }
             catch (const std::exception &ex)
@@ -205,452 +193,209 @@ namespace ttns
 
     protected:
         template <typename state_type>
-        void compute_norm_internal(const state_type &psi, bool use_sparsity, size_t set_index, size_t r = 0)
+        static void apply_policies(const state_type &A)
         {
-            logging::debug("matrix element: computing norm.");
-
-            try
-            {
-                CALL_AND_RETHROW(resize_to_fit(psi, psi));
-
-                if (use_sparsity && psi.has_orthogonality_centre())
-                {
-                    // if we have an orthognality centre and have elected to use sparsity then we construct the indexing objec starting at the orthognality centre
-                    ancestor_index inds;
-                    psi.ancestor_indexing(psi.orthogonality_centre(), inds);
-
-                    // first iterate through the nodes we plan on traversing and flag that the nodes are identity
-                    for (const auto &pair : reverse(inds))
-                    {
-                        size_type ind = std::get<0>(pair);
-                        if (!psi[ind].is_leaf())
-                        {
-                            for (auto &c : m_is_identity[ind])
-                            {
-                                c() = true;
-                            }
-                        }
-                        m_is_identity[ind]() = false;
-                    }
-
-                    for (const auto &pair : inds)
-                    {
-                        size_type ind = std::get<0>(pair);
-                        const auto &p = psi[ind];
-                        auto &mel = m_matel[ind];
-                        auto &is_id = m_is_identity[ind];
-                        update_expectation_value(p, set_index, mel, r, is_id, m_buf);
-                    }
-                }
-                else
-                {
-                    for (size_t i = 0; i < psi.size(); ++i)
-                    {
-                        update_expectation_value(psi[i], set_index, m_matel[i], r, m_is_identity[i], m_buf);
-                    }
-                }
-            }
-            catch (const common::invalid_value &ex)
-            {
-                logging::error(ex.what());
-                RAISE_NUMERIC("computing inner product of hierarchical tucker tensor with itself.");
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to compute inner product of hierarchical tucker tensor with itself.");
-            }
+            CALL_AND_HANDLE(A.apply_residency_policy(), "Failed to apply the residency placement policy of the state.");
         }
-
-    public:
-        template <typename state_type>
-        real_type operator()(const state_type &psi) { CALL_AND_RETHROW(return this->operator()(psi, true)); }
 
         template <typename state_type>
-        real_type operator()(const state_type &psi, bool use_sparsity)
+        static void apply_policies(const state_type &A, const state_type &B)
         {
-            try
+            CALL_AND_HANDLE(A.apply_residency_policy(), "Failed to apply the residency placement policy of the bra state.");
+            if (&A != &B)
             {
-                CALL_AND_RETHROW(resize_to_fit(psi, psi));
-
-                real_type retval = 0.0;
-                size_type r = 0;
-
-                if (use_sparsity && psi.has_orthogonality_centre())
-                {
-                    // if we have an orthognality centre and have elected to use sparsity then we construct the indexing objec starting at the orthognality centre
-                    ancestor_index inds;
-                    psi.ancestor_indexing(psi.orthogonality_centre(), inds);
-
-                    // first iterate through the nodes we plan on traversing and flag that the nodes are identity
-                    for (const auto &pair : reverse(inds))
-                    {
-                        size_type ind = std::get<0>(pair);
-                        if (!psi[ind].is_leaf())
-                        {
-                            for (auto &c : m_is_identity[ind])
-                            {
-                                c() = true;
-                            }
-                        }
-                        m_is_identity[ind]() = false;
-                    }
-
-                    for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
-                    {
-                        for (const auto &pair : inds)
-                        {
-                            size_type ind = std::get<0>(pair);
-                            const auto &p = psi[ind];
-                            auto &mel = m_matel[ind];
-                            auto &is_id = m_is_identity[ind];
-                            update_expectation_value(p, set_index, mel, r, is_id, m_buf);
-                        }
-                        CALL_AND_HANDLE(retval += std::real(gather_result(m_matel[0]()[r])), "Failed to return result.");
-                    }
-                }
-                else
-                {
-                    for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
-                    {
-                        for (size_t i = 0; i < psi.size(); ++i)
-                        {
-                            size_t ind = psi.size() - (i + 1);
-                            update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], m_buf);
-                        }
-                        CALL_AND_HANDLE(retval += std::real(gather_result(m_matel[0]()[r])), "Failed to return result.");
-                    }
-                }
-
-                return retval;
-            }
-            catch (const common::invalid_value &ex)
-            {
-                logging::error(ex.what());
-                RAISE_NUMERIC("computing inner product of hierarchical tucker tensor with itself.");
-            }
-            catch (const std::exception &ex)
-            {
-                logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to compute inner product of hierarchical tucker tensor with itself.");
+                CALL_AND_HANDLE(B.apply_residency_policy(), "Failed to apply the residency placement policy of the ket state.");
             }
         }
 
-    protected:
-        template <typename state_type, typename optype>
-        bool validate_operator(optype && /* op */, size_type mode, const state_type &psi)
+        // Add the path from the orthogonality centre of psi to the root to inds, and flag the children of the nodes on
+        // inds as identity contractions unless they are on it themselves.
+        template <typename state_type>
+        void index_path_to_centre(const state_type &psi, ancestor_index &inds)
         {
-            return mode < psi.nmodes();
+            psi.ancestor_indexing(psi.orthogonality_centre(), inds);
+            for (const auto &pair : reverse(inds))
+            {
+                size_type ind = std::get<0>(pair);
+                if (!psi[ind].is_leaf())
+                {
+                    for (auto &c : m_is_identity[ind])
+                    {
+                        c() = true;
+                    }
+                }
+                m_is_identity[ind]() = false;
+            }
         }
 
-        template <typename state_type, typename optype>
-        bool validate_operator(const std::vector<optype> &op, const std::vector<size_type> modes, const state_type &psi)
+        // The product of the site operators ops[i] on the modes modes[i] (none: the identity) between bra and ket, node by node as
+        // block statements.  prepare sizes the buffers and, for an expectation value (bra == ket) with use_sparsity and an
+        // orthogonality centre, finds the only nodes that are not identities: the paths from the operators' leaves and the centre to
+        // the root (returns whether it did); product_set then evaluates set s.
+        using site_op = site_operator<T, backend>;
+        struct product_terms
         {
-            if (modes.size() != op.size())
+            std::vector<const site_op *> ops;
+            std::vector<size_type> modes;
+            void add(const site_op &op, size_type mode) { ops.push_back(&op); modes.push_back(mode); }
+            const site_op *at(size_type leaf) const
             {
-                return false;
+                for (size_type i = 0; i < modes.size(); ++i){if (modes[i] == leaf){return ops[i];}}
+                return nullptr;
             }
-            for (const auto &mode : modes)
-            {
-                if (mode >= psi.nmodes())
-                {
-                    return false;
-                }
-            }
+        };
+
+        template <typename state_type>
+        bool prepare(const state_type &bra, const state_type &ket, const product_terms &p, bool use_sparsity, ancestor_index &inds)
+        {
+            for (size_type m : p.modes){ASSERT(m < ket.nmodes(), "The mode that the input operator acts on is out of bounds.");}
+            ASSERT(bra.nset() == ket.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
+            CALL_AND_RETHROW(resize_to_fit(bra, ket));
+            CALL_AND_RETHROW(apply_policies(bra, ket));
+            if (&bra != &ket || !use_sparsity || !bra.has_orthogonality_centre()){return false;}
+            if (!p.modes.empty()){CALL_AND_RETHROW(bra.ancestor_indexing_leaf(p.modes, inds));}
+            index_path_to_centre(bra, inds);
             return true;
         }
 
-        template <typename state_type, typename optype, typename mode_type>
-        inline T expectation_value_internal(optype &&op, const mode_type &mode, const state_type &psi, bool use_sparsity = true)
+        template <typename state_type>
+        T product_set(const state_type &bra, const state_type &ket, const product_terms &p, bool sparse, const ancestor_index &inds, size_type s)
         {
-            logging::debug("matrix element: computing expectation value.");
-
-            ASSERT(validate_operator(std::forward<optype>(op), mode, psi), "The mode that the input operator acts on is out of bounds.");
-            CALL_AND_RETHROW(resize_to_fit(psi, psi));
-
-            T retval = T(0.0) * 0.0;
-
-            size_type r = 0;
-            if (use_sparsity && psi.has_orthogonality_centre())
+            const bool same = &bra == &ket;
+            auto node = [&](size_type ind)
             {
-                // if we have an orthognality centre and have elected to use sparsity then we construct the indexing objec starting at the orthognality centre
-                ancestor_index inds;
-                psi.ancestor_indexing_leaf(mode, inds);
-                psi.ancestor_indexing(psi.orthogonality_centre(), inds);
-
-                // first iterate through the nodes we plan on traversing and flag that only some of the nodes associated with
-                // it are not the identity
-                for (const auto &pair : reverse(inds))
-                {
-                    size_type ind = std::get<0>(pair);
-                    if (!psi[ind].is_leaf())
-                    {
-                        for (auto &c : m_is_identity[ind])
-                        {
-                            c() = true;
-                        }
-                    }
-                    m_is_identity[ind]() = false;
-                }
-
-                for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
-                {
-                    for (const auto &pair : inds)
-                    {
-                        size_type ind = std::get<0>(pair);
-                        const auto &p = psi[ind];
-                        auto &mel = m_matel[ind];
-                        auto &is_id = m_is_identity[ind];
-                        CALL_AND_HANDLE(update_expectation_value(p, set_index, mel, r, is_id, op, mode, m_buf), "Failed to update expectation value.");
-                    }
-                    CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
-                }
-            }
-            else
-            {
-                for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
-                {
-                    for (size_t i = 0; i < psi.size(); ++i)
-                    {
-                        size_t ind = psi.size() - (i + 1);
-                        CALL_AND_HANDLE(update_expectation_value(psi[ind], set_index, m_matel[ind], r, m_is_identity[ind], std::forward<optype>(op), mode, m_buf), "Failed to update expectation value.");
-                    }
-                    CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
-                }
-            }
-
-            return retval;
+                side_scope _side(bra.pair_side(ind, ket));
+                CALL_AND_RETHROW(m_buf.resize(ket[ind](s).shape(0), ket[ind](s).shape(1)));
+                const site_op *o = bra[ind].is_leaf() ? p.at(bra[ind].leaf_index()) : nullptr;
+                CALL_AND_HANDLE(me_core::template contract<true>(m_buf, &m_core_store, bra[ind](s), ket[ind](s), m_matel[ind], 0, same ? &m_is_identity[ind] : nullptr, o, nullptr, !sparse), "Failed to compute node contraction.");
+                if (same){m_is_identity[ind]() = false;}
+            };
+            if (sparse){for (const auto &pair : inds){node(std::get<0>(pair));}}
+            else{for (size_type i = 0; i < bra.size(); ++i){node(bra.size() - (i + 1));}}
+            side_scope _root(bra.pair_side(0, ket));
+            CALL_AND_HANDLE(return gather_result(m_matel[0]()[0]), "Failed to return result.");
         }
 
-    public:
+        // the sum over the sets
         template <typename state_type>
-        inline T operator()(site_operator<T, backend> &op, const state_type &psi)
+        T product(const state_type &bra, const state_type &ket, const product_terms &p, bool use_sparsity = true)
         {
-            CALL_AND_HANDLE(return this->expectation_value_internal(op.op(), op.mode(), psi, true), "Failed to compute expectation value.");
-        }
-
-        template <typename state_type>
-        inline T operator()(site_operator<T, backend> &op, size_type mode, const state_type &psi)
-        {
-            CALL_AND_HANDLE(return this->expectation_value_internal(op.op(), mode, psi, true), "Failed to compute expectation value.");
-        }
-
-        template <typename state_type>
-        inline T operator()(site_operator<T, backend> &op, const state_type &psi, bool use_sparsity)
-        {
-            CALL_AND_HANDLE(return this->expectation_value_internal(op.op(), op.mode(), psi, use_sparsity), "Failed to compute expectation value.");
-        }
-
-        template <typename state_type>
-        inline T operator()(site_operator<T, backend> &op, size_type mode, const state_type &psi, bool use_sparsity)
-        {
-            CALL_AND_HANDLE(return this->expectation_value_internal(op.op(), mode, psi, use_sparsity), "Failed to compute expectation value.");
-        }
-
-        // a function that calculates the expectation value of an operator acting on a single mode of the ttns.
-        template <typename state_type, typename op_type>
-        inline typename std::enable_if<std::is_base_of<op_base, op_type>::value, T>::type operator()(op_type &op, size_type mode, const state_type &psi)
-        {
-            CALL_AND_HANDLE(return this->expectation_value_internal(op, mode, psi, true), "Failed to compute expectation value.");
-        }
-
-        template <typename state_type, typename op_type>
-        inline typename std::enable_if<std::is_base_of<op_base, op_type>::value, T>::type operator()(op_type &op, size_type mode, const state_type &psi, bool use_sparsity)
-        {
-            CALL_AND_HANDLE(return this->expectation_value_internal(op, mode, psi, use_sparsity), "Failed to compute expectation value.");
-        }
-
-        template <typename state_type>
-        inline T operator()(std::vector<site_operator<T, backend>> &ops, const state_type &psi)
-        {
-            std::vector<size_type> modes(ops.size());
-            for (size_type i = 0; i < ops.size(); ++i)
-            {
-                modes[i] = ops[i].mode();
-            }
-            CALL_AND_HANDLE(return this->expectation_value_internal(ops, modes, psi, true), "Failed to compute expectation value.");
-        }
-
-        template <typename state_type>
-        inline T operator()(std::vector<site_operator<T, backend>> &ops, const std::vector<size_type> &modes, const state_type &psi)
-        {
-            CALL_AND_HANDLE(return this->expectation_value_internal(ops, modes, psi, true), "Failed to compute expectation value.");
-        }
-
-        template <typename state_type>
-        inline T operator()(std::vector<site_operator<T, backend>> &ops, const state_type &psi, bool use_sparsity)
-        {
-            std::vector<size_type> modes(ops.size());
-            for (size_type i = 0; i < ops.size(); ++i)
-            {
-                modes[i] = ops[i].mode();
-            }
-            CALL_AND_HANDLE(return this->expectation_value_internal(ops, modes, psi, use_sparsity), "Failed to compute expectation value.");
-        }
-
-        template <typename state_type>
-        inline T operator()(std::vector<site_operator<T, backend>> &ops, const std::vector<size_type> &modes, const state_type &psi, bool use_sparsity)
-        {
-            CALL_AND_RETHROW(resize_to_fit(psi, psi));
-            CALL_AND_HANDLE(return this->expectation_value_internal(ops, modes, psi, use_sparsity), "Failed to compute expectation value.");
-        }
-
-        template <typename state_type>
-        inline T operator()(product_operator<T, backend> &ops, const state_type &psi)
-        {
-            CALL_AND_RETHROW(return ops.coeff() * this->operator()(ops.mode_operators(), psi));
-        }
-
-        template <typename state_type>
-        inline T operator()(product_operator<T, backend> &ops, const state_type &psi, bool use_sparsity)
-        {
-            CALL_AND_RETHROW(return ops.coeff() * this->operator()(ops.mode_operators(), psi, use_sparsity));
-        }
-
-    public:
-        template <typename state_type>
-        T operator()(const state_type &bra, const state_type &ket)
-        {
-            logging::debug("matrix element: computing overlap.");
-
             try
             {
-                if (&bra == &ket)
-                {
-                    CALL_AND_RETHROW(return operator()(bra));
-                }
-                ASSERT(bra.nset() == ket.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
-                CALL_AND_RETHROW(resize_to_fit(bra, ket));
-
-                size_type r = 0;
+                ancestor_index inds;
+                const bool sparse = prepare(bra, ket, p, use_sparsity, inds);
                 T retval = T(0.0) * 0.0;
-                for (size_type set_index = 0; set_index < bra.nset(); ++set_index)
-                {
-                    for (size_t i = 0; i < bra.size(); ++i)
-                    {
-                        size_t ind = bra.size() - (i + 1);
-                        CALL_AND_RETHROW(m_buf.resize(ket[ind](set_index).shape(0), ket[ind](set_index).shape(1)));
-                        CALL_AND_HANDLE(update_matrix_element(bra[ind], set_index, ket[ind], set_index, m_matel[ind], r, m_buf), "Failed to update matrix element.");
-                    }
-
-                    CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
-                }
+                for (size_type s = 0; s < bra.nset(); ++s){retval += product_set(bra, ket, p, sparse, inds, s);}
                 return retval;
             }
             catch (const common::invalid_value &ex)
             {
                 logging::error(ex.what());
-                RAISE_NUMERIC("computing inner product of two hierarchical tucker tensors.");
+                RAISE_NUMERIC("computing matrix element of a product operator.");
             }
             catch (const std::exception &ex)
             {
                 logging::error(ex.what());
-                RAISE_EXCEPTION("Failed to compute inner product of two hierarchical tucker tensors.");
+                RAISE_EXCEPTION("Failed to compute matrix element of a product operator.");
             }
         }
 
-    protected:
-        template <typename state_type, typename mode_type, typename optype>
-        inline T matrix_element_internal(optype &&op, const mode_type &mode, const state_type &bra, const state_type &ket)
+        static product_terms terms_of(const site_op &op, size_type mode) { product_terms p; p.add(op, mode); return p; }
+        static product_terms terms_of(const std::vector<site_op> &ops, const std::vector<size_type> &modes)
         {
-            logging::debug("matrix element: computing general matrix element.");
-
-            if (&bra == &ket)
-            {
-                CALL_AND_RETHROW(return expectation_value_internal(op, mode, bra));
-            }
-            ASSERT(bra.nset() == ket.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
-
-            ASSERT(validate_operator(std::forward<optype>(op), mode, ket), "The mode that the input operator acts on is out of bounds.");
-            CALL_AND_RETHROW(resize_to_fit(bra, ket));
-
-            size_type r = 0;
-            T retval = T(0.0) * 0.0;
-            for (size_type set_index = 0; set_index < bra.nset(); ++set_index)
-            {
-                for (size_t i = 0; i < bra.size(); ++i)
-                {
-                    size_t ind = bra.size() - (i + 1);
-                    update_matrix_element(bra[ind], set_index, ket[ind], set_index, m_matel[ind], r, std::forward<optype>(op), mode, m_buf);
-                }
-
-                CALL_AND_HANDLE(retval += gather_result(m_matel[0]()[r]), "Failed to return result.");
-            }
-            return retval;
+            ASSERT(ops.size() == modes.size(), "The number of operators and modes must agree.");
+            product_terms p;
+            for (size_type i = 0; i < ops.size(); ++i){p.add(ops[i], modes[i]);}
+            return p;
+        }
+        static std::vector<size_type> modes_of(const std::vector<site_op> &ops)
+        {
+            std::vector<size_type> modes(ops.size());
+            for (size_type i = 0; i < ops.size(); ++i){modes[i] = ops[i].mode();}
+            return modes;
         }
 
     public:
-        // a function that calculates the matrix element of an operator that acts on single mode of the ttns.
+        // norms, per set norms and overlaps
+        template <typename state_type>
+        real_type operator()(const state_type &psi) { CALL_AND_RETHROW(return std::real(product(psi, psi, {}, true))); }
+        template <typename state_type>
+        real_type operator()(const state_type &psi, bool use_sparsity) { CALL_AND_RETHROW(return std::real(product(psi, psi, {}, use_sparsity))); }
+
+        template <typename state_type>
+        std::vector<real_type> set_norms(const state_type &psi)
+        {
+            ASSERT(psi.nset() > 0, "Cannot compute per-set norms for an empty multiset state.");
+            ancestor_index inds;
+            const bool sparse = prepare(psi, psi, {}, true, inds);
+            std::vector<real_type> result(psi.nset(), real_type(0));
+            for (size_type s = 0; s < psi.nset(); ++s){result[s] = std::max(real_type(0), std::real(product_set(psi, psi, {}, sparse, inds, s)));}
+            return result;
+        }
+
+        template <typename state_type>
+        T operator()(const state_type &bra, const state_type &ket) { CALL_AND_RETHROW(return product(bra, ket, {})); }
+
+        // expectation values of site operators, lists of them and product operators (the mode: the operator's own, or given)
+        template <typename state_type>
+        T operator()(site_op &op, const state_type &psi, bool use_sparsity = true) { CALL_AND_RETHROW(return product(psi, psi, terms_of(op, op.mode()), use_sparsity)); }
+        template <typename state_type>
+        T operator()(site_op &op, size_type mode, const state_type &psi, bool use_sparsity = true) { CALL_AND_RETHROW(return product(psi, psi, terms_of(op, mode), use_sparsity)); }
         template <typename state_type, typename op_type>
-        inline typename std::enable_if<std::is_base_of<op_base, op_type>::value, T>::type operator()(op_type &op, size_type mode, const state_type &bra, const state_type &ket)
+        typename std::enable_if<std::is_base_of<op_base, op_type>::value, T>::type operator()(op_type &op, size_type mode, const state_type &psi, bool use_sparsity = true)
         {
-            CALL_AND_HANDLE(return matrix_element_internal(op, mode, bra, ket), "Failed to compute matrix element.");
+            CALL_AND_RETHROW(return product(psi, psi, terms_of(site_op(op), mode), use_sparsity));
         }
-
         template <typename state_type>
-        inline T operator()(site_operator<T, backend> &op, const state_type &bra, const state_type &ket)
-        {
-            CALL_AND_HANDLE(return matrix_element_internal(op, op.mode(), bra, ket), "Failed to compute matrix element.");
-        }
-
+        T operator()(std::vector<site_op> &ops, const state_type &psi, bool use_sparsity = true) { CALL_AND_RETHROW(return product(psi, psi, terms_of(ops, modes_of(ops)), use_sparsity)); }
         template <typename state_type>
-        inline T operator()(site_operator<T, backend> &op, size_type mode, const state_type &bra, const state_type &ket)
-        {
-            CALL_AND_HANDLE(return matrix_element_internal(op, mode, bra, ket), "Failed to compute matrix element.");
-        }
-
+        T operator()(std::vector<site_op> &ops, const std::vector<size_type> &modes, const state_type &psi, bool use_sparsity = true) { CALL_AND_RETHROW(return product(psi, psi, terms_of(ops, modes), use_sparsity)); }
         template <typename state_type>
-        inline T operator()(std::vector<site_operator<T, backend>> &ops, const state_type &bra, const state_type &ket)
-        {
-            std::vector<size_type> modes(ops.size());
-            for (size_type i = 0; i < ops.size(); ++i)
-            {
-                modes[i] = ops[i].mode();
-            }
-            CALL_AND_HANDLE(return this->matrix_element_internal(ops, modes, bra, ket), "Failed to compute matrix element.");
-        }
+        T operator()(product_operator<T, backend> &ops, const state_type &psi, bool use_sparsity = true) { CALL_AND_RETHROW(return ops.coeff() * this->operator()(ops.mode_operators(), psi, use_sparsity)); }
 
+        // their matrix elements between two states
         template <typename state_type>
-        inline T operator()(std::vector<site_operator<T, backend>> &ops, const std::vector<size_type> &modes, const state_type &bra, const state_type &ket)
-        {
-            CALL_AND_HANDLE(return this->matrix_element_internal(ops, modes, bra, ket), "Failed to compute matrix element.");
-        }
-
+        T operator()(site_op &op, const state_type &bra, const state_type &ket) { CALL_AND_RETHROW(return product(bra, ket, terms_of(op, op.mode()))); }
         template <typename state_type>
-        inline T operator()(product_operator<T, backend> &ops, const state_type &bra, const state_type &ket)
+        T operator()(site_op &op, size_type mode, const state_type &bra, const state_type &ket) { CALL_AND_RETHROW(return product(bra, ket, terms_of(op, mode))); }
+        template <typename state_type, typename op_type>
+        typename std::enable_if<std::is_base_of<op_base, op_type>::value, T>::type operator()(op_type &op, size_type mode, const state_type &bra, const state_type &ket)
         {
-            CALL_AND_RETHROW(return ops.coeff() * this->operator()(ops.mode_operators(), bra, ket));
+            CALL_AND_RETHROW(return product(bra, ket, terms_of(site_op(op), mode)));
         }
+        template <typename state_type>
+        T operator()(std::vector<site_op> &ops, const state_type &bra, const state_type &ket) { CALL_AND_RETHROW(return product(bra, ket, terms_of(ops, modes_of(ops)))); }
+        template <typename state_type>
+        T operator()(std::vector<site_op> &ops, const std::vector<size_type> &modes, const state_type &bra, const state_type &ket) { CALL_AND_RETHROW(return product(bra, ket, terms_of(ops, modes))); }
+        template <typename state_type>
+        T operator()(product_operator<T, backend> &ops, const state_type &bra, const state_type &ket) { CALL_AND_RETHROW(return ops.coeff() * this->operator()(ops.mode_operators(), bra, ket)); }
 
     protected:
-        inline T accum_root(const sttn_node_data<T> &hr, T Eshift = T(0), bool use_identity = false)
+        // <psi_s|psi_s>
+        template <typename state_type>
+        T set_norm(const state_type &psi, size_type s)
         {
-            T retval = T(0.0) * 0.0;
-
-            if (use_identity)
-            {
-                retval = Eshift;
-            }
-            else if (!use_identity)
-            {
-                CALL_AND_HANDLE(retval = Eshift * gather_result(m_matel[0]().id()), "Failed to return result.");
-            }
-            for (size_t j = 0; j < hr.nterms(); ++j)
-            {
-                CALL_AND_HANDLE(retval += hr[j].coeff() * gather_result(m_matel[0]()[j]), "Failed to return result.");
-            }
-            return retval;
+            ancestor_index inds;
+            const bool sparse = prepare(psi, psi, {}, true, inds);
+            return std::real(product_set(psi, psi, {}, sparse, inds, s));
         }
 
-        inline T accum_root(const sttn_node_data<T> &hr, size_t i, size_t c, T Eshift = T(0), bool use_identity = false)
-        {
-            ASSERT(i == 0 && c == 0, "Index out of bounds.");
-            return accum_root(hr, Eshift, use_identity);
-        }
+        // The root coefficients and results of a SOP row, and the row of a (multiset) root operator node.
+        struct root_coeffs : linalg::opexpr::family<root_coeffs> { const sttn_node_data<T, backend> &h; T coeff(size_t r) const { return h.coeff_at(r); } };
+        struct root_values : linalg::opexpr::family<root_values> { const observable_node_data<T, backend> &d; const linalg::matrix<T, backend> &value(size_t r) const { return d[r]; } };
+        static const sttn_node_data<T, backend> &row_of(const sttn_node_data<T, backend> &h, size_t i, size_t c) { ASSERT(i == 0 && c == 0, "Index out of bounds."); return h; }
+        static const sttn_node_data<T, backend> &row_of(const multiset_sttn_node_data<T, backend> &h, size_t i, size_t c) { return h[i][c]; }
 
-        inline T accum_root(const multiset_sttn_node_data<T> &hr, size_t i, size_t c, T Eshift = T(0), bool use_identity = false)
+        // E += Eshift <1> + sum_r c_r <root term r>, or Eshift + sum_r c_r <root term r> where the identity is not computed
+        void accum_root(T &E, const observable_node_data<T, backend> &root, const sttn_node_data<T, backend> &hr, T Eshift, bool compute_identity)
         {
-            return accum_root(hr[i][c], Eshift, use_identity);
+            using namespace linalg::opexpr;
+            const root_coeffs c{{}, hr};
+            const root_values v{{}, root};
+            const scalar_terms R{hr.nterms()};
+            const auto r = R.index();
+            if (compute_identity){into(E) += Eshift * entry(root.id()) + sum(r, c[r] * v[r]) | scratch(m_hmat);}
+            else{into(E) += Eshift + sum(r, c[r] * v[r]) | scratch(m_hmat);}
         }
 
     public:
@@ -659,41 +404,48 @@ namespace ttns
         {
             try
             {
-                using spo = single_particle_operator_engine<T, backend>;
                 ASSERT(has_same_structure(psi, sop.contraction_info()), "The input hiearchical tucker tensors do not both have the same topology as the matrix_element object.");
                 ASSERT(psi.nset() == sop.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
-                CALL_AND_RETHROW(resize_to_fit(psi, psi, sop));
+                auto &matel = m_sop_matel;
+                CALL_AND_RETHROW(resize_to_fit(psi, psi, sop, matel));
+                CALL_AND_RETHROW(apply_policies(psi));
 
                 T retval = T(0.0) * 0.0;
 
-                // to do modify this code to handle multiset sops
+                size_type block = 0;
                 for (size_type set_index = 0; set_index < psi.nset(); ++set_index)
                 {
-                    for (size_t nr = 0; nr < sop.nrow(set_index); ++nr)
+                    for (size_t nr = 0; nr < sop.nrow(set_index); ++nr, ++block)
                     {
                         T Eshift = sop.Eshift_val(set_index, nr);
                         size_t col = sop.column_index(set_index, nr);
-                        bool compute_identity = !(psi.is_orthogonalised()) || (set_index != col);
+
+                        bool compute_identity = !(psi.is_orthogonalised_at_root()) || (set_index != col);
                         if (col == set_index && sop.is_scalar(set_index, nr) && std::abs(Eshift) > 1e-14)
                         {
-                            CALL_AND_HANDLE(this->compute_norm_internal(psi, true, set_index, 0), "Failed to compute norm of diagonal term.");
-                            T val(0);
-                            CALL_AND_HANDLE(val += std::real(gather_result(m_matel[0]()[0])), "Failed to return result.");
-                            retval += Eshift * val;
+                            CALL_AND_HANDLE(retval += Eshift * set_norm(psi, set_index), "Failed to compute norm of diagonal term.");
                         }
                         else
                         {
+                            T Eweight = Eshift;
+                            if (!compute_identity && psi.nset() > 1 && std::abs(Eshift) > 1e-14)
+                            {
+                                CALL_AND_HANDLE(Eweight = Eshift * set_norm(psi, set_index), "Failed to compute norm of diagonal term.");
+                            }
 
+                            if (m_sop_stores.size() <= block){m_sop_stores.resize(block + 1);}
+                            m_sop_stores[block].resize(psi.size());
                             for (size_t i = 0; i < psi.size(); ++i)
                             {
                                 size_t ind = psi.size() - (i + 1);
+                                side_scope _side(psi.node_side(ind));
                                 const auto &h = sop.contraction_info()[ind];
                                 CALL_AND_RETHROW(m_buf.resize(psi[ind](set_index).shape(0), psi[ind](set_index).shape(1)));
 
-                                CALL_AND_HANDLE(spo::evaluate(sop, h, psi[ind], psi[ind], set_index, nr, m_matel[ind], m_buf, compute_identity), "Failed to compute expectation value.");
+                                CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(sop, h(), psi[ind], psi[ind], matel[ind], m_buf, &m_sop_stores[block], {compute_identity, true, m_buf.buf, nullptr, {{set_index, nr}}})), "Failed to compute expectation value.");
                             }
-                            const auto &hr = sop.contraction_info().root()();
-                            CALL_AND_HANDLE(retval += accum_root(hr, set_index, nr, Eshift, !compute_identity), "Failed to return result.");
+                            side_scope _root(psi.node_side(0));
+                            CALL_AND_HANDLE(accum_root(retval, matel[0](), row_of(sop.contraction_info().root()(), set_index, nr), Eweight, compute_identity), "Failed to return result.");
                         }
                     }
                 }
@@ -721,30 +473,33 @@ namespace ttns
             }
             try
             {
-                using spo = single_particle_operator_engine<T, backend>;
                 ASSERT(has_same_structure(bra, sop.contraction_info()) && has_same_structure(ket, bra), "The input hiearchical tucker tensors do not both have the same topology as the matrix_element object.");
                 ASSERT(ket.nset() == sop.nset() && bra.nset() == ket.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
-                CALL_AND_RETHROW(resize_to_fit(bra, ket, sop));
+                auto &matel = m_sop_matel;
+                CALL_AND_RETHROW(resize_to_fit(bra, ket, sop, matel));
+                CALL_AND_RETHROW(apply_policies(bra, ket));
 
-                bool compute_identity = true;
                 T retval = T(0.0) * 0.0;
-                // to do modify this code to handle multiset sops
+
+                size_type block = 0;
                 for (size_type set_index = 0; set_index < ket.nset(); ++set_index)
                 {
-                    for (size_t nr = 0; nr < sop.nrow(set_index); ++nr)
+                    for (size_t nr = 0; nr < sop.nrow(set_index); ++nr, ++block)
                     {
+                        if (m_sop_stores.size() <= block){m_sop_stores.resize(block + 1);}
+                        m_sop_stores[block].resize(bra.size());
                         for (size_t i = 0; i < bra.size(); ++i)
                         {
                             size_t ind = bra.size() - (i + 1);
 
+                            side_scope _side(bra.pair_side(ind, ket));
                             const auto &h = sop.contraction_info()[ind];
                             CALL_AND_RETHROW(m_buf.resize(ket[ind](set_index).shape(0), ket[ind](set_index).shape(1)));
-                            CALL_AND_HANDLE(spo::evaluate(sop, h, bra[ind], ket[ind], set_index, nr, m_matel[ind], m_buf, compute_identity), "Failed to compute expectation value.");
+                            CALL_AND_HANDLE((sop_environment_core<T, backend>::spf(sop, h(), bra[ind], ket[ind], matel[ind], m_buf, &m_sop_stores[block], {true, true, m_buf.buf, nullptr, {{set_index, nr}}})), "Failed to compute expectation value.");
                         }
 
-                        const auto &hr = sop.contraction_info().root()();
-                        T Eshift = sop.Eshift_val(set_index, nr);
-                        CALL_AND_HANDLE(retval += accum_root(hr, set_index, nr, Eshift, !compute_identity), "Failed to return result.");
+                        side_scope _root(bra.pair_side(0, ket));
+                        CALL_AND_HANDLE(accum_root(retval, matel[0](), row_of(sop.contraction_info().root()(), set_index, nr), sop.Eshift_val(set_index, nr), true), "Failed to return result.");
                     }
                 }
                 return retval;
@@ -761,93 +516,6 @@ namespace ttns
             }
         }
 
-        /*
-    protected:
-        template <typename state_type, typename mode_type, typename optype>
-        inline std::vector<T>& matrix_element_repeated(std::vector<optype>& op, const mode_type& mode, const state_type& bra, const state_type& ket, std::vector<T>& res)
-        {
-
-            using common::zip;   using common::rzip;
-            if(&bra == &ket)
-            {
-                CALL_AND_HANDLE(res.resize(op.size()), "Failed to resize result buffer");
-                for(size_type i = 0; i < res.size(); ++i)
-                {
-                    CALL_AND_RETHROW(res[i] = expectation_value_internal(op[i], mode, bra));
-                }
-                return res;
-            }
-            else
-            {
-                ASSERT(bra.nset() == ket.nset(), "Cannot compute matrix element between tensor networks with different set sizes.");
-
-                ASSERT(has_same_structure(bra, m_matel) && has_same_structure(ket, m_matel), "The two input hiearchical tucker tensor do not both have the same topology as the matrix_element object.");
-
-                //first go through and validate the operator object
-                for(size_type i = 0; i < op.size(); ++i)
-                {
-                    ASSERT(validate_operator(op[i], mode, ket), "The mode that the input operator acts on is out of bounds.");
-                }
-
-                size_type  r = 0;
-                //set up the result buffer
-                CALL_AND_HANDLE(res.resize(op.size()), "Failed to resize result buffer");
-                for(size_type i = 0; i < res.size(); ++i){res[i] = T(0.0)*0.0;}
-
-                //now we iterate over the set indices
-                for(size_type set_index = 0; set_index < bra.nset(); ++set_index)
-                {
-                    //now get the nodes that will be different in the evaluation of each of the ops
-                    ancestor_index inds;
-                    ket.ancestor_indexing_leaf(mode, inds);
-
-                    //now we iterate over the observable index
-                    for(size_type op_index = 0; op_index < op.size(); ++op_index)
-                    {
-                        //in the first iteration of the loop we do the full calculation ensuring all of the mel tensors have been correctly set.
-                        if(op_index == 0)
-                        {
-                            for(auto z : rzip(bra, ket, m_matel, m_is_identity))
-                            {
-                                const auto& b = std::get<0>(z); const auto& k = std::get<1>(z); auto& mel = std::get<2>(z); auto& is_id = std::get<3>(z);
-                                update_matrix_element(b, set_index, k, set_index, mel, r, is_id, op[op_index], mode, m_buf);
-                            }
-                            CALL_AND_HANDLE(res[op_index] += gather_result(m_matel[0]()[r]), "Failed to return result.");
-                        }
-                        //in all subsequent iterations we only need to update the nodes that will change.  In constrast to the expectation value case we don't set the
-                        //is_identity variables to true as they in general won't be
-                        else
-                        {
-                            for(const auto& pair : inds)
-                            {
-                                size_type ind = std::get<0>(pair);
-                                const auto& b = bra[ind]; const auto& k = ket[ind]; auto& mel = m_matel[ind]; auto& is_id = m_is_identity[ind];
-                                update_matrix_element(b, set_index, k, set_index, mel, r, is_id, op[op_index], mode, m_buf);
-                            }
-                            CALL_AND_HANDLE(res[op_index] += gather_result(m_matel[0]()[r]), "Failed to return result.");
-                        }
-                    }
-                }
-
-                return res;
-            }
-        }
-
-    public:
-        template <typename state_type>
-        inline std::vector<T>& operator()(std::vector<site_operator<T, backend>>& op, size_type mode, const state_type& bra, const state_type& ket, std::vector<T>& res)
-        {
-            CALL_AND_HANDLE(return matrix_element_internal(op, mode, bra, ket, res), "Failed to compute matrix element.");
-        }
-
-        //a function that calculates the matrix element of an operator acting on a set of modes of the ttns.
-        template <typename state_type>
-        inline std::vector<T>& operator()(std::vector<std::vector<site_operator<T, backend>>>& ops, const std::vector<size_type>& modes, const state_type& bra, const state_type& ket, std::vector<T>& res)
-        {
-            CALL_AND_HANDLE(return this->matrix_element_repeated(ops, modes, bra, ket, res), "Failed to compute matrix element.");
-        }
-
-     */
     protected:
 #ifdef PYTTN_BUILD_CUDA
         T gather_result(const linalg::matrix<T, linalg::cuda_backend> &o)
@@ -863,150 +531,31 @@ namespace ttns
         }
 
     protected:
-        /*
-         * Functions for updating expectation values for the node.
-         */
-        template <typename state_node>
-        static void update_expectation_value(const state_node &p, size_type i1, observable_node &mel, size_type r, boolnode &is_id, matrix_element_buffer<T, backend> &buf)
-        {
-            CALL_AND_RETHROW(buf.resize(p(i1).shape(0), p(i1).shape(1)));
-            if (!p.is_leaf())
-            {
-                CALL_AND_HANDLE(me_core::compute_branch(p(i1), buf.HA, buf.temp, mel, r, is_id), "Failed to compute root node contraction.");
-            }
-            else
-            {
-                CALL_AND_HANDLE(me_core::compute_leaf(p(i1), mel, r, is_id), "Failed to compute leaf node contraction.");
-            }
-        }
-
-        template <typename state_node, typename optype>
-        static void update_expectation_value(const state_node &p, size_type i1, observable_node &mel, size_type r, boolnode &is_id, optype &&op, size_type mode, matrix_element_buffer<T, backend> &buf)
-        {
-            CALL_AND_RETHROW(buf.resize(p(i1).shape(0), p(i1).shape(1)));
-            if (!p.is_leaf())
-            {
-                CALL_AND_HANDLE(me_core::compute_branch(p(i1), buf.HA, buf.temp, mel, r, is_id), "Failed to compute root node contraction.");
-            }
-            else
-            {
-                if (p.leaf_index() != mode)
-                {
-                    CALL_AND_HANDLE(me_core::compute_leaf(p(i1), mel, r, is_id), "Failed to compute leaf node contraction.");
-                }
-                else
-                {
-                    CALL_AND_HANDLE(me_core::compute_leaf(std::forward<optype>(op), p(i1), buf.HA, mel, r, is_id), "Failed to compute leaf node contraction.");
-                }
-            }
-        }
-
-        template <typename state_node>
-        static void update_expectation_value(const state_node &p, size_type i1, observable_node &mel, size_type r, boolnode &is_id, std::vector<site_operator<T, backend>> &ops, const std::vector<size_type> &modes, matrix_element_buffer<T, backend> &buf)
-        {
-            CALL_AND_RETHROW(buf.resize(p(i1).shape(0), p(i1).shape(1)));
-            if (!p.is_leaf())
-            {
-                CALL_AND_HANDLE(me_core::compute_branch(p(i1), buf.HA, buf.temp, mel, r, is_id), "Failed to compute root node contraction.");
-            }
-            else
-            {
-                auto it = std::find(modes.begin(), modes.end(), p.leaf_index());
-                if (it == modes.end())
-                {
-                    CALL_AND_HANDLE(me_core::compute_leaf(p(i1), mel, r, is_id), "Failed to compute leaf node contraction.");
-                }
-                else
-                {
-                    CALL_AND_HANDLE(me_core::compute_leaf(ops[it - modes.begin()], p(i1), buf.HA, mel, r, is_id), "Failed to compute leaf node contraction.");
-                }
-            }
-        }
-
-        template <typename state_node>
-        static void update_matrix_element(const state_node &b, size_type i1, const state_node &k, size_type i2, observable_node &mel, size_type r, matrix_element_buffer<T, backend> &buf)
-        {
-            CALL_AND_RETHROW(buf.resize(k(i2).shape(0), k(i2).shape(1)));
-            if (!b.is_leaf())
-            {
-                CALL_AND_HANDLE(me_core::compute_branch(b(i1), k(i2), buf.HA, buf.temp, mel, r), "Failed to compute root node contraction.");
-            }
-            else
-            {
-                CALL_AND_HANDLE(me_core::compute_leaf(b(i1), k(i2), mel, r), "Failed to compute leaf node contraction.");
-            }
-        }
-
-        template <typename state_node, typename optype>
-        static void update_matrix_element(const state_node &b, size_type i1, const state_node &k, size_type i2, observable_node &mel, size_type r, optype &&op, size_type mode, matrix_element_buffer<T, backend> &buf)
-        {
-            CALL_AND_RETHROW(buf.resize(k(i2).shape(0), k(i2).shape(1)));
-            if (!b.is_leaf())
-            {
-                CALL_AND_HANDLE(me_core::compute_branch(b(i1), k(i2), buf.HA, buf.temp, mel, r), "Failed to compute root node contraction.");
-            }
-            else
-            {
-                if (b.leaf_index() != mode)
-                {
-                    CALL_AND_HANDLE(me_core::compute_leaf(b(i1), k(i2), mel, r), "Failed to compute leaf node contraction.");
-                }
-                else
-                {
-                    CALL_AND_HANDLE(me_core::compute_leaf(op, b(i1), k(i2), buf.HA, mel, r), "Failed to compute leaf node contraction.");
-                }
-            }
-        }
-
-        template <typename state_node>
-        static void update_matrix_element(const state_node &b, size_type i1, const state_node &k, size_type i2, observable_node &mel, size_type r, std::vector<site_operator<T, backend>> &ops, const std::vector<size_type> &modes, matrix_element_buffer<T, backend> &buf)
-        {
-            CALL_AND_RETHROW(buf.resize(k(i2).shape(0), k(i2).shape(1)));
-            if (!b.is_leaf())
-            {
-                CALL_AND_HANDLE(me_core::compute_branch(b(i1), k(i2), buf.HA, buf.temp, mel, r), "Failed to compute root node contraction.");
-            }
-            else
-            {
-                auto it = std::find(modes.begin(), modes.end(), b.leaf_index());
-                if (it == modes.end())
-                {
-                    CALL_AND_HANDLE(me_core::compute_leaf(b(i1), k(i2), mel, r), "Failed to compute leaf node contraction.");
-                }
-                else
-                {
-                    CALL_AND_HANDLE(me_core::compute_leaf(ops[it - modes.begin()], b(i1), k(i2), buf.HA, mel, r), "Failed to compute leaf node contraction.");
-                }
-            }
-        }
-
-    protected:
-        inline size_t get_nterms(const sttn_node_data<T> &hr, size_t i, size_t c)
-        {
-            ASSERT(i == 0 && c == 0, "Index out of bounds.");
-            return hr.nterms();
-        }
-
-        inline size_t get_nterms(const multiset_sttn_node_data<T> &hr, size_t i, size_t c)
-        {
-            return hr[i][c].nterms();
-        }
 
         template <typename state_type>
         void resize_to_fit(const state_type &A, const state_type &B, const typename ttn_sop_type<state_type>::sop_type &sop, size_type numbuff = 1, bool use_capacity = false)
+        {
+            CALL_AND_RETHROW(resize_to_fit(A, B, sop, m_matel, numbuff, use_capacity));
+        }
+
+        template <typename state_type>
+        void resize_to_fit(const state_type &A, const state_type &B, const typename ttn_sop_type<state_type>::sop_type &sop, tree<observable_node_data<T, backend>> &matel, size_type numbuff = 1, bool use_capacity = false)
         {
             try
             {
                 ASSERT(has_same_structure(A, B), "The input hierarchical tucker tensors do not have the same topology.");
                 ASSERT(has_same_structure(A, sop.contraction_info()), "The input state and sop operator do not have the same topology.");
 
-                using ibuf = helper::matel_buffers<state_type>;
-                if (!has_same_structure(A, m_matel))
+                CALL_AND_RETHROW(apply_policies(A, B));
+
+                use_capacity = use_capacity && helper::get_state(A).allocate_full() && helper::get_state(B).allocate_full();
+
+                if (!has_same_structure(A, matel))
                 {
-                    m_matel.clear();
+                    matel.clear();
                     m_is_identity.clear();
-                    CALL_AND_HANDLE(ibuf::resize(B, m_matel), "Failed to construct the topology of the matrix element buffer tree.");
-                    CALL_AND_HANDLE(ibuf::resize(B, m_is_identity), "Failed to construct the topology of the is_identity matrix tree.");
+                    CALL_AND_HANDLE(matel.construct_topology(helper::get_state(B)), "Failed to construct the topology of the matrix element buffer tree.");
+                    CALL_AND_HANDLE(m_is_identity.construct_topology(helper::get_state(B)), "Failed to construct the topology of the is_identity matrix tree.");
                 }
 
                 size_t maxcapacity = 0;
@@ -1015,7 +564,7 @@ namespace ttns
                     const auto &h = sop.contraction_info()[ind];
                     m_is_identity[ind]() = false;
 
-                    m_matel[ind]().has_identity() = (&A != &B) && A.is_orthogonalised() && B.is_orthogonalised();
+                    matel[ind]().has_identity() = (&A != &B) && A.is_orthogonalised_at_root() && B.is_orthogonalised_at_root();
 
                     size_t nterms = 0;
 
@@ -1023,7 +572,7 @@ namespace ttns
                     {
                         for (size_t j = 0; j < sop.nrow(iset); ++j)
                         {
-                            size_t nt = get_nterms(h(), iset, j);
+                            size_t nt = row_of(h(), iset, j).nterms();
                             if (nt == 0)
                             {
                                 nt = 1;
@@ -1036,27 +585,27 @@ namespace ttns
                             size_t jset = sop.column_index(iset, j);
                             if (iset != jset)
                             {
-                                m_matel[ind]().has_identity() = true;
+                                matel[ind]().has_identity() = true;
                             }
                         }
                     }
-                    if (nterms > m_matel[ind]().size())
+                    if (nterms > matel[ind]().size())
                     {
-                        if (m_matel[ind]().size() == 0)
+                        if (matel[ind]().size() == 0)
                         {
-                            CALL_AND_HANDLE(m_matel[ind]().resize(nterms), "Failed to resize matrix element container.");
+                            CALL_AND_HANDLE(matel[ind]().resize(nterms), "Failed to resize matrix element container.");
                         }
                         else
                         {
-                            CALL_AND_HANDLE(m_matel[ind]().expand_buffer(nterms), "Failed to resize matrix element container.");
+                            CALL_AND_HANDLE(matel[ind]().expand_buffer(nterms), "Failed to resize matrix element container.");
                         }
                     }
                     size_t capacity = B[ind].maxhrank(use_capacity) * A[ind].maxhrank(use_capacity);
-                    if (capacity > m_matel[ind]().matrix_capacity())
+                    if (capacity > matel[ind]().matrix_capacity())
                     {
-                        CALL_AND_HANDLE(m_matel[ind]().reallocate_matrices(capacity), "Failed to reallocate mel tensors.")
+                        CALL_AND_HANDLE(matel[ind]().reallocate_matrices(capacity), "Failed to reallocate mel tensors.")
                     }
-                    m_matel[ind]().store_identity();
+                    matel[ind]().store_identity();
 
                     capacity = matrix_element_buffer<T, backend>::get_capacity(A[ind], B[ind], use_capacity);
                     if (capacity > maxcapacity)
@@ -1065,9 +614,11 @@ namespace ttns
                     }
                 }
 
+                m_core_store.resize(A.size());
+
                 if (numbuff > m_buf.buf || maxcapacity > m_buf.cap)
                 {
-                    m_buf.reallocate(maxcapacity, numbuff);
+                    m_buf.reallocate(maxcapacity, std::max<size_type>(numbuff, m_buf.buf));
                     m_buf.resize(1, maxcapacity);
                 }
             }
@@ -1084,13 +635,17 @@ namespace ttns
             try
             {
                 ASSERT(has_same_structure(A, B), "The input hierarchical tucker tensors do not have the same topology.");
-                using ibuf = helper::matel_buffers<state_type>;
+
+                CALL_AND_RETHROW(apply_policies(A, B));
+
+                use_capacity = use_capacity && helper::get_state(A).allocate_full() && helper::get_state(B).allocate_full();
+
                 if (!has_same_structure(A, m_matel))
                 {
                     m_matel.clear();
                     m_is_identity.clear();
-                    CALL_AND_HANDLE(ibuf::resize(B, m_matel), "Failed to construct the topology of the matrix element buffer tree.");
-                    CALL_AND_HANDLE(ibuf::resize(B, m_is_identity), "Failed to construct the topology of the is_identity matrix tree.");
+                    CALL_AND_HANDLE(m_matel.construct_topology(helper::get_state(B)), "Failed to construct the topology of the matrix element buffer tree.");
+                    CALL_AND_HANDLE(m_is_identity.construct_topology(helper::get_state(B)), "Failed to construct the topology of the is_identity matrix tree.");
                 }
 
                 size_t maxcapacity = 0;
@@ -1118,7 +673,7 @@ namespace ttns
                     }
 
                     auto melsize = m_matel[ind]().matrix_size();
-                    if (melsize[0] < A[ind].maxhrank() && melsize[1] < B[ind].maxhrank())
+                    if (melsize[0] < A[ind].maxhrank() || melsize[1] < B[ind].maxhrank())
                     {
                         CALL_AND_HANDLE(m_matel[ind]().resize_matrices(A[ind].maxhrank(), B[ind].maxhrank()), "Failed to reallocate mel tensors.");
                     }
@@ -1131,9 +686,11 @@ namespace ttns
                     }
                 }
 
+                m_core_store.resize(A.size());
+
                 if (numbuff > m_buf.buf || maxcapacity > m_buf.cap)
                 {
-                    m_buf.reallocate(maxcapacity, numbuff);
+                    m_buf.reallocate(maxcapacity, std::max<size_type>(numbuff, m_buf.buf));
                     m_buf.resize(1, maxcapacity);
                 }
             }
@@ -1144,6 +701,14 @@ namespace ttns
             }
         }
     };
+
+    template <typename T, typename backend>
+    std::vector<typename linalg::get_real_type<T>::type> multiset_set_weights(const ms_ttn<T, backend> &state)
+    {
+        ASSERT(state.has_orthogonality_centre(), "Set weights require a current orthogonality centre.");
+        matrix_element<T, backend> mel(state);
+        return mel.set_norms(state);
+    }
 
 } // namespace ttns
 

@@ -11,89 +11,47 @@
 # limitations under the License
 
 from abc import ABCMeta, abstractmethod
-from typing import Union
+from typing import Union, Optional
 
-from pyttn.ttnpp import (
-    adaptive_one_site_tdvp_complex,
-    multiset_one_site_tdvp_complex,
-    one_site_tdvp_complex,
-)
+from pyttn._bound_classes import engine_table, register
+from pyttn.ttns.algorithms._state_kind import select_engine, state_kind
+from pyttn.ttns.algorithms._subspace_expansion_kwargs import SUBSPACE_EXPANSION_DEFAULTS, reject_subspace_expansion_kwargs
 from pyttn.ttns.operators.mssopOperatorExt import ms_sop_operator
 from pyttn.ttns.operators.sopOperatorExt import sop_operator
 from pyttn.ttns.ttns.msttnExt import ms_ttn
 from pyttn.ttns.ttns.ttnExt import ttn
 
-# and attempt to import the cuda backend
-try:
-    from pyttn.ttnpp.cuda import (
-        multiset_one_site_tdvp_complex as multiset_one_site_tdvp_complex_cuda,
-    )
-    from pyttn.ttnpp.cuda import one_site_tdvp_complex as one_site_tdvp_complex_cuda
-    #from pyttn.ttnpp.cuda import adaptive_one_site_tdvp_complex as adaptive_one_site_tdvp_complex_cuda
-
-    _cuda_import = True
-
-except ImportError:
-    _cuda_import = False
-
-
-def _one_site_tdvp_blas(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return one_site_tdvp_complex(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        return multiset_one_site_tdvp_complex(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site tdvp")
-
-
-def _one_site_tdvp_cuda(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return one_site_tdvp_complex_cuda(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        return multiset_one_site_tdvp_complex_cuda(A, H, **kwargs)
-    else:
-        raise RuntimeError("Invalid inputs for one site tdvp")
+_ONE_SITE_TDVP = engine_table("one_site_tdvp")
+_SUBSPACE_TDVP = engine_table("adaptive_one_site_tdvp")
+_cuda_import = ("dense", "cuda") in _ONE_SITE_TDVP
 
 
 def _one_site_tdvp(A, H, **kwargs):
-    if A.backend() == "blas" and H.backend() == "blas":
-        return _one_site_tdvp_blas(A, H, **kwargs)
-    elif A.backend() == "cuda" and H.backend() == "cuda":
-        return _one_site_tdvp_cuda(A, H, **kwargs)
-    else:
+    reject_subspace_expansion_kwargs(kwargs, "onesite")
+    if A.backend() not in ("blas", "cuda") or A.backend() != H.backend():
         raise RuntimeError("Invalid backend arguments.")
+    return select_engine(_ONE_SITE_TDVP, A, H, "Invalid inputs for one site tdvp")(A, H, **kwargs)
 
 
-def _subspace_tdvp_blas(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        return adaptive_one_site_tdvp_complex(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        raise RuntimeError(
-            "Subspace expansion based integrator has not yet been implemented for Multiset TTNs"
-        )
-    else:
-        raise RuntimeError("Invalid inputs for one site tdvp")
+#: the largest order of the lookahead under ``freeze_estimator_actions="adaptive"``
+ADAPTIVE_FREEZE_ESTIMATOR_MAX_ACTIONS = 8
 
 
-def _subspace_tdvp_cuda(A, H, **kwargs):
-    if isinstance(A, ttn) and isinstance(H, sop_operator):
-        raise RuntimeError("Invalid inputs for one site tdvp")
-        #return adaptive_one_site_tdvp_complex_cuda(A, H, **kwargs)
-    elif isinstance(A, ms_ttn) and isinstance(H, ms_sop_operator):
-        raise RuntimeError(
-            "Subspace expansion based integrator has not yet been implemented for Multiset TTNs"
-        )
-    else:
-        raise RuntimeError("Invalid inputs for one site tdvp")
+def resolve_adaptive_freeze_estimator(kwargs):
+    """Replace ``freeze_estimator_actions="adaptive"`` by the two integer settings it stands for."""
+    if kwargs.get("freeze_estimator_actions") == "adaptive":
+        kwargs["freeze_estimator_actions"] = 1
+        if not kwargs.get("freeze_estimator_max_actions"):
+            kwargs["freeze_estimator_max_actions"] = ADAPTIVE_FREEZE_ESTIMATOR_MAX_ACTIONS
+    elif isinstance(kwargs.get("freeze_estimator_actions"), str):
+        raise ValueError('freeze_estimator_actions must be an integer or "adaptive".')
 
 
 def _subspace_tdvp(A, H, **kwargs):
-    if A.backend() == "blas":
-        return _subspace_tdvp_blas(A, H, **kwargs)
-    elif A.backend() == "cuda":
-        return _subspace_tdvp_cuda(A, H, **kwargs)
-    else:
+    if A.backend() not in ("blas", "cuda") or (A.backend() == "cuda" and not _cuda_import):
         raise RuntimeError("Backend not recognised.")
+    resolve_adaptive_freeze_estimator(kwargs)
+    return select_engine(_SUBSPACE_TDVP, A, H, "Invalid inputs for one site tdvp")(A, H, **{**SUBSPACE_EXPANSION_DEFAULTS, **kwargs})
 
 
 class TDVP(metaclass=ABCMeta):
@@ -106,8 +64,7 @@ class TDVP(metaclass=ABCMeta):
         expansion: str = "onesite",
         **kwargs,
     ) -> "TDVP":
-        """A factory method for constructing an object used for performing either single or multi set tdvp calculations.
-        Which type to construct is determined by the types of the input A and h matrices.
+        """Construct a single or multiset TDVP engine, chosen by the types of A and H.
 
         :param A: Tree Tensor Network that the tdvp algorithm will act on
         :type A: ttn | ms_ttn
@@ -118,11 +75,23 @@ class TDVP(metaclass=ABCMeta):
         :param `**kwargs`: Keyword arguments to pass to the tdvp engine constructor. The allowed values depend on the choice of expansion:
     
             - **krylov_dim** (int, optional): The krylov subspace dimension used for the eigensolver steps. (Default: 16)
-            - **num_threads** (int, optional): The number of openmp threads to be used by the solver. (Default: 1)
+            - **nthreads** (int, optional): The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
             - **nstep** (int, optional): The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
             - **subspace_krylov_dim** (int, optional): Only when expansion="subspace". The subspace expansion based krylov subspace dimension. This is only used if expansion="subspace". (Default: 6)
             - **subspace_neigs** (int, optional): Only when expansion="subspace".The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
-            - **set_var_num_threads** (int, optional): The number of openmp threads to be used by the solver for parallelising over the set variable. (Default: 1)
+            - **spawning_threshold** (float, optional): Only when expansion="subspace". The singular value threshold used to decide whether to spawn a new basis vector from the two-site energy variance criterion; raises ValueError if given with any other expansion. (Default: 1e-6)
+            - **unoccupied_threshold** (float, optional): Only when expansion="subspace". The threshold used to decide whether to spawn a new basis vector based on occupancy of the existing ones; raises ValueError if given with any other expansion. (Default: 1e-5)
+            - **minimum_unoccupied** (int, optional): Only when expansion="subspace". The minimum number of unoccupied basis vectors required at each subspace expansion step; raises ValueError if given with any other expansion. (Default: 1)
+            - **subspace_eigensolver_tol**, **subspace_eigensolver_reltol**, **subspace_weighting_factor**, **only_apply_when_no_unoccupied**, **eval_but_dont_apply**, **maximum_bond_dimension**, **truncation_mode**: Only when expansion="subspace". Further subspace-expansion engine properties, forwarded unchanged and left at the engine's own default when omitted; raises ValueError if given with any other expansion.
+            - **num_threads**, **set_var_num_threads** (int, optional): Deprecated aliases of nthreads; raise a DeprecationWarning.
+            - **allocate_full** (bool, optional): Whether the scratch buffers this object owns are sized at the maximum bond dimension up front (True) or from A's current bond dimension, growing at expansion events (False); None follows A's own allocate_full. (Default: None)
+            - Any other settable property of the engine (for example **dt**, **coefficient**, **expmv_tol**, **freeze_saturated_nodes**, or the **freeze_*** settings of a multiset ttn), set after construction, so that one dictionary of keywords can hold every setting.
+
+        .. note::
+           On the cuda backend each node runs on the host or the device by the `gpu_threshold`/`gpu_return_threshold` set on the ttn/ms_ttn before the engine is constructed; passing them here raises `TypeError`.
+
+        .. note::
+           A numpy view from a node's `as_matrix()` is invalidated by any bond growth, so re-fetch it after any operation that can grow the tree.
 
         :returns: The tdvp evaluation object
         :rtype: TDVP
@@ -258,9 +227,11 @@ class OneSiteTDVP(TDVP):
         A: Union[ttn, ms_ttn],
         H: Union[sop_operator, ms_sop_operator],
         krylov_dim: int = 16,
-        num_threads: int = 1,
-        set_var_num_threads: int = 1,
-        nstep: int = 1
+        nthreads: Optional[int] = None,
+        set_var_num_threads: Optional[int] = None,
+        nstep: int = 1,
+        num_threads: Optional[int] = None,
+        **kwargs,
     ) -> "OneSiteTDVP":
         """A factory method for constructing an object used for performing single set tdvp calculations
 
@@ -270,12 +241,15 @@ class OneSiteTDVP(TDVP):
         :type H: Union[sop_operator, ms_sop_operator]
         :param krylov_dim: The krylov subspace dimension used for the eigensolver steps. (Default: 16)
         :type krylov_dim: int, optional
-        :param num_threads: The number of openmp threads to be used by the solver for parallelising over the Hamiltonian sum. (Default: 1)
-        :type num_threads: int, optional
-        :param set_var_num_threads: The number of openmp threads to be used by the solver for parallelising over the set variable. (Default: 1)
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
+        :param set_var_num_threads: Deprecated alias of nthreads. (Default: None)
         :type set_var_num_threads: int, optional
+        :param num_threads: Deprecated alias of nthreads. (Default: None)
+        :type num_threads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
+        :param kwargs: Any other settable property of the engine, set after construction, so that one dictionary of keywords can hold every setting.
 
         :returns: The tdvp evaluation object
         :rtype: OneSiteTDVP
@@ -285,14 +259,15 @@ class OneSiteTDVP(TDVP):
                 "Hamiltonian and operator do not have compatible backends."
             )
 
-        return _one_site_tdvp(A, H, krylov_dim=krylov_dim, num_threads=num_threads, nstep=nstep, set_var_num_threads=set_var_num_threads)
+        # the subspace-expansion keywords are as unknown here as any other, so they raise a TypeError
+        reject_subspace_expansion_kwargs(kwargs, "onesite", TypeError)
+        return _one_site_tdvp(A, H, krylov_dim=krylov_dim, nthreads=nthreads, nstep=nstep, num_threads=num_threads, set_var_num_threads=set_var_num_threads, **kwargs)
 
     def initialise(
         A: Union[ttn, ms_ttn],
         H: Union[sop_operator, ms_sop_operator],
         krylov_dim: int = 16,
-        num_threads: int = 1,
-        set_var_num_threads: int = 1,
+        nthreads: Optional[int] = None,
         nstep: int = 1,
     ) -> "OneSiteTDVP":
         """Initialise the internal buffers of the tdvp object needed to perform tdvp on a Tree Tensor Network A, with Hamiltonian H.
@@ -303,38 +278,31 @@ class OneSiteTDVP(TDVP):
         :type H: Union[sop_operator, ms_sop_operator]
         :param krylov_dim: The krylov subspace dimension used for the eigensolver steps. (Default: 16)
         :type krylov_dim: int, optional
-        :param num_threads: The number of openmp threads to be used by the solver for parallelising over the Hamiltonian sum. (Default: 1)
-        :type num_threads: int, optional
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
+        :param kwargs: Any other settable property of the engine, set after construction, so that one dictionary of keywords can hold every setting.
 
         :returns: The tdvp evaluation object
         :rtype: OneSiteTDVP
         """
 
 
-OneSiteTDVP.register(one_site_tdvp_complex)
-OneSiteTDVP.register(multiset_one_site_tdvp_complex)
-if _cuda_import:
-    OneSiteTDVP.register(one_site_tdvp_complex_cuda)
-    OneSiteTDVP.register(multiset_one_site_tdvp_complex_cuda)
+register(OneSiteTDVP, _ONE_SITE_TDVP)
 
 
 class SubspaceExpansionTDVP(TDVP):
-    """The base class for all subspace expansion based tdvp implementations.  This set of implementations
-    allows for adaptive growth of the bond dimensions used throughout the tensor network throughout the
-    optimisation process.  In order to do this, the code uses two metrics:
+    """The base class of the subspace expansion TDVP engines, which grow the bond dimensions adaptively using two metrics.
 
     :Two-site Energy Variance:
-        This criteria expands the basis based on the use of the variance of the two-site energy.  In particular,
-        this finds the dominant contribution to the two-site energy variance that does not lay in the current
-        one-site manifold and expands the one-site tensors in these directions, if the weighting of these through
-        an update step is larger than some user defined tolerance.
+        Expand the one-site tensors along the dominant directions of the two-site energy variance outside the current one-site manifold whose weight exceeds a tolerance.
 
     :One-site Natural Population:
-        This criteria expands the basis based on the occupancy of the one-site energy density matrix.  This spawns
-        new random basis functions if there are not sufficiently many (a parameter controllued by the user)
-        unoccupied basis functions, with the threshold for unoccupied being set by the user.
+        Spawn new random basis functions when fewer than a set number of basis functions are unoccupied.
+
+    Multiset set freezing is opt-in through ``freeze_sets`` and needs at least one Krylov lookahead action (``freeze_estimator_actions >= 1``), each costing one local action per step.
+    A lookahead of order k freezes any set more than k couplings from the populated sets; ``freeze_estimator_actions="adaptive"`` adds terms until the newest one puts no more than the predicted-weight tolerance into any set that could be frozen, up to ``freeze_estimator_max_actions`` terms (8 for ``"adaptive"``).
     """
 
     def __new__(
@@ -344,8 +312,21 @@ class SubspaceExpansionTDVP(TDVP):
         krylov_dim: int = 16,
         subspace_krylov_dim: int = 4,
         subspace_neigs: int = 2,
-        num_threads: int = 1,
-        nstep: int = 1
+        nthreads: Optional[int] = None,
+        nstep: int = 1,
+        freeze_sets: bool = False,
+        freeze_weight_relative_tolerance: float = 0.0,
+        freeze_weight_absolute_tolerance: float = 0.0,
+        freeze_predicted_relative_tolerance: float = 0.0,
+        freeze_predicted_absolute_tolerance: float = 0.0,
+        freeze_safety_factor: float = 1.0,
+        freeze_estimator_actions: Union[int, str] = 1,
+        freeze_estimator_max_actions: int = 0,
+        spawning_threshold: float = SUBSPACE_EXPANSION_DEFAULTS["spawning_threshold"],
+        unoccupied_threshold: float = SUBSPACE_EXPANSION_DEFAULTS["unoccupied_threshold"],
+        minimum_unoccupied: int = SUBSPACE_EXPANSION_DEFAULTS["minimum_unoccupied"],
+        num_threads: Optional[int] = None,
+        **kwargs,
     ) -> "SubspaceExpansionTDVP":
         """A factory method for constructing an object used for performing single set tdvp calculations
 
@@ -359,10 +340,21 @@ class SubspaceExpansionTDVP(TDVP):
         :type subspace_krylov_dim: int, optional
         :param subspace_neigs: The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
         :type subspace_neigs: int, optional
-        :param num_threads: The number of openmp threads to be used by the solver. (Default: 1)
-        :type num_threads: int, optional
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
+        :param freeze_estimator_actions: The order of the lookahead that decides which sets are frozen, or ``"adaptive"``. (Default: 1)
+        :type freeze_estimator_actions: int | str, optional
+        :param freeze_estimator_max_actions: The largest order of the adaptive lookahead; 0 keeps the order fixed. (Default: 0)
+        :type freeze_estimator_max_actions: int, optional
+        :param spawning_threshold: The singular value threshold used to spawn a new basis vector from the two-site energy variance criterion. (Default: 1e-6)
+        :type spawning_threshold: float, optional
+        :param unoccupied_threshold: The threshold used to spawn a new basis vector based on occupancy of the existing ones. (Default: 1e-5)
+        :type unoccupied_threshold: float, optional
+        :param minimum_unoccupied: The minimum number of unoccupied basis vectors required at each subspace expansion step. (Default: 1)
+        :type minimum_unoccupied: int, optional
+        :param kwargs: Any other settable property of the engine, set after construction, so that one dictionary of keywords can hold every setting.
 
         :returns: The tdvp evaluation object
         :rtype: SubspaceExpansionTDVP
@@ -372,14 +364,24 @@ class SubspaceExpansionTDVP(TDVP):
                 "Hamiltonian and operator do not have compatible backends."
             )
 
+        freeze = { "freeze_sets": freeze_sets, "freeze_weight_relative_tolerance": freeze_weight_relative_tolerance, "freeze_weight_absolute_tolerance": freeze_weight_absolute_tolerance, 
+                   "freeze_predicted_relative_tolerance": freeze_predicted_relative_tolerance, "freeze_predicted_absolute_tolerance": freeze_predicted_absolute_tolerance,
+                   "freeze_safety_factor": freeze_safety_factor, "freeze_estimator_actions": freeze_estimator_actions, "freeze_estimator_max_actions": freeze_estimator_max_actions}
+        # the freezing parameters are inert without freeze_sets, so a single set state takes them only with it
         return _subspace_tdvp(
             A,
             H,
             krylov_dim=krylov_dim,
             subspace_krylov_dim=subspace_krylov_dim,
             subspace_neigs=subspace_neigs,
+            nthreads=nthreads,
             num_threads=num_threads,
-            nstep=nstep
+            nstep=nstep,
+            spawning_threshold=spawning_threshold,
+            unoccupied_threshold=unoccupied_threshold,
+            minimum_unoccupied=minimum_unoccupied,
+            **(freeze if freeze_sets or state_kind(A) == "multiset" else {}),
+            **kwargs,
         )
 
 
@@ -389,8 +391,15 @@ class SubspaceExpansionTDVP(TDVP):
         krylov_dim: int = 16,
         subspace_krylov_dim: int = 4,
         subspace_neigs: int = 2,
-        num_threads: int = 1,
-        nstep: int = 1
+        nthreads: Optional[int] = None,
+        nstep: int = 1,
+        freeze_sets: bool = False,
+        freeze_weight_relative_tolerance: float = 0.0,
+        freeze_weight_absolute_tolerance: float = 0.0,
+        freeze_predicted_relative_tolerance: float = 0.0,
+        freeze_predicted_absolute_tolerance: float = 0.0,
+        freeze_safety_factor: float = 1.0,
+        freeze_estimator_actions: int = 1,
     ) :
         """Initialise adaptive one-site TDVP object initialising all buffers needed to perform TDVP on a Tree Tensor Network A, with Hamiltonian H.
 
@@ -404,8 +413,8 @@ class SubspaceExpansionTDVP(TDVP):
         :type subspace_krylov_dim: int, optional
         :param subspace_neigs: The number of eigenvalues to evaluate when performing the subspace steps. This is only used if expansion="subspace". (Default: 2)
         :type subspace_neigs: int, optional
-        :param num_threads: The number of openmp threads to be used by the solver. (Default: 1)
-        :type num_threads: int, optional
+        :param nthreads: The number of openmp threads the solver splits the Hamiltonian's terms and, for a multiset ttn, its sets over.  None selects the OpenMP thread count for a multiset ttn on the blas backend and 1 otherwise. (Default: None)
+        :type nthreads: int, optional
         :param nstep: The number of internal steps to use for evaluation of the matrix exponential. (Default: 1)
         :type nstep: (int, optional)
         """
@@ -445,15 +454,13 @@ class SubspaceExpansionTDVP(TDVP):
         pass
 
     @property 
-    def eval_but_dont_aply(self) -> bool:
-        """A flag to set whether to evaluate the metric for subspace expansion but not to apply the 
-        results. This should only be used for timing executation of the subspace expansion scheme."""
+    def eval_but_dont_apply(self) -> bool:
+        """A flag to evaluate the subspace expansion metric without applying it, only for timing the subspace expansion scheme."""
         pass
 
     @property
     def minimum_unoccupied(self) -> int:
-        """The minimum number of unoccupied variables required at each subspace expansion step.  
-        If fewer are detected, additional vectors will be added to reach this limit."""
+        """The minimum number of unoccupied vectors at each subspace expansion step, vectors being added when fewer are found."""
         pass
 
     @property
@@ -461,8 +468,6 @@ class SubspaceExpansionTDVP(TDVP):
         """The maximum bond dimension we can expand to through a subspace expansion step."""
         pass
 
-SubspaceExpansionTDVP.register(adaptive_one_site_tdvp_complex)
-#if _cuda_import:
-#    SubspaceExpansionTDVP.register(adaptive_one_site_tdvp_complex_cuda)
+register(SubspaceExpansionTDVP, _SUBSPACE_TDVP)
 
 tdvp = TDVP

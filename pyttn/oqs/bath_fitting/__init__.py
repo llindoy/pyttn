@@ -14,6 +14,8 @@ from .bath_discretisation import (
     BathDiscretisation,
     DensityDiscretisation,
     OrthopolDiscretisation,
+    StieltjesDiscretisation,
+    UniformDiscretisation,
 )
 from .expfit import (
     AAADecomposition,
@@ -24,10 +26,13 @@ from .expfit import (
     SwExpFitDecomposition,
 )
 from .pole_decomposition import MatsubaraDecomposition
+from .pole_refinement import classical_pole_mask, refine_poles
 from .softmspace import softmspace
 
 __all__ = [
     "OrthopolDiscretisation",
+    "StieltjesDiscretisation",
+    "UniformDiscretisation",
     "DensityDiscretisation",
     "BathDiscretisation",
     "AAADecomposition",
@@ -38,4 +43,6 @@ __all__ = [
     "PoleDecomposition",
     "softmspace",
     "MatsubaraDecomposition",
+    "refine_poles",
+    "classical_pole_mask",
 ]

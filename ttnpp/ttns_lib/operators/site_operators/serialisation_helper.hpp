@@ -20,6 +20,11 @@
 
 #define TTNS_COMMA ,
 
+#if defined(CEREAL_LIBRARY_FOUND) && (defined(TTNS_REGISTER_REAL_FLOAT) || defined(TTNS_REGISTER_REAL_DOUBLE) || \
+                                      defined(TTNS_REGISTER_COMPLEX_FLOAT) || defined(TTNS_REGISTER_COMPLEX_DOUBLE))
+#define TTNS_SERIALISATION_REGISTRATION_TU
+#endif
+
 #ifdef CEREAL_LIBRARY_FOUND
 #define TTNS_REGISTER_POLYMORPHIC_SERIALIZATION(op_name, base_name, type, backend) \
     CEREAL_REGISTER_TYPE(op_name<type TTNS_COMMA backend>)                         \

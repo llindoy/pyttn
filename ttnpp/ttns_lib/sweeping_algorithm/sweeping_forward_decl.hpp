@@ -15,10 +15,15 @@
 #ifndef PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_SWEEPING_FORWARD_DECL_HPP_
 #define PYTTN_TTNS_LIB_SWEEPING_ALGORITHM_UPDATE_SWEEPING_FORWARD_DECL_HPP_
 
+#include <cstdint>
 #include <string_view>
+#include <vector>
+
+#include "../core/matrix_element_buffer.hpp"
 
 namespace ttns
 {
+    struct multiset_action_selection;
 
     /*
      *  Forward declaration of the different environment types that are implemented
@@ -45,6 +50,12 @@ namespace ttns
         struct buffer_type
         {
             using size_type = typename linalg::traits<backend>::size_type;
+            using capacity_info = ttns::capacity_info;
+            template <typename state_type>
+            static capacity_info get_capacity_info(const state_type &A)
+            {
+                return matrix_element_buffer<T, backend>::get_capacity_info(A);
+            }
             void reallocate(size_t, size_t) {}
             void resize(size_type, size_type) {}
             void clear() {}
@@ -66,24 +77,23 @@ namespace ttns
         };
 
     public:
-        void initialise(const ttn_type &A, const environment_type &, container_type &ham, size_type /*set_var_nthreads*/ = 1)
+        void initialise(const ttn_type &A, const environment_type &, container_type &ham, size_type /*nthreads*/ = 1)
         {
             ham.construct_topology(A);
         }
-        static inline void initialise(const ttn_type &A, const environment_type &h, container_type &ham, const parameter_list &, size_type /*set_var_nthreads*/ = 1)
+        static inline void initialise(const ttn_type &A, const environment_type &h, container_type &ham, const parameter_list &, size_type /*nthreads*/ = 1)
         {
             CALL_AND_RETHROW(initialise(A, h, ham));
         }
-        static inline void initialise(const ttn_type &A, const environment_type &h, container_type &ham, parameter_list &&, size_type /*set_var_nthreads*/ = 1)
+        static inline void initialise(const ttn_type &A, const environment_type &h, container_type &ham, parameter_list &&, size_type /*nthreads*/ = 1)
         {
             CALL_AND_RETHROW(initialise(A, h, ham));
         }
-        static inline size_type maximum_dimension(const ttn_type &) { return 0; }
-
         inline void update_env_down(const environment_type &, const hnode &, node_type &) {}
         inline void update_env_down(const environment_type &, const hnode &, node_type &, node_type &) {}
         inline void update_env_up(const environment_type &, const hnode &, node_type &, bool = false) {}
         inline void update_env_up(const environment_type &, const hnode &, node_type &, node_type &, bool = false) {}
+        inline void grow_to_fit(const ttn_type &, const typename buffer_type::capacity_info &) {}
 
 
 #ifdef CEREAL_LIBRARY_FOUND
@@ -140,16 +150,18 @@ namespace ttns
         static inline void initialise(const ttn_type &, const env_type &, const parameter_list &) {}
         static inline void initialise(const ttn_type &, const env_type &, parameter_list &&) {}
         void clear() {}
+        void grow_to_fit(const capacity_info &) {}
+        void set_sizing_full(bool) {}
 
-        // perform the subspace expansion as we are moving down a tree.  This requires us to evaluate the optimal functions to add
-        // into A2.  For A1 they will be overwriten by the r matrix in the next step so we just
-        // here the A1 and A2 tensors must be left and right orthogonal respectively with the non-orthogonal component stored in r
-        bool subspace_expansion_down(hnode & /* A1 */, hnode & /* A2 */, const bond_matrix_type & /* r */, const population_matrix_type & /* s */, env_node_type & /* h */, const env_type & /* op */, environment_type & /* env */, linalg::random_engine<backend> & /* rng */)
+        void set_expansion_nthreads(size_type) {}
+        void set_revived_sets(const std::vector<std::uint8_t> &) {}
+
+        // perform the subspace expansion as we are moving down a tree.  
+        bool subspace_expansion_down(hnode & /* A1 */, hnode & /* A2 */, const bond_matrix_type & /* r */, const population_matrix_type & /* s */, env_node_type & /* h */, const env_type & /* op */, environment_type & /* env */, linalg::random_engine<backend> & /* rng */, bool /* root_bond */ = false)
         {
             return false;
         }
 
-        // here the A1 and A2 tensors must be left and right orthogonal respectively with the non-orthogonal component stored in r
         bool subspace_expansion_up(hnode & /* A1 */, hnode & /* A2 */, const bond_matrix_type & /* r */, const population_matrix_type & /* s */, env_node_type & /* h */, const env_type & /* op */, environment_type & /* env */, linalg::random_engine<backend> & /* rng */)
         {
             return false;
@@ -166,13 +178,11 @@ namespace ttns
     }; // class single_site
 
     template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
-    class population_subspace_expansion;
-
-    template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
     class variance_subspace_expansion;
 
     template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
     class variance_subspace_expansion_full_two_site;
+
 
     /*
      *  Forward declaration of the different update types that have been implemented
@@ -211,9 +221,11 @@ namespace ttns
         static inline void initialise(const ttn_type &, const parameter_list &) {}
         static inline void initialise(const ttn_type &, parameter_list &&) {}
         void clear() {}
+        void grow_to_fit(const capacity_info &) {}
+        void set_sizing_full(bool) {}
         T E() const { return T(0); }
         size_type update_site_tensor(hnode & /* A */, const environment_type & /* env */, env_node_type & /* h */, const env_type & /* op */) { return 0; }
-        void update_bond_tensor(bond_matrix_type & /* r */, const environment_type & /* env */, env_node_type & /* h */, const env_type & /* op */) {}
+        void update_bond_tensor(bond_matrix_type & /* r */, const environment_type & /* env */, env_node_type & /* h */, const env_type & /* op */, const multiset_action_selection * = nullptr) {}
         void advance_hamiltonian(ttn_type &, environment_type &, env_container_type &, env_type &) {}
         void advance_half_step() {}
 
@@ -227,10 +239,6 @@ namespace ttns
     class gso_engine;
     template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
     class tdvp_engine;
-    template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
-    class energy_debug_engine;
-    template <typename T, typename backend, template <typename, typename> class ttn_class, template <typename, typename, template <typename, typename> class> class Environment>
-    class assignment_engine;
 
 }
 

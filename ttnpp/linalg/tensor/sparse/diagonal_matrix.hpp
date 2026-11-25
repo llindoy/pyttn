@@ -61,8 +61,8 @@ namespace linalg
         static size_type nrows_from_nnz(const size_type &nnz) { return nnz; }
 
     public:
-        inline value_type *D() { return base_type::m_vals; }
-        inline const value_type *D() const { return base_type::m_vals; }
+        inline value_type *D() { return reinterpret_cast<value_type *>(base_type::m_vals.read_write()); }
+        inline const value_type *D() const { return reinterpret_cast<const value_type *>(base_type::m_vals.read()); }
 
     }; // class diagonal_matrix_base
 

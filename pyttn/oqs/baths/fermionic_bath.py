@@ -10,12 +10,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License
 
+import copy
 from typing import Callable, Optional, Union
 
 import numpy as np
 import scipy as sp
 
-from pyttn.ttns import OPBase
 
 from ..bath_fitting import (
     BathDiscretisation,
@@ -27,17 +27,10 @@ from .bath import Bath
 
 
 class FermionicBath(Bath):
-    """A class for managing a continuous fermionic gaussian bath.  This provides
-    functions for computing non-interacting bath correlation functions, as well as
-    decomposing the correlation function into a linear combination of
-    complex valued exponentials (expfit) or oscillator terms (discretise)
+    """A continuous fermionic Gaussian bath, with its correlation function and its decompositions into exponentials (expfit) or oscillators (discretise).
 
     :param Jw: The bath spectral function defining the non-interacting correlation function
     :type Jw: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float]] 
-    :param Sp: The system raising operators
-    :type Sp: Optional[OPBase]
-    :param Sm: The system raising operators
-    :type Sm: Optional[OPBase]    
     :param beta: The inverse temperature of the bath, defaults to None
     :type beta: float, optional
     :param wmax: the maximum frequency bound, default to np.inf
@@ -51,16 +44,12 @@ class FermionicBath(Bath):
     def __init__(
         self,
         Jw: Callable[[Union[np.ndarray, float]], Union[np.ndarray, float]],
-        Sp: Optional[OPBase] = None,
-        Sm: Optional[OPBase] = None,
         beta: Optional[float] = None,
         wmax: float = np.inf,
         wmin: Optional[float] = None,
         wtol: Optional[float] = None,
     ):
         self.Jw = Jw
-        self.Sp = Sp
-        self.Sm = Sm
         self.beta = beta
         self.wmin = wmin
         self.wmax = wmax
@@ -270,10 +259,13 @@ class FermionicBath(Bath):
         """
 
         wmin, wmax = self.estimate_bounds(Ef=Ef, sigma=sigma)
+        # unset bounds are filled in on a copy, so an engine shared between the two channels of a split bath is never changed
+        if discretisation_engine.wmin is None or discretisation_engine.wmax is None:
+            discretisation_engine = copy.copy(discretisation_engine)
         if discretisation_engine.wmin is None:
             discretisation_engine.wmin = wmin
         if discretisation_engine.wmax is None:
-            discretisation_engine.wmin = wmax
+            discretisation_engine.wmax = wmax
         return discretisation_engine(lambda x: self.Sw(x, Ef=Ef, sigma=sigma))
 
     def expfit(
@@ -294,12 +286,21 @@ class FermionicBath(Bath):
         zk = None
         if isinstance(fitting_engine, SwExpFitDecomposition):
             wmin, wmax = self.estimate_bounds(Ef=Ef, sigma=sigma)
-            wav = (wmax - wmin) / 2
+            wav = (wmax + wmin) / 2
+            fitting_engine = copy.copy(fitting_engine)
             if fitting_engine.wmin is None:
                 fitting_engine.wmin = wav - 2 * (wav - wmin)
             if fitting_engine.wmax is None:
-                fitting_engine.wmin = wav + 2 * (wmax - wav)
-            dk, zk, _ = fitting_engine(lambda x: self.Sw(x, Ef=Ef, sigma=sigma))
+                fitting_engine.wmax = wav + 2 * (wmax - wav)
+            if sigma == "+":
+                # the spectral decompositions assume C(t) = int S(w) e^{-iwt}, but C^+(t) = int S^+(w) e^{+iwt}, so fit S^+(-w) on the mirrored window
+                fitting_engine.wmin, fitting_engine.wmax = -fitting_engine.wmax, -fitting_engine.wmin
+                if isinstance(getattr(fitting_engine, "w", None), (list, np.ndarray)):
+                    fitting_engine.w = -np.asarray(fitting_engine.w)[::-1]
+                fitting_engine.Z1 = None
+                dk, zk, _ = fitting_engine(lambda x: self.Sw(-x, Ef=Ef, sigma=sigma))
+            else:
+                dk, zk, _ = fitting_engine(lambda x: self.Sw(x, Ef=Ef, sigma=sigma))
 
         elif isinstance(fitting_engine, CtExpFitDecomposition):
             dk, zk, _ = fitting_engine(lambda x: self.Ct(x, Ef=Ef, sigma=sigma))

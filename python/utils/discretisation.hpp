@@ -62,13 +62,13 @@ void init_discretisation(py::module &m)
             py::arg(), py::arg(), py::arg("wrange") = 1.0, py::arg("moment_scaling") = 1.0, py::arg("atol") = 1e-10, py::arg("rtol") = 1e-12, py::arg("nquad") = 100)
         .def_static(
             "discretise",
-            [](const std::function<T(const T &)> &J, T wmin, T wmax, size_t N, T moment_scaling, T alpha, T beta, T atol, T rtol, size_t nquad)
+            [](const std::function<T(const T &)> &J, T wmin, T wmax, size_t N, T moment_scaling, T alpha, T beta, T atol, T rtol, size_t nquad, const std::vector<T> &singular_points)
             {
                 std::pair<std::vector<T>, std::vector<T>> wg;
-                orthopol_discretisation::discretise(J, wmin, wmax, N, std::get<0>(wg), std::get<1>(wg), moment_scaling, alpha, beta, atol, rtol, nquad);
+                orthopol_discretisation::discretise(J, wmin, wmax, N, std::get<0>(wg), std::get<1>(wg), moment_scaling, alpha, beta, atol, rtol, nquad, singular_points);
                 return wg;
             },
-            py::arg(), py::arg(), py::arg(), py::arg(), py::arg("moment_scaling") = 1.0, py::arg("alpha") = 1.0, py::arg("beta") = 0.0, py::arg("atol") = 1e-10, py::arg("rtol") = 1e-12, py::arg("nquad") = 100)
+            py::arg(), py::arg(), py::arg(), py::arg(), py::arg("moment_scaling") = 1.0, py::arg("alpha") = 1.0, py::arg("beta") = 0.0, py::arg("atol") = 1e-10, py::arg("rtol") = 1e-12, py::arg("nquad") = 100, py::arg("singular_points") = std::vector<T>{})
         .def_static(
             "moments",
             [](const std::function<T(const T &)> &J, orthopol<T> &poly, T wrange, T moment_scaling, T atol, T rtol, size_t nquad, T minbound, T maxbound)
@@ -80,13 +80,13 @@ void init_discretisation(py::module &m)
             py::arg(), py::arg(), py::arg("wrange") = 1.0, py::arg("moment_scaling") = 1.0, py::arg("atol") = 1e-10, py::arg("rtol") = 1e-12, py::arg("nquad") = 100, py::arg("minbound") = 0, py::arg("maxbound") = std::numeric_limits<T>::max())
         .def_static(
             "moments",
-            [](const std::function<T(const T &)> &J, T wmin, T wmax, size_t N, T moment_scaling, T alpha, T beta, T atol, T rtol, size_t nquad, T minbound, T maxbound)
+            [](const std::function<T(const T &)> &J, T wmin, T wmax, size_t N, T moment_scaling, T alpha, T beta, T atol, T rtol, size_t nquad, T minbound, T maxbound, const std::vector<T> &singular_points)
             {
                 std::vector<T> moments;
-                orthopol_discretisation::get_modified_moments(J, wmin, wmax, N, moments, moment_scaling, alpha, beta, atol, rtol, nquad, minbound, maxbound);
+                orthopol_discretisation::get_modified_moments(J, wmin, wmax, N, moments, moment_scaling, alpha, beta, atol, rtol, nquad, minbound, maxbound, singular_points);
                 return moments;
             },
-            py::arg(), py::arg(), py::arg(), py::arg(), py::arg("moment_scaling") = 1.0, py::arg("alpha") = 1.0, py::arg("beta") = 0.0, py::arg("atol") = 1e-10, py::arg("rtol") = 1e-12, py::arg("nquad") = 100, py::arg("minbound") = 0, py::arg("maxbound") = std::numeric_limits<T>::max());
+            py::arg(), py::arg(), py::arg(), py::arg(), py::arg("moment_scaling") = 1.0, py::arg("alpha") = 1.0, py::arg("beta") = 0.0, py::arg("atol") = 1e-10, py::arg("rtol") = 1e-12, py::arg("nquad") = 100, py::arg("minbound") = 0, py::arg("maxbound") = std::numeric_limits<T>::max(), py::arg("singular_points") = std::vector<T>{});
 }
 
 template <typename T>
