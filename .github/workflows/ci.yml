@@ -107,12 +107,11 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install pandoc
-        # nbsphinx shells out to pandoc for every markdown cell; there is no
-        # pip-installable substitute that nbsphinx will use.
+      - name: Install pandoc and BLAS/LAPACK
+        # nbsphinx needs pandoc; autodoc imports the compiled extension, which links libblas/liblapack.
         run: |
           sudo apt-get update
-          sudo apt-get install --yes pandoc
+          sudo apt-get install --yes pandoc libblas3 liblapack3
 
       - name: Download wheel
         uses: actions/download-artifact@v4
