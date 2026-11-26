@@ -75,6 +75,8 @@ namespace linalg
                         m_outputs.clear(); m_output_refs.clear(); m_products.clear(); m_product_refs.clear(); m_diagonals.clear(); m_diagonal_refs.clear();
                         m_scatters.clear(); m_scatter_refs.clear(); m_sources.clear(); m_source_refs.clear();
                         m_arena_size = 0;
+                        const std::size_t budget = m_limits.max_arena_bytes != 0 ? m_limits.max_arena_bytes : backend::environment().total_global_memory() / 4;
+                        m_arena_budget = budget / sizeof(dvt);
                         m_group = 0;
                         m_statement_end.clear();
                         m_fallback.resize(sizeof...(Statements));
@@ -351,6 +353,7 @@ namespace linalg
                     const std::size_t ns = m_scatters.size(), nq = m_sources.size();
                     m_ok = true;
                     unit(u);
+                    if (m_ok && m_arena_size > m_arena_budget){m_ok = false;}
                     if (m_ok){continue;}
                     m_outputs.resize(no); m_output_refs.resize(no); m_products.resize(np); m_product_refs.resize(np);
                     m_diagonals.resize(nd); m_diagonal_refs.resize(nd);
@@ -931,7 +934,7 @@ namespace linalg
 
                 // the arena holds the nodes' buffers and then the plan's scratch, growing by at least half again
                 const std::size_t arena_size = m_arena_size + m_plan.scratch_elements();
-                if (arena_buffer.size() < arena_size){arena_buffer.resize(1, std::max(arena_size, arena_buffer.size() + arena_buffer.size() / 2));}
+                if (arena_buffer.size() < arena_size){arena_buffer.resize(1, std::max(arena_size, std::min(arena_buffer.size() + arena_buffer.size() / 2, m_arena_budget + m_plan.scratch_elements())));}
                 arena_buffer.set_scratch();
                 dvt *arena = arena_size == 0 ? nullptr : static_cast<dvt *>(static_cast<void *>(arena_buffer.write()));
                 auto at = [arena](const ref &x){return static_cast<void *>((x.p == nullptr ? arena : static_cast<dvt *>(x.p)) + x.offset);};
@@ -1001,7 +1004,7 @@ namespace linalg
             bool m_ok = true, m_replay = false;
             std::size_t m_key = 0, m_out_cursor = 0, m_prod_cursor = 0, m_diag_cursor = 0, m_scat_cursor = 0, m_src_cursor = 0;
             grouped_gemm_limits m_limits;
-            std::size_t m_group = 0, m_arena_size = 0;
+            std::size_t m_group = 0, m_arena_size = 0, m_arena_budget = 0;
             std::vector<std::size_t> m_root, m_statement_end;
             std::vector<std::vector<std::size_t>> m_fallback;   // the left out instances of each statement
             std::vector<char> m_zero_first;

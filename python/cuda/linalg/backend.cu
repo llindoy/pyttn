@@ -304,13 +304,14 @@ void initialise_plan_cache_cuda(py::module &m)
 void initialise_grouped_gemm_cuda(py::module &m)
 {
     m.def(
-        "set_grouped_gemm_limits", [](std::optional<std::size_t> max_dim, std::optional<std::size_t> max_work)
+        "set_grouped_gemm_limits", [](std::optional<std::size_t> max_dim, std::optional<std::size_t> max_work, std::optional<std::size_t> max_arena_bytes)
         {
             auto &l = linalg::grouped_gemm_small_limits();
             if (max_dim.has_value()){l.max_dim = *max_dim;}
             if (max_work.has_value()){l.max_work = *max_work;}
+            if (max_arena_bytes.has_value()){l.max_arena_bytes = *max_arena_bytes;}
         },
-        py::arg("max_dim") = py::none(), py::arg("max_work") = py::none(), R"mydelim(
+        py::arg("max_dim") = py::none(), py::arg("max_work") = py::none(), py::arg("max_arena_bytes") = py::none(), R"mydelim(
         Set the size limits under which a product of a grouped gemm (the batched multiset site and bond actions and environment
         updates) is computed by the small-problem kernel, all such products of one step in one launch, rather than by cuBLAS.  A
         product is small when each of m, n and k is at most max_dim and m*n*k is at most max_work; an output summing several
@@ -320,6 +321,8 @@ void initialise_grouped_gemm_cuda(py::module &m)
         :type max_dim: int, optional
         :param max_work: The largest m*n*k of a small product (Default: 16777216)
         :type max_work: int, optional
+        :param max_arena_bytes: The workspace limit in bytes, 0 for a quarter of device memory (Default: 0)
+        :type max_arena_bytes: int, optional
         )mydelim");
 
     m.def(
@@ -329,9 +332,10 @@ void initialise_grouped_gemm_cuda(py::module &m)
             std::map<std::string, std::size_t> r;
             r["max_dim"] = l.max_dim;
             r["max_work"] = l.max_work;
+            r["max_arena_bytes"] = l.max_arena_bytes;
             return r; },
         R"mydelim(
-        :returns: The size limits of the small-problem grouped gemm kernel, as a dict with the keys "max_dim" and "max_work".
+        :returns: The limits of the grouped gemm, as a dict with the keys "max_dim", "max_work" and "max_arena_bytes".
         :rtype: dict
         )mydelim");
 }

@@ -32,9 +32,11 @@ namespace linalg
         std::size_t max_dim = std::size_t(1) << 30;
         std::size_t max_work = std::size_t(1) << 24;
         std::size_t sms = 108;
+        // workspace limit in bytes (0: a quarter of device memory)
+        std::size_t max_arena_bytes = 0;
 
         bool small(std::size_t m, std::size_t n, std::size_t k) const {return m <= max_dim && n <= max_dim && k <= max_dim && m * n * k <= max_work;}
-        bool operator==(const grouped_gemm_limits &o) const {return max_dim == o.max_dim && max_work == o.max_work && sms == o.sms;}
+        bool operator==(const grouped_gemm_limits &o) const {return max_dim == o.max_dim && max_work == o.max_work && sms == o.sms && max_arena_bytes == o.max_arena_bytes;}
         bool operator!=(const grouped_gemm_limits &o) const {return !(*this == o);}
     };
 
