@@ -32,9 +32,9 @@ This open source project aims to provide an easy to use python interface for wor
 Citing pyTTN
 ------------
 
-If you publish working using pyTTN, please cite the paper
+If you publish work using pyTTN, please cite the paper
 
--  **[pyTTN]** L.P. Lindoy, D. Rodrigo-Albert, Y. Rath, I. Rungger
+-  **[pyTTN]** L.P. Lindoy, D. Rodrigo-Albert, Y. Rath, I. Rungger, 
    *pyTTN: An open-source toolbox for open and closed system quantum
    dynamics simulations using tree tensor networks*,
    `J. Chem. Phys. 163, 202501 (2025) <https://pubs.aip.org/aip/jcp/article/163/20/202501/3373189/pyTTN-An-open-source-toolbox-for-open-and-closed>`__,
@@ -55,6 +55,24 @@ If you publish working using pyTTN, please cite the paper
         doi = {10.1063/5.0301775},
     }
 
+
+For the adaptive multiset Tree Tensor Network states, please cite
+
+-  **[AMTTN]** L.P. Lindoy, I. Rungger,
+   *Adaptive Multiset Tree Tensor Networks for Large-Scale Exciton Dynamics*,
+   `arXiv:2611.28181 <https://arxiv.org/html/2611.28181v1>`__.
+
+.. code-block::
+
+    @misc{lindoy2026adaptivemultisettreetensor,
+        title={Adaptive Multiset Tree Tensor Networks for Large-Scale Exciton Dynamics},
+        author={Lachlan P Lindoy and Ivan Rungger},
+        year={2026},
+        eprint={2611.28181},
+        archivePrefix={arXiv},
+        primaryClass={physics.chem-ph},
+        url={https://arxiv.org/abs/2611.28181},
+    }
 
 Installation
 ------------
